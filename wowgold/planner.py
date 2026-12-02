@@ -165,8 +165,7 @@ def tasks_from(results, markets, now, members=None):
             "fill": 1.0, "verified": bool(r.get("verified")), "profession": r.get("profession"),
             "buy": [("home", str(g["item_id"])) for g in ah_reagents],
             "sell": [("home", r["key"])] if r.get("sell_to") == "AH" else [], "scalable": crafts > 1,
-            "steps": [{"do": "buy", "house": "home", "item_id": g["item_id"], "key": str(g["item_id"]),
-                       "qty": g["qty"] * crafts, "max_price": g["unit_cost"]} for g in ah_reagents]
+            "steps": _learn_step(r) + _material_steps(r, ah_reagents, crafts)
                      + [{"do": "craft", "item_id": r["item_id"], "qty": crafts, "recipe": r["recipe"]},
                         {"do": "post" if r.get("sell_to") == "AH" else "vendor", "house": "home",
                          "item_id": r["item_id"], "key": r["key"], "qty": crafts * (r.get("out_qty") or 1),
@@ -213,6 +212,32 @@ def tasks_from(results, markets, now, members=None):
             "steps": [{"do": "gather", "map_id": r["map_id"], "zone": r["zone"], "minutes": GATHER_SESSION}],
         })
     return score_tasks(out)
+
+
+def _learn_step(r):
+    """Craft quests for a recipe you don't know yet start by learning it."""
+    if r.get("known") is not False:
+        return []
+    t = r.get("teach_item")
+    if t:
+        return [{"do": "learn", "recipe": r["recipe"], "house": "home", "item_id": t["item_id"],
+                 "max_price": t.get("price")}]
+    return [{"do": "learn", "recipe": r["recipe"]}]
+
+
+def _material_steps(r, ah_reagents, crafts):
+    """Everything a craft needs, in order: what you have, what to buy (auction house or a
+    vendor) and what to craft first. Older rows without a plan: the auction house reagents."""
+    if r.get("materials") is None:
+        return [{"do": "buy", "house": "home", "item_id": g["item_id"], "key": str(g["item_id"]),
+                 "qty": g["qty"] * crafts, "max_price": g["unit_cost"]} for g in ah_reagents]
+    out = []
+    for m in r["materials"]:
+        st = dict(m)
+        if st["do"] == "buy":
+            st.update(house="home", key=str(st["item_id"]))
+        out.append(st)
+    return out
 
 
 def score_tasks(tasks):

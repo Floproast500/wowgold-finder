@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 
 from . import (addon, alerts, analysis, auctions, config, farming, foreverdb, gathering, planner, service, staticdata,
-               trends)
+               terrain, trends)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -193,6 +193,7 @@ class App:
             self.update_characters()
         except Exception:  # noqa: BLE001 - never let this stop price collection
             traceback.print_exc()
+        self.sync_terrain()
         stamp = json.dumps({f"{r}:{h}": self._snapshot_ts(r, h) for r, hs in tracked.items() for _rs, h in hs})
         if stamp != self.db.kv_get("alerts_stamp"):  # only when new auction data arrived
             self.job.update(message="Checking alerts and patterns", done=0, total=0)
@@ -359,6 +360,8 @@ class App:
             changed = addon.import_saved(self) if import_first else None
             if not import_first or changed:
                 addon.write_data(self)
+            if changed and changed.get("terrain"):  # the addon wants a zone's ground: fetch it now
+                self.start("Reading the ground for map lines", self.sync_terrain)
             return changed
         except Exception as e:  # noqa: BLE001 - shown in Setup
             traceback.print_exc()
@@ -501,6 +504,49 @@ class App:
     def geo(self):
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))
         return self.cached(("geo", meta), lambda: gathering.load_geo(self.db), keep=16)
+
+    def wanted_terrain(self, p):
+        """Zones whose ground the map lines need, most wanted first: where the addon asked (you
+        started a route or walked in), where you are, your best gathering and farming zones."""
+        out = []
+        asked = self.db.kv_get("terrain_wanted") or {}
+        out += [int(m) for m, _ts in sorted(asked.items(), key=lambda kv: -kv[1]) if str(m).isdigit()]
+        loc = (p.get("location") or {}).get("map_id")
+        if loc:
+            out.append(int(loc))
+        try:
+            out += [r["map_id"] for r in self.run_gathering(p)["routes"][:2]]
+            out += [r["map_id"] for r in self.run_farming(p)["rows"][:2]]
+        except Exception:  # noqa: BLE001 - optional
+            pass
+        seen, order = set(), []
+        for m in out:
+            if m not in seen:
+                seen.add(m)
+                order.append(m)
+        return order
+
+    def sync_terrain(self, max_zones=2):
+        """Read the game's terrain for up to max_zones wanted zones (downloaded once, cached)
+        and give the addon walkable map lines there. Never raises: map lines are optional."""
+        nav = self.db.kv_get("nav")
+        if not nav:
+            return []
+        try:
+            names = {mid: z["name"] for mid, z in self.geo()["zones"].items()}
+
+            def progress(ui, k, n):
+                self.job.update(message=f"Reading the ground of {names.get(ui, 'a zone')} for map lines ({k}/{n})",
+                                done=k, total=n)
+            built = terrain.sync(self.db, self.wanted_terrain(self.profile("local")), nav.get("maps") or {},
+                                 config.WAGO_BASE, config.WAGO_PRODUCT, max_zones, progress)
+            if built:
+                addon.write_terrain(self.db, force=True)
+            self.db.kv_set("terrain_error", None)
+            return built
+        except Exception as e:  # noqa: BLE001 - shown in Setup
+            self.db.kv_set("terrain_error", f"{type(e).__name__}: {e}")
+            return []
 
     def mob_data(self):
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))

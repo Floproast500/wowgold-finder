@@ -37,6 +37,9 @@ ns_ref = {}
 local handlers = {}
 ns_ref.On = function(e, f) handlers[e] = f end
 ns_ref.db = { settings = {} }
+ns_ref.Print = function() end
+ns_ref.Plain = function(v) return v end
+ns_ref.XY = function(pos) if pos then return pos:GetXY() end end
 dofile(NAV_FILE)
 local chunk = assert(loadfile(ADDON_DIR .. "/Navigate.lua"))
 chunk("WoWGoldFinder", ns_ref)

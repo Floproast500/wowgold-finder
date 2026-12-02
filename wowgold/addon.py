@@ -214,8 +214,9 @@ def install_files(root, source=SOURCE):
     for f in Path(source).iterdir():
         if f.is_file() and f.name not in (DATA_FILE, NAV_FILE):
             shutil.copy2(f, dest / f.name)
-    if not (dest / NAV_FILE).exists() and (Path(source) / NAV_FILE).exists():
-        shutil.copy2(Path(source) / NAV_FILE, dest / NAV_FILE)
+    for name in (NAV_FILE,):  # app-written files: only the stub, the first time
+        if not (dest / name).exists() and (Path(source) / name).exists():
+            shutil.copy2(Path(source) / name, dest / name)
     if not (dest / DATA_FILE).exists():
         shutil.copy2(Path(source) / DATA_FILE, dest / DATA_FILE)
     return first
@@ -578,28 +579,53 @@ def nav_lua(nav):
                                                     compact_depth=2) + "\n")
 
 
+def _terrain_lua(db):
+    """(Lua for the walkable ground of the zones the map lines use, stamp, zones)."""
+    from . import terrain
+    zones = []
+    for key, value in db.q("SELECT key, value FROM kv WHERE key LIKE 'terrain:%'"):
+        z = json.loads(value) if value else None
+        if z and str(key[8:]).isdigit():
+            zones.append((z.get("at", 0), key[8:], z))
+    zones.sort(reverse=True)
+    zones = zones[:terrain.KEEP_ZONES]
+    stamp = ",".join(f"{k}:{z.get('at')}" for _at, k, z in sorted(zones, key=lambda t: t[1]))
+    if not zones:
+        return "WoWGoldFinderTerrain = nil\n", stamp, []
+    data = {"q": terrain.Q, "zones": {k: {"cont": z["cont"], "bounds": z["bounds"], "rows": z["rows"], "cols": z["cols"],
+                                           "data": z["data"]} for _at, k, z in zones}}
+    return "WoWGoldFinderTerrain = " + luaparse.dumps(data, compact_depth=3) + "\n", stamp, [k for _at, k, _z in zones]
+
+
 def write_nav(db, force=False):
-    """Write Nav.lua when the route data changed (once per forever-db download)."""
+    """Write Nav.lua (the route network and the walkable ground of the zones you use) when
+    either changed. One file WoW already loads, so new ground only needs a /reload."""
     root = wow_dir(db)
     if not root or not addon_dir(root).is_dir():
         return None
     meta = db.kv_get("foreverdb_meta") or {}
+    ground, ground_stamp, zones = _terrain_lua(db)
+    stamp = f"{meta.get('fetched_at')}|{ground_stamp}"
     st = db.kv_get("addon") or {}
     dest = addon_dir(root) / NAV_FILE
-    stamp = meta.get("fetched_at")
     if not force and dest.exists() and st.get("nav_for") == stamp:
         return None
     nav = db.kv_get("nav")
-    if not nav:
+    if not nav and not zones:
         return None
-    text = nav_lua(nav)
+    text = ((nav_lua(nav) if nav else "WoWGoldFinderNav = nil\n")
+            + "-- Walkable ground (read from the game's terrain) for the zones you use:\n" + ground)
     tmp = dest.with_suffix(".tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(dest)
     st = db.kv_get("addon") or {}
-    st.update(nav_for=stamp, nav_bytes=len(text.encode()))
+    st.update(nav_for=stamp, nav_bytes=len(text.encode()), terrain_zones=zones)
     db.kv_set("addon", st)
     return len(text)
+
+
+def write_terrain(db, force=False):
+    return write_nav(db, force)
 
 
 def write_data(app, user="local"):
@@ -737,6 +763,24 @@ def import_saved(app, user="local", force=False):
             app.save_profile(user, new)  # validated and clamped like every profile change
             summary["settings"] = sorted(new)
         st["settings_ts"] = sets["ts"]
+    tw = dict(saved.get("terrainWanted") or {}) if isinstance(saved.get("terrainWanted"), dict) else {}
+    # zones with a quest on (its line needs the ground) and where you are now
+    for q in (saved.get("quests") or {}).values() if isinstance(saved.get("quests"), dict) else ():
+        mp = (q.get("task") or {}).get("map") if isinstance(q, dict) and isinstance(q.get("task"), dict) else None
+        if isinstance(mp, int):
+            tw[mp] = max(tw.get(mp, 0), int(q.get("accepted") or 0) or mtime)
+    if isinstance(c, dict) and isinstance(c.get("zone"), dict) and isinstance(c["zone"].get("map"), int):
+        tw[c["zone"]["map"]] = max(tw.get(c["zone"]["map"], 0), int(c.get("seen") or mtime))
+    if tw:
+        have = app.db.kv_get("terrain_wanted") or {}
+        new = {str(k): int(v) for k, v in tw.items() if isinstance(k, int) and isinstance(v, (int, float))}
+        fresh = [k for k, v in new.items() if v > have.get(k, 0)]
+        if fresh:
+            have.update(new)
+            app.db.kv_set("terrain_wanted", dict(sorted(have.items(), key=lambda kv: -kv[1])[:30]))
+            missing = [k for k in fresh if not app.db.kv_get(f"terrain:{k}")]
+            if missing:
+                summary["terrain"] = missing
     cs = saved.get("combat")
     if isinstance(cs, dict) and isinstance(cs.get("kills"), int) and cs["kills"] > 0:
         def num(k, lo, hi):

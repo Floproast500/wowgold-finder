@@ -201,7 +201,7 @@ end
 -------------------------------------------------------------------------------
 local HOUSE = { home = "your faction's auction house", blackwater = "a Blackwater auction house" }
 -- steps the addon can't see happen: you tick these off yourself
-local MANUAL = { post = true, craft = true, vendor = true, disenchant = true }
+local MANUAL = { post = true, craft = true, vendor = true, disenchant = true, learn = true }
 
 function ns.StepText(st, task)
   local d = st["do"]
@@ -213,6 +213,16 @@ function ns.StepText(st, task)
       HOUSE[st.house] or "the auction house")
   elseif d == "craft" then
     return string.format("Craft %d x %s", st.qty or 0, st.recipe or ns.ItemName(st.item))
+  elseif d == "have" then
+    return string.format("Use %d %s from your bags", st.qty or 0, ns.ItemName(st.item))
+  elseif d == "vendor_buy" then
+    return string.format("Buy %d %s from a vendor (%s each)", st.qty or 0, ns.ItemName(st.item), ns.Money(st.price))
+  elseif d == "learn" then
+    if st.item then
+      return string.format("Learn %s: buy %s for %s or less at %s", st.recipe or "the recipe", ns.ItemName(st.item),
+        ns.Money(st.max), HOUSE[st.house] or "the auction house")
+    end
+    return string.format("Learn %s from your profession trainer", st.recipe or "the recipe")
   elseif d == "vendor" then
     return string.format("Sell %d %s to any vendor", st.qty or 0, ns.ItemName(st.item))
   elseif d == "disenchant" then

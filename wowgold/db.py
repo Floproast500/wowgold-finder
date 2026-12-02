@@ -109,6 +109,8 @@ CREATE TABLE IF NOT EXISTS mobs (id INTEGER PRIMARY KEY, name TEXT, min_lv INTEG
                                  kills INTEGER);
 CREATE TABLE IF NOT EXISTS mob_drops (npc_id INTEGER, item_id INTEGER, count INTEGER, kills INTEGER);
 CREATE TABLE IF NOT EXISTS mob_spawns (npc_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);
+CREATE TABLE IF NOT EXISTS terrain_tiles (cont INTEGER, row INTEGER, col INTEGER, build TEXT, grid BLOB,
+                                          PRIMARY KEY (cont, row, col));
 CREATE INDEX IF NOT EXISTS npc_spawns_map ON npc_spawns(map_id);
 """
 

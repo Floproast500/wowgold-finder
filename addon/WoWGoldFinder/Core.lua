@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 ns = ns or {}
 ns.name = ADDON or "WoWGoldFinder"
-ns.version = "1.9.1"
+ns.version = "1.9.2"
 
 local floor, max, min = math.floor, math.max, math.min
 
@@ -312,7 +312,12 @@ end
 function ns.StepProgress(q, i, counts)
   local st = q.task.steps[i]
   if q.done and q.done[i] then return 1, "done" end
-  if st["do"] == "buy" and st.item then
+  if st["do"] == "have" and st.item then  -- materials you already have: still in your bags?
+    local have = counts(st.item) or 0
+    local qty = st.qty or 1
+    return min(1, have / qty), string.format("%d/%d in your bags", min(have, qty), qty)
+  end
+  if (st["do"] == "buy" or st["do"] == "vendor_buy") and st.item then
     local have = max(0, (counts(st.item) or 0) - ((q.counts0 or {})[st.item] or 0))
     local qty = st.qty or 1
     return min(1, have / qty), string.format("%d/%d", min(have, qty), qty)

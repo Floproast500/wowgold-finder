@@ -264,6 +264,39 @@ class OwnMaterialsTest(unittest.TestCase):
         none = analysis.CostModel(m, items, [], "horde")
         self.assertEqual(none.unit_cost(2770), (35, "AH"))
 
+    def test_shopping_plan_for_a_craft(self):
+        """What a craft quest tells you to get: your own ore first, the rest bought, bars smelted
+        from it (their materials before them), a vendor item from the vendor."""
+        m = FakeMarket({"2770": 10, "2771": 12, "2840": 100}, {"2770": 9})
+        m.ladders = {"2770": [(10, 5), (12, 20), (40, 50)], "2771": [(12, 100)]}
+        items = {2770: {"sell_price": 1}, 2771: {"sell_price": 1}, 2840: {"sell_price": 5},
+                 2880: {"sell_price": 0, "purchase_price": 100, "purchase_quantity": 1}}
+        smelt = {"id": 1, "name": "Smelt Copper", "crafted_item": 2840, "crafted_qty": 1, "reagents": [(2770, 1)]}
+        model = analysis.CostModel(m, items, [smelt], "horde", owned={"2770": 8}, own_value="market", cut=0.05)
+        model.vendor_ids = {2880}
+        steps = model.shopping(2840, 20)
+        self.assertEqual(steps, [
+            {"do": "have", "item_id": 2770, "qty": 8},                     # your 8 ore first
+            {"do": "buy", "item_id": 2770, "qty": 12, "max_price": 12},     # 12 more: 5 at 10c + 7 at 12c
+            {"do": "craft", "item_id": 2840, "qty": 20, "recipe": "Smelt Copper"},
+        ])
+        self.assertEqual(model.shopping(2880, 3), [{"do": "vendor_buy", "item_id": 2880, "qty": 3, "price": 100}])
+        self.assertEqual(model.max_price(2770, 500, 10), 15)  # never more than 1.5x the cheapest
+
+    def test_craft_quest_steps(self):
+        from wowgold import planner
+        row = {"recipe_id": 7, "recipe": "Copper Chain Belt", "name": "Copper Chain Belt", "item_id": 2851,
+               "key": "2851", "crafts": 2, "cost": 100, "total_profit": 300, "sell_to": "AH", "sell_price": 500,
+               "out_qty": 1, "verified": True, "known": False, "teach_item": {"item_id": 9000, "price": 2500},
+               "reagents": [{"item_id": 2840, "qty": 6, "unit_cost": 20, "source": "Craft (Smelt Copper)"}],
+               "materials": [{"do": "have", "item_id": 2770, "qty": 4}, {"do": "buy", "item_id": 2770, "qty": 8, "max_price": 12},
+                             {"do": "craft", "item_id": 2840, "qty": 12, "recipe": "Smelt Copper"}]}
+        t = planner.tasks_from({"crafting": [row]}, {"home": None, "blackwater": None}, 0)[0]
+        self.assertEqual([s["do"] for s in t["steps"]], ["learn", "have", "buy", "craft", "craft", "post"])
+        self.assertEqual(t["steps"][0], {"do": "learn", "recipe": "Copper Chain Belt", "house": "home", "item_id": 9000,
+                                         "max_price": 2500})
+        self.assertEqual(t["steps"][2]["house"], "home")
+
     def test_raw_value_never_below_vendor(self):
         m = FakeMarket({}, {"9": 2})
         model = analysis.CostModel(m, {9: {"sell_price": 10}}, [], "horde")

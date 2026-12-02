@@ -28,7 +28,7 @@ from .blizzard import ApiError, BlizzardClient
 DEFAULT_PORT = 8650
 BG_WAIT_SECONDS = int(os.environ.get("WOWGOLD_BG_WAIT", "60"))  # background copy re-checks this often
 APP_ID = "wowgold"
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 USER_RE = re.compile(r"[^A-Za-z0-9_.@+-]")
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 MIME = {
@@ -266,6 +266,8 @@ class Handler(BaseHTTPRequestHandler):
                     elif action == "sync":
                         summary = addon.import_saved(app, user, force=True)
                         addon.write_data(app, user)
+                        if summary and summary.get("terrain"):
+                            app.start("Reading the ground for map lines", app.sync_terrain)
                         return self._send(200, {"result": summary, "addon": addon.status(app.db),
                                                 "profile": app.profile(user)})
                     else:

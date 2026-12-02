@@ -140,6 +140,22 @@ local function craftTip(e, active)
       (g[3] or 0) > 0 and ns.Money(g[3]) or "?", g[4] ~= "" and ("  |cffaaaaaa(" .. g[4] .. ")|r") or "",
       have > 0 and string.format("  |cff40ff40you have %d|r", have) or "")
   end
+  -- the whole shopping list, in the quest's order
+  local steps = {}
+  for _, st in ipairs(t.steps or {}) do
+    local d = st["do"]
+    if d == "buy" or d == "vendor_buy" or d == "have" or d == "learn" or (d == "craft" and st.item ~= t.item) then
+      local have = st.item and ns.Count(st.item) or 0
+      local extra = ""
+      if (d == "buy" or d == "vendor_buy") and have > 0 then extra = string.format("  |cff40ff40(you have %d)|r", have) end
+      steps[#steps + 1] = "  " .. (ns.StepText and ns.StepText(st, t) or d) .. extra
+    end
+  end
+  if #steps > 0 then
+    lines[#lines + 1] = " "
+    lines[#lines + 1] = string.format("To get for %d craft%s:", t.crafts or 1, (t.crafts or 1) == 1 and "" or "s")
+    for _, l in ipairs(steps) do lines[#lines + 1] = l end
+  end
   lines[#lines + 1] = " "
   if active then
     lines[#lines + 1] = "|cff40ff40You're on this quest (see your tracker).|r"
