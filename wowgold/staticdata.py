@@ -17,6 +17,7 @@ ITEM_REFRESH_DAYS = 30
 MISSING_RETRY_DAYS = 1   # items Blizzard didn't know: try again daily
 CLASSIC_RETRY_DAYS = 7   # items only found in Classic Era data: check Forever again weekly
 THRESHOLD_REFRESH_DAYS = 7
+NO_VENDOR_VALUE = 0x1000  # ItemSparse Flags_1: "can't be sold to a vendor"
 
 
 def _name(v):
@@ -115,7 +116,14 @@ def sync_items(client, db, ids, progress=None):
 
 
 def load_items(db):
-    return {r["id"]: dict(r) for r in db.q("SELECT * FROM items")}
+    items = {r["id"]: dict(r) for r in db.q("SELECT * FROM items")}
+    # the API lists a sell price for some items vendors won't take (e.g. Blinding Powder)
+    for iid, in db.q("SELECT item_id FROM no_vendor"):
+        it = items.get(iid)
+        if it:
+            it["sell_price"] = 0
+            it["no_vendor"] = True
+    return items
 
 
 def vendor_item_ids():
@@ -275,7 +283,7 @@ def sync_skill_thresholds(db, force=False):
                     if r.get("Type") == "5" and names.get(r.get("Value_0"))]
     except Exception as e:  # noqa: BLE001 - optional extras
         db.kv_set("bonus_names_error", str(e))
-    no_de, client_items = [], {}
+    no_de, no_vendor, client_items = [], [], {}
     try:
         quality = {0: "POOR", 1: "COMMON", 2: "UNCOMMON", 3: "RARE", 4: "EPIC", 5: "LEGENDARY"}
         binding = {1: "ON_ACQUIRE", 2: "ON_EQUIP", 3: "ON_USE", 4: "QUEST"}
@@ -283,6 +291,8 @@ def sync_skill_thresholds(db, force=False):
             iid = _int(r.get("ID"))
             if _int(r.get("Flags_0")) & 0x8000:
                 no_de.append((iid,))
+            if (_int(r.get("Flags_1")) & 0xFFFFFFFF) & NO_VENDOR_VALUE:
+                no_vendor.append((iid,))
             client_items[iid] = (r.get("Display_lang"), quality.get(_int(r.get("OverallQualityID"))),
                                  _int(r.get("ItemLevel")), _int(r.get("SellPrice")), _int(r.get("BuyPrice")),
                                  binding.get(_int(r.get("Bonding"))))
@@ -292,6 +302,10 @@ def sync_skill_thresholds(db, force=False):
         if no_de:
             db.x("DELETE FROM no_disenchant")
             db.many("INSERT OR IGNORE INTO no_disenchant VALUES (?)", no_de)
+        if client_items:  # read the item table successfully: replace the list (even if empty)
+            db.x("DELETE FROM no_vendor")
+            db.many("INSERT OR IGNORE INTO no_vendor VALUES (?)", no_vendor)
+            db.kv_set("no_vendor_checked", int(time.time()))
         # items Blizzard's API doesn't know (404): take name/prices from the game client
         for iid, in db.q("SELECT id FROM items WHERE source='missing'"):
             c = client_items.get(iid)

@@ -24,6 +24,12 @@ local function addLines(tt, id)
     if p.min then line(tt, "Cheapest listed", ns.Money(p.min)) end
     if p.spd and p.spd > 0 then line(tt, "Sells per day", string.format("%.0f%s", p.spd, p.proven and " (proven)" or "")) end
   end
+  local vendor = ns.VendorPrice(id)
+  if vendor and vendor > 0 then
+    line(tt, "Vendor pays", ns.Money(vendor), 0.8, 0.8, 0.8)
+  elseif vendor == 0 and p then
+    line(tt, "Vendor pays", "won't buy it", 1, 0.4, 0.4)
+  end
   local bw = ns.Price(id, true)
   if bw and (bw.sale or bw.mv) then line(tt, "At Blackwater", ns.Money(bw.sale or bw.mv), 0.7, 0.7, 0.7) end
   if craft then

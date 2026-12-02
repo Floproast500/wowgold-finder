@@ -49,6 +49,10 @@ CREATE INDEX IF NOT EXISTS signal_log_idx ON signal_log(region, house_id, item_k
 -- gear the game won't let you disenchant (enchanter-made wands, some PvP gear...)
 CREATE TABLE IF NOT EXISTS no_disenchant (item_id INTEGER PRIMARY KEY);
 
+-- items vendors won't buy ("The merchant doesn't want that item"), whatever sell price the
+-- API lists: the game client's "no vendor value" flag
+CREATE TABLE IF NOT EXISTS no_vendor (item_id INTEGER PRIMARY KEY);
+
 -- random-suffix names for gear bonus ids ("of the Owl"), from the game client
 CREATE TABLE IF NOT EXISTS bonus_names (bonus_id INTEGER PRIMARY KEY, suffix TEXT);
 

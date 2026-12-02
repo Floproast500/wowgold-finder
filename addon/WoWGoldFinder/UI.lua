@@ -170,6 +170,14 @@ function ns.ItemName(id)
   return name or ("item " .. id)
 end
 
+-- what a vendor pays for one (from the game: 0 = vendors won't buy it), or nil if unknown yet
+function ns.VendorPrice(id)
+  if not id or not C_Item or not C_Item.GetItemInfo then return nil end
+  local name, _, _, _, _, _, _, _, _, _, sell = C_Item.GetItemInfo(id)
+  if not name then return nil end
+  return sell or 0
+end
+
 function ns.Count(id)
   if C_Item and C_Item.GetItemCount then return C_Item.GetItemCount(id, true) or 0 end
   if GetItemCount then return GetItemCount(id, true) or 0 end

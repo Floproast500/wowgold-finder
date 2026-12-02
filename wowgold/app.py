@@ -207,9 +207,10 @@ class App:
             meta = self.db.kv_get("thresholds_meta") or {}
             # also refresh right away when a newer app version added client tables still empty here
             missing_extras = any(not self.db.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
-                                 for t in ("recipe_meta", "bonus_names", "no_disenchant"))
+                                 for t in ("recipe_meta", "bonus_names", "no_disenchant", "no_vendor"))
             stale = meta.get("fetched_at", 0) < time.time() - staticdata.THRESHOLD_REFRESH_DAYS * 86400
-            if force or stale or (missing_extras and meta.get("extras_checked", 0) < time.time() - 86400):
+            vendor_flags_missing = not self.db.kv_get("no_vendor_checked")  # added in 1.7.2: fetch right away
+            if force or stale or vendor_flags_missing or (missing_extras and meta.get("extras_checked", 0) < time.time() - 86400):
                 self.job.update(message="Loading recipe skill levels (wago.tools)", done=0, total=0)
                 staticdata.sync_skill_thresholds(self.db, force=True)
             self.db.kv_set("thresholds_error", None)
@@ -439,6 +440,7 @@ class App:
 
     def items(self):
         n = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(MAX(fetched_at), 0) FROM items", default="0")
+        n += ":" + str(self.db.scalar("SELECT COUNT(*) FROM no_vendor", default=0))
         meta = json.dumps(self.db.kv_get("thresholds_meta"))
         analysis.SUFFIXES = self.cached(("suffixes", meta), lambda: staticdata.load_bonus_names(self.db))
         return self.cached(("items", n), lambda: staticdata.load_items(self.db))

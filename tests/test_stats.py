@@ -80,6 +80,25 @@ class WhatCountsAsASale(unittest.TestCase):
         self.assertEqual(db.scalar("SELECT COALESCE(SUM(units), 0) FROM sales"), 0)  # taken back
 
 
+class VendorValue(unittest.TestCase):
+    def test_items_vendors_wont_buy_are_never_vendor_flips(self):
+        from wowgold import analysis, config, staticdata
+        db = temp_db()
+        now = int(time.time())
+        db.x("INSERT INTO items VALUES (5530, 'Blinding Powder', 'COMMON', 34, 0, 'Miscellaneous', 'Junk', 125, 500, 1, "
+             "NULL, 1, 'forever', ?)", (now,))
+        db.x("INSERT INTO snapshots VALUES ('us', 113, 'commodities', ?, ?, 1, 3600)", (now, now))
+        db.x("INSERT INTO listings VALUES ('us', 113, 'commodities', 1, 5530, '5530', 200, 100, 'VERY_LONG')")
+        m = auctions.Market(db, "us", 113)
+        p = config.validate_profile({"gold": 100})
+        self.assertEqual(len(analysis.vendor_flips(m, staticdata.load_items(db), p)), 1)  # before the flag
+        db.x("INSERT INTO no_vendor VALUES (5530)")
+        items = staticdata.load_items(db)
+        self.assertEqual(items[5530]["sell_price"], 0)
+        self.assertTrue(items[5530]["no_vendor"])
+        self.assertEqual(analysis.vendor_flips(m, items, p), [])
+
+
 class ReferencePrices(unittest.TestCase):
     def setUp(self):
         self.db = temp_db()

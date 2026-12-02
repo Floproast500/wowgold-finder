@@ -274,7 +274,12 @@ local function refresh(page)
   local members = ns.db.settings.party and ns.PartyMembers() or { { name = UnitName("player"), skills = select(2, ns.Professions()), me = true } }
   local skills, who = ns.PartySkills(members)
   local map = C_Map.GetBestMapForUnit("player")
-  local chosen, totals = ns.Plan(ns.Data().tasks, mode, {
+  -- the game has the final word on what vendors buy: drop vendor tasks it says can't be sold
+  local tasks = {}
+  for _, t in ipairs(ns.Data().tasks or {}) do
+    if not (t.kind == "vendor" and ns.VendorPrice(t.item) == 0) then tasks[#tasks + 1] = t end
+  end
+  local chosen, totals = ns.Plan(tasks, mode, {
     budget = GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 12,
   })
   page.info:SetText(string.format("Your %s: spend %s, about +%s in %s of play%s",

@@ -97,6 +97,12 @@ class Pipeline(unittest.TestCase):
         wait_job(self.app)
         self.assertEqual(before, db.scalar("SELECT COUNT(*) FROM snapshots"))
 
+    def test_items_vendors_wont_buy(self):
+        """The client's "no vendor value" flag wins over the sell price the API lists."""
+        self.assertEqual(self.app.db.scalar("SELECT COUNT(*) FROM no_vendor WHERE item_id=5530"), 1)
+        self.assertEqual(self.app.db.scalar("SELECT COUNT(*) FROM no_vendor WHERE item_id=2589"), 0)  # sign bit only
+        self.assertTrue(self.app.db.kv_get("no_vendor_checked"))
+
     def test_items_and_fallback(self):
         items = self.app.items()
         self.assertEqual(items[2840]["name"], "Copper Bar")
