@@ -395,6 +395,13 @@ class SpotTest(unittest.TestCase):
         spots = gathering.spots_of([(1, 100, 100), (4, 100, 100), (5, 100, 100), (2, 300, 300)], self.NODES)
         self.assertEqual(len(spots), 2)  # three kinds listed at one place: still one spot
 
+    def test_what_you_saw_counts(self):
+        zone = {"w": 3500, "h": 2333}
+        self.assertEqual(gathering.trust((100, 100), zone, [], []), 1.0)
+        self.assertEqual(gathering.trust((100, 100), zone, [(101, 100)], [(100, 100)]), 1.5)  # you've mined there
+        self.assertEqual(gathering.trust((100, 100), zone, [], [(100, 100), (101, 101)]), 0.25)  # empty twice
+        self.assertEqual(gathering.trust((100, 100), zone, [], [(500, 500)]), 1.0)  # somewhere else
+
     def test_skilled_miner_skips_copper(self):
         nodes = dict(self.NODES)
         pts = []

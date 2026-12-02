@@ -261,6 +261,15 @@ def spots_of(points, nodes):
     return [(x, y, spot_shares(objs, nodes)) for (x, y, _p), objs in by.items()]
 
 
+def trust(spot, zone, confirmed, misses):
+    """How much to count a spot from what you saw there: gathered at = 1.5x (seen_bonus); every
+    time you came by and found nothing = half as much (never gathered at): spots that never have
+    anything fade out of the loops."""
+    if any(_dist(spot, q, zone) < 15 for q in confirmed):
+        return _pools().get("seen_bonus", 1.0)
+    return 0.5 ** sum(1 for q in misses if _dist(spot, q, zone) < 25)
+
+
 def short_name(name):
     for cut in (" Mineral Vein", " Vein", " Deposit"):
         name = name.replace(cut, "")
@@ -295,8 +304,10 @@ def members_from(profile, party=None, professions_by_id=None):
     return out
 
 
-def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=None, seen=None):
-    """seen: {map: [(x, y)]} spots where the addon saw you gather (they count for more)."""
+def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=None, seen=None, empty=None):
+    """seen: {map: [(x, y)]} spots where the addon saw you gather (they count for more);
+    empty: {map: [(x, y)]} stops where you found nothing (each empty visit halves a spot you've
+    never gathered at, so spots that never have anything fade out of the loops)."""
     d = data()
     pool = d.get("pools") or {}
     a = d["assumptions"]
@@ -345,6 +356,7 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
                     return 0.0
             return v
         confirmed = (seen or {}).get(mid) or []
+        misses = (empty or {}).get(mid) or []
         spots = []
         for x, y, shares in spots_of(pts, geo["nodes"]):
             ev = sum(s * worth(o) for o, s in shares.items())
@@ -352,8 +364,7 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
                 continue
             if not terrain.reachable(mid, x, y):  # up a mesa (bridges only) or the like: never a stop
                 continue
-            if any(_dist((x, y), q, zone) < 15 for q in confirmed):
-                ev *= pool.get("seen_bonus", 1.0)
+            ev *= trust((x, y), zone, confirmed, misses)
             spots.append((x, y, shares, ev))
         if len(spots) < 3:
             continue

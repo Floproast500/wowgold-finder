@@ -111,6 +111,8 @@ CREATE TABLE IF NOT EXISTS mob_drops (npc_id INTEGER, item_id INTEGER, count INT
 CREATE TABLE IF NOT EXISTS mob_spawns (npc_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);
 CREATE TABLE IF NOT EXISTS node_seen (map_id INTEGER, x INTEGER, y INTEGER, object_id INTEGER, ts INTEGER,
                                       PRIMARY KEY (map_id, x, y, object_id));
+CREATE TABLE IF NOT EXISTS stop_visits (map_id INTEGER, x INTEGER, y INTEGER, hit INTEGER, ts INTEGER,
+                                        PRIMARY KEY (map_id, x, y, ts));
 CREATE TABLE IF NOT EXISTS terrain_tiles (cont INTEGER, row INTEGER, col INTEGER, build TEXT, grid BLOB,
                                           PRIMARY KEY (cont, row, col));
 CREATE INDEX IF NOT EXISTS npc_spawns_map ON npc_spawns(map_id);

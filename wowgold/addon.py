@@ -801,6 +801,13 @@ def import_saved(app, user="local", force=False):
         if rows:
             app.db.many("INSERT OR IGNORE INTO node_seen VALUES (?,?,?,?,?)", rows)
             summary["mined"] = len(rows)
+    visits = saved.get("visits")
+    if isinstance(visits, list) and visits:
+        rows = [(int(v[0]), int(v[1]), int(v[2]), 1 if v[3] else 0, int(v[4])) for v in visits[-3000:]
+                if isinstance(v, list) and len(v) >= 5 and all(isinstance(x, (int, float)) for x in v[:5])]
+        if rows:
+            app.db.many("INSERT OR IGNORE INTO stop_visits VALUES (?,?,?,?,?)", rows)
+            summary["visits"] = len(rows)
     cs = saved.get("combat")
     if isinstance(cs, dict) and isinstance(cs.get("kills"), int) and cs["kills"] > 0:
         def num(k, lo, hi):

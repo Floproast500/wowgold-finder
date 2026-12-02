@@ -8,7 +8,11 @@ local tracker
 local wp = {}     -- current waypoint per quest
 local skipped = {} -- stops skipped in a row (unreachable on foot) per quest
 local pinned = {} -- quests whose stop is on Blizzard's map pin (it clears itself when you arrive)
-local ARRIVE_YARDS = 40
+local ARRIVE_YARDS = 60     -- close enough that the stop's spots are on your minimap
+local VISIT_SECONDS = 60    -- after arriving: mined something nearby within this long = the stop had a node
+local NEAR_YARDS = 70       -- "nearby" for that
+local MINED_FRESH = 15 * 60 -- a node you mined comes back after about this long
+local pendingVisits = {}    -- stops you just reached: {quest, map, x, y, at}
 
 -------------------------------------------------------------------------------
 -- accepting, finishing, abandoning
@@ -84,21 +88,99 @@ local function findHint(task)
   return nil
 end
 
--- you reached a stop: say what to look for, then point at the next one
+-- yards between two points of a zone map (permille), when the route data knows the zone
+local function yards(map, ax, ay, bx, by)
+  if ns.MapToWorld then
+    local c, x1, y1 = ns.MapToWorld(map, ax / 1000, ay / 1000)
+    local _, x2, y2 = ns.MapToWorld(map, bx / 1000, by / 1000)
+    if c then return math.sqrt((x1 - x2) ^ 2 + (y1 - y2) ^ 2) end
+  end
+  return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2) * 3  -- (a zone is roughly 3000 yards across)
+end
+
+-- what you've learned about a stop: mined there lately (nothing to find yet), and how often it
+-- had a node when you came by
+local function stopHistory(map, x, y)
+  local now, fresh, hits, misses = time(), false, 0, 0
+  for _, m in ipairs(ns.db.mined or {}) do
+    if m[1] == map and now - (m[5] or 0) < MINED_FRESH and yards(map, m[2], m[3], x, y) < NEAR_YARDS then fresh = true end
+  end
+  for _, v in ipairs(ns.db.visits or {}) do
+    if v[1] == map and yards(map, v[2], v[3], x, y) < 25 then
+      if v[4] == 1 then hits = hits + 1 else misses = misses + 1 end
+    end
+  end
+  return fresh, hits, misses
+end
+ns.StopHistory = stopHistory
+
+-- the next stop worth riding to: not one you just mined out, not one that's been empty every time
+local function nextStop(id, q, from)
+  local list, map = q.task.waypoints, q.task.map
+  local k = from
+  for _ = 1, #list do
+    k = k % #list + 1
+    local w = list[k]
+    local fresh, hits, misses = stopHistory(map, w[1], w[2])
+    if not fresh and not (misses >= 2 and hits == 0) then return k end
+  end
+  return from % #list + 1  -- everything looks spent: just carry on round the loop
+end
+
+-- you came by a stop: did it have a node? (mining near it soon after says yes)
+function ns.GatheredAt(map, x, y)
+  for i = #pendingVisits, 1, -1 do
+    local v = pendingVisits[i]
+    if v.map == map and yards(map, v.x, v.y, x, y) < NEAR_YARDS then
+      table.remove(pendingVisits, i)
+      ns.db.visits = ns.db.visits or {}
+      table.insert(ns.db.visits, { map, v.x, v.y, 1, time() })
+    end
+  end
+end
+
+local function settleVisits()
+  for i = #pendingVisits, 1, -1 do
+    local v = pendingVisits[i]
+    if time() - v.at >= VISIT_SECONDS then
+      table.remove(pendingVisits, i)
+      ns.db.visits = ns.db.visits or {}
+      table.insert(ns.db.visits, { v.map, v.x, v.y, 0, time() })
+      while #ns.db.visits > 3000 do table.remove(ns.db.visits, 1) end
+    end
+  end
+end
+ns.SettleVisits = settleVisits
+
+-- is the minimap showing ore / herbs? (reading it is allowed; switching it is the player's click)
+local function trackingOn(kind)
+  if not C_Minimap or not C_Minimap.GetNumTrackingTypes or not C_Minimap.GetTrackingInfo then return nil end
+  local ok, n = pcall(C_Minimap.GetNumTrackingTypes)
+  if not ok or not n then return nil end
+  for i = 1, n do
+    local ok2, info = pcall(C_Minimap.GetTrackingInfo, i)
+    if ok2 and type(info) == "table" and info.name and info.name:find(kind, 1, true) then return info.active and true or false end
+  end
+  return nil
+end
+
+-- you reached a stop: say what to look for, then point at the next one worth going to
 local function arrived(id, q)
   skipped[id] = nil
   local list = q.task.waypoints
   local i = wp[id] or 1
   local here = list[i]
-  wp[id] = i % #list + 1
+  table.insert(pendingVisits, { quest = id, map = q.task.map, x = here[1], y = here[2], at = time() })
+  wp[id] = nextStop(id, q, i)
   local nxt = list[wp[id]]
   local find = findHint(q.task)
-  local msg = string.format("Stop %d of %d: %s spawn around here.%s Next: stop %d (%.0f, %.0f).", i, #list,
-    here and here[3] and stopText(here) or "nodes", find and (" Turn on " .. find .. " to see them on your minimap.") or "",
-    wp[id], nxt[1] / 10, nxt[2] / 10)
+  local off = find and trackingOn(find:match("Find %a+") or find) == false
+  local msg = string.format("Stop %d of %d: mine whatever your minimap shows around here (%s); nothing showing? Just follow the line on to stop %d (%.0f, %.0f).%s",
+    i, #list, here and here[3] and stopText(here) or "nodes", wp[id], nxt[1] / 10, nxt[2] / 10,
+    off and (" |cffff9933" .. find .. " is off: turn it on in your minimap's tracking menu.|r") or "")
   ns.Print(msg)
   if UIErrorsFrame and UIErrorsFrame.AddMessage then
-    UIErrorsFrame:AddMessage(string.format("Stop %d reached: look around for %s", i, here and here[4] or "nodes"), 0.25, 1, 0.25)
+    UIErrorsFrame:AddMessage(string.format("Stop %d: check your minimap for %s", i, here and here[4] or "nodes"), 0.25, 1, 0.25)
   end
   if PlaySound and SOUNDKIT and SOUNDKIT.MAP_PING then pcall(PlaySound, SOUNDKIT.MAP_PING) end
   setWaypoint(q.task, wp[id])
@@ -445,6 +527,7 @@ ns.On("WGF_READY", function()
   ns.UpdateTracker()
   if not C_Timer then return end
   ticker = C_Timer.NewTicker(2, function()
+    settleVisits()
     if not next(ns.db.quests) then return end
     local map = C_Map.GetBestMapForUnit("player")
     for id, q in pairs(ns.db.quests) do

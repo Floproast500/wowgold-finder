@@ -571,6 +571,7 @@ class App:
         loc = p.get("location") or {}
         key = ("gathering", p["region"], m.ts, json.dumps(members, sort_keys=True), p["node_competition"],
                self.db.scalar("SELECT COUNT(*) FROM node_seen", default=0),
+               self.db.scalar("SELECT COUNT(*) FROM stop_visits", default=0),
                p["kill_rate"], p["faction_cut"], json.dumps(loc, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")))
 
         def compute():
@@ -580,8 +581,11 @@ class App:
             for mid, x, y, oid in self.db.q("SELECT map_id, x, y, object_id FROM node_seen"):
                 if oid in geo["nodes"]:
                     seen[mid].append((x, y))
+            empty = collections.defaultdict(list)  # stops you found nothing at
+            for mid, x, y in self.db.q("SELECT map_id, x, y FROM stop_visits WHERE hit=0"):
+                empty[mid].append((x, y))
             out = gathering.finder(m, self.items(), geo, p, members, p["faction_cut"],
-                                   current_map=loc.get("map_id"), current_pos=pos, seen=seen)
+                                   current_map=loc.get("map_id"), current_pos=pos, seen=seen, empty=empty)
             out["has_data"] = bool(geo["spawns"])
             out["location"] = loc or None
             out["foreverdb"] = self.db.kv_get("foreverdb_meta")

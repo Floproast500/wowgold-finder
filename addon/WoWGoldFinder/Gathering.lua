@@ -129,8 +129,10 @@ ns.On("LOOT_OPENED", function()
   local map, _, x, y = ns.Where()
   if not map or not x then return end
   ns.db.mined = ns.db.mined or {}
-  table.insert(ns.db.mined, { map, math.floor(x * 1000 + 0.5), math.floor(y * 1000 + 0.5), id, time() })
+  local mx, my = math.floor(x * 1000 + 0.5), math.floor(y * 1000 + 0.5)
+  table.insert(ns.db.mined, { map, mx, my, id, time() })
   while #ns.db.mined > 3000 do table.remove(ns.db.mined, 1) end
+  if ns.GatheredAt then ns.GatheredAt(map, mx, my) end
 end)
 
 ns.AddTab("gathering", "Gathering", build, refresh, 2)

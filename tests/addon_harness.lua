@@ -336,16 +336,41 @@ step("route quest with waypoints", function()
       said = table.concat(printed, "\n", before + 1)
       if said:find("Stop %d+ of") then break end
     end
-    if not said:find("Stop %d+ of %d+: %d+ .- spawn around here") then error("arriving at a stop said nothing: " .. said) end
+    if not said:find("Stop %d+ of %d+: mine whatever your minimap shows around here %(%d+ ") then error("arriving at a stop said nothing: " .. said) end
     -- Blizzard clears its pin when you get there: that counts as arriving too
     local cur
-    for _, line in ipairs(printed) do cur = line:match("Next: stop (%d+)") or cur end
+    for _, line in ipairs(printed) do cur = line:match("on to stop (%d+)") or cur end
     local nxt = q.waypoints[tonumber(cur)]
     PX, PY, HAS_PIN = nxt[1] / 1000 + 0.03, nxt[2] / 1000, false
     before = #printed
     runTickers(1)
     if not table.concat(printed, "\n", before + 1):find("Stop") then error("a cleared pin near the stop should count as arriving") end
     HAS_PIN, PX, PY = true, 0.5, 0.5
+    -- came by and mined nothing within a minute: an empty visit
+    NOW = NOW + 61
+    ns.SettleVisits()
+    local misses = 0
+    for _, v in ipairs(ns.db.visits or {}) do if v[4] == 0 then misses = misses + 1 end end
+    if misses < 1 then error("an empty stop wasn't recorded") end
+    -- a stop that was empty twice is skipped
+    if #q.waypoints >= 3 then
+      local cur2
+      for _, line in ipairs(printed) do cur2 = line:match("on to stop (%d+)") or cur2 end
+      cur2 = tonumber(cur2)
+      local after = cur2 % #q.waypoints + 1
+      local wa = q.waypoints[after]
+      table.insert(ns.db.visits, { q.map, wa[1], wa[2], 0, NOW })
+      table.insert(ns.db.visits, { q.map, wa[1], wa[2], 0, NOW })
+      local wc = q.waypoints[cur2]
+      PX, PY = wc[1] / 1000, wc[2] / 1000
+      before = #printed
+      runTickers(1)
+      local went
+      for k = before + 1, #printed do went = printed[k]:match("on to stop (%d+)") or went end
+      if not went then error("arriving didn't say where next") end
+      if tonumber(went) == after then error("a stop that was empty twice should be skipped") end
+      PX, PY = 0.5, 0.5
+    end
     -- dots on the world map
     WorldMapFrame = CreateFrame("Frame", "WorldMapFrame")
     local canvas = CreateFrame("Frame")
