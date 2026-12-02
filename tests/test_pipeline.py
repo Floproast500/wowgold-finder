@@ -405,6 +405,46 @@ class Pipeline(unittest.TestCase):
             self.app.db.kv_set("addon", None)
             self.app.db.x("DELETE FROM profiles WHERE user=?", (user,))
 
+    def test_blank_snapshot_keeps_gold_and_materials(self):
+        """A snapshot the game left blank (no professions, no bags, no money: a reload on a lift)
+        must not set your gold to 0 or empty your materials; a real one updates them."""
+        from wowgold import addon
+        wow = Path(tempfile.mkdtemp(prefix="wowgold-wow-")) / "_forever_"
+        (wow / "Interface" / "AddOns" / "WoWGoldFinder").mkdir(parents=True)
+        sv = wow / "WTF" / "Account" / "1#1" / "SavedVariables"
+        sv.mkdir(parents=True)
+        old = os.environ.get("WOWGOLD_WOW_DIR")
+        os.environ["WOWGOLD_WOW_DIR"] = str(wow)
+        user = "blank"
+        try:
+            base = self.app.profile("local")
+            self.app.save_profile(user, dict(base, gold=25, own_materials={"2770": 40},
+                                             character={"name": "Brumboldt", "surname": "Doomlet", "imported_at": 1}))
+
+            def save(money, profs, bags, seen):
+                (sv / "WoWGoldFinder.lua").write_text(
+                    "WoWGoldFinderDB = {chars = {[\"Brumboldt-Doomlet\"] = {name = \"Brumboldt\", seen = %d, money = %d, "
+                    "profs = {%s}, bags = {%s}}}}" % (seen, money, profs, bags))
+                st = os.stat(sv / "WoWGoldFinder.lua")
+                os.utime(sv / "WoWGoldFinder.lua", (st.st_atime, seen))
+            save(0, "", "", int(time.time()) + 10)
+            addon.import_saved(self.app, user, force=True)
+            p = self.app.profile(user)
+            self.assertEqual(p["gold"], 25)
+            self.assertEqual(p["own_materials"], {"2770": 40})
+            save(123456, "{id = 186, skill = 150}", "[2770] = 5", int(time.time()) + 20)
+            addon.import_saved(self.app, user, force=True)
+            p = self.app.profile(user)
+            self.assertEqual(p["gold"], 12.35)   # silver counts too
+            self.assertEqual(p["own_materials"], {"2770": 5})
+        finally:
+            if old is None:
+                os.environ.pop("WOWGOLD_WOW_DIR", None)
+            else:
+                os.environ["WOWGOLD_WOW_DIR"] = old
+            self.app.db.kv_set("addon", None)
+            self.app.db.x("DELETE FROM profiles WHERE user=?", (user,))
+
     def test_http_api(self):
         from http.server import ThreadingHTTPServer
         import threading

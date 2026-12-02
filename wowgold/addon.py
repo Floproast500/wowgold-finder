@@ -723,14 +723,17 @@ def import_saved(app, user="local", force=False):
                                    "x": round(float(z["x"]) * 1000) if isinstance(z.get("x"), (int, float)) else None,
                                    "y": round(float(z["y"]) * 1000) if isinstance(z.get("y"), (int, float)) else None,
                                    "ts": seen or mtime}
-        if st.get("sync_gold", True) and isinstance(c.get("money"), (int, float)) and newer:
-            changes["gold"] = int(c["money"]) // analysis.COPPER_PER_GOLD
+        # a blank snapshot (the game returned nothing while reloading: no professions, no bags,
+        # no money) says nothing about your gold or materials: keep what we have
+        blank = not c.get("profs") and not c.get("bags") and not c.get("money")
+        if st.get("sync_gold", True) and isinstance(c.get("money"), (int, float)) and newer and not blank:
+            changes["gold"] = round(c["money"] / analysis.COPPER_PER_GOLD, 2)
         mats = {}
         for bucket in ("bags", "bank"):
             for iid, n in (c.get(bucket) or {}).items():
                 if isinstance(iid, int) and isinstance(n, int) and n > 0:
                     mats[str(iid)] = mats.get(str(iid), 0) + n
-        if mats or c.get("bags") is not None:
+        if (mats or c.get("bags") is not None) and not blank:
             relevant = analysis.GATHERABLE | {int(k) for k in p["own_materials"]}
             reagents = {rid for r in app.db.q("SELECT reagents FROM recipes") for rid, _q in json.loads(r[0] or "[]")}
             changes["own_materials"] = {k: v for k, v in mats.items() if int(k) in relevant | reagents}

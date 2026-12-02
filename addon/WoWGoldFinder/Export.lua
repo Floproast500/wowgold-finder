@@ -85,19 +85,30 @@ local function scanBags(bags)
   return out
 end
 
-function ns.SaveState(what)
+-- the game can hand back nothing while logging out or reloading (no professions, empty bags,
+-- no money): keep what we knew rather than saving a blank snapshot
+local function empty(t) return type(t) ~= "table" or next(t) == nil end
+
+function ns.SaveState(what, leaving)
   local c = ns.Char()
   if not c then return end
   c.seen = time()
-  c.level = UnitLevel("player")
-  c.faction = UnitFactionGroup("player")
-  c.money = GetMoney()
-  if what == nil or what == "profs" then c.profs = ns.Professions() end
+  c.level = ns.Plain(UnitLevel("player")) or c.level
+  c.faction = UnitFactionGroup("player") or c.faction
+  local money = ns.Plain(GetMoney())
+  if type(money) == "number" and not (leaving and money == 0 and (c.money or 0) > 0) then c.money = money end
+  if what == nil or what == "profs" then
+    local profs = ns.Professions()
+    if not (empty(profs) and not empty(c.profs)) then c.profs = profs end
+  end
   if what == nil or what == "zone" then
     local map, zone, x, y = ns.Where()
     if map then c.zone = { map = map, name = zone, sub = GetSubZoneText and GetSubZoneText() or nil, x = x, y = y } end
   end
-  if what == nil or what == "bags" then c.bags = scanBags({ 0, 1, 2, 3, 4, 5 }) end
+  if what == nil or what == "bags" then
+    local bags = scanBags({ 0, 1, 2, 3, 4, 5 })
+    if not (leaving and empty(bags) and not empty(c.bags)) then c.bags = bags end
+  end
 end
 
 local function scanBank()
@@ -108,11 +119,15 @@ end
 ns.On("PLAYER_ENTERING_WORLD", function() ns.SaveState() end)
 ns.On("SKILL_LINES_CHANGED", function() ns.SaveState("profs"); ns.Fire("WGF_SKILLS") end)
 ns.On("ZONE_CHANGED_NEW_AREA", function() ns.SaveState("zone"); ns.Fire("WGF_ZONE") end)
-ns.On("PLAYER_MONEY", function() local c = ns.Char(); if c then c.money = GetMoney() end end)
+ns.On("PLAYER_MONEY", function()
+  local c = ns.Char()
+  local money = ns.Plain(GetMoney())
+  if c and type(money) == "number" then c.money = money end
+end)
 ns.On("BAG_UPDATE_DELAYED", function() ns.SaveState("bags"); ns.Fire("WGF_BAGS") end)
 ns.On("BANKFRAME_OPENED", scanBank)
 ns.On("BANKFRAME_CLOSED", scanBank)
-ns.On("PLAYER_LOGOUT", function() ns.SaveState() end)
+ns.On("PLAYER_LOGOUT", function() ns.SaveState(nil, true) end)
 
 -------------------------------------------------------------------------------
 -- names of items the app doesn't know (the game client knows them all)

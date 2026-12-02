@@ -694,7 +694,12 @@ step("slash commands", function()
   end
 end)
 
+-- logging out (or reloading on a lift): the game hands back nothing; the snapshot must keep what we knew
+local realProfs, realMoney, realBags = GetProfessions, MONEY, BAGS[0]
+GetProfessions = function() return nil end
+MONEY, BAGS[0] = 0, {}
 fire("PLAYER_LOGOUT")
+GetProfessions, MONEY, BAGS[0] = realProfs, realMoney, realBags
 
 -------------------------------------------------------------------------------
 -- write SavedVariables the way WoW does
