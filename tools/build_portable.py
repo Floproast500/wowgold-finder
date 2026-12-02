@@ -33,7 +33,9 @@ PBS_BASE = f"https://github.com/astral-sh/python-build-standalone/releases/downl
 LINUX_ASSET = f"cpython-{PY_VERSION}+{PBS_TAG}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
 
 APP_FILES = ["run.py", "README.md", "START HERE.txt", "WoWGold.bat", "WoWGold.sh", "Install.bat"]
-APP_DIRS = ["wowgold", "web", "addon", "installer"]
+APP_DIRS = ["wowgold", "web", "addon", "installer", "private"]
+# files from data/ that ship as a starting copy (never your settings, key or price history)
+DATA_FILES = ["node_spots.json"]
 TOP = "WoWGold-Finder"
 # Parts of the Linux runtime the app never uses: the test suite, Tk GUI toolkit, IDLE,
 # pip bootstrap, C headers and static libs for building extensions, man pages.
@@ -81,6 +83,9 @@ def app_files():
         for p in sorted((ROOT / d).rglob("*")):
             if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".pyc", ".tmp"):
                 out.append((p, p.relative_to(ROOT).as_posix()))
+    for f in DATA_FILES:
+        if (ROOT / "data" / f).exists():
+            out.append((ROOT / "data" / f, "data/" + f))
     return out
 
 

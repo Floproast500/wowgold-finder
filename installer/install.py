@@ -27,8 +27,9 @@ sys.path.insert(0, str(PKG))
 APP = "WoW Gold Finder"
 WIN = sys.platform == "win32"
 KEEP = ("data", "wow_dir.txt")               # never touched by an update
+PACKAGE_DATA = ("node_spots.json",)          # data files a package may bring along (starting copies)
 ITEMS = ("run.py", "README.md", "START HERE.txt", "WoWGold.bat" if WIN else "WoWGold.sh",
-         "wowgold", "web", "addon", "installer", "python")
+         "wowgold", "web", "addon", "installer", "private", "python")
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\WoWGoldFinder"
 PORT = 8650
 
@@ -203,6 +204,12 @@ def copy_app(prefix):
             if (prefix / f).exists():
                 os.chmod(prefix / f, 0o755)
     (prefix / "data").mkdir(exist_ok=True)
+    # starting copies of the data files the package brings (only these, never over what you have)
+    src = Path(os.environ.get("WOWGOLD_PACKAGE_DATA") or PKG / "data")
+    if src.is_dir() and src.resolve() != (prefix / "data").resolve():
+        for name in PACKAGE_DATA:
+            if (src / name).is_file() and not (prefix / "data" / name).exists():
+                shutil.copy2(src / name, prefix / "data" / name)
 
 
 def launcher(prefix):
