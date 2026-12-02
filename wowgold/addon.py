@@ -601,7 +601,7 @@ def _terrain_lua(db):
     if not zones:
         return "WoWGoldFinderTerrain = nil\n", stamp, []
     data = {"q": terrain.Q, "zones": {k: {"cont": z["cont"], "bounds": z["bounds"], "rows": z["rows"], "cols": z["cols"],
-                                           "data": z["data"]} for _at, k, z in zones}}
+                                           "data": z["data"], "links": z.get("links") or []} for _at, k, z in zones}}
     return "WoWGoldFinderTerrain = " + luaparse.dumps(data, compact_depth=3) + "\n", stamp, [k for _at, k, _z in zones]
 
 

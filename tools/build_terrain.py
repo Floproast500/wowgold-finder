@@ -22,6 +22,8 @@ sys.path.insert(0, str(ROOT))
 from wowgold import config, foreverdb, terrain  # noqa: E402
 
 CITIES = {1453, 1454, 1455, 1456, 1457, 1458}  # capitals: streets and halls are buildings, not terrain
+LIFT_WORDS = ("elevator", "the great lift", "bridge to ")  # game objects that join ground areas
+LINK_REACH = {"lift": 8, "bridge": 14}  # squares around the object to look for the areas it joins
 OUT = ROOT / "wowgold" / terrain.BUNDLE_NAME
 
 
@@ -40,13 +42,76 @@ def zones_from(fdb_raw):
     return out
 
 
+def links_for(zone, lifts, umaa):
+    """[[r1, c1, r2, c2, kind]]: squares of different walkable areas a lift (or bridge object)
+    joins: the nearest square of each area around it."""
+    g = terrain.Ground(zone)
+    min_x, min_y, max_x, max_y = zone["bounds"]
+    out = []
+    for name, ui, mx, my in lifts:
+        m = umaa.get(ui)
+        if not m:
+            continue
+        x = m[10] - my / 1000 * (m[10] - m[7])  # that map's point -> world
+        y = m[11] - mx / 1000 * (m[11] - m[8])
+        if not (min_x <= x <= max_x and min_y <= y <= max_y):
+            continue
+        r0, c0 = int((max_x - x) / terrain.Q), int((max_y - y) / terrain.Q)
+        kind = "bridge" if "bridge" in name.lower() else "lift"
+        found = {}
+        reach = LINK_REACH[kind]
+        for d in range(reach + 1):
+            for r in range(r0 - d, r0 + d + 1):
+                cs = range(c0 - d, c0 + d + 1) if r in (r0 - d, r0 + d) else (c0 - d, c0 + d)
+                for c in cs:
+                    a = g.area(r, c)
+                    if a and a not in found:
+                        found[a] = (r, c)
+        squares = list(found.values())
+        for i in range(len(squares)):
+            for j in range(i + 1, len(squares)):
+                out.append([*squares[i], *squares[j], kind])
+    return out
+
+
+def add_links(bundle, raw):
+    """Join the areas lifts and bridge objects connect (Freewind Post, the Great Lift, Thunder Bluff)."""
+    t = foreverdb.tables(raw, names=("obj", "spz"), optional=("umaa",))
+    umaa = {v[0]: v for v in t["umaa"].values()}
+    lifts = []
+    for oid, v in t["obj"].items():
+        name = (v[0] if v and isinstance(v[0], str) else "")
+        if any(w in name.lower() for w in LIFT_WORDS):
+            for ui, coords in (t["spz"].get("o" + oid) or {}).items():
+                if ui.isdigit():
+                    lifts += [(name, int(ui), coords[k], coords[k + 1]) for k in range(0, len(coords) - 1, 2)]
+    total = 0
+    for ui, zone in bundle["zones"].items():
+        zone["links"] = links_for(zone, lifts, umaa)
+        total += len(zone["links"])
+        if zone["links"]:
+            print(f"  {zone.get('name', ui)}: {len(zone['links'])} lift/bridge links", flush=True)
+    print(f"{total} links from {len(lifts)} lift and bridge spots", flush=True)
+    bundle["made"] = int(time.time())  # a new stamp: the app rewrites the addon's file
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fdb")
     ap.add_argument("--cache", required=True)
     ap.add_argument("--db")
     ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--links-only", action="store_true", help="only (re)add lift links to the existing bundle")
     args = ap.parse_args()
+    if args.links_only:
+        raw = Path(args.fdb).read_bytes() if args.fdb else foreverdb.download()
+        if raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+        bundle = json.loads(gzip.decompress(OUT.read_bytes()))
+        add_links(bundle, raw)
+        OUT.write_bytes(gzip.compress(json.dumps(bundle, separators=(",", ":")).encode(), 9))
+        print(f"wrote {OUT} ({OUT.stat().st_size // 1024} KB)")
+        return
     cache = Path(args.cache)
     cache.mkdir(parents=True, exist_ok=True)
     raw = Path(args.fdb).read_bytes() if args.fdb else foreverdb.download()
@@ -117,6 +182,7 @@ def main():
         bundle["zones"][str(ui)] = {"name": name, "cont": str(c), "bounds": [round(v, 2) for v in bounds],
                                     "rows": len(rows), "cols": len(rows[0]) if rows else 0, "data": data}
         print(f"  {name}: {len(rows)}x{len(rows[0]) if rows else 0}, {sum(len(x) for x in data) // 1024} KB", flush=True)
+    add_links(bundle, raw)
     OUT.write_bytes(gzip.compress(json.dumps(bundle, separators=(",", ":")).encode(), 9))
     print(f"wrote {OUT} ({OUT.stat().st_size // 1024} KB)", flush=True)
 

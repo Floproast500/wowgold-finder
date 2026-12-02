@@ -6,6 +6,7 @@ if not CreateFrame then return end
 
 local tracker
 local wp = {}     -- current waypoint per quest
+local skipped = {} -- stops skipped in a row (unreachable on foot) per quest
 local pinned = {} -- quests whose stop is on Blizzard's map pin (it clears itself when you arrive)
 local ARRIVE_YARDS = 40
 
@@ -85,6 +86,7 @@ end
 
 -- you reached a stop: say what to look for, then point at the next one
 local function arrived(id, q)
+  skipped[id] = nil
   local list = q.task.waypoints
   local i = wp[id] or 1
   local here = list[i]
@@ -103,10 +105,36 @@ local function arrived(id, q)
   ns.UpdateTracker()
 end
 
+-- a stop you can't walk to from here (up a mesa, bridges only): on to the next one
+function ns.SkipUnreachableStop(id)
+  local q = ns.db and ns.db.quests[id]
+  local list = q and q.task.waypoints
+  if not list or #list < 2 then return false end
+  skipped[id] = (skipped[id] or 0) + 1
+  if skipped[id] >= #list then return false end  -- none reachable from here: stop skipping
+  local i = wp[id] or 1
+  wp[id] = i % #list + 1
+  ns.Print(string.format("Stop %d can't be reached on foot from where you are (it's up a cliff or across a bridge): going to stop %d instead.", i, wp[id]))
+  setWaypoint(q.task, wp[id])
+  ns.UpdateTracker()
+  return true
+end
+
 -------------------------------------------------------------------------------
 -- the route on the world map: a dot for every spot a node can spawn, the next stop in green
 -------------------------------------------------------------------------------
 local dots, layer = {}, nil
+-- OpenMap (a seamless world map) draws its own art on the same canvas: through its API, our
+-- dots land in the right place on its stitched map and sit above its art
+local function openMap()
+  local api = OpenMapAPI
+  if api and api.IsStitched and api.CanvasFromWorldPos then
+    local ok, on = pcall(api.IsStitched)
+    if ok and on then return api end
+  end
+  return nil
+end
+
 function ns.DrawRouteDots()
   for _, t in ipairs(dots) do t:Hide() end
   if not WorldMapFrame or not WorldMapFrame.GetCanvas or not WorldMapFrame:IsShown() or not ns.db then return end
@@ -119,9 +147,26 @@ function ns.DrawRouteDots()
     layer = CreateFrame("Frame", nil, canvas)
     layer:SetAllPoints(canvas)
   end
-  layer:SetFrameLevel((canvas:GetFrameLevel() or 0) + 1000)
+  local om = openMap()
+  local level = (canvas:GetFrameLevel() or 0) + 1000
+  if OpenMapAPI and OpenMapAPI.ArtTopLevel then
+    local ok, top = pcall(OpenMapAPI.ArtTopLevel)
+    if ok and type(top) == "number" then level = math.max(level, top + 10) end
+  end
+  layer:SetFrameLevel(math.min(level, 9000))
   local size, n = math.max(4, W / 180), 0
-  local function dot(x, y, s, r, g, b)
+  -- where a world point goes on the canvas (0-1 of the canvas map; OpenMap's view can go past it)
+  local function place(c, x, y)
+    if om then
+      local ok, cx, cy = pcall(om.CanvasFromWorldPos, tonumber(c), x, y)
+      if ok and cx then return cx, cy end
+      return nil
+    end
+    local mx, my, mc = ns.WorldToMap and ns.WorldToMap(mapID, x, y)
+    if mx and mc == c and mx >= 0 and mx <= 1 and my >= 0 and my <= 1 then return mx, my end
+    return nil
+  end
+  local function dot(cx, cy, s, r, g, b)
     n = n + 1
     local t = dots[n]
     if not t then
@@ -131,22 +176,34 @@ function ns.DrawRouteDots()
     t:SetColorTexture(r, g, b, 0.95)
     t:SetSize(s, s)
     t:ClearAllPoints()
-    t:SetPoint("CENTER", layer, "TOPLEFT", x / 1000 * W, -y / 1000 * H)
+    t:SetPoint("CENTER", layer, "TOPLEFT", cx * W, -cy * H)
     t:Show()
   end
+  local function mapDot(map, mx, my, s, r, g, b)
+    if not om and map == mapID then dot(mx, my, s, r, g, b) return end
+    local c, x, y = ns.MapToWorld and ns.MapToWorld(map, mx, my)
+    if not c then return end
+    local cx, cy = place(c, x, y)
+    if cx then dot(cx, cy, s, r, g, b) end
+  end
   for id, q in pairs(ns.db.quests) do
-    if q.task.map == mapID then
-      for _, s in ipairs(q.task.spots or {}) do dot(s[1], s[2], size, 1, 0.82, 0) end
+    if q.task.map then
+      for _, s in ipairs(q.task.spots or {}) do mapDot(q.task.map, s[1] / 1000, s[2] / 1000, size, 1, 0.82, 0) end
       local w = q.task.waypoints and q.task.waypoints[wp[id] or 1]
-      if w then dot(w[1], w[2], size * 2.2, 0.25, 1, 0.25) end
+      if w then mapDot(q.task.map, w[1] / 1000, w[2] / 1000, size * 2.2, 0.25, 1, 0.25) end
     end
   end
   -- the way there
-  local line, straight = nil, false
-  if ns.NavMapPoints then line, straight = ns.NavMapPoints(mapID) end
+  local line, c = nil, nil
+  if ns.NavWorldPoints then line, c = ns.NavWorldPoints(20) end
   for _, p in ipairs(line or {}) do
-    local rough = p[3]
-    dot(p[1] * 1000, p[2] * 1000, size * 0.8, rough and 1 or 0.3, rough and 0.6 or 0.9, rough and 0.2 or 1)
+    local cx, cy = place(c, p[1], p[2])
+    local kind = p[3]
+    if cx then
+      if kind == "lift" then dot(cx, cy, size * 0.8, 0.8, 0.4, 1)
+      elseif kind then dot(cx, cy, size * 0.8, 1, 0.6, 0.2)
+      else dot(cx, cy, size * 0.8, 0.3, 0.9, 1) end
+    end
   end
 end
 
@@ -415,6 +472,12 @@ ns.On("WGF_READY", function()
     if WorldMapFrame.OnMapChanged and hooksecurefunc then
       pcall(hooksecurefunc, WorldMapFrame, "OnMapChanged", function() ns.DrawRouteDots() end)
     end
+  end
+  -- OpenMap: redraw when its stitched view pans or zooms
+  if OpenMapAPI and OpenMapAPI.RegisterCallback then
+    local redraw = function() ns.DrawRouteDots() end
+    pcall(OpenMapAPI.RegisterCallback, ns, "OpenMap_ViewChanged", redraw)
+    pcall(OpenMapAPI.RegisterCallback, ns, "OpenMap_StitchedChanged", redraw)
   end
 end)
 ns.On("PLAYER_MONEY", function() ns.UpdateTracker() end)

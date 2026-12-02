@@ -269,23 +269,39 @@ def decode(lines):
 
 # ---- paths over the squares (the addon does the same in Lua) ------------------------------
 
-def find_path(labels, start, goal, limit=400000):
-    """A* over walkable squares ((row, col) -> (row, col)), 8 directions, no cutting corners.
-    If the goal's area can't be reached on foot from the start's (a bridge or a lift), heads
-    for the nearest square of the start's area instead. -> (corners [(row, col)], reached) or None."""
+LIFT_COST = 60  # squares (about 250 yards): waiting for and riding a lift
+
+
+def find_path(labels, start, goal, limit=400000, links=None):
+    """A* over walkable squares ((row, col) -> (row, col)), 8 directions, no cutting corners,
+    riding lifts (links: [[r1, c1, r2, c2, kind]]). If the goal's area can't be reached on foot
+    or by lift, heads for the nearest square you can reach instead.
+    -> (corners [(row, col)], reached, rides {corner index: True}) or None."""
     import heapq
     nr, nc = len(labels), len(labels[0]) if labels else 0
 
     def ok(r, c):
         return 0 <= r < nr and 0 <= c < nc and labels[r][c] > 0
+    parent, jumps = {}, {}
+
+    def find(a):
+        while parent.get(a, a) != a:
+            a = parent[a]
+        return a
+    for l in links or []:
+        a1, a2 = (r1, c1), (r2, c2) = (l[0], l[1]), (l[2], l[3])
+        jumps.setdefault(a1, []).append(a2)
+        jumps.setdefault(a2, []).append(a1)
+        if ok(r1, c1) and ok(r2, c2):
+            parent[find(labels[r1][c1])] = find(labels[r2][c2])
     start = _nearest(labels, start, lambda v: v > 0)
     goal = _nearest(labels, goal, lambda v: v > 0)
     if not start or not goal:
         return None
     reached = True
-    area = labels[start[0]][start[1]]
-    if labels[goal[0]][goal[1]] != area:
-        goal = _nearest(labels, goal, lambda v: v == area, reach=150)
+    home = find(labels[start[0]][start[1]])
+    if find(labels[goal[0]][goal[1]]) != home:
+        goal = _nearest(labels, goal, lambda v: v > 0 and find(v) == home, reach=150)
         reached = False
         if not goal:
             return None
@@ -295,7 +311,7 @@ def find_path(labels, start, goal, limit=400000):
         dr, dc = abs(r - goal[0]), abs(c - goal[1])
         return (dr + dc) + (s2 - 2) * min(dr, dc)
     best = {start: 0.0}
-    came = {}
+    came, rode = {}, set()
     heap = [(hfun(*start), 0.0, start)]
     seen = 0
     while heap:
@@ -317,12 +333,20 @@ def find_path(labels, start, goal, limit=400000):
                 best[(r2, c2)] = ng
                 came[(r2, c2)] = cur
                 heapq.heappush(heap, (ng + hfun(r2, c2), ng, (r2, c2)))
+        for other in jumps.get(cur, ()):  # a lift: ride it to the other end
+            ng = g + LIFT_COST
+            if ng < best.get(other, math.inf):
+                best[other] = ng
+                came[other] = cur
+                rode.add(other)
+                heapq.heappush(heap, (ng + hfun(*other), ng, other))
     if goal not in best:
         return None
     path = [goal]
     while path[-1] != start:
         path.append(came[path[-1]])
-    return simplify(labels, path[::-1]), reached
+    corners, rides = simplify(labels, path[::-1], rode)
+    return corners, reached, rides
 
 
 def _nearest(labels, p, want, reach=12):
@@ -351,17 +375,26 @@ def line_clear(labels, a, b):
     return True
 
 
-def simplify(labels, path):
-    """Keep only the corners: from each corner, go straight as far as the ground allows."""
-    if len(path) <= 2:
-        return path
-    out, anchor = [path[0]], 0
-    for j in range(1, len(path)):
-        if not line_clear(labels, path[anchor], path[j]):
-            anchor = j - 1
-            out.append(path[anchor])
-    out.append(path[-1])
-    return out
+def simplify(labels, path, rode=frozenset()):
+    """Keep only the corners: from each corner, go straight as far as the ground allows; a lift
+    ride is its own segment. -> (corners, rides {index of the corner where a ride starts: True})"""
+    out, rides = [path[0]], {}
+    anchor = path[0]
+    prev = path[0]
+    for p in path[1:]:
+        if p in rode:
+            if prev != anchor:
+                out.append(prev)        # walk to the lift
+            rides[len(out) - 1] = True
+            out.append(p)               # ride it
+            anchor = p
+        elif not line_clear(labels, anchor, p):
+            anchor = prev
+            out.append(anchor)
+        prev = p
+    if prev != anchor or len(out) < 2:
+        out.append(prev)
+    return out, rides
 
 
 # ---- downloading (wago.tools serves the client's files by id) -----------------------------
@@ -447,3 +480,112 @@ def sync(db, wanted, nav_maps, base, product, max_zones=2, progress=None):
         if len(built) >= max_zones:
             break
     return built
+
+
+# ---- what's reachable on foot (for choosing route stops) ----------------------------------
+
+class Ground:
+    """One zone's walkable areas from the prebuilt grids, read lazily (rows decoded on use).
+    Areas joined by a lift (or bridge) link count as one group: reachable from each other."""
+
+    def __init__(self, zone):
+        self.z = zone
+        self.rows, self.cols = zone["rows"], zone["cols"]
+        self.min_x, self.min_y, self.max_x, self.max_y = zone["bounds"]
+        self._runs = {}
+        self._group = None
+        self._main = None
+
+    def _row(self, r):
+        runs = self._runs.get(r)
+        if runs is None:
+            ends, areas, pos = [], [], 0
+            for tok in (self.z["data"][r] if 0 <= r < len(self.z["data"]) else "").split(","):
+                if not tok:
+                    continue
+                a, _, n = tok.partition(":")
+                if n:
+                    pos += int(n, 36)
+                    areas.append(int(a, 36))
+                else:
+                    pos += int(a, 36)
+                    areas.append(0)
+                ends.append(pos)
+            runs = self._runs[r] = (ends, areas)
+        return runs
+
+    def area(self, r, c):
+        if not (0 <= r < self.rows and 0 <= c < self.cols):
+            return 0
+        import bisect
+        ends, areas = self._row(r)
+        k = bisect.bisect_right(ends, c)
+        return areas[k] if k < len(areas) else 0
+
+    def square_of_map(self, mx, my):
+        """A point of the zone's map (0-1) -> (row, col)."""
+        x = self.max_x - my * (self.max_x - self.min_x)
+        y = self.max_y - mx * (self.max_y - self.min_y)
+        return int((self.max_x - x) / Q), int((self.max_y - y) / Q)
+
+    def sizes(self):
+        out = {}
+        for line in self.z["data"]:
+            for tok in line.split(","):
+                a, _, n = tok.partition(":")
+                if n:
+                    out[int(a, 36)] = out.get(int(a, 36), 0) + int(n, 36)
+        return out
+
+    def group(self, a):
+        if self._group is None:
+            parent = {}
+
+            def find(x):
+                while parent.get(x, x) != x:
+                    x = parent[x]
+                return x
+            for link in self.z.get("links") or []:
+                a1, a2 = self.area(link[0], link[1]), self.area(link[2], link[3])
+                if a1 and a2:
+                    parent[find(a1)] = find(a2)
+            self._group = {k: find(k) for k in set(parent) | set(parent.values())}
+        return self._group.get(a, a)
+
+    def main(self):
+        """The zone's main ground (the biggest area, with everything linked to it)."""
+        if self._main is None:
+            sizes = self.sizes()
+            self._main = self.group(max(sizes, key=sizes.get)) if sizes else 0
+        return self._main
+
+    def reachable(self, mx, my, reach=4):
+        """Can you walk to this map point from the zone's main ground (lifts included)?"""
+        r0, c0 = self.square_of_map(mx, my)
+        for d in range(reach + 1):
+            for r in range(r0 - d, r0 + d + 1):
+                cs = range(c0 - d, c0 + d + 1) if r in (r0 - d, r0 + d) else (c0 - d, c0 + d)
+                for c in cs:
+                    a = self.area(r, c)
+                    if a:
+                        return self.group(a) == self.main()
+        return False
+
+
+_grounds = {}
+
+
+def ground(map_id):
+    """The prebuilt Ground of a zone map, or None (no grid for it)."""
+    key = (BUNDLE_PATH, str(map_id))
+    if key not in _grounds:
+        z = (bundled().get("zones") or {}).get(str(map_id))
+        _grounds[key] = Ground(z) if z else None
+    return _grounds[key]
+
+
+def reachable(map_id, x, y):
+    """A spot (zone map permille) you can walk to from the zone's main ground; True when there's
+    no ground data for the zone (nothing to judge by)."""
+    g = ground(map_id)
+    return True if g is None else g.reachable(x / 1000, y / 1000)

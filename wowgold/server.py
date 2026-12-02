@@ -28,7 +28,7 @@ from .blizzard import ApiError, BlizzardClient
 DEFAULT_PORT = 8650
 BG_WAIT_SECONDS = int(os.environ.get("WOWGOLD_BG_WAIT", "60"))  # background copy re-checks this often
 APP_ID = "wowgold"
-VERSION = "1.9.4"
+VERSION = "1.9.6"
 USER_RE = re.compile(r"[^A-Za-z0-9_.@+-]")
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 MIME = {

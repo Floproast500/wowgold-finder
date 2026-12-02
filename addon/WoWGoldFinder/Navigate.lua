@@ -204,9 +204,11 @@ function ns.Route(c, sx, sy, gx, gy)
   if zg then zb[zg] = true end
   if zs and zs == zg and linkOk(cn, sx, sy, za, gx, gy, zb) then return { sx, sy, gx, gy } end
   local nodes = d.nodes
+  local inCo = coroutine.running() ~= nil
   local function links(px, py, zp)
     local out = {}
     for k = 1, #nodes / 2 do
+      if inCo and k % 40 == 0 then coroutine.yield() end
       local x, y = nodes[2 * k - 1], nodes[2 * k]
       local dx, dy = x - px, y - py
       local dist = sqrt(dx * dx + dy * dy)
@@ -227,8 +229,10 @@ function ns.Route(c, sx, sy, gx, gy)
     best[k] = dist
     push(h, { dist + hdist(k), dist, k })
   end
-  local endCost, endNode
+  local endCost, endNode, pops = nil, nil, 0
   while #h > 0 do
+    pops = pops + 1
+    if inCo and pops % 300 == 0 then coroutine.yield() end
     local item = pop(h)
     local g, k = item[2], item[3]
     if g <= (best[k] or math.huge) then
@@ -267,6 +271,15 @@ end
 -- walkable area a). Squares of different areas aren't connected on foot (a mesa top).
 -------------------------------------------------------------------------------
 local S2 = sqrt(2)
+local unpacked = 0  -- rows decoded since the last pause (decoding is the costly part)
+
+-- inside a coroutine: pause for this frame once enough work is done
+local function breathe(force)
+  if (force or unpacked > 12) and coroutine.running() then
+    unpacked = 0
+    coroutine.yield()
+  end
+end
 
 local function terrain() return WoWGoldFinderTerrain end
 
@@ -293,6 +306,7 @@ local function walkRow(z, r)
   if row ~= nil then return row end
   local line = z.data[r + 1]
   if not line then cache[r] = false return false end
+  unpacked = unpacked + 1
   local parts = {}
   for tok in line:gmatch("[^,]+") do
     local a, n = tok:match("^(%w+):(%w+)$")
@@ -309,29 +323,50 @@ local function walk(z, r, c)
   return row and row:byte(c + 1) == 49
 end
 
--- which walkable area a square belongs to (0: none)
-local function areaAt(z, r, c)
-  if r < 0 or c < 0 or r >= z.rows or c >= z.cols then return 0 end
-  local line = z.data[r + 1]
-  if not line then return 0 end
+-- which walkable area a square belongs to (0: none): a row's runs are decoded once (ends and
+-- areas), then each lookup is a binary search
+local function areaRow(z, r)
+  local cache = z._areas
+  if not cache then cache = {} z._areas = cache end
+  local row = cache[r]
+  if row then return row end
+  unpacked = unpacked + 1
+  row = { ends = {}, areas = {} }
   local pos = 0
-  for tok in line:gmatch("[^,]+") do
+  for tok in (z.data[r + 1] or ""):gmatch("[^,]+") do
     local a, n = tok:match("^(%w+):(%w+)$")
-    local len = tonumber(n or tok, 36)
-    if c < pos + len then return a and tonumber(a, 36) or 0 end
-    pos = pos + len
+    pos = pos + tonumber(n or tok, 36)
+    row.ends[#row.ends + 1] = pos
+    row.areas[#row.areas + 1] = a and tonumber(a, 36) or 0
   end
-  return 0
+  cache[r] = row
+  return row
 end
 
+local function areaAt(z, r, c)
+  if r < 0 or c < 0 or r >= z.rows or c >= z.cols then return 0 end
+  local row = areaRow(z, r)
+  local lo, hi = 1, #row.ends
+  while lo < hi do
+    local mid = floor((lo + hi) / 2)
+    if c < row.ends[mid] then hi = mid else lo = mid + 1 end
+  end
+  return (lo <= #row.ends and c < row.ends[lo]) and row.areas[lo] or 0
+end
+
+-- the first square (ring by ring outwards) that want() accepts; only each ring's edge is checked
 local function nearest(z, r0, c0, want, reach)
+  local inCo, n = coroutine.running() ~= nil, 0
   for d = 0, reach do
     for r = r0 - d, r0 + d do
-      for c = c0 - d, c0 + d do
-        if max(math.abs(r - r0), math.abs(c - c0)) == d and r >= 0 and c >= 0 and r < z.rows and c < z.cols
-            and want(r, c) then
-          return r, c
-        end
+      local edge = (r == r0 - d or r == r0 + d)
+      local c = c0 - d
+      while c <= c0 + d do
+        if r >= 0 and c >= 0 and r < z.rows and c < z.cols and want(r, c) then return r, c end
+        n = n + 1
+        if inCo and (n % 1500 == 0 or unpacked > 12) then breathe(true) end
+        c = edge and c + 1 or (c == c0 - d and c0 + d or c0 + d + 1)
+        if d == 0 then break end
       end
     end
   end
@@ -360,8 +395,29 @@ end
 
 -- a walking path over the ground: {x1, y1, ...}, reached (false: the goal isn't reachable on
 -- foot, the path ends as close as the ground allows). Yields now and then inside a coroutine.
+local LIFT_COST = 60  -- squares (about 250 yards): waiting for and riding a lift
+
+-- lifts and bridge objects: which squares they join, and which areas they make one group
+local function liftIndex(z)
+  if z._lifts then return z._lifts end
+  local at, parent = {}, {}
+  local function find(a) while parent[a] and parent[a] ~= a do a = parent[a] end return a end
+  for _, l in ipairs(z.links or {}) do
+    local id1, id2 = l[1] * z.cols + l[2], l[3] * z.cols + l[4]
+    at[id1] = at[id1] or {}
+    at[id2] = at[id2] or {}
+    table.insert(at[id1], { id2, l[3], l[4] })
+    table.insert(at[id2], { id1, l[1], l[2] })
+    local a1, a2 = areaAt(z, l[1], l[2]), areaAt(z, l[3], l[4])
+    if a1 > 0 and a2 > 0 then parent[find(a1)] = find(a2) end
+  end
+  z._lifts = { at = at, group = function(a) return find(a) end }
+  return z._lifts
+end
+
 function ns.TerrainRoute(z, sx, sy, gx, gy, budget)
   z.q = z.q or (terrain() and terrain().q) or (100 / 24)
+  local L = liftIndex(z)
   local sr, sc = toSquare(z, sx, sy)
   local gr, gc = toSquare(z, gx, gy)
   local okw = function(r, c) return walk(z, r, c) end
@@ -369,13 +425,14 @@ function ns.TerrainRoute(z, sx, sy, gx, gy, budget)
   gr, gc = nearest(z, gr, gc, okw, 12)
   if not sr or not gr then return nil end
   local reached = true
-  local area = areaAt(z, sr, sc)
-  if areaAt(z, gr, gc) ~= area then
-    gr, gc = nearest(z, gr, gc, function(r, c) return areaAt(z, r, c) == area end, 150)
+  local home = L.group(areaAt(z, sr, sc))
+  if L.group(areaAt(z, gr, gc)) ~= home then  -- not even by lift: as close as the ground allows
+    gr, gc = nearest(z, gr, gc, function(r, c) local a = areaAt(z, r, c) return a > 0 and L.group(a) == home end, 150)
     reached = false
     if not gr then return nil end
   end
   local cols = z.cols
+  local jumped = {}  -- squares reached by a lift
   local function hd(r, c)
     local dr, dc = math.abs(r - gr), math.abs(c - gc)
     return dr + dc + (S2 - 2) * min(dr, dc)
@@ -394,7 +451,7 @@ function ns.TerrainRoute(z, sx, sy, gx, gy, budget)
     if g <= best[id] then
       n = n + 1
       if n > (budget or 300000) then return nil end
-      if inCo and n % 700 == 0 then coroutine.yield() end  -- about 5 ms a frame
+      if inCo and (n % 700 == 0 or unpacked > 12) then breathe(true) end  -- about 5 ms a frame
       for dr = -1, 1 do
         for dc = -1, 1 do
           if (dr ~= 0 or dc ~= 0) and walk(z, r + dr, c + dc)
@@ -408,6 +465,13 @@ function ns.TerrainRoute(z, sx, sy, gx, gy, budget)
           end
         end
       end
+      for _, j in ipairs(L.at[id] or {}) do  -- a lift: ride it to the other end
+        local ng = g + LIFT_COST
+        if ng < (best[j[1]] or math.huge) then
+          best[j[1]], came[j[1]], jumped[j[1]] = ng, id, true
+          push(h, { ng + hd(j[2], j[3]), ng, j[2], j[3] })
+        end
+      end
     end
   end
   if not best[goalId] then return nil end
@@ -417,24 +481,32 @@ function ns.TerrainRoute(z, sx, sy, gx, gy, budget)
     if id == startId then break end
     id = came[id]
   end
-  -- corners only: from each corner, straight as far as the ground allows
-  local pts, n2 = {}, #squares
-  local function rc(k) local v = squares[n2 - k + 1] return floor(v / cols), v % cols end
-  local ar, ac = rc(1)
+  -- corners only: from each corner, straight as far as the ground allows; a lift ride is its
+  -- own segment (flagged in rides: {[segment start index] = true})
+  local pts, rides, n2 = {}, {}, #squares
+  local function sq(k) local v = squares[n2 - k + 1] return floor(v / cols), v % cols, v end
   local function add(r, c) local x, y = toWorld(z, r, c) pts[#pts + 1] = x pts[#pts + 1] = y end
+  local ar, ac = sq(1)
   add(ar, ac)
   local pr, pc = ar, ac
+  local inCo2 = coroutine.running() ~= nil
   for k = 2, n2 do
-    local r, c = rc(k)
-    if not lineClear(z, ar, ac, r, c) then
+    if inCo2 and (k % 25 == 0 or unpacked > 12) then breathe(true) end
+    local r, c, v = sq(k)
+    if jumped[v] then
+      if pr ~= ar or pc ~= ac then add(pr, pc) end  -- walk to the lift
+      rides[#pts - 1] = true
+      add(r, c)                                     -- ride it
+      ar, ac = r, c
+    elseif not lineClear(z, ar, ac, r, c) then
       ar, ac = pr, pc
       add(ar, ac)
     end
     pr, pc = r, c
   end
-  add(pr, pc)
-  z._rows = nil  -- let the decoded rows go
-  return pts, reached
+  if pr ~= ar or pc ~= ac or #pts < 4 then add(pr, pc) end
+  z._rows, z._areas = nil, nil  -- let the decoded rows go
+  return pts, reached, rides
 end
 
 -------------------------------------------------------------------------------
@@ -483,9 +555,10 @@ end
 local function buildPath(c, px, py, gx, gy)
   local z = gridFor(c, px, py, gx, gy)
   if z then
-    local pts, reached = ns.TerrainRoute(z, px, py, gx, gy)
+    local pts, reached, rides = ns.TerrainRoute(z, px, py, gx, gy)
     if pts then
       local rough = {}
+      for k in pairs(rides or {}) do rough[k] = "lift" end
       if not reached then rough[#pts - 1] = true pts[#pts + 1] = gx pts[#pts + 1] = gy end
       return pts, rough, not reached
     end
@@ -495,10 +568,12 @@ local function buildPath(c, px, py, gx, gy)
   for k = 1, #net - 3, 2 do
     local ax, ay, bx, by = net[k], net[k + 1], net[k + 2], net[k + 3]
     local zz = gridFor(c, ax, ay, bx, by)
-    local leg, reached
-    if zz then leg, reached = ns.TerrainRoute(zz, ax, ay, bx, by) end
+    local leg, reached, rides
+    if zz then leg, reached, rides = ns.TerrainRoute(zz, ax, ay, bx, by) end
     if #out == 0 then out[1], out[2] = ax, ay end
     if leg then
+      local base = #out - 1  -- the leg's first point is out's last
+      for q in pairs(rides or {}) do rough[base + q - 1] = "lift" end
       for q = 3, #leg do out[#out + 1] = leg[q] end
       if not reached then rough[#out - 1] = true out[#out + 1] = bx out[#out + 1] = by partial = partial or k + 3 >= #net end
     else
@@ -514,8 +589,7 @@ local function reroute(st, px, py)
   st.routed = GetTime and GetTime() or time()
   local c, gx, gy = st.cont, st.gx, st.gy
   worker = { co = coroutine.create(function() return buildPath(c, px, py, gx, gy) end), st = st, px = px, py = py }
-  if not st.path then st.path, st.rough = { px, py, gx, gy }, { [1] = true } end
-  ns.StepTerrain()
+  ns.StepTerrain()  -- (no line until the way is worked out: never a guess into a cliff)
 end
 
 -- work on the terrain path for a moment (called every frame until it's done)
@@ -524,13 +598,21 @@ function ns.StepTerrain()
   local ok, pts, rough, partial = coroutine.resume(worker.co)
   if not ok then worker = nil return end
   if coroutine.status(worker.co) ~= "dead" then return end
-  local st = worker.st
+  local st, wx, wy = worker.st, worker.px, worker.py
   worker = nil
-  if st ~= ns.navState or not pts then return end
+  if st ~= ns.navState then return end
+  if not pts then pts, rough = { wx, wy, st.gx, st.gy }, { [1] = true } end  -- no way known: say so (orange)
   st.path, st.rough, st.partial = pts, rough or {}, partial
-  local any = false
-  for _ in pairs(st.rough) do any = true break end
+  local any, lift = false, false
+  for _, v in pairs(st.rough) do if v == "lift" then lift = true else any = true end end
   st.terrain = not any
+  if lift and not st.toldLift then
+    st.toldLift = true
+    ns.Print("The way there takes a lift: the purple part of the line. Step on and ride it, then follow the line on.")
+  end
+  if partial and st.quest and ns.SkipUnreachableStop and ns.SkipUnreachableStop(st.quest) then
+    return  -- a route stop you can't walk to: the next stop's line is on its way
+  end
   if partial and not st.warned then
     st.warned = true
     ns.Print("That spot can't be reached on foot from here (probably a bridge or a lift): the line goes as close as the ground allows, the orange part is the rest.")
@@ -638,8 +720,10 @@ local function drawMinimap()
         tex:SetSize(4, 4)
         dots[n] = tex
       end
-      local approx = st.rough and st.rough[k]
-      tex:SetColorTexture(approx and 1 or 0.3, approx and 0.6 or 0.9, approx and 0.2 or 1, 0.95)
+      local kind = st.rough and st.rough[k]
+      if kind == "lift" then tex:SetColorTexture(0.8, 0.4, 1, 0.95)
+      elseif kind then tex:SetColorTexture(1, 0.6, 0.2, 0.95)
+      else tex:SetColorTexture(0.3, 0.9, 1, 0.95) end
       tex:ClearAllPoints()
       tex:SetPoint("CENTER", mini, "CENTER", ox, oy)
       tex:Show()
@@ -653,6 +737,22 @@ end
 -------------------------------------------------------------------------------
 -- drawing: the world map (called by the route dots)
 -------------------------------------------------------------------------------
+-- the line as world points every `step` yards: {{x, y, rough}}, continent (for any map, OpenMap too)
+function ns.NavWorldPoints(step)
+  local st = ns.navState
+  if not st or not st.path then return nil end
+  local out, path = {}, st.path
+  for k = 1, #path - 3, 2 do
+    local ax, ay, bx, by = path[k], path[k + 1], path[k + 2], path[k + 3]
+    local len = sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+    local steps = max(1, floor(len / step))
+    for s = 0, steps - 1 do
+      out[#out + 1] = { ax + (bx - ax) * s / steps, ay + (by - ay) * s / steps, st.rough and st.rough[k] }
+    end
+  end
+  return out, st.cont
+end
+
 -- the world-map line: walkable parts cyan, approximate parts orange
 function ns.NavMapPoints(mapID)
   local st = ns.navState
@@ -715,8 +815,8 @@ ns.On("WGF_READY", function()
     if c ~= st.cont then return end
     local now = GetTime and GetTime() or time()
     if (px - st.gx) ^ 2 + (py - st.gy) ^ 2 < ARRIVED * ARRIVED then return end
+    if worker then return end  -- still working it out
     if not st.path then reroute(st, px, py) return end
-    if worker then return end
     local off = onRoute(st.path, px, py)
     if off > OFF_ROUTE and now - (st.routed or 0) > REROUTE_EVERY then reroute(st, px, py) end
   end)

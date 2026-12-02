@@ -13,6 +13,8 @@ import math
 from collections import defaultdict
 from pathlib import Path
 
+from . import terrain
+
 PATH = Path(__file__).with_name("gathering.json")
 NODE_PROFESSIONS = ("Mining", "Herbalism")
 SKILLUP_CHANCE = {"orange": 1.0, "yellow": 0.7, "green": 0.25, "grey": 0.0}
@@ -347,6 +349,8 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
         for x, y, shares in spots_of(pts, geo["nodes"]):
             ev = sum(s * worth(o) for o, s in shares.items())
             if ev <= 0:
+                continue
+            if not terrain.reachable(mid, x, y):  # up a mesa (bridges only) or the like: never a stop
                 continue
             if any(_dist((x, y), q, zone) < 15 for q in confirmed):
                 ev *= pool.get("seen_bonus", 1.0)

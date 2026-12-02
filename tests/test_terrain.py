@@ -47,7 +47,7 @@ class TerrainTest(unittest.TestCase):
 
     def test_paths(self):
         _rows, labels = grid()
-        path, reached = terrain.find_path(labels, (20, 20), (110, 20))
+        path, reached, _rides = terrain.find_path(labels, (20, 20), (110, 20))
         self.assertTrue(reached)
         # it crosses the ridge's rows only through the gap
         for a, b in zip(path, path[1:]):
@@ -59,10 +59,20 @@ class TerrainTest(unittest.TestCase):
         self.assertGreater(length(path), 150)  # the long way round (straight would be 90)
         self.assertTrue(all(terrain.line_clear(labels, a, b) for a, b in zip(path, path[1:])))
         # onto the plateau: no way on foot, so as close as the ground allows
-        path, reached = terrain.find_path(labels, (20, 20), (100, 40))
+        path, reached, _rides = terrain.find_path(labels, (20, 20), (100, 40))
         self.assertFalse(reached)
         self.assertEqual(labels[path[-1][0]][path[-1][1]], labels[20][20])
         self.assertLessEqual(max(abs(path[-1][0] - 100), abs(path[-1][1] - 40)), 13)  # the nearest ring of floor
+        # a lift from the floor up onto the plateau: now it's reachable, riding the lift
+        lift = [[87, 45, 93, 45, "lift"]]
+        path, reached, rides = terrain.find_path(labels, (20, 20), (100, 40), links=lift)
+        self.assertTrue(reached)
+        self.assertEqual(len(rides), 1)
+        k = next(iter(rides))
+        self.assertEqual((path[k], path[k + 1]), ((87, 45), (93, 45)))  # the ride is its own segment
+        g = terrain.Ground({"rows": 128, "cols": 128, "bounds": list(BOUNDS), "data": terrain.encode(labels),
+                            "links": lift})
+        self.assertEqual(g.group(labels[100][40]), g.group(labels[20][20]))
 
     def test_download_job_and_addon_file(self):
         served = []
@@ -146,16 +156,17 @@ class TerrainTest(unittest.TestCase):
             self.skipTest("lua5.1 not installed")
         _rows, labels = grid()
         d = Path(tempfile.mkdtemp(prefix="wowgold-terr-"))
+        links = [[87, 45, 93, 45, "lift"]]
         data = {"q": terrain.Q, "zones": {"9001": {"cont": "0", "bounds": list(BOUNDS), "rows": 128, "cols": 128,
-                                                   "data": terrain.encode(labels)}}}
+                                                   "data": terrain.encode(labels), "links": links}}}
         from wowgold import luaparse
         (d / "Terrain.lua").write_text("WoWGoldFinderTerrain = " + luaparse.dumps(data, compact_depth=3))
         max_x, max_y = BOUNDS[2], BOUNDS[3]
 
         def world(rc):
             return max_x - (rc[0] + 0.5) * terrain.Q, max_y - (rc[1] + 0.5) * terrain.Q
-        for start, goal in (((20, 20), (110, 20)), ((20, 20), (100, 40)), ((10, 10), (30, 50))):
-            want, reached = terrain.find_path(labels, start, goal)
+        for start, goal in (((20, 20), (110, 20)), ((20, 20), (100, 40)), ((10, 10), (30, 50)), ((100, 40), (20, 20))):
+            want, reached, _rides = terrain.find_path(labels, start, goal, links=links)
             out = subprocess.run([lua, str(HERE / "terrain_harness.lua"), str(HERE.parent / "addon" / "WoWGoldFinder"),
                                   str(d / "Terrain.lua"), *map(str, world(start) + world(goal))],
                                  capture_output=True, text=True, timeout=60)

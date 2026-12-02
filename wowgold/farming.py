@@ -14,7 +14,7 @@ and the in-game addon measures yours (fight length and the time between kills) t
 import math
 from collections import defaultdict
 
-from . import gathering
+from . import gathering, terrain
 
 LEVEL_BELOW, LEVEL_ABOVE = 6, 2    # creatures this far below / above your level are listed
 EXPORT_BELOW, EXPORT_ABOVE = 10, 5  # sent to the addon (it filters by your live level)
@@ -168,7 +168,10 @@ def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
         # where: the zone with the most spawns, and a loop through its densest clusters
         best_map, pts = None, []
         for mid, xy in (data["spawns"].get(nid) or {}).items():
-            if mid in geo["zones"] and len(xy) > len(pts):
+            if mid not in geo["zones"]:
+                continue
+            xy = [(x, y) for x, y in xy if terrain.reachable(mid, x, y)]  # spots you can walk to
+            if len(xy) > len(pts):
                 best_map, pts = mid, xy
         if not best_map or len(pts) < 4:
             continue
