@@ -294,7 +294,7 @@ end
 
 function ns.Main()
   if ns.main then return ns.main end
-  local f = ns.Panel("WoWGoldFinderMain", UIParent, 600, 520, "WoW Gold Finder")
+  local f = ns.Panel("WoWGoldFinderMain", UIParent, 600, 560, "WoW Gold Finder")
   f:SetPoint("CENTER")
   f:SetFrameStrata("HIGH")
   ns.Movable(f, "main")

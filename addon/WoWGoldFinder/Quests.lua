@@ -291,10 +291,10 @@ local function build(page)
   page.detail = ns.OneLine(ns.Text(page, "GameFontDisableSmall"))
   page.detail:SetPoint("TOPLEFT", 2, -20)
   page.detail:SetPoint("TOPRIGHT", -2, -20)
-  page.rank = ns.Choice(page, "Rank by:", {
-    { value = "gold", label = "Return on gold", tip = "Rank tasks by " .. RANK_HELP.gold .. "." },
-    { value = "hour", label = "Profit per hour", tip = "Rank tasks by " .. RANK_HELP.hour .. "." },
-    { value = "quick", label = "Quickest gold", tip = "Rank tasks by " .. RANK_HELP.quick .. "." },
+  page.rank = ns.Choice(page, "Pick by:", {
+    { value = "gold", label = "Return on gold", tip = "Fill your gold with the tasks that give " .. RANK_HELP.gold .. "." },
+    { value = "hour", label = "Profit per hour", tip = "Fill your gold with the tasks that give " .. RANK_HELP.hour .. "." },
+    { value = "quick", label = "Quickest gold", tip = "Fill your gold with the tasks that give " .. RANK_HELP.quick .. "." },
   }, function() return ns.db.settings.mode or "hour" end,
      function(v) ns.db.settings.mode = v ns.RefreshOpen() end, 128)
   page.rank:SetPoint("TOPLEFT", 2, -40)
@@ -310,8 +310,16 @@ local function build(page)
   }, function() return ns.db.settings.unproven and true or false end,
      function(v) ns.db.settings.unproven = v ns.RefreshOpen() end, 98)
   page.show:SetPoint("TOPLEFT", page.who, "TOPRIGHT", 24, 0)
+  page.sort = ns.Choice(page, "Sort by:", {
+    { value = "profit", label = "Profit", tip = "Biggest expected profit first." },
+    { value = "hour", label = "Per hour", tip = "Most profit for the time it takes first." },
+    { value = "cost", label = "Cheapest", tip = "Least gold needed first." },
+    { value = "soon", label = "Sells soonest", tip = "Gold back in your bags soonest first." },
+  }, function() return ns.db.settings.sort or "profit" end,
+     function(v) ns.db.settings.sort = v ns.RefreshOpen() end, 100)
+  page.sort:SetPoint("TOPLEFT", 2, -92)
   page.list = ns.List(page, 38)
-  page.list:SetPoint("TOPLEFT", 0, -94)
+  page.list:SetPoint("TOPLEFT", 0, -120)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   page.hint = ns.Hint(page, "Click a task to start it as a quest (it appears in your tracker). Shift-click: post it to party chat.")
 end
@@ -341,6 +349,7 @@ local function refresh(page)
   page.rank:Update()
   page.who:Update()
   page.show:Update()
+  page.sort:Update()
   if not ns.HasData() then
     page.summary:SetText("No data from the WoW Gold Finder app yet.")
     page.detail:SetText("In the app: Setup -> In-game addon -> Install addon, then type /reload here.")
@@ -367,11 +376,15 @@ local function refresh(page)
   else
     page.summary:SetText("Nothing worth doing right now with these choices.")
   end
-  page.detail:SetText(string.format("Ranked by %s. Planning for %s. %s. Gold in your bags: %s.",
+  page.detail:SetText(string.format("Picked for %s. Planning for %s. %s. Gold in your bags: %s.",
     RANK_HELP[mode], party and string.format("your party (%d)", #members) or "just you",
     ns.db.settings.unproven and "Including unproven tasks" or "Proven tasks only", ns.Money(GetMoney())))
+  -- the list order (which tasks were picked doesn't change)
+  local order = {}
+  for i, t in ipairs(chosen) do order[i] = t end
+  table.sort(order, ns.TaskSorter(ns.db.settings.sort or "profit"))
   local rows = {}
-  for _, t in ipairs(chosen) do
+  for _, t in ipairs(order) do
     local active = ns.db.quests[t.id]
     local by = {}
     for _, prof in ipairs(t.needs or {}) do if who[prof] then by[#by + 1] = who[prof] .. " (" .. prof .. ")" end end

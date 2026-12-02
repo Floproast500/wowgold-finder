@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 ns = ns or {}
 ns.name = ADDON or "WoWGoldFinder"
-ns.version = "1.7.3"
+ns.version = "1.7.4"
 
 local floor, max, min = math.floor, math.max, math.min
 
@@ -222,6 +222,23 @@ function ns.Plan(tasks, mode, ctx)
   end
   totals.left = left
   return chosen, totals
+end
+
+-- how to order the quest board's list: profit (default), per hour, cheapest, sells soonest
+function ns.TaskSorter(by)
+  local function profit(t) return ns.Expected(t) end
+  local function perHour(t) return ns.Expected(t) / math.max(t.play or 5, 1) end
+  local function need(t) return (t.cost or 0) + (t.dep or 0) end
+  local function soon(t) return t.sell_h or 48 end
+  return function(a, b)
+    local x, y
+    if by == "hour" then x, y = perHour(b), perHour(a)
+    elseif by == "cost" then x, y = need(a), need(b)
+    elseif by == "soon" then x, y = soon(a), soon(b)
+    else x, y = profit(b), profit(a) end
+    if x ~= y then return x < y end
+    return profit(a) > profit(b)  -- ties: biggest profit first
+  end
 end
 
 -------------------------------------------------------------------------------

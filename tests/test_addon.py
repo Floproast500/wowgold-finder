@@ -78,7 +78,7 @@ class AddonFilesTest(unittest.TestCase):
         for line in text.splitlines():
             if line.endswith(".lua"):
                 self.assertTrue((ADDON / line).exists(), line)
-        self.assertEqual(addon.bundled_version(), "1.7.3")
+        self.assertEqual(addon.bundled_version(), "1.7.4")
 
 
 class FolderDetectionTest(unittest.TestCase):

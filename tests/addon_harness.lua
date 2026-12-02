@@ -198,6 +198,15 @@ step("other tabs", function() ns.ShowTab("gathering"); ns.ShowTab("party"); ns.S
 step("modes", function()
   for _, m in ipairs(ns.MODES) do ns.db.settings.mode = m; ns.RefreshOpen() end
   ns.db.settings.party = true; ns.db.settings.unproven = true; ns.RefreshOpen()
+  for _, by in ipairs({ "profit", "hour", "cost", "soon" }) do ns.db.settings.sort = by; ns.RefreshOpen() end
+  -- the sorter orders as promised
+  local ts = { { id = "a", profit = 100, cost = 50, play = 60, sell_h = 1 }, { id = "b", profit = 300, cost = 200, play = 5, sell_h = 30 },
+               { id = "c", profit = 200, cost = 10, play = 30, sell_h = 0 } }
+  local function order(by) local c = { ts[1], ts[2], ts[3] }; table.sort(c, ns.TaskSorter(by)); return c[1].id .. c[2].id .. c[3].id end
+  if order("profit") ~= "bca" then error("profit sort: " .. order("profit")) end
+  if order("hour") ~= "bca" then error("per hour sort: " .. order("hour")) end
+  if order("cost") ~= "cab" then error("cost sort: " .. order("cost")) end
+  if order("soon") ~= "cab" then error("soonest sort: " .. order("soon")) end
 end)
 
 local d = WoWGoldFinderData

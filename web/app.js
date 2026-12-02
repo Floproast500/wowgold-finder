@@ -1,6 +1,6 @@
 'use strict';
 /* WoW Gold Finder UI - vanilla JS, talks to the local Python server at /api/*. */
-const UI_VERSION = '1.7.3'; // keep in step with wowgold/server.py VERSION
+const UI_VERSION = '1.7.4'; // keep in step with wowgold/server.py VERSION
 const TZ = new Date().getTimezoneOffset(); // minutes; sent so time-of-day stats use your local time
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -548,7 +548,7 @@ async function loadPlan(force) {
     <div class="stat"><span>Play time</span><b>${minutesText(t.play_minutes)}</b><small>${t.expected && t.play_minutes ? `${money(t.expected / t.play_minutes * 60)} per hour` : ''}</small></div>
     <div class="stat"><span>All sold within</span><b>${hoursText(t.slowest_hours)}</b><small>${t.idle_gold > 0 ? `${money(t.idle_gold)} left over` : 'all your gold at work'}</small></div>` : '';
   table('plan', d.tasks, [
-    { k: 'n', label: '#', num: true, fmt: (r) => d.tasks.indexOf(r) + 1, sortVal: (r) => d.tasks.indexOf(r) },
+    { k: 'n', label: '#', num: true, title: 'The order the plan picked tasks in (click a column heading to sort by it)', fmt: (r) => d.tasks.indexOf(r) + 1, sortVal: (r) => d.tasks.indexOf(r) },
     { k: 'title', label: 'Task', fmt: (r) => `<span class="tag ${KIND[r.kind]?.[1] || ''}">${KIND[r.kind]?.[0] || r.kind}</span> ${esc(r.title)}${r.partial ? ' <span class="tag warn" title="Scaled down to fit your gold">partial</span>' : ''}${r.verified ? '' : ' <span class="tag warn">unproven</span>'}<span class="sub">${esc(r.detail.replace(/(\d+)c/g, (m0, c) => moneyText(Number(c))))}</span>` },
     { k: 'who', label: 'Who', fmt: (r) => (r.who || []).map((w) => `${esc(w.member)}${w.profession ? ` <span class="muted small">${esc(w.profession)}</span>` : ''}`).join('<br>') },
     { k: 'cost', label: 'Cost', num: true, fmt: (r) => (r.cost ? money(r.cost) : '<span class="muted">free</span>') },
@@ -557,7 +557,7 @@ async function loadPlan(force) {
     { k: 'play_minutes', label: 'Play time', num: true, fmt: (r) => minutesText(r.play_minutes) },
     { k: 'hours_to_sell_est', label: 'Sold within', num: true, fmt: (r) => `${hoursText(r.hours_to_sell)}${r.sell_through != null && r.sell_through < 0.95 ? `<span class="sub" title="Share expected to sell within 2 days, given the listings ahead of yours and how bursty sales are">${Math.round(r.sell_through * 100)}% likely sells in 2 days</span>` : ''}` },
   ], {
-    rowId: (r) => r.id, defaultSort: { k: 'n', asc: true },
+    rowId: (r) => r.id, defaultSort: { k: 'expected', asc: false },
     empty: state.showUnproven ? 'Nothing fits your gold and minimums right now.' : 'No proven opportunities fit right now. Try "Include unproven", or check back after a few more snapshots.',
     expand: (r) => `<ol class="steps">${r.steps.map((st) => `<li>${stepText(st, r)}</li>`).join('')}</ol>${r.waypoints ? routeSvg(r.waypoints) : ''}`,
   });
