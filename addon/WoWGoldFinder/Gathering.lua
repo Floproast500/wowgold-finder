@@ -117,6 +117,22 @@ local function refresh(page)
   page.list:Set(rows, "No zones for your gathering skills yet.")
 end
 
+-- nodes you really gathered (where, and which kind): the app trusts those spots more
+ns.On("LOOT_OPENED", function()
+  if not GetLootSourceInfo or not ns.db then return end
+  local ok, guid = pcall(GetLootSourceInfo, 1)
+  guid = ok and ns.Plain(guid) or nil
+  if type(guid) ~= "string" then return end
+  local kind, _, _, _, _, id = strsplit("-", guid)
+  id = tonumber(id)
+  if kind ~= "GameObject" or not id then return end
+  local map, _, x, y = ns.Where()
+  if not map or not x then return end
+  ns.db.mined = ns.db.mined or {}
+  table.insert(ns.db.mined, { map, math.floor(x * 1000 + 0.5), math.floor(y * 1000 + 0.5), id, time() })
+  while #ns.db.mined > 3000 do table.remove(ns.db.mined, 1) end
+end)
+
 ns.AddTab("gathering", "Gathering", build, refresh, 2)
 ns.On("WGF_ZONE", ns.RefreshOpen)
 ns.On("WGF_SKILLS", ns.RefreshOpen)

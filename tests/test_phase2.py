@@ -92,7 +92,7 @@ class GatheringMathTest(unittest.TestCase):
         for stop in w["waypoints"]:
             self.assertIn((stop[0], stop[1]), real)
             self.assertGreaterEqual(stop[2], 1)
-            self.assertTrue(stop[3].endswith("Vein"), stop)
+            self.assertTrue(stop[3] and "Vein" not in stop[3], stop)  # short names: "Tin", "Iron/Gold"
         self.assertTrue(w["spots"] and all(tuple(s) in real for s in w["spots"]))
         self.assertGreaterEqual(len(w["spots"]), len(w["waypoints"]))
         self.assertIn("Mining", w["skillups_h"])
@@ -373,3 +373,50 @@ class StitchedRouteTest(unittest.TestCase):
         self.assertTrue(line.startswith("true ROUGH 0"), line)
         via = [tuple(float(v) for v in p.split(",")) for p in line.split(" VIA ")[1].split()]
         self.assertTrue(any(abs(x - 500) < 6 and abs(y - 1000) < 6 for x, y in via), via)  # through the crossing
+
+
+class SpotTest(unittest.TestCase):
+    """A spot holds one node at a time: count it once, split by the odds of each kind, and
+    don't route a skilled miner to cheap grey nodes."""
+    NODES = {1: {"id": 1, "name": "Copper Vein", "profession": "Mining", "skill": 1},
+             2: {"id": 2, "name": "Tin Vein", "profession": "Mining", "skill": 65},
+             3: {"id": 3, "name": "Silver Vein", "profession": "Mining", "skill": 75},
+             4: {"id": 4, "name": "Iron Deposit", "profession": "Mining", "skill": 125},
+             5: {"id": 5, "name": "Gold Vein", "profession": "Mining", "skill": 155}}
+
+    def test_spot_odds(self):
+        sh = gathering.spot_shares([1, 2, 3, 4, 5], self.NODES)
+        self.assertAlmostEqual(sh[3], 0.1)
+        self.assertAlmostEqual(sh[5], 0.1)
+        for o in (1, 2, 4):
+            self.assertAlmostEqual(sh[o], 0.8 / 3)
+        self.assertAlmostEqual(sum(sh.values()), 1.0)
+        self.assertEqual(gathering.spot_shares([5], self.NODES), {5: 1.0})  # a gold-only spot is gold
+        spots = gathering.spots_of([(1, 100, 100), (4, 100, 100), (5, 100, 100), (2, 300, 300)], self.NODES)
+        self.assertEqual(len(spots), 2)  # three kinds listed at one place: still one spot
+
+    def test_skilled_miner_skips_copper(self):
+        nodes = dict(self.NODES)
+        pts = []
+        for k in range(12):  # copper/iron/gold spots in one corner, tin/silver in another
+            pts += [(1, 100 + k * 10, 100), (4, 100 + k * 10, 100), (5, 100 + k * 10, 100)]
+            pts += [(2, 700 + k * 10, 700), (3, 700 + k * 10, 700)]
+        geo = {"zones": {1436: {"map_id": 1436, "name": "Westfall", "w": 3500, "h": 2333}}, "nodes": nodes,
+               "spawns": {1436: pts}, "npcs": {}, "skins": {}, "npc_spawns": {}}
+        items = {2770: {"name": "Copper Ore", "sell_price": 5}, 2771: {"name": "Tin Ore", "sell_price": 6},
+                 2775: {"name": "Silver Ore", "sell_price": 75}, 2772: {"name": "Iron Ore", "sell_price": 10},
+                 2776: {"name": "Gold Ore", "sell_price": 100}}
+        m = FakeMarket({"2770": 20, "2771": 25, "2775": 90, "2772": 60, "2776": 200})
+        p = profile(professions=[{"id": 186, "skill": 164}], character={"name": "Mort", "level": 34})
+        members = gathering.members_from(p, None, {186: "Mining"})
+        r = gathering.finder(m, items, geo, p, members, 0.05)["routes"][0]
+        kinds = {x["node"] for x in r["mix"]}
+        self.assertNotIn("Copper Vein", kinds)       # grey at 164 and worth much less: ride past
+        self.assertIn("Iron Deposit", kinds)
+        self.assertFalse(any("Copper" in (w[3] if len(w) > 3 else "") for w in r["waypoints"]))
+        # each spot once: no kind can come out more often than there are spots on the loop
+        self.assertLessEqual(sum(x["spawns"] for x in r["mix"]), 24 + 1e-6)
+        # a beginner still gets copper
+        p2 = profile(professions=[{"id": 186, "skill": 30}], character={"name": "New", "level": 10})
+        r2 = gathering.finder(m, items, geo, p2, gathering.members_from(p2, None, {186: "Mining"}), 0.05)["routes"][0]
+        self.assertIn("Copper Vein", {x["node"] for x in r2["mix"]})

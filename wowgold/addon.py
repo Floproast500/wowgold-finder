@@ -495,12 +495,16 @@ def build_data(app, p):
     families = {}
     for mid, pts in geo["spawns"].items():
         zc = fam_counts.setdefault(mid, {})
-        for oid, _x, _y in pts:
+        # each spot holds one node at a time: count it once, split by the odds of each kind
+        for _x, _y, shares in gathering.spots_of(pts, geo["nodes"]):
+            for oid, share in shares.items():
+                if gathering.family(geo["nodes"][oid]["name"]):
+                    zc[geo["nodes"][oid]["name"]] = zc.get(geo["nodes"][oid]["name"], 0) + share
+        for oid in {o for o, _x, _y in pts}:
             node = geo["nodes"][oid]
             fam = gathering.family(node["name"])
             if not fam:
                 continue
-            zc[node["name"]] = zc.get(node["name"], 0) + 1
             if node["name"] not in families:
                 prices = gathering.Prices(home, items, p["faction_cut"])
                 families[node["name"]] = {
@@ -512,7 +516,7 @@ def build_data(app, p):
     for mid, counts in fam_counts.items():
         z = geo["zones"].get(mid)
         if z and counts:
-            zones[mid] = {"name": z["name"], "nodes": counts}
+            zones[mid] = {"name": z["name"], "nodes": {k: round(v, 1) for k, v in counts.items()}}
     for r in g["routes"]:
         z = zones.get(r["map_id"])
         if z is not None:
@@ -785,6 +789,15 @@ def import_saved(app, user="local", force=False):
             missing = [k for k in fresh if not app.db.kv_get(f"terrain:{k}")]
             if missing:
                 summary["terrain"] = missing
+    mined = saved.get("mined")
+    if isinstance(mined, list) and mined:
+        rows = []
+        for r in mined[-3000:]:
+            if isinstance(r, list) and len(r) >= 5 and all(isinstance(v, (int, float)) for v in r[:5]):
+                rows.append((int(r[0]), int(r[1]), int(r[2]), int(r[3]), int(r[4])))
+        if rows:
+            app.db.many("INSERT OR IGNORE INTO node_seen VALUES (?,?,?,?,?)", rows)
+            summary["mined"] = len(rows)
     cs = saved.get("combat")
     if isinstance(cs, dict) and isinstance(cs.get("kills"), int) and cs["kills"] > 0:
         def num(k, lo, hi):

@@ -81,6 +81,15 @@
        "catch": [[13754, 0.25], [4603, 0.15], [13756, 0.15], [13755, 0.15], [13893, 0.10], [13422, 0.10], [13889, 0.10]]}
     ]
   },
+  "pools": {
+    "_about": "One spot holds one node at a time, and many spots can hold several kinds (the game picks one when it spawns). Rare kinds (silver, gold, truesilver) take a small share of a mixed spot's spawns; the common kinds split the rest evenly. Estimates: Classic-style pools, Forever's exact odds aren't published.",
+    "rare": ["Silver Vein", "Gold Vein", "Truesilver Deposit"],
+    "rare_share": 0.1,
+    "skip_grey_below": 0.7,
+    "_skip_about": "Kinds that are grey for you (no more skill points) and worth less than 70% of the best kind you can gather in that zone are left out of routes: you'd ride past them.",
+    "seen_bonus": 1.5,
+    "_seen_about": "Spots where you really gathered something (recorded by the addon) count 1.5 times as much when routes are planned."
+  },
   "assumptions": {
     "_about": "Defaults for the gold-per-hour estimate (all adjustable in My Character -> Advanced).",
     "gather_seconds": 5,

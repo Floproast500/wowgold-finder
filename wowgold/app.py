@@ -570,13 +570,18 @@ class App:
         members = gathering.members_from(p, p["party"] if party else None, self.profession_names())
         loc = p.get("location") or {}
         key = ("gathering", p["region"], m.ts, json.dumps(members, sort_keys=True), p["node_competition"],
+               self.db.scalar("SELECT COUNT(*) FROM node_seen", default=0),
                p["kill_rate"], p["faction_cut"], json.dumps(loc, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")))
 
         def compute():
             geo = self.geo()
             pos = (loc.get("x"), loc.get("y")) if loc.get("x") is not None else None
+            seen = collections.defaultdict(list)
+            for mid, x, y, oid in self.db.q("SELECT map_id, x, y, object_id FROM node_seen"):
+                if oid in geo["nodes"]:
+                    seen[mid].append((x, y))
             out = gathering.finder(m, self.items(), geo, p, members, p["faction_cut"],
-                                   current_map=loc.get("map_id"), current_pos=pos)
+                                   current_map=loc.get("map_id"), current_pos=pos, seen=seen)
             out["has_data"] = bool(geo["spawns"])
             out["location"] = loc or None
             out["foreverdb"] = self.db.kv_get("foreverdb_meta")

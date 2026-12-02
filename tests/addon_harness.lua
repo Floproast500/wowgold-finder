@@ -356,7 +356,13 @@ step("route quest with waypoints", function()
     if textures - t0 < #q.spots then error("route spots not drawn on the world map") end
     WorldMapFrame = nil
   end
-  table.insert(BAGS[0], { itemID = 2770, stackCount = 6 })
+  -- you mine a node: the addon notes where and which (from the loot window)
+  GetLootSourceInfo = function() return "GameObject-0-1-2-3-1732-000001" end
+  fire("LOOT_OPENED")
+  if not ns.db.mined or #ns.db.mined ~= 1 or ns.db.mined[1][4] ~= 1732 then error("mined node not recorded") end
+  local ore = q.steps[1].items[1]  -- what the loop is for (a 150 miner rides past copper now)
+  if not ore then error("route quest lists nothing to gather") end
+  table.insert(BAGS[0], { itemID = ore, stackCount = 6 })
   ns.UpdateTracker()
   NOW = NOW + 3700
   ns.UpdateTracker()

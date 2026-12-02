@@ -225,6 +225,46 @@ def plan_route(zone, points, value_of, cell=60, max_cells=14, start=None, name_o
             "loop_yards": round(length), "covered": dict(covered)}
 
 
+# ---- spots: one node at a time, several possible kinds -----------------------------------
+
+def _pools():
+    return data().get("pools") or {}
+
+
+def spot_shares(objects, nodes):
+    """{object: share of the spot's spawns} for a spot that can hold these node kinds. Rare
+    kinds (silver, gold, truesilver) take a small share; the common kinds split the rest."""
+    pool = _pools()
+    rare_names, rs = pool.get("rare", []), pool.get("rare_share", 0.1)
+    named = [o for o in objects if o in nodes]
+    rares = [o for o in named if any(r in nodes[o]["name"] for r in rare_names)]
+    commons = [o for o in named if o not in rares]
+    if not commons:
+        return {o: 1 / len(rares) for o in rares} if rares else {}
+    r_total = min(0.5, rs * len(rares))
+    out = {o: r_total / len(rares) for o in rares}
+    out.update({o: (1 - r_total) / len(commons) for o in commons})
+    return out
+
+
+def spots_of(points, nodes):
+    """Distinct spots of a zone: [(x, y, {object: share})] (a spot is one place, one profession)."""
+    by = defaultdict(list)
+    for o, x, y in points:
+        node = nodes.get(o)
+        if node:
+            key = (x, y, node["profession"])
+            if o not in by[key]:
+                by[key].append(o)
+    return [(x, y, spot_shares(objs, nodes)) for (x, y, _p), objs in by.items()]
+
+
+def short_name(name):
+    for cut in (" Mineral Vein", " Vein", " Deposit"):
+        name = name.replace(cut, "")
+    return name.replace("Ooze Covered ", "Ooze ")
+
+
 # ---- the finder ----------------------------------------------------------------------
 
 def _speed(level, a):
@@ -253,8 +293,10 @@ def members_from(profile, party=None, professions_by_id=None):
     return out
 
 
-def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=None):
+def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=None, seen=None):
+    """seen: {map: [(x, y)]} spots where the addon saw you gather (they count for more)."""
     d = data()
+    pool = d.get("pools") or {}
     a = d["assumptions"]
     prices = Prices(m, items, cut)
     competition = profile.get("node_competition", 0.5)
@@ -286,15 +328,47 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
     routes = []
     for mid, pts in geo["spawns"].items():
         zone = geo["zones"][mid]
-        mine = [(o, x, y) for o, x, y in pts if node_vals.get(o)]
-        if len(mine) < 3:
+        here = {o for o, _x, _y in pts if node_vals.get(o)}
+        if not here:
             continue
+        top = max(node_vals[o] for o in here)
+
+        def worth(o, top=top):
+            """What stopping for this kind is worth to you here (0: ride past it)."""
+            v = node_vals.get(o) or 0.0
+            if v and pool.get("skip_grey_below"):
+                node = geo["nodes"][o]
+                grey = skill_color(node["profession"], node["skill"], best_skill.get(node["profession"], 0)) == "grey"
+                if grey and v < pool["skip_grey_below"] * top:
+                    return 0.0
+            return v
+        confirmed = (seen or {}).get(mid) or []
+        spots = []
+        for x, y, shares in spots_of(pts, geo["nodes"]):
+            ev = sum(s * worth(o) for o, s in shares.items())
+            if ev <= 0:
+                continue
+            if any(_dist((x, y), q, zone) < 15 for q in confirmed):
+                ev *= pool.get("seen_bonus", 1.0)
+            spots.append((x, y, shares, ev))
+        if len(spots) < 3:
+            continue
+
+        def label(k, spots=spots, worth=worth):
+            kinds = sorted(((s * worth(o), o) for o, s in spots[k][2].items() if worth(o)), reverse=True)
+            return "/".join(short_name(geo["nodes"][o]["name"]) for _v, o in kinds[:2])
         start = current_pos if current_map == mid else None
-        r = plan_route(zone, mine, lambda o: node_vals[o], cell=a["route_cell_permille"],
-                       max_cells=a["route_max_cells"], start=start,
-                       name_of=lambda o: geo["nodes"][o]["name"])
+        r = plan_route(zone, [(k, x, y) for k, (x, y, _s, _e) in enumerate(spots)], lambda k: spots[k][3],
+                       cell=a["route_cell_permille"], max_cells=a["route_max_cells"], start=start, name_of=label)
         if not r:
             continue
+        # nodes of each kind you'd find on the loop: each spot counts once, split by its odds
+        covered = defaultdict(float)
+        for k in r["covered"]:
+            for o, s in spots[k][2].items():
+                if worth(o):
+                    covered[o] += s
+        r["covered"] = dict(covered)
         travel_s = max(60.0, r["loop_yards"] / speed)
         availability = min(1.0, travel_s / RESPAWN_SECONDS)
         by_prof = defaultdict(float)
@@ -316,7 +390,7 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
                 units_h[iid] += f * loops_h * chance * qty
             color = skill_color(node["profession"], node["skill"], best_skill.get(node["profession"], 0))
             skillups[node["profession"]] += f * loops_h * SKILLUP_CHANCE.get(color, 0)
-            mix.append({"node": node["name"], "profession": node["profession"], "spawns": r["covered"][oid],
+            mix.append({"node": node["name"], "profession": node["profession"], "spawns": round(r["covered"][oid], 1),
                         "skill": node["skill"], "color": color, "value_node": round(node_vals[oid])})
         item_rows, gold_h, proven_h = [], 0.0, 0.0
         for iid, u in units_h.items():
