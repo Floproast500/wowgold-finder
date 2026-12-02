@@ -1,0 +1,41 @@
+WoW Gold Finder (WoW: Forever)
+==============================
+
+1. Install it (or run it from this folder)
+   Windows: double-click Install.bat to install (Start menu + desktop shortcut, and the
+            in-game addon), or WoWGold.bat to run it from this folder.
+            (if Windows says "Windows protected your PC": More info -> Run anyway)
+   Linux:   sh WoWGold-Finder-...-linux-installer.run   (installs), or ./WoWGold.sh in
+            the unpacked linux-x64 folder.
+
+   Your web browser opens the app at http://127.0.0.1:8650
+   It runs only on your PC.
+
+2. Get a free Blizzard API key (about 2 minutes)
+   - Go to https://develop.battle.net/access/clients and log in.
+   - Click "Create Client":
+       Client Name:  something unique, e.g. yourname-gold-finder-4821
+                     (a "500 INTERNAL_SERVER_ERROR" means the name is taken)
+       Redirect URLs: leave empty
+       Service URL:   leave empty, tick "I do not have a service URL"
+       Intended Use:  "Personal desktop app on my own PC that reads WoW auction
+                      house and recipe data to find trading opportunities."
+   - Save, then copy the Client ID and Client Secret.
+   - In the app: Setup -> paste both -> Save & test.
+
+3. In the app: My Character -> type your character's name and surname -> Import.
+
+4. Optional: Setup -> turn on "Collect prices in the background" so prices are
+   saved every hour whenever your PC is on (no window needed).
+
+5. Optional: Setup -> In-game addon -> Install addon, then restart WoW.
+   In game: /wgf (quests, gathering, party), prices in tooltips, and a panel
+   next to the auction house. Type /reload for the newest prices.
+
+6. Optional: Setup -> Phone access, to use the app from your phone anywhere
+   (needs the free Tailscale app on your PC and phone).
+
+Sharing: give friends the original zip, not your folder (your data/ folder holds
+your API key). Updating: unzip the new version and copy your old data/ folder in.
+
+Everything else, including troubleshooting: README.md

@@ -1,0 +1,30 @@
+"""Imported first by every test module: tests must never read or write the real data/ folder
+(your API key, profile and price history). Points the app at a throwaway folder and sets
+WOWGOLD_TESTING, which makes the app refuse to touch the real folder at all."""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+if not os.environ.get("WOWGOLD_TESTING"):
+    TMP = tempfile.mkdtemp(prefix="wowgold-tests-")
+    os.environ["WOWGOLD_TESTING"] = "1"
+    os.environ["WOWGOLD_DATA_DIR"] = TMP
+    os.environ["WOWGOLD_CONFIG"] = os.path.join(TMP, "config.json")
+    os.environ["WOWGOLD_REFRESH_MINUTES"] = "0"
+    for k in ("BLIZZARD_CLIENT_ID", "BLIZZARD_CLIENT_SECRET"):
+        os.environ.pop(k, None)
+    os.environ["WOWGOLD_FOREVERDB_URL"] = ""  # never download community data in tests
+    os.environ["WOWGOLD_WOW_DIR"] = os.path.join(TMP, "no-wow-here")  # never touch your real WoW folder
+
+if "wowgold.config" in sys.modules:  # imported before us: re-point it
+    cfg = sys.modules["wowgold.config"]
+    cfg.DATA_DIR = Path(os.environ["WOWGOLD_DATA_DIR"])
+    cfg.DB_PATH = cfg.DATA_DIR / "wowgold.db"
+    cfg.CONFIG_PATH = Path(os.environ["WOWGOLD_CONFIG"])
+if "wowgold.foreverdb" in sys.modules:
+    sys.modules["wowgold.foreverdb"].URL = os.environ.get("WOWGOLD_FOREVERDB_URL", "")

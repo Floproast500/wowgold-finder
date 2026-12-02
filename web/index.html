@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WoW Gold Finder</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%23e8b923' stroke='%23a37a10' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="login" id="login" hidden>
+  <form class="card" id="login-form" autocomplete="on">
+    <h3><span class="coin"></span> WoW Gold Finder</h3>
+    <p class="muted small">Enter the Phone access password you set on your PC.</p>
+    <input type="password" id="login-password" autocomplete="current-password" placeholder="Password" required>
+    <div class="actions"><button type="submit" class="btn primary">Sign in</button><span id="login-msg" class="small"></span></div>
+  </form>
+</div>
+<header class="topbar">
+  <div class="brand"><span class="coin"></span>WoW Gold Finder <small>Forever</small></div>
+  <div class="context" id="context"></div>
+  <div class="job" id="job" hidden>
+    <span class="spinner"></span><span id="job-msg"></span>
+    <div class="bar"><div id="job-bar"></div></div>
+  </div>
+  <div class="data-age" id="data-age"></div>
+  <button id="btn-bell" class="btn ghost bell" title="Alerts">🔔<span id="bell-count" hidden></span></button>
+  <button id="btn-refresh" class="btn" title="Check Blizzard for a new auction snapshot">Refresh</button>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="plan">Plan</button>
+  <button data-tab="crafting">Crafting</button>
+  <button data-tab="gathering">Gathering</button>
+  <button data-tab="flips">Flips</button>
+  <button data-tab="trends">Trends</button>
+  <button data-tab="market">Market</button>
+  <button data-tab="vendor">Vendor</button>
+  <button data-tab="arbitrage">Cross-AH</button>
+  <button data-tab="forever">Forever</button>
+  <button data-tab="character">My Character</button>
+  <button data-tab="setup">Setup</button>
+</nav>
+
+<div class="alerts-panel" id="alerts-panel" hidden>
+  <div class="row" style="justify-content:space-between"><h4>Alerts</h4><button class="btn" id="btn-alerts-read">Mark all read</button></div>
+  <div id="alerts-list"></div>
+  <p class="muted small">Set alerts from any item's chart panel. They're checked after every new snapshot, including by the background collector.</p>
+</div>
+<div id="warnings"></div>
+
+<main>
+  <!-- CRAFTING -->
+  <section class="panel" id="tab-crafting" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Crafting profit</h2>
+        <p class="muted">Recipes you can craft, priced with what reagents cost right now (auction house, vendor, or crafting them yourself) against what the result sells for after the auction house cut.</p>
+      </div>
+      <input class="filter" data-filter="crafting" placeholder="Filter…">
+    </div>
+    <div class="meta" id="crafting-meta"></div>
+    <div class="table-wrap" id="crafting-table"></div>
+  </section>
+
+  <!-- FLIPS -->
+  <section class="panel" id="tab-plan" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Your plan</h2>
+        <p class="muted" id="plan-intro">The best mix of trades, crafts and gathering for your gold and your time, right now. Tasks never compete for the same listings or buyers.</p>
+      </div>
+      <div class="row">
+        <div class="seg" data-opt="planMode"><button data-v="gold" class="on" title="Return on your gold per day it's tied up">Return on gold</button><button data-v="hour" title="Profit per hour you play (gathering counts)">Profit per hour</button><button data-v="quick" title="Gold you'll actually have back within a day">Quickest gold</button></div>
+        <div class="seg" data-opt="party"><button data-v="0" class="on">Solo</button><button data-v="1">Party</button></div>
+      </div>
+    </div>
+    <div class="meta" id="plan-meta"></div>
+    <div id="plan-summary" class="plan-summary"></div>
+    <div class="table-wrap" id="plan-table"></div>
+    <div class="card" id="shopping-card">
+      <h3>Shopping list <small class="muted">the in-game addon shows this at the auction house</small></h3>
+      <div class="table-wrap" id="shopping-table"></div>
+    </div>
+    <div id="plan-skipped" class="muted small"></div>
+  </section>
+
+  <section class="panel" id="tab-gathering" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Gathering</h2>
+        <p class="muted">Where your Mining, Herbalism, Skinning and Fishing make the most gold at your skill, valued at what buyers pay on your auction house, with a loop through each zone's best spots.</p>
+      </div>
+      <div class="row">
+        <div class="seg" data-opt="party"><button data-v="0" class="on">Solo</button><button data-v="1">Party</button></div>
+      </div>
+    </div>
+    <div class="meta" id="gathering-meta"></div>
+    <div class="card">
+      <h3>Best routes for gold</h3>
+      <div class="table-wrap" id="routes-table"></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>Level up fastest</h3><div id="leveling"></div></div>
+      <div class="card"><h3>Coming up</h3><div id="unlocks"></div></div>
+    </div>
+    <div class="card" id="skin-card"><h3>Skinning</h3><div class="table-wrap" id="skinning-table"></div></div>
+    <div class="card" id="fish-card"><h3>Fishing</h3><div class="table-wrap" id="fishing-table"></div></div>
+    <p class="muted small" id="gathering-notes"></p>
+  </section>
+
+  <section class="panel" id="tab-flips" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Flips</h2>
+        <p class="muted">Items with listings priced well under the rest of the market. Buy the cheap ones, relist just under the next price.</p>
+      </div>
+      <div class="row">
+        <div class="seg" data-house="flips"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
+        <input class="filter" data-filter="flips" placeholder="Filter…">
+      </div>
+    </div>
+    <div class="meta" id="flips-meta"></div>
+    <div class="table-wrap" id="flips-table"></div>
+  </section>
+
+  <!-- TRENDS -->
+  <section class="panel" id="tab-trends" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Trends &amp; patterns</h2>
+        <p class="muted" id="trends-coverage"></p>
+      </div>
+      <div class="row">
+        <div class="seg" data-house="trends"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
+        <input class="filter" data-filter="trends" placeholder="Filter…">
+      </div>
+    </div>
+    <div class="profile-card" id="hour-profile"></div>
+    <div class="chips" id="signal-chips"></div>
+    <details class="legend">
+      <summary>What do the patterns mean?</summary>
+      <dl id="signal-legend"></dl>
+    </details>
+    <div class="table-wrap" id="trends-table"></div>
+  </section>
+
+  <!-- MARKET -->
+  <section class="panel" id="tab-market" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Market</h2>
+        <p class="muted">Every item on your auction house. Star items to build a watchlist; click any item for its chart.</p>
+      </div>
+      <div class="row">
+        <div class="seg" data-house="market"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
+        <input class="filter" data-filter="market" placeholder="Search items…">
+      </div>
+    </div>
+    <div class="chips" id="market-chips"></div>
+    <div class="table-wrap" id="market-table"></div>
+  </section>
+
+  <!-- VENDOR -->
+  <section class="panel" id="tab-vendor" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Vendor flips</h2>
+        <p class="muted">Listings cheaper than what a vendor pays for the item. Buy, then sell to any vendor. No risk, no auction house cut.</p>
+      </div>
+      <div class="row">
+        <div class="seg" data-house="vendor"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
+        <input class="filter" data-filter="vendor" placeholder="Filter…">
+      </div>
+    </div>
+    <div class="table-wrap" id="vendor-table"></div>
+  </section>
+
+  <!-- ARBITRAGE -->
+  <section class="panel" id="tab-arbitrage" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Cross-AH arbitrage</h2>
+        <p class="muted">Price gaps between your faction's auction house and the neutral Blackwater auction house (Booty Bay, Gadgetzan, Everlook). Buy on one, carry it over, sell on the other.</p>
+      </div>
+      <input class="filter" data-filter="arbitrage" placeholder="Filter…">
+    </div>
+    <div class="meta" id="arbitrage-meta"></div>
+    <div class="table-wrap" id="arbitrage-table"></div>
+  </section>
+
+  <!-- FOREVER -->
+  <section class="panel" id="tab-forever" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>WoW: Forever markets</h2>
+        <p class="muted">Gold-making that only exists in Forever: Waylaid Crates for Merchant's Favor, disenchanting gear for enchanting materials, and Craftsman's Writs.</p>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Waylaid Crates → Merchant's Favor</h3>
+      <p class="muted small">Fill a Waylaid Crate with one bundle and hand it in at your faction's trade representative (Horde: Dokimi, west of the Crossroads; Alliance: Marcy Baker, Three Corners, Redridge) for Merchant's Favor and some silver. Favor buys about 316 recipes, the Pack Kodo mount and more, and can't be bought any other way. This table shows the cheapest Favor: buying (or crafting) the bundle, plus the crate itself, minus the silver you get back. Crafted crates pay twice the Favor of gathered ones.</p>
+      <div id="favor-buys" class="small"></div>
+      <div class="table-wrap" id="crates-table"></div>
+    </div>
+    <div class="card">
+      <h3>Disenchanting</h3>
+      <div class="meta" id="disenchant-meta"></div>
+      <div class="table-wrap" id="disenchant-table"></div>
+    </div>
+    <div class="card">
+      <h3>Craftsman's Writs</h3>
+      <p class="muted small">Writs on your auction house, with the cost of the item each one asks for (bought or crafted). Turning one in gives reputation (75 / 125 / 200 by tier) and a coin pouch. Reported pouch averages are about 35s / 75s / 1g 52s, not confirmed. Mostly a cheap way to buy reputation; each order is a daily quest.</p>
+      <div class="table-wrap" id="writs-table"></div>
+    </div>
+  </section>
+
+  <!-- CHARACTER -->
+  <section class="panel narrow" id="tab-character" hidden>
+    <h2>My character</h2>
+    <form id="profile-form" autocomplete="off">
+      <div class="card">
+        <h3>Import from the Armory <small class="muted">optional, fills in everything below</small></h3>
+        <p class="muted">Characters appear in Blizzard's API from level 10, a little while after you log out.</p>
+        <div class="grid3">
+          <label>Name<input id="imp-name" placeholder="Brumboldt"></label>
+          <label>Surname<input id="imp-surname" placeholder="Doomlet"></label>
+          <div class="end"><button type="button" class="btn primary" id="btn-import">Import</button></div>
+        </div>
+        <div id="import-info" class="muted"></div>
+      </div>
+
+      <div class="card">
+        <h3>Where you trade</h3>
+        <div class="grid2">
+          <label>Ruleset<select name="ruleset" id="f-ruleset"></select></label>
+          <label>Faction
+            <select name="faction" id="f-faction"><option value="alliance">Alliance</option><option value="horde">Horde</option></select>
+          </label>
+        </div>
+        <p class="muted small">The shard or layer you're on doesn't matter: every shard on your ruleset shares your faction's auction house and the neutral Blackwater one.</p>
+        <label class="gold-input">Gold you can spend<span><input type="number" name="gold" id="f-gold" min="0" step="1"> g</span></label>
+      </div>
+
+      <div class="card">
+        <h3>Professions</h3>
+        <div id="prof-rows"></div>
+        <button type="button" class="btn" id="btn-add-prof">+ Add profession</button>
+        <label class="check" id="known-toggle" hidden><input type="checkbox" name="use_known_recipes" id="f-known"> Only show recipes my imported character knows</label>
+        <p class="muted small" id="prof-hint"></p>
+      </div>
+
+      <div class="card">
+        <h3>Party <small class="muted">for party plans and routes</small></h3>
+        <div id="party-rows"></div>
+        <div class="grid3">
+          <label>Name<input id="party-name" placeholder="Tessa"></label>
+          <label>Surname<input id="party-surname" placeholder="Ironbrook"></label>
+          <div class="end"><button type="button" class="btn" id="btn-party-add">Add</button></div>
+        </div>
+        <div id="party-msg" class="small"></div>
+        <p class="muted small">Read from Blizzard's API (characters level 10 and up, as of their last logout), refreshed every few hours. With the in-game addon, the people you group with are added automatically. Gold always stays private: party plans only spend yours.</p>
+      </div>
+
+      <div class="card">
+        <h3>Materials you have <small class="muted">ore, herbs, leather… you gathered or bought earlier</small></h3>
+        <div id="own-rows"></div>
+        <div class="row"><input id="own-search" placeholder="Add an item: type its name" style="max-width:260px"><span id="own-results"></span></div>
+        <label>Crafting values them at
+          <select id="f-own-value">
+            <option value="market">what selling them raw would net you (recommended)</option>
+            <option value="free">nothing (they cost you only time)</option>
+          </select>
+        </label>
+        <p class="muted small">Crafting uses your own materials first. "What selling them raw would net you" is their real cost: a craft only shows a profit if it beats selling the materials as they are.</p>
+      </div>
+
+      <details class="card">
+        <summary><h3>Advanced</h3></summary>
+        <div class="grid3">
+          <label>Faction AH cut %<input type="number" step="0.5" min="0" max="90" id="f-faction-cut"></label>
+          <label>Blackwater AH cut %<input type="number" step="0.5" min="0" max="90" id="f-bw-cut"></label>
+          <label>Minimum profit (g)<input type="number" step="0.1" min="0" id="f-min-profit"></label>
+          <label>Minimum return %<input type="number" step="1" min="0" id="f-min-roi"></label>
+          <label>Max crafts per recipe<input type="number" step="1" min="1" id="f-max-crafts"></label>
+          <label>Price memory (days)<input type="number" step="1" min="1" max="14" id="f-hist-days"></label>
+          <label>Auction length you post
+            <select id="f-post-hours"><option value="2">2 hours</option><option value="8">8 hours</option><option value="24">24 hours</option></select>
+          </label>
+          <label>Faction deposit % (24h)<input type="number" step="1" min="0" id="f-dep-faction"></label>
+          <label>Blackwater deposit % (24h)<input type="number" step="1" min="0" id="f-dep-bw"></label>
+          <label title="Share of gathering nodes other players get to before you. More players = higher.">Nodes taken by others %<input type="number" step="5" min="0" max="95" id="f-competition"></label>
+          <label title="Creatures you kill an hour while skinning (solo)">Kills per hour<input type="number" step="5" min="1" max="400" id="f-kill-rate"></label>
+        </div>
+        <label class="check"><input type="checkbox" id="f-other"> Also collect the other faction's auction house (better Blackwater prices: Blackwater buyers are mostly the other faction)</label>
+        <p class="muted small">Deposits are a share of the item's vendor price, refunded when it sells and lost when it expires or you cancel. Forever's measured rates for a 24h auction: 60% at faction houses, 300% at Blackwater (shorter auctions cost proportionally less). Profits already subtract the deposits you can expect to lose.</p>
+        <p class="muted small">"Price memory" is how many days of snapshots the reference price (median) uses. Return % = profit ÷ money spent.</p>
+      </details>
+
+      <div class="actions"><button type="submit" class="btn primary">Save</button><span id="save-msg" class="muted"></span></div>
+    </form>
+  </section>
+
+  <!-- SETUP -->
+  <section class="panel narrow" id="tab-setup" hidden>
+    <h2>Setup</h2>
+    <div class="card" id="remote-note" hidden>
+      <p>You're connected from your phone. Settings that change this PC (API key, background collection, the addon, phone access, restart) can only be changed on the PC. <button class="btn" id="btn-logout">Sign out</button></p>
+    </div>
+    <div class="card" id="cred-card">
+      <h3>Blizzard API key</h3>
+      <p>The app reads auction data from Blizzard's official API. You need a free API client (about 2 minutes):</p>
+      <ol>
+        <li>Open <code>https://develop.battle.net/access/clients</code> and log in with your Battle.net account.</li>
+        <li>Click <b>Create Client</b> and fill in:
+          <ul>
+            <li><b>Client Name</b>: names must be unique across all of Battle.net, so add something personal, e.g. "yourname-gold-finder-4821". If Save shows <b>500 INTERNAL_SERVER_ERROR</b>, the name is already taken; pick another.</li>
+            <li><b>Redirect URLs</b>: leave empty. <b>Service URL</b>: leave empty and tick "I do not have a service URL for this client".</li>
+            <li><b>Intended Use</b>: e.g. "Personal desktop app running on my own PC. Reads WoW auction house, item and recipe data with the Game Data API (client credentials) to find crafting and trading opportunities for my characters. Not a public website."</li>
+          </ul>
+        </li>
+        <li>Copy the <b>Client ID</b> and <b>Client Secret</b> into the boxes below.</li>
+      </ol>
+      <p class="muted small">The key is saved only on this computer, in <code>data/config.json</code> inside the app folder. Don't share that file. When you share the app, share the original zip, not your folder.</p>
+      <p id="cred-saved" class="ok" hidden>✓ Your API key is saved on this computer. The boxes stay empty for safety; fill them in only to replace the key.</p>
+      <form id="cred-form" autocomplete="off">
+        <div class="grid2">
+          <label>Client ID<input id="f-cid" spellcheck="false"></label>
+          <label>Client Secret<input id="f-secret" type="password" spellcheck="false"></label>
+        </div>
+        <div class="actions"><button type="submit" class="btn primary">Save &amp; test</button><span id="cred-msg"></span></div>
+      </form>
+    </div>
+    <div class="card" id="addon-card" hidden>
+      <h3>In-game addon <small class="muted">prices in tooltips, an auction house panel, gathering and gold-making quests</small></h3>
+      <div id="addon-status" class="small"></div>
+      <div class="grid2">
+        <label>WoW: Forever folder (the one named _forever_)<input id="addon-path" spellcheck="false" placeholder="…/World of Warcraft/_forever_"></label>
+        <div class="end"><button type="button" class="btn" id="btn-addon-path">Use this folder</button></div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn primary" id="btn-addon-install">Install addon</button>
+        <button type="button" class="btn" id="btn-addon-sync" title="Read what the addon saved and send it fresh prices">Sync now</button>
+        <button type="button" class="btn" id="btn-addon-remove">Remove addon</button>
+        <span id="addon-msg" class="small"></span>
+      </div>
+      <label class="check"><input type="checkbox" id="f-addon-gold"> Use my character's gold from the game as "Gold you can spend"</label>
+      <details class="small"><summary>How it works</summary>
+        <ul>
+          <li>Install once, then <b>restart WoW</b> (new addons only load when the game starts). Make sure "WoW Gold Finder" is ticked under AddOns on the character screen.</li>
+          <li>The app sends fresh prices, your plan and gathering routes after every new auction snapshot. Type <code>/reload</code> in game to load them (WoW only reads addon files at login and reload).</li>
+          <li>The addon sends back your skills, zone, gold, materials in your bags and bank, your party and how your quests went whenever you <code>/reload</code> or log out. <code>/wgf sync</code> does that in one step.</li>
+          <li>In game: <code>/wgf</code> opens quests, gathering and party; the coin button on the minimap does too. The panel next to the auction house shows your shopping list, what to sell and deals as you search. Buying and posting stay your own clicks.</li>
+        </ul>
+      </details>
+    </div>
+    <div class="card pc-only" id="remote-card">
+      <div class="switch-row">
+        <div>
+          <h3>Phone access <small class="muted">check prices and your plan from anywhere</small></h3>
+          <p class="muted small">Uses <b>Tailscale</b> (free): it connects your phone to this PC privately, over HTTPS, from anywhere. Nobody else can reach the app and no router settings change. The app also asks for a password.</p>
+        </div>
+        <label class="switch" title="Phone access"><input type="checkbox" id="f-remote"><span></span></label>
+      </div>
+      <ol class="small" id="remote-steps"></ol>
+      <div class="grid2">
+        <label>Phone access password<input type="password" id="remote-password" autocomplete="new-password" placeholder="at least 8 characters"></label>
+        <div class="end"><button type="button" class="btn" id="btn-remote-password">Set password</button></div>
+      </div>
+      <div id="remote-url"></div>
+      <div class="actions"><button type="button" class="btn" id="btn-remote-signout">Sign out all phones</button><span id="remote-msg" class="small"></span></div>
+    </div>
+    <div class="card" id="bg-card" hidden>
+      <div class="switch-row">
+        <div>
+          <h3>Collect prices in the background</h3>
+          <p class="muted small">Starts silently (no window) whenever you log in to your PC and saves every new hourly auction snapshot, so your price history, trends and sales numbers keep growing even when this page is closed. Open the app any time with WoWGold.sh or WoWGold.bat; it connects to the background copy instantly.</p>
+        </div>
+        <label class="switch" title="Collect prices in the background"><input type="checkbox" id="f-bg"><span></span></label>
+      </div>
+      <div id="bg-msg" class="small"></div>
+    </div>
+    <div class="card">
+      <h3>Battle.net account</h3>
+      <p class="muted small">Blizzard keeps a separate copy of the game data for each Battle.net account region. Most players never change this. Importing a character picks it automatically.</p>
+      <div class="grid2">
+        <label>Account region<select id="f-region"></select></label>
+        <div class="end"><span id="region-msg" class="muted small"></span></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Data</h3>
+      <div id="data-status"></div>
+      <div class="actions">
+        <button class="btn" id="btn-refresh2">Check for new auction data</button>
+        <button class="btn" id="btn-resync">Reload game data (professions, recipes)</button>
+      </div>
+      <div class="actions">
+        <button class="btn" data-app="restart" title="Restart the app (e.g. after an update). Takes a few seconds.">Restart app</button>
+        <button class="btn" data-app="quit" title="Stop the app. Start it again with WoWGold.sh / WoWGold.bat.">Quit app</button>
+        <span id="app-msg" class="muted small"></span>
+      </div>
+    </div>
+    <div class="card about">
+      <h3>How it works</h3>
+      <ul>
+        <li><b>Prices:</b> Blizzard publishes a full auction house snapshot once an hour. While the app is open it checks every few minutes and downloads each new one. The longer it runs, the more history the charts and trend signals have.</li>
+        <li><b>Market value</b> is the typical cheapest price: the average of the cheapest 15-30% of listings, ignoring outliers. "Median" is that value's median over your price-memory window.</li>
+        <li><b>Proven vs unproven:</b> "Sell at" prices come from what buyers actually paid, read from auctions that disappeared between hourly snapshots. Listings priced well above the market that vanish are treated as cancelled or expired, not sold, so overpriced "never sells" listings don't count. Opportunities without confirmed sales are hidden until you click "show unproven". Items sold by NPC vendors are never priced above the vendor's price.</li>
+        <li><b>Sold per day</b> is an estimate. Blizzard doesn't publish sales, so an auction that disappears with hours still left is counted as sold. Cancelled auctions are counted too, so treat it as an upper bound.</li>
+        <li><b>Recipe skill levels</b> come from the game client's data (via wago.tools) and are estimates (~). Import your character to use your exact known recipes.</li>
+        <li><b>Auction house IDs</b> per ruleset come from community research; Blizzard hasn't documented them yet. The app warns you if a house's name doesn't match.</li>
+        <li>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts</a> (Apache 2.0).</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<!-- ITEM DRAWER -->
+<div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+<aside class="drawer" id="drawer" hidden aria-label="Item details">
+  <div class="drawer-head">
+    <button class="star" id="d-star" title="Add to watchlist">☆</button>
+    <div class="d-title">
+      <div id="d-name" class="d-name"></div>
+      <div id="d-sub" class="muted small"></div>
+    </div>
+    <button class="btn ghost" id="d-close" aria-label="Close">✕</button>
+  </div>
+  <div class="d-quote">
+    <div class="d-price" id="d-price"></div>
+    <div id="d-change"></div>
+  </div>
+  <div class="d-stats" id="d-stats"></div>
+  <div id="d-signals" class="d-signals"></div>
+  <div class="d-controls">
+    <div class="seg" id="d-interval"><button data-v="1h">1H</button><button data-v="6h" class="on">6H</button><button data-v="1d">1D</button></div>
+    <div class="seg" id="d-house"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
+    <label class="check"><input type="checkbox" id="d-ma" checked> Moving averages</label>
+    <label class="check"><input type="checkbox" id="d-min" checked> Cheapest</label>
+    <label class="check"><input type="checkbox" id="d-other"> <span id="d-other-label">Other AH</span></label>
+    <div class="seg" id="d-vol"><button data-v="sold" class="on">Vol: sold</button><button data-v="listed">listed</button></div>
+  </div>
+  <div class="chart" id="d-chart"></div>
+  <div class="chart-legend" id="d-legend"></div>
+  <div class="d-alerts">
+    <h4>Alert me <small class="muted">checked after every new snapshot</small></h4>
+    <div id="d-alert-list"></div>
+    <div class="row">
+      <select id="d-alert-kind">
+        <option value="below">Cheapest listing at or below</option>
+        <option value="above">Market value at or above</option>
+        <option value="buy_signal">A buy pattern appears (dip, oversold, range…)</option>
+        <option value="supply_below">Listed units at or below</option>
+      </select>
+      <input id="d-alert-value" type="number" step="any" min="0" style="width:120px" placeholder="gold">
+      <button class="btn" id="d-alert-add">Add alert</button>
+    </div>
+  </div>
+  <div class="d-bottom">
+    <div>
+      <h4>Order book <small class="muted">cheapest 25 prices</small></h4>
+      <div id="d-book"></div>
+    </div>
+    <div>
+      <h4>Time of day <small class="muted">price vs the surrounding 24 hours, your time</small></h4>
+      <div id="d-profile"></div>
+    </div>
+  </div>
+</aside>
+
+<script src="vendor/lightweight-charts.standalone.production.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

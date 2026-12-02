@@ -1,0 +1,218 @@
+"""Community game data for WoW: Forever from forever-db (github.com/Woulve/forever-db, GPL-3.0).
+
+forever-db merges the Forever game client with Questie, AllTheThings, vmangos/cmangos and
+pfQuest data, and is rebuilt daily. The app downloads it once a week (about 20 MB) and keeps
+only what it uses:
+  - names for items Blizzard's API doesn't know (most new Forever items 404 there),
+  - gathering nodes (required Mining/Herbalism skill) and every spot they can spawn,
+  - zone names and sizes in yards (for routes),
+  - which creatures can be skinned for which leather, their levels and where they live.
+
+The full file is about 85 MB of JSON, mostly quest/locale text. Parsing all of it would need
+~700 MB of memory, so only the needed top-level tables are decoded, straight from the text.
+"""
+import gzip
+import json
+import os
+import re
+import time
+import urllib.request
+
+URL = os.environ.get("WOWGOLD_FOREVERDB_URL",
+                     "https://github.com/Woulve/forever-db/releases/latest/download/forever.json.gz")
+REFRESH_DAYS = 7
+RETRY_HOURS = 24
+MAX_BYTES = 400 * 1024 * 1024
+
+QUALITY = {0: "POOR", 1: "COMMON", 2: "UNCOMMON", 3: "RARE", 4: "EPIC", 5: "LEGENDARY", 6: "ARTIFACT",
+           7: "HEIRLOOM"}
+ITEM_CLASS = {0: "Consumable", 1: "Container", 2: "Weapon", 3: "Gem", 4: "Armor", 5: "Reagent",
+              6: "Projectile", 7: "Trade Goods", 9: "Recipe", 11: "Quiver", 12: "Quest", 13: "Key",
+              15: "Miscellaneous", 16: "Glyph"}
+ZONE_TYPE = 3  # uiMap type "zone"
+
+
+def needs_sync(db, now=None):
+    if not URL:
+        return False  # switched off (WOWGOLD_FOREVERDB_URL="")
+    now = now or time.time()
+    meta = db.kv_get("foreverdb_meta") or {}
+    if meta.get("fetched_at", 0) > now - REFRESH_DAYS * 86400:
+        return False
+    return (db.kv_get("foreverdb_error") or {}).get("at", 0) < now - RETRY_HOURS * 3600
+
+
+def download(url=URL, timeout=120):
+    req = urllib.request.Request(url, headers={"User-Agent": "wowgold-local/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError("forever-db download is unexpectedly large")
+    if data[:2] == b"\x1f\x8b":
+        data = gzip.decompress(data)
+    return data
+
+
+# ---- decoding selected tables ----------------------------------------------------------
+
+def _decode_at(raw, pos):
+    """Decode the JSON value starting at byte offset pos (the text is ASCII-escaped JSON)."""
+    window = 4 << 20
+    dec = json.JSONDecoder()
+    while True:
+        chunk = raw[pos:pos + window].decode("utf-8", "replace")
+        try:
+            return dec.raw_decode(chunk)[0]
+        except json.JSONDecodeError:
+            if pos + window >= len(raw):
+                raise
+            window *= 4
+
+
+def _valid(name, v):
+    if not isinstance(v, dict) or not v:
+        return False
+    k, x = next(iter(v.items()))
+    if name == "spz":
+        return k[:1] in ("c", "o") and isinstance(x, dict)
+    if name == "zbord":
+        return isinstance(x, dict) and "ui" in x
+    if name in ("oskill", "umap", "item", "npc", "obj", "skin"):
+        return k.lstrip("-").isdigit() and isinstance(x, list)
+    return True
+
+
+def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", "npc")):
+    """{name: decoded table} for top-level tables of the forever-db JSON. The same key can
+    also appear nested (e.g. meta counts), so every candidate is checked and the biggest
+    valid one wins."""
+    out = {}
+    for name in names:
+        best = None
+        for m in re.finditer(b'"' + name.encode() + b'":\\{', raw):
+            try:
+                v = _decode_at(raw, m.end() - 1)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if _valid(name, v) and (best is None or len(v) > len(best)):
+                best = v
+        if best is None:
+            raise ValueError(f"forever-db has no '{name}' table (format changed?)")
+        out[name] = best
+    return out
+
+
+def _pairs(coords):
+    return list(zip(coords[0::2], coords[1::2]))
+
+
+def zone_sizes(zbord):
+    """{uiMap id: (width, height) in yards} from zone borders, which forever-db stores in both
+    map (0-1000 per axis) and world (yards) coordinates. Map x runs along world -y."""
+    out = {}
+    for v in zbord.values():
+        ui, m, w = v.get("ui"), v.get("m"), v.get("w")
+        if not ui or not m or not w:
+            continue
+        mx = [x for poly in m for x in poly[0::2]]
+        my = [y for poly in m for y in poly[1::2]]
+        wx = [x for poly in w for x in poly[0::2]]
+        wy = [y for poly in w for y in poly[1::2]]
+        if not mx or not wx or max(mx) == min(mx) or max(my) == min(my):
+            continue
+        width = (max(wy) - min(wy)) / (max(mx) - min(mx)) * 1000
+        height = (max(wx) - min(wx)) / (max(my) - min(my)) * 1000
+        if width > 0 and height > 0:
+            out[int(ui)] = (round(width, 1), round(height, 1))
+    return out
+
+
+def extract(t):
+    """Rows for the app's tables from decoded forever-db tables."""
+    items = []
+    for k, v in t["item"].items():
+        if not k.isdigit() or not v:
+            continue
+        name = v[0] if isinstance(v[0], str) and v[0] else None
+        get = lambda i: v[i] if len(v) > i and isinstance(v[i], int) else None  # noqa: E731
+        items.append((int(k), name, get(1), get(2), get(3), get(4), get(5)))
+
+    nodes = []
+    for oid, val in t["oskill"].items():
+        prof, skill = val[0], val[1]
+        name = ((t["obj"].get(oid) or [None])[0]) or f"Node {oid}"
+        if "Point Check" in name or "should not" in name.lower():
+            continue
+        nodes.append((int(oid), name, prof, int(skill or 0)))
+    node_ids = {n[0] for n in nodes}
+
+    sizes = zone_sizes(t["zbord"])
+    zones = []
+    for mid, v in t["umap"].items():
+        if not mid.isdigit():
+            continue
+        w, h = sizes.get(int(mid), (None, None))
+        zones.append((int(mid), v[0], v[1] if len(v) > 1 else None, v[2] if len(v) > 2 else None, w, h))
+
+    spawns = []
+    for key, by_map in t["spz"].items():
+        if key[:1] != "o" or not key[1:].isdigit() or int(key[1:]) not in node_ids:
+            continue
+        for mid, coords in by_map.items():
+            spawns += [(int(key[1:]), int(mid), x, y) for x, y in _pairs(coords)]
+
+    skin, skinnable = [], set()
+    for iid, rows in t["skin"].items():
+        for npc, chance in rows:
+            skin.append((int(iid), int(npc), chance / 10000))
+            skinnable.add(int(npc))
+    npcs = []
+    for nid in skinnable:
+        v = t["npc"].get(str(nid))
+        if v:
+            npcs.append((nid, v[0], v[2] if len(v) > 2 else None, v[3] if len(v) > 3 else None))
+    npc_spawns = []
+    for nid in skinnable:
+        for mid, coords in (t["spz"].get(f"c{nid}") or {}).items():
+            npc_spawns += [(nid, int(mid), x, y) for x, y in _pairs(coords)]
+    return {"fdb_items": items, "gather_nodes": nodes, "zones": zones, "gather_spawns": spawns,
+            "skin_sources": skin, "npcs": npcs, "npc_spawns": npc_spawns}
+
+
+def store(db, rows):
+    with db.tx():
+        for table, data in rows.items():
+            db.x(f"DELETE FROM {table}")
+            if data:
+                db.many(f"INSERT OR REPLACE INTO {table} VALUES ({','.join('?' * len(data[0]))})", data)
+    apply_item_names(db)
+
+
+def apply_item_names(db):
+    """Give items Blizzard's API doesn't know a name (and quality/class) from forever-db."""
+    with db.tx():
+        for iid, name, q, req, ilvl, cls, _sub in db.q(
+                "SELECT f.id, f.name, f.quality, f.req_level, f.item_level, f.class_id, f.subclass_id "
+                "FROM fdb_items f JOIN items i ON i.id=f.id WHERE i.source='missing' AND f.name IS NOT NULL"):
+            db.x("UPDATE items SET name=?, quality=?, level=?, required_level=?, item_class=?, source='forever-db' "
+                 "WHERE id=?", (name, QUALITY.get(q, "COMMON"), ilvl, req, ITEM_CLASS.get(cls), iid))
+
+
+def sync(db, force=False, url=None):
+    """Download and store forever-db data if it's a week old (or force). Errors are recorded
+    (shown in Setup) and retried a day later; the rest of the app works without this data."""
+    url = URL if url is None else url
+    if not url or (not force and not needs_sync(db)):
+        return None
+    try:
+        raw = download(url)
+        rows = extract(tables(raw))
+        del raw
+        store(db, rows)
+    except Exception as e:  # noqa: BLE001 - optional data source
+        db.kv_set("foreverdb_error", {"at": int(time.time()), "error": f"{type(e).__name__}: {e}"})
+        return None
+    info = {"fetched_at": int(time.time()), "counts": {k: len(v) for k, v in rows.items()}}
+    db.kv_set("foreverdb_meta", info)
+    db.kv_set("foreverdb_error", None)
+    return info

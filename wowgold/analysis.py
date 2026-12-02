@@ -1,0 +1,743 @@
+"""Gold-making opportunity finders. All money values are in copper (1g = 10000c)."""
+import math
+from collections import defaultdict
+
+from . import config, staticdata
+
+COPPER_PER_GOLD = 10000
+MAX_FLIP_LISTINGS = 80   # how deep into an item's listings a flip may buy
+CRAFT_DEPTH = 3          # how many levels of intermediate crafts to consider
+
+
+SUFFIXES = {}  # bonus id -> "of the Owl"; filled by the app from game client data
+
+
+def variant_name(key, base):
+    """'Councillor's Shoulders' + bonus 12720 -> 'Councillor's Shoulders of the Owl'."""
+    if ":b" not in key:
+        return base
+    for b in key.split(":b", 1)[1].split(":")[0].split("."):
+        suffix = SUFFIXES.get(int(b)) if b.isdigit() else None
+        if suffix:
+            return f"{base} {suffix}"
+    return base
+
+
+def _base(key, iid, items):
+    it = items.get(iid) or {}
+    base = it.get("name") or f"Item #{iid}"
+    return {
+        "key": key,
+        "item_id": iid,
+        "name": variant_name(key, base),
+        "quality": it.get("quality") or "COMMON",
+        "variant": ":" in key and variant_name(key, base) == base,  # only tag variants without a known suffix
+        "unknown_item": not it.get("name") or it.get("source") == "missing",
+    }
+
+
+def _days_to_sell(units, per_day):
+    if per_day is None:
+        return None
+    if per_day <= 0:
+        return math.inf
+    return units / per_day
+
+
+def _clean(rows):
+    """JSON can't carry infinity; turn it into None + flag. Also adds return per gold-day."""
+    for r in rows:
+        if r.get("days_to_sell") == math.inf:
+            r["days_to_sell"] = None
+            r["no_recent_sales"] = True
+        r["return_per_day"] = _per_day(r)
+    return rows
+
+
+def _per_day(r):
+    """Profit per unit of gold per day it is tied up: a quick 20% beats a slow 30%."""
+    invested = r.get("cost", 0) * (r.get("crafts") or 1) if "crafts" in r else r.get("cost", 0)
+    profit = r.get("total_profit", r.get("profit"))
+    days = r.get("days_to_sell")
+    if not invested or profit is None or days is None:
+        return None
+    return profit / invested / max(1.0, days)
+
+
+def _filters(s):
+    return int(s["gold"] * COPPER_PER_GOLD), s["min_profit_gold"] * COPPER_PER_GOLD, s["min_roi"]
+
+
+def _vendor_price(iid, items, vendor_ids):
+    """What an NPC vendor charges for this item, or None if vendors don't sell it.
+    Nobody pays more than that on the auction house, whatever people list it for."""
+    if iid not in vendor_ids:
+        return None
+    it = items.get(iid) or {}
+    pp = it.get("purchase_price")
+    return pp / max(1, it.get("purchase_quantity") or 1) if pp else None
+
+
+def _price_source(m, key):
+    if key in m.sold_price:
+        return "sales"
+    return "history" if key in m.hist else "listings"
+
+
+def _deposit(iid, items, s, blackwater):
+    """Deposit per unit for one posting (refunded on sale, lost if it expires or is cancelled).
+    Forever charges a share of the vendor sell price that grows with the auction length:
+    5/20/60% for 2/8/24h at faction houses and 25/100/300% at Blackwater."""
+    vendor = (items.get(iid) or {}).get("sell_price") or 0
+    rate = s["deposit_blackwater"] if blackwater else s["deposit_faction"]
+    return vendor * rate * s["post_hours"] / 24
+
+
+def _relists(hours_to_sell, s):
+    """Expected postings that expire unsold per unit (each one forfeits a deposit).
+    Units sell steadily over hours_to_sell, so the average unit waits half of it.
+    Unknown sales speed: assume one failed posting."""
+    if hours_to_sell is None:
+        return 1.0
+    return max(0.0, hours_to_sell / 2 / s["post_hours"])
+
+
+def _walk(ladder, budget, partial_ok, max_price=None, max_units=None, extra_per_unit=0.0):
+    """Buy from the cheapest listing up, keeping extra_per_unit (deposit) in reserve.
+    Yields (units_so_far, cost_so_far, index, price, level_fully_bought)."""
+    cost = units = 0
+    for i, (p, q) in enumerate(ladder):
+        if max_price is not None and p > max_price:
+            return
+        take = q
+        if max_units is not None:
+            take = min(take, max_units - units)
+        each = p + extra_per_unit
+        if cost + units * extra_per_unit + each * take > budget:
+            take = int((budget - cost - units * extra_per_unit) // each) if partial_ok else 0
+        if take <= 0:
+            return
+        cost += p * take
+        units += take
+        yield units, cost, i, p, take == q
+        if take < q:
+            return
+
+
+def _gone(m, key, price, ref=None):
+    """Per-hour rate at which listings this cheap disappear (the UI turns it into a 'likely
+    gone' hint using the snapshot's age). ref: the value to judge "cheap" against."""
+    fn = getattr(m, "gone_rate", None)
+    r = (fn(key, price, ref) if ref else fn(key, price)) if fn else None
+    return round(r, 4) if r is not None else None
+
+
+def _demand_fields(m, key, net_unit, ahead=0):
+    """What the planner needs to estimate how much of a position actually sells."""
+    feed = m.feed_of.get(key, "items" if ":" in key else "commodities") if hasattr(m, "feed_of") else None
+    return {
+        "feed": feed, "net_unit": round(net_unit, 2) if net_unit else None, "ahead": ahead,
+        "rate_lower": m.rate_lower(key) if hasattr(m, "rate_lower") else None,
+        "n_eff": round(m.n_eff.get(key, 0), 2) if hasattr(m, "n_eff") else None,
+        "phi": round(m.phi.get(feed, 3.0), 2) if hasattr(m, "phi") else None,
+    }
+
+
+def _evidence_fields(m, key):
+    s = m.sold.get(key) or {}
+    return {"evidence": m.evidence(key), "exposure_h": round(m.exposure_h.get(key, 0), 1),
+            "sales_seen": s.get("auctions", 0), "sale_events": s.get("events", 0)}
+
+
+# ---- 1. Flips: buy the cheap end of a market and relist ---------------------------------
+
+def flips(m, items, s, cut, blackwater=False):
+    budget, min_profit, min_roi = _filters(s)
+    vendor_ids = staticdata.vendor_item_ids()
+    out = []
+    for key, lad in m.ladders.items():
+        if len(lad) < 2:
+            continue
+        evidence = m.evidence(key)
+        if evidence == "no-sales":
+            continue  # listed for a long time and nobody bought at a market price
+        iid = m.item_of[key]
+        total = sum(q for _, q in lad)
+        suffix = [0] * (len(lad) + 1)
+        for i in range(len(lad) - 1, -1, -1):
+            suffix[i] = suffix[i + 1] + lad[i][1]
+        hist, mv = m.hist.get(key), m.mv.get(key)
+        # relist no higher than what buyers typically pay (recently, and allowing for the price
+        # trend); unproven: the typical ask, never above the most anyone has actually paid at
+        # any of your auction houses (gear nobody has bought gets no price); never above a
+        # vendor's price either
+        if hasattr(m, "proven_cap"):
+            sold = m.proven_cap(key)
+            cap = sold or m.unproven_cap(key)
+        else:  # a bare test market
+            sold = m.sold_price.get(key)
+            cap = sold or (hist * 1.15 if hist else mv * 1.3)
+        if not cap:
+            continue
+        vcap = _vendor_price(iid, items, vendor_ids)
+        if vcap:
+            cap = min(cap, vcap)
+        rate = m.rate_lower(key)
+        # don't buy more than ~3 days of (cautiously estimated) demand; unproven: a quarter
+        # of what's listed at most
+        max_units = math.ceil(rate * 3) if rate else max(1, total // 4)
+        dep = _deposit(iid, items, s, blackwater)
+        partial = m.feed_of.get(key) == "commodities"
+        best = None
+        for units, cost, i, price, full in _walk(lad[:MAX_FLIP_LISTINGS], budget, partial,
+                                                 max_units=max_units, extra_per_unit=dep):
+            k = i + 1
+            if full:
+                if k >= len(lad):
+                    break
+                if not sold and (len(lad) - k < 3 or suffix[k] < 0.2 * total):
+                    break  # unproven: only trust a resale price backed by real supply
+                nxt = lad[k][0]
+            else:
+                nxt = price  # the rest of this price level is still listed, below anything higher
+            sell = min(nxt - 1, int(cap))
+            if sell <= price:
+                continue
+            hours = units / rate * 24 if rate else None
+            dep_loss = units * dep * _relists(hours, s)
+            profit = units * sell * (1 - cut) - cost - dep_loss
+            if profit >= min_profit and profit / cost >= min_roi and (best is None or profit > best[0]):
+                best = (profit, units, cost, k, price, sell, dep_loss)
+        if not best:
+            continue
+        profit, units, cost, k, price, sell, dep_loss = best
+        spd = m.sold_per_day.get(key)
+        row = _base(key, iid, items)
+        row.update({
+            "listings": k, "units": units, "buy_up_to": price, "cost": cost,
+            "sell_price": sell, "profit": round(profit), "roi": profit / cost,
+            "deposit": round(dep_loss), "deposit_reserve": round(units * dep),
+            "min_price": lad[0][0], "market_value": mv, "hist_value": hist,
+            "sold_price": m.sold_price.get(key), "total_listed": total, "market_share": units / total,
+            "sold_per_day": spd, "days_to_sell": _days_to_sell(units, rate if rate is not None else spd),
+            "price_source": _price_source(m, key), "verified": evidence == "sold",
+            "gone_rate": _gone(m, key, lad[0][0]), "listings_bought": k,
+            "buy_time_left": (getattr(m, "cheapest_tl", {}) or {}).get(key),
+            **_demand_fields(m, key, sell * (1 - cut)),
+            **_evidence_fields(m, key),
+        })
+        out.append(row)
+    out.sort(key=lambda r: r["profit"], reverse=True)
+    return _clean(out)
+
+
+# ---- 2. Vendor flips: listings cheaper than a vendor pays -----------------------------------
+
+def vendor_flips(m, items, s):
+    budget, _, _ = _filters(s)
+    out = []
+    for key, lad in m.ladders.items():
+        it = items.get(m.item_of[key])
+        vendor = (it or {}).get("sell_price") or 0
+        if not vendor or lad[0][0] >= vendor:
+            continue
+        units = cost = 0
+        for units, cost, _i, _p, _f in _walk(lad, budget, m.feed_of.get(key) == "commodities",
+                                              max_price=vendor - 1):
+            pass
+        profit = units * vendor - cost
+        if units and profit >= 100:  # at least 1 silver
+            row = _base(key, m.item_of[key], items)
+            row.update({"units": units, "cost": cost, "vendor_price": vendor, "profit": profit,
+                        "roi": profit / cost if cost else None, "min_price": lad[0][0],
+                        "gone_rate": _gone(m, key, lad[0][0])})
+            out.append(row)
+    out.sort(key=lambda r: r["profit"], reverse=True)
+    return out
+
+
+# ---- 3. Cross-house arbitrage (your faction AH <-> Blackwater) ---------------------------------
+
+OTHER_FACTION_PREMIUM = 1.25  # what the other faction might pay at Blackwater over their own AH
+SHRINK_WEIGHT = 2             # the other faction's price counts like this many sales of evidence
+DEPOSIT_HEAVY = 0.10          # deposit over this share of the price: post for 8 hours instead
+SHORT_POST_HOURS = 8
+
+
+def arbitrage(buy_m, sell_m, items, s, sell_cut, direction, sell_blackwater=False, other_faction=None):
+    budget, min_profit, min_roi = _filters(s)
+    vendor_ids = staticdata.vendor_item_ids()
+    out = []
+    for key, lad in buy_m.ladders.items():
+        iid = buy_m.item_of[key]
+        sell_lad = sell_m.ladders.get(key)
+        hist = sell_m.hist.get(key)
+        sell, evidence = sell_m.sale_price(key)
+        if evidence == "no-sales" or not sell:
+            continue  # nothing actually sells there at a market price
+        if evidence == "unproven" and not hist and (not sell_lad or len(sell_lad) < 3):
+            continue  # too thin to trust an asking price
+        vcap = _vendor_price(iid, items, vendor_ids)
+        if vcap:
+            sell = min(sell, vcap)
+        other_price = None
+        suspect = None
+        if other_faction is not None:
+            # Blackwater buyers are mostly the other faction: they won't pay much more there
+            # than at their own auction house (what they paid there, or ask now if lower)
+            cands = [x for x in (other_faction.sold_price.get(key), other_faction.mv.get(key)) if x]
+            other_price = min(cands) if cands else None
+            if other_price:
+                ref = other_price * OTHER_FACTION_PREMIUM
+                sell = min(sell, ref)
+                # thin Blackwater evidence leans toward what the other faction pays
+                n = (getattr(sell_m, "n_eff", {}) or {}).get(key, 0)
+                sell = min(sell, (n * sell + SHRINK_WEIGHT * ref) / (n + SHRINK_WEIGHT))
+                # far more "sold" at Blackwater than on their own house, at a higher price:
+                # those Blackwater "sales" are more likely cancellations than buyers
+                bw_units = (sell_m.sold.get(key) or {}).get("units", 0)
+                own_units = (other_faction.sold.get(key) or {}).get("units", 0)
+                if bw_units > 3 * max(own_units, 1) and sell >= other_price:
+                    suspect = (f"{bw_units} sold at Blackwater vs {own_units} on the other faction's "
+                               "own auction house at a lower price")
+        net = sell * (1 - sell_cut)
+        dep = _deposit(iid, items, s, sell_blackwater)
+        post_hours = s["post_hours"]
+        if sell_blackwater and net and dep / net > DEPOSIT_HEAVY and post_hours > SHORT_POST_HOURS:
+            # Blackwater deposits are 3x the faction rate: shorter postings tie up less gold
+            # (relisting more often loses the same deposit on average)
+            post_hours = SHORT_POST_HOURS
+            s = dict(s, post_hours=post_hours)
+            dep = _deposit(iid, items, s, sell_blackwater)
+        rate = sell_m.rate_lower(key)
+        if rate:
+            max_units = max(1, math.ceil(rate * 3))   # ~3 days of cautiously estimated sales
+        else:  # unproven: no more than has actually been seen selling there (or 1)
+            max_units = max(1, (sell_m.sold.get(key) or {}).get("units", 0))
+        _comp, ahead = sell_m.competitor_price(key)
+        hours = (ahead + max_units) / rate * 24 if rate else None
+        dep_each = dep * _relists(hours, s)
+        # every unit bought must clear the minimum return on its own
+        max_price = (net - dep_each) / (1 + min_roi)
+        if lad[0][0] > max_price:
+            continue
+        units = cost = 0
+        price = None
+        for units, cost, _i, price, _f in _walk(lad, budget, buy_m.feed_of.get(key) == "commodities",
+                                                 max_price=max_price, max_units=max_units, extra_per_unit=dep):
+            pass
+        if not units:
+            continue
+        hours = (ahead + units) / rate * 24 if rate else None
+        dep_loss = units * dep * _relists(hours, s)
+        profit = units * net - cost - dep_loss
+        if profit < min_profit or profit / cost < min_roi:
+            continue
+        spd = sell_m.sold_per_day.get(key)
+        row = _base(key, iid, items)
+        row.update({
+            "direction": direction, "units": units, "buy_up_to": price, "cost": cost,
+            "buy_min": lad[0][0], "sell_price": round(sell), "profit": round(profit),
+            "roi": profit / cost, "deposit": round(dep_loss), "deposit_reserve": round(units * dep),
+            "sell_listed": sell_m.quantity(key), "queue_ahead": ahead, "sold_per_day": spd,
+            "sold_price": sell_m.sold_price.get(key), "other_faction_price": other_price,
+            "days_to_sell": _days_to_sell(ahead + units, rate if rate is not None else spd),
+            "price_source": _price_source(sell_m, key), "verified": evidence == "sold" and not suspect,
+            "cross_check": suspect, "post_hours": post_hours,
+            # how fast cheap listings vanish, judged against what it sells for at the other house
+            "gone_rate": _gone(buy_m, key, lad[0][0], sell),
+            "buy_time_left": (getattr(buy_m, "cheapest_tl", {}) or {}).get(key),
+            **_demand_fields(sell_m, key, net, ahead),
+            **_evidence_fields(sell_m, key),
+        })
+        out.append(row)
+    out.sort(key=lambda r: r["profit"], reverse=True)
+    return _clean(out)
+
+
+# ---- 4. Crafting ------------------------------------------------------------------------------
+
+COOLDOWN_CAP_HOURS = 3  # recipes with a cooldown at least this long are limited to one craft
+GATHERABLE = set()      # item ids gathering professions produce; filled from gathering.json
+
+
+def craftable_recipes(recipes, thresholds, s):
+    """Recipes this profile can craft: known ones if a character was imported, otherwise
+    everything at or below the (estimated) required skill. -> ([(recipe, req, known)], skipped)"""
+    skills = {p["id"]: p["skill"] for p in s["professions"]}
+    char = s.get("character") or {}
+    known = set(char.get("known_recipes") or [])
+    imported_profs = set(char.get("professions") or [])
+    use_known = bool(s.get("use_known_recipes") and known)
+    out, skipped = [], defaultdict(int)
+    for r in recipes:
+        pid = r["profession_id"]
+        if pid not in skills:
+            continue
+        req = staticdata.estimated_required_skill(thresholds.get(r["id"]))
+        is_known = r["id"] in known if pid in imported_profs else None
+        if use_known and pid in imported_profs:
+            if not is_known:
+                skipped["not known"] += 1
+                continue
+        elif req is not None and req > skills[pid]:
+            skipped["skill too low"] += 1
+            continue
+        out.append((r, req, is_known))
+    return out, skipped
+
+
+class CostModel:
+    """Cheapest way to get one unit of an item right now: buy it on the auction house, buy it
+    from a vendor, or craft it yourself from cheaper parts (a few levels deep)."""
+
+    def __init__(self, m, items, recipes, faction, recipe_meta=None, owned=None, own_value="market", cut=0.05):
+        self.m, self.items = m, items
+        self.faction = faction
+        self.vendor_ids = staticdata.vendor_item_ids()
+        # materials you already have (gathered, or bought earlier): valued at what selling them
+        # raw would net you ("market": the real cost of using them), or at nothing ("free")
+        self.owned = {int(k): int(v) for k, v in (owned or {}).items() if int(v) > 0}
+        self.own_value = own_value
+        self.cut = cut
+        meta = recipe_meta or {}
+        self.producers = defaultdict(list)
+        for r in recipes:
+            oi = self.output_item(r)
+            if oi and ((meta.get(r["id"]) or {}).get("cooldown_h") or 0) < COOLDOWN_CAP_HOURS:
+                self.producers[oi].append(r)  # cooldown crafts can't be repeated as steps
+
+    def output_item(self, r):
+        return r.get(f"{self.faction}_item") or r.get("crafted_item")
+
+    def raw_value(self, iid):
+        """What one unit nets if you sell it as it is (auction house after the cut, or a
+        vendor, whichever pays more)."""
+        sell, _ev = self.m.sale_price(str(iid)) if hasattr(self.m, "sale_price") else (None, None)
+        net = sell * (1 - self.cut) if sell else 0
+        return max(net, (self.items.get(iid) or {}).get("sell_price") or 0)
+
+    def unit_cost(self, iid, stack=frozenset()):
+        options = []
+        if self.owned.get(iid):
+            options.append((0 if self.own_value == "free" else self.raw_value(iid), "Own"))
+        ah = self.m.buy_price(str(iid))
+        if ah:
+            options.append((ah, "AH"))
+        it = self.items.get(iid)
+        if iid in self.vendor_ids and it and it.get("purchase_price"):
+            options.append((it["purchase_price"] / max(1, it.get("purchase_quantity") or 1), "Vendor"))
+        if iid not in stack and len(stack) < CRAFT_DEPTH:
+            for pr in self.producers.get(iid, ()):
+                c = self.recipe_cost(pr, stack | {iid})
+                if c is not None:
+                    options.append((c / pr["crafted_qty"], f"Craft ({pr['name']})"))
+        return min(options, key=lambda o: o[0]) if options else (None, None)
+
+    def recipe_cost(self, r, stack=frozenset()):
+        total = 0
+        for rid, qty in r["reagents"]:
+            c, _src = self.unit_cost(rid, stack)
+            if c is None:
+                return None
+            total += c * qty
+        return total
+
+
+def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=None):
+    budget, min_profit, min_roi = _filters(s)
+    cut = s["faction_cut"]
+    vendor_ids = staticdata.vendor_item_ids()
+    recipe_meta = recipe_meta or {}
+    craftable, skipped = craftable_recipes(recipes, thresholds, s)
+    model = CostModel(m, items, [r for r, _req, _k in craftable], s["faction"], recipe_meta,
+                      owned=s.get("own_materials"), own_value=s.get("own_value", "market"), cut=cut)
+    output_item = model.output_item
+    unit_cost = model.unit_cost
+
+    def item_ref(iid):
+        it = items.get(iid) or {}
+        return {"item_id": iid, "name": it.get("name") or f"Item #{iid}", "quality": it.get("quality") or "COMMON"}
+
+    out = []
+    best_filtered = {}
+    for r, req, is_known in craftable:
+        oi = output_item(r)
+        if not oi or not r["reagents"]:
+            skipped["no item produced"] += 1
+            continue
+        reagents, cost, unpriced, raw_value = [], 0, False, 0.0
+        for rid, qty in r["reagents"]:
+            c, src = unit_cost(rid, {oi})
+            if c is None:
+                unpriced = True
+                reagents.append({**item_ref(rid), "qty": qty, "unit_cost": None, "source": "no price"})
+                continue
+            cost += c * qty
+            raw = model.raw_value(rid)
+            raw_value += raw * qty
+            reagents.append({**item_ref(rid), "qty": qty, "unit_cost": round(c), "source": src,
+                             "raw_value": round(raw), "owned": model.owned.get(rid, 0),
+                             "gatherable": rid in GATHERABLE})
+        if unpriced:
+            skipped["reagent not on AH"] += 1
+            continue
+
+        it = items.get(oi) or {}
+        out_qty = r["crafted_qty"] or 1
+        bop = it.get("binding") == "ON_ACQUIRE"
+        key = str(oi)
+        sell, evidence = (None, None) if bop else m.sale_price(key)
+        if evidence == "no-sales":
+            sell = None  # listed for a long time and nobody bought at a market price
+        vcap = _vendor_price(oi, items, vendor_ids)
+        if sell and vcap:
+            sell = min(sell, vcap)
+        ah_value = sell * out_qty * (1 - cut) if sell else 0
+        vendor_value = (it.get("sell_price") or 0) * out_qty
+        if ah_value and ah_value >= vendor_value:
+            value, sell_to = ah_value, "AH"
+        elif vendor_value:
+            value, sell_to = vendor_value, "Vendor"
+        else:
+            skipped["output doesn't sell" if evidence == "no-sales" else "output has no price"] += 1
+            continue
+        if value - cost <= 0:
+            skipped["not profitable"] += 1
+            continue
+
+        # how many crafts make sense
+        meta = recipe_meta.get(r["id"]) or {}
+        cd = meta.get("cooldown_h") or 0
+        rate = m.rate_lower(key) if sell_to == "AH" else None
+        listed = m.quantity(key)
+        limits = {"max crafts setting": s["max_crafts"]}
+        limits["your gold"] = int(budget // cost) if cost else s["max_crafts"]
+        for rg in reagents:
+            if rg["source"] == "AH":
+                avail = m.units_available(str(rg["item_id"]), rg["unit_cost"] * 1.5)
+                limits[f"{rg['name']} on AH"] = int(avail // rg["qty"])
+            elif rg["source"] == "Own":
+                limits[f"your {rg['name']}"] = int(rg["owned"] // rg["qty"])
+        if cd >= COOLDOWN_CAP_HOURS:
+            limits[f"cooldown ({cd:g}h)"] = 1
+        if sell_to == "AH":
+            if rate:
+                limits["sales speed"] = max(1, int(rate * 2 / out_qty))  # ~2 days of sales
+            elif not listed:
+                limits["untested market"] = 2
+            elif m.feed_of.get(key) == "items":
+                limits["market size"] = 3
+            else:
+                limits["market size"] = max(1, int(listed * 0.25 / out_qty))
+        crafts = min(limits.values())
+        limited_by = min(limits, key=limits.get)
+
+        # deposits for posting the results, then profit for the whole batch
+        units_out = crafts * out_qty
+        ahead = 0
+        dep_loss = 0.0
+        if sell_to == "AH":
+            _comp, ahead = m.competitor_price(key)
+            hours = (ahead + units_out) / rate * 24 if rate else None
+            dep_loss = units_out * _deposit(oi, items, s, False) * _relists(hours, s)
+        total = crafts * (value - cost) - dep_loss
+        profit = total / crafts if crafts else value - cost
+        roi = profit / cost if cost else None
+        if profit <= 0:
+            skipped["not profitable"] += 1
+            continue
+        if (roi is not None and roi < min_roi) or (total < min_profit and crafts > 0):
+            # profitable, just below the user's minimums: say so (and show the best of them)
+            skipped["below your minimums"] += 1
+            if total > best_filtered.get("total_profit", 0):
+                best_filtered.update(recipe=r["name"], total_profit=round(total), roi=roi)
+            continue
+
+        teach = meta.get("teach_item")
+        teach_info = None
+        if teach and not is_known:
+            teach_info = {**item_ref(teach), "price": m.min_price(str(teach))}
+        spd = m.sold_per_day.get(key) if sell_to == "AH" else None
+        row = _base(key, oi, items)
+        prof = professions_by_id.get(r["profession_id"], {})
+        row.update({
+            "recipe_id": r["id"], "recipe": r["name"], "profession": prof.get("name"),
+            "category": r["category"], "required_skill": req, "known": is_known,
+            "out_qty": out_qty, "cost": round(cost), "sell_price": round(sell) if sell else None,
+            "sell_to": sell_to, "bop": bop, "value": round(value), "profit": round(profit), "roi": roi,
+            "crafts": crafts, "limited_by": limited_by, "total_profit": round(total),
+            "deposit": round(dep_loss), "sold_per_day": spd, "listed": listed, "queue_ahead": ahead,
+            "days_to_sell": _days_to_sell(ahead + units_out, rate if rate is not None else spd) if sell_to == "AH" else None,
+            "hist_value": m.hist.get(key), "sold_price": m.sold_price.get(key), "reagents": reagents,
+            "raw_value": round(raw_value), "vs_raw": round(value - raw_value),
+            "deposit_reserve": round(units_out * _deposit(oi, items, s, False)) if sell_to == "AH" else 0,
+            **(_demand_fields(m, key, value / out_qty, ahead) if sell_to == "AH" else {}),
+            "uses_own": any(rg["source"] == "Own" for rg in reagents),
+            "cooldown_h": cd or None, "cooldown_group": meta.get("cooldown_group"),
+            "station": meta.get("station"), "teach_item": teach_info,
+            "verified": sell_to == "Vendor" or evidence == "sold",
+            **(_evidence_fields(m, key) if sell_to == "AH" else {}),
+        })
+        out.append(row)
+    out.sort(key=lambda r: (r["total_profit"], r["profit"]), reverse=True)
+    return _clean(out), {"craftable": len(craftable), "skipped": dict(skipped),
+                         "best_below_minimum": best_filtered or None}
+
+
+# ---- 5. WoW: Forever markets: Waylaid Crates -> Merchant's Favor, disenchanting, writs -------
+
+_FOREVER = None
+
+
+def forever_data():
+    global _FOREVER
+    if _FOREVER is None:
+        import json
+        _FOREVER = json.loads(config.FOREVER_DATA_PATH.read_text())
+    return _FOREVER
+
+
+def crates(m, items, s, model):
+    """Cheapest Merchant's Favor: for each Waylaid Crate, the cheapest way to fill it (buy,
+    vendor or craft the bundle) plus the crate itself, minus the silver the turn-in pays,
+    per point of Favor earned."""
+    data = forever_data()["crates"]
+    out = []
+    for c in data["types"]:
+        favor, silver = data["reward"][c["kind"]][c["tier"]]
+        key = str(c["id"])
+        options = []
+        for b in c["bundles"]:
+            uc, src = model.unit_cost(b["item"])
+            it = items.get(b["item"]) or {}
+            options.append({"item_id": b["item"], "name": it.get("name") or b["name"],
+                            "quality": it.get("quality") or "COMMON", "qty": b["qty"],
+                            "unit_cost": round(uc) if uc else None, "cost": round(uc * b["qty"]) if uc else None,
+                            "source": src or "not listed"})
+        priced = sorted((o for o in options if o["cost"]), key=lambda o: o["cost"])
+        if not priced:
+            continue
+        best = priced[0]
+        crate_price = m.min_price(key)
+        own = best["cost"] - silver
+        row = _base(key, c["id"], items)
+        row.update({
+            "name": c["name"], "tier": c["tier"], "kind": c["kind"], "favor": favor, "silver": silver,
+            "crate_price": crate_price, "crate_listed": m.quantity(key), "best": best,
+            "bundles": priced + [o for o in options if not o["cost"]],
+            "cost_own_crate": own, "per_favor_own": own / favor,
+            "cost_with_crate": own + crate_price if crate_price else None,
+            "per_favor": (own + crate_price) / favor if crate_price else None,
+        })
+        out.append(row)
+    out.sort(key=lambda r: r["per_favor"] if r["per_favor"] is not None else 1e18)
+    return out
+
+
+def _de_outcomes(quality, is_weapon, ilvl):
+    """[(material id, chance 0-1, average quantity)] for disenchanting one item."""
+    de = forever_data()["disenchant"]
+    if quality == "UNCOMMON":
+        for lo, hi, dust, dmin, dmax, ess, emin, emax, shard, armor, weapon in de["uncommon"]:
+            if lo <= ilvl <= hi:
+                pd, pe, ps = weapon if is_weapon else armor
+                out = [(dust, pd / 100, (dmin + dmax) / 2), (ess, pe / 100, (emin + emax) / 2)]
+                if shard and ps:
+                    out.append((shard, ps / 100, 1))
+                return out
+    elif quality == "RARE":
+        for lo, hi, shard in de["rare"]:
+            if lo <= ilvl <= hi:
+                nx = de["rare_nexus_chance"]
+                if ilvl >= nx["min_ilvl"]:
+                    return [(shard, 1 - nx["chance"], 1), (nx["item"], nx["chance"], 1)]
+                return [(shard, 1.0, 1)]
+    elif quality == "EPIC":
+        for lo, hi, mat, qmin, qmax in de["epic"]:
+            if lo <= ilvl <= hi:
+                return [(mat, 1.0, (qmin + qmax) / 2)]
+    return []
+
+
+def disenchant(m, items, s, cut, no_disenchant=frozenset()):
+    """Green, blue and purple gear listed for less than the enchanting materials it
+    disenchants into are worth (at what buyers pay for those materials)."""
+    budget, min_profit, min_roi = _filters(s)
+    out = []
+    for key, lad in m.ladders.items():
+        if m.feed_of.get(key) != "items":
+            continue
+        iid = m.item_of[key]
+        it = items.get(iid) or {}
+        cls = (it.get("item_class") or "").lower()
+        if it.get("quality") not in ("UNCOMMON", "RARE", "EPIC") or cls not in ("armor", "weapon") or not it.get("level"):
+            continue
+        if iid in no_disenchant:
+            continue  # the game won't disenchant it (e.g. enchanter-made wands)
+        outcomes = _de_outcomes(it["quality"], cls == "weapon", it["level"])
+        value, parts, proven = 0.0, [], True
+        for mat, chance, qty in outcomes:
+            mk = str(mat)
+            price = m.sold_price.get(mk) or m.mv.get(mk)
+            proven = proven and mk in m.sold_price
+            if not price:
+                value = 0
+                break
+            value += chance * qty * price
+            parts.append({"item_id": mat, "name": (items.get(mat) or {}).get("name") or f"Item #{mat}",
+                          "chance": chance, "qty": qty, "price": round(price)})
+        if not value:
+            continue
+        net = value * (1 - cut)  # you sell the materials on the auction house
+        units = cost = 0
+        price = None
+        for units, cost, _i, price, _f in _walk(lad, budget, False, max_price=net / (1 + min_roi)):
+            pass
+        if not units:
+            continue
+        profit = units * net - cost
+        if profit < min_profit:
+            continue
+        row = _base(key, iid, items)
+        row.update({"item_level": it["level"], "item_class": it.get("item_class"), "units": units,
+                    "buy_up_to": price, "cost": cost, "de_value": round(value), "profit": round(profit),
+                    "roi": profit / cost if cost else None, "outcomes": parts, "verified": proven,
+                    "gone_rate": _gone(m, key, lad[0][0])})
+        out.append(row)
+    out.sort(key=lambda r: r["profit"], reverse=True)
+    return out
+
+
+def writs(m, items, s, model):
+    """Craftsman's Writs on the auction house: what it costs to buy the writ and the item it
+    asks for (or craft it), against the reward (reputation + a coin pouch)."""
+    w = forever_data()["writs"]
+    by_name = {}
+    for iid, it in items.items():
+        if it.get("name"):
+            by_name.setdefault(it["name"].lower(), iid)
+    out = []
+    for iid in list(range(w["first_id"], w["last_id"] + 1)) + [int(x) for x in w["sealed"]]:
+        key = str(iid)
+        if key not in m.ladders:
+            continue
+        it = items.get(iid) or {}
+        name = it.get("name") or f"Item #{iid}"
+        tier = w["sealed"].get(key)
+        target_id = item_cost = src = None
+        if not tier and ":" in name:
+            target_id = by_name.get(name.split(":", 1)[1].strip().lower())
+            if target_id:
+                item_cost, src = model.unit_cost(target_id)
+        writ_price = m.min_price(key)
+        row = _base(key, iid, items)
+        row.update({
+            "writ_price": writ_price, "listed": m.quantity(key), "sealed_tier": tier,
+            "target": {"item_id": target_id, "name": (items.get(target_id) or {}).get("name")} if target_id else None,
+            "item_cost": round(item_cost) if item_cost else None, "item_source": src,
+            "total": writ_price + (round(item_cost) if item_cost else 0) if (item_cost or tier) else None,
+        })
+        out.append(row)
+    out.sort(key=lambda r: r["total"] if r["total"] is not None else 1e18)
+    return out

@@ -1,0 +1,806 @@
+"""Application state: per-user profiles, background refresh jobs and cached analyses.
+
+Market data is shared: the refresh job downloads every auction house that any profile
+uses (its faction house + Blackwater). Profiles (professions, gold, faction...) are
+per user.
+"""
+import collections
+import json
+import threading
+import time
+import traceback
+import urllib.parse
+
+from . import addon, alerts, analysis, auctions, config, foreverdb, gathering, planner, service, staticdata, trends
+from .blizzard import ApiError, AuthError, BlizzardClient
+from .db import DB
+
+ACTIVE_PROFILE_DAYS = 30  # stop tracking houses of profiles unused this long
+PUBLISH_GRACE = 60        # seconds after a house's usual publish time to check for it
+OVERDUE_RETRY = 120       # while a snapshot is late, check this often...
+OVERDUE_WINDOW = 20 * 60  # ...for this long, then go back to the normal interval
+CHARACTER_REFRESH = 30 * 60    # re-read imported characters' professions this often
+PARTY_REFRESH = 6 * 3600       # ...and party members' (less often: they're someone else's)
+ADDON_CHECK_SECONDS = 60       # look for new addon SavedVariables this often
+
+
+class Job:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state = {"running": False, "name": None, "message": "", "done": 0, "total": 0,
+                      "error": None, "finished_at": None}
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.state)
+
+    def update(self, **kw):
+        with self.lock:
+            self.state.update(kw)
+
+
+analysis.GATHERABLE.update(gathering.gatherable_item_ids())
+
+
+class App:
+    def __init__(self):
+        self.db = DB(config.DB_PATH)
+        self.job = Job()
+        self._cache = collections.OrderedDict()  # small LRU of computed analyses
+        self._cache_lock = threading.Lock()
+        self._inflight = {}
+        self._clients = {}
+        self._clients_lock = threading.Lock()
+        self.last_auto = 0
+        self.pending_refresh = False
+        self.last_addon_check = 0
+        self._stop = threading.Event()
+
+    # ---- profiles --------------------------------------------------------------------
+    def profile(self, user):
+        raw = self.db.scalar("SELECT data FROM profiles WHERE user=?", (user,))
+        return config.validate_profile(json.loads(raw) if raw else {})
+
+    def save_profile(self, user, changes):
+        current = self.profile(user)
+        current.update({k: v for k, v in changes.items() if k in config.PROFILE_DEFAULTS})
+        p = config.validate_profile(current)
+        self.db.x("INSERT OR REPLACE INTO profiles VALUES (?,?,?)", (user, json.dumps(p), int(time.time())))
+        return p
+
+    def touch_profile(self, user):
+        self.db.x("UPDATE profiles SET updated_at=? WHERE user=?", (int(time.time()), user))
+
+    def active_profiles(self):
+        """Profiles whose auction houses are collected. On your own PC that's always your
+        saved profile (background collection may run for weeks without the page open);
+        only a shared server drops profiles nobody has used for a month."""
+        if config.MODE == "server":
+            since = time.time() - ACTIVE_PROFILE_DAYS * 86400
+            rows = self.db.q("SELECT data FROM profiles WHERE updated_at>=?", (since,))
+        else:
+            rows = self.db.q("SELECT data FROM profiles")
+        profiles = [config.validate_profile(json.loads(r[0])) for r in rows]
+        return profiles or [config.validate_profile({})]
+
+    def tracked(self):
+        """{region: {(ruleset, house_id)}} for every active profile."""
+        out = {}
+        for p in self.active_profiles():
+            for hid in config.houses_for(p, other=p["track_other_faction"]).values():
+                out.setdefault(p["region"], set()).add((p["ruleset"], hid))
+        return out
+
+    # ---- API clients (one per region, so the access token is reused) -------------------
+    def client(self, region):
+        cid, secret = config.credentials()
+        if not cid or not secret:
+            raise AuthError(401, config.OAUTH_URL, "- add your Blizzard API credentials in Setup")
+        with self._clients_lock:
+            c = self._clients.get(region)
+            if not c or (c.client_id, c.client_secret) != (cid, secret):
+                # tokens last 24h; the client renews them before expiry and on any 401
+                c = BlizzardClient(cid, secret, region, locale="en_US")
+                self._clients[region] = c
+            return c
+
+    def token_info(self):
+        with self._clients_lock:
+            infos = [c.token_info() for c in self._clients.values()]
+        infos = [i for i in infos if i]
+        return max(infos, key=lambda i: i["issued_at"]) if infos else None
+
+    # ---- jobs ------------------------------------------------------------------------
+    def start(self, name, fn, *args):
+        with self.job.lock:
+            if self.job.state["running"]:
+                return False
+            self.job.state.update(running=True, name=name, message="Starting...", done=0, total=0,
+                                  error=None)
+        threading.Thread(target=self._run, args=(name, fn, args), daemon=True).start()
+        return True
+
+    def request_refresh(self):
+        """Start a refresh now, or right after the running job finishes."""
+        if not self.start("Refreshing auction data", self.refresh):
+            self.pending_refresh = True
+
+    def _run(self, name, fn, args):
+        try:
+            fn(*args)
+            self.job.update(message="Done", error=None)
+        except AuthError as e:
+            self.job.update(error=f"Login to the Blizzard API failed {e}")
+        except ApiError as e:
+            self.job.update(error=f"Blizzard API error: {e}")
+        except Exception as e:  # noqa: BLE001 - shown in the UI
+            traceback.print_exc()
+            self.job.update(error=f"{type(e).__name__}: {e}")
+        finally:
+            # no cache clearing needed: cached results are keyed on the snapshot they came from
+            self.job.update(running=False, finished_at=int(time.time()))
+            if self.pending_refresh:
+                self.pending_refresh = False
+                self.start("Refreshing auction data", self.refresh)
+
+    def _progress(self, label):
+        def cb(done, total):
+            self.job.update(message=label, done=done, total=total)
+        return cb
+
+    def refresh(self):
+        """Download new auction snapshots for every tracked house, then make sure the
+        game data (professions, recipes, item names/prices) needed to analyse them exists."""
+        tracked = self.tracked()
+        profiles = self.active_profiles()
+        for region, houses in sorted(tracked.items()):
+            client = self.client(region)
+            self.job.update(message=f"Checking {region.upper()} auction houses", done=0, total=0)
+            ruleset = next(iter(houses))[0]
+            try:
+                live = client.get_json("/data/wow/ruleset/index", "dynamic").get("rulesets") or []
+                ids = [r["id"] for r in live if r.get("id") in config.HOUSES]
+                if ids:
+                    self.db.kv_set(f"rulesets:{region}", ids)
+                self.db.kv_set(f"house_index:{region}", auctions.fetch_house_index(client, ruleset))
+            except ApiError as e:
+                if e.status in (401, 403):
+                    raise
+            keep = {k for prof in profiles for k in prof["watchlist"]}
+            for rs, hid in sorted(houses):
+                auctions.refresh_house(client, self.db, region, rs, hid, keep=keep,
+                                       progress=lambda msg: self.job.update(message=msg, done=0, total=0))
+            self.db.kv_set(f"last_refresh:{region}", int(time.time()))
+        auctions.prune_untracked(self.db, {(reg, hid) for reg, hs in tracked.items() for _rs, hid in hs})
+
+        region = sorted(tracked)[0]
+        client = self.client(region)
+        prof_ids = sorted({p["id"] for prof in profiles for p in prof["professions"]})
+        self.sync_static(client, prof_ids)
+
+        ids = set(staticdata.vendor_item_ids())
+        for reg, houses in tracked.items():
+            for _rs, hid in houses:
+                ids.update(auctions.house_item_ids(self.db, reg, hid))
+        for r in staticdata.load_recipes(self.db, prof_ids):
+            ids.update(x for x in (r["crafted_item"], r["alliance_item"], r["horde_item"]) if x)
+            ids.update(rid for rid, _q in r["reagents"])
+        if staticdata.missing_item_ids(self.db, ids):
+            staticdata.sync_items(client, self.db, ids, progress=self._progress("Looking up item names & vendor prices"))
+        self.db.kv_set("last_refresh", int(time.time()))
+        try:
+            self.update_characters()
+        except Exception:  # noqa: BLE001 - never let this stop price collection
+            traceback.print_exc()
+        stamp = json.dumps({f"{r}:{h}": self._snapshot_ts(r, h) for r, hs in tracked.items() for _rs, h in hs})
+        if stamp != self.db.kv_get("alerts_stamp"):  # only when new auction data arrived
+            self.job.update(message="Checking alerts and patterns", done=0, total=0)
+            alerts.after_refresh(self)
+            self.db.kv_set("alerts_stamp", stamp)
+            self.sync_addon()
+
+    def sync_static(self, client, prof_ids, force=False):
+        if force or not self.db.scalar("SELECT COUNT(*) FROM professions"):
+            self.job.update(message="Loading profession list", done=0, total=0)
+            staticdata.sync_professions(client, self.db)
+        try:
+            meta = self.db.kv_get("thresholds_meta") or {}
+            # also refresh right away when a newer app version added client tables still empty here
+            missing_extras = any(not self.db.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
+                                 for t in ("recipe_meta", "bonus_names", "no_disenchant"))
+            stale = meta.get("fetched_at", 0) < time.time() - staticdata.THRESHOLD_REFRESH_DAYS * 86400
+            if force or stale or (missing_extras and meta.get("extras_checked", 0) < time.time() - 86400):
+                self.job.update(message="Loading recipe skill levels (wago.tools)", done=0, total=0)
+                staticdata.sync_skill_thresholds(self.db, force=True)
+            self.db.kv_set("thresholds_error", None)
+        except Exception as e:  # noqa: BLE001 - optional data source
+            self.db.kv_set("thresholds_error", str(e))
+        if force or foreverdb.needs_sync(self.db):
+            self.job.update(message="Downloading community game data (forever-db)", done=0, total=0)
+            foreverdb.sync(self.db, force=force)
+        listed = {r[0]: r[1] for r in self.db.q("SELECT profession_id, recipe_count FROM profession_sync")}
+        stored = {r[0]: r[1] for r in self.db.q("SELECT profession_id, COUNT(*) FROM recipes GROUP BY profession_id")}
+        names = {p["id"]: p["name"] for p in staticdata.professions(self.db)}
+        for pid in prof_ids:
+            # (re)sync when never synced, or when some recipe downloads failed last time
+            if force or pid not in listed or stored.get(pid, 0) < listed[pid]:
+                if pid not in names:
+                    continue  # e.g. a profession the addon reported that Blizzard's API doesn't list
+                label = f"Loading {names.get(pid, 'profession')} recipes"
+                self.job.update(message=label, done=0, total=0)
+                staticdata.sync_recipes(client, self.db, pid, progress=self._progress(label), force=force)
+
+    def resync_static(self):
+        profiles = self.active_profiles()
+        prof_ids = sorted({p["id"] for prof in profiles for p in prof["professions"]})
+        self.sync_static(self.client(profiles[0]["region"]), prof_ids, force=True)
+
+    def fetch_character(self, region, name, surname, regions=None):
+        """Read a character from Blizzard's profile API: (region, profile json, professions
+        [{"id","skill"}], known recipe ids). Characters only exist in their account's region,
+        so the given one is tried first, then the rest. Raises LookupError if not found."""
+        slug = urllib.parse.quote(f"{name.strip()}-{surname.strip()}".lower())
+        profile = None
+        for reg in [region] + [r for r in (regions or config.REGIONS) if r != region]:
+            try:
+                profile = self.client(reg).get_json(f"/profile/wow/character/{slug}", "profile")
+                region = reg
+                break
+            except ApiError as e:
+                if e.status != 404:
+                    raise
+        if profile is None:
+            raise LookupError(
+                f"Character '{name} {surname}' wasn't found. Check the spelling of both names. Characters "
+                "appear in Blizzard's API from level 10, a while after you log out.")
+        profs = self.client(region).get_json(f"/profile/wow/character/{slug}/professions", "profile")
+        out, known = [], []
+        for group in ("primaries", "secondaries"):
+            for entry in profs.get(group) or []:
+                pid = (entry.get("profession") or {}).get("id")
+                if not pid:
+                    continue
+                skill = entry.get("skill_points") or 0
+                for t in entry.get("tiers") or []:
+                    skill = max(skill, t.get("skill_points") or 0)
+                    known += [r["id"] for r in t.get("known_recipes") or [] if r.get("id")]
+                out.append({"id": pid, "skill": skill})
+        return region, profile, out, sorted(set(known))
+
+    def import_character(self, user, name, surname):
+        """Read a character's faction, ruleset, professions, skill and known recipes.
+        Runs inside the request (two API calls); recipe downloads happen in the background."""
+        p = self.profile(user)
+        region, profile, profs, known = self.fetch_character(p["region"], name, surname)
+        new = {"region": region, "professions": profs, "use_known_recipes": True}
+        faction = ((profile.get("faction") or {}).get("type") or "").lower()
+        if faction in config.FACTIONS:
+            new["faction"] = faction
+        rs = (profile.get("ruleset") or {}).get("id")
+        if rs in config.HOUSES:
+            new["ruleset"] = rs
+        new["character"] = {
+            "name": profile.get("name") or name, "surname": profile.get("surname") or surname,
+            "level": profile.get("level"), "known_recipes": known,
+            "professions": [x["id"] for x in profs], "imported_at": int(time.time()),
+            "ruleset": rs if rs in config.HOUSES else None,
+            "ruleset_name": (profile.get("ruleset") or {}).get("name"),
+            "faction": faction if faction in config.FACTIONS else None,
+        }
+        saved = self.save_profile(user, new)
+        self.request_refresh()
+        return saved
+
+    def update_characters(self, now=None):
+        """Keep imported characters current: skill levels, known recipes and level are read
+        again every CHARACTER_REFRESH seconds (Blizzard updates them when you log out).
+        Faction and ruleset are never changed silently (a warning shows instead). Professions
+        you added by hand that the character doesn't have are kept."""
+        now = now or time.time()
+        for user, raw in self.db.q("SELECT user, data FROM profiles"):
+            p = config.validate_profile(json.loads(raw))
+            changes = {}
+            c = p.get("character")
+            if c and c.get("name") and (c.get("imported_at") or 0) < now - CHARACTER_REFRESH:
+                try:
+                    _reg, prof, profs, known = self.fetch_character(p["region"], c["name"], c["surname"], [p["region"]])
+                except (LookupError, ApiError):
+                    prof = None
+                if prof is not None:
+                    api_ids = {x["id"] for x in profs}
+                    mine = [x for x in p["professions"] if x["id"] not in api_ids and x["id"] not in set(c["professions"])]
+                    c = dict(c, level=prof.get("level") or c.get("level"), known_recipes=known,
+                             professions=sorted(api_ids), imported_at=int(now))
+                    changes.update(professions=profs + mine, character=c)
+            party, touched = [], False
+            for mem in p["party"]:
+                if mem.get("source") in ("api", "addon") and mem.get("surname") and \
+                        (mem.get("imported_at") or 0) < now - PARTY_REFRESH:
+                    try:
+                        _reg, prof, profs, _known = self.fetch_character(p["region"], mem["name"], mem["surname"], [p["region"]])
+                        mem = dict(mem, level=prof.get("level"), professions=profs, imported_at=int(now), source="api")
+                        touched = True
+                    except (LookupError, ApiError):
+                        pass
+                party.append(mem)
+            if touched:
+                changes["party"] = party
+            if changes:
+                current = self.profile(user)
+                current.update(changes)
+                self.db.x("UPDATE profiles SET data=? WHERE user=?",
+                          (json.dumps(config.validate_profile(current)), user))
+
+    def add_party_member(self, user, name, surname):
+        p = self.profile(user)
+        _reg, prof, profs, _known = self.fetch_character(p["region"], name, surname, [p["region"]])
+        member = {"name": prof.get("name") or name, "surname": prof.get("surname") or surname,
+                  "level": prof.get("level"), "professions": profs, "imported_at": int(time.time()), "source": "api"}
+        party = [m for m in p["party"] if (m["name"].lower(), m["surname"].lower()) !=
+                 (member["name"].lower(), member["surname"].lower())]
+        return self.save_profile(user, {"party": ([member] + party)[:4]})
+
+    def remove_party_member(self, user, name, surname=""):
+        p = self.profile(user)
+        party = [m for m in p["party"] if (m["name"].lower(), m["surname"].lower()) != (name.lower(), surname.lower())]
+        return self.save_profile(user, {"party": party})
+
+    # ---- auto refresh ------------------------------------------------------------------
+    def start_scheduler(self):
+        threading.Thread(target=self._scheduler, daemon=True).start()
+
+    # ---- the in-game addon ----------------------------------------------------------------
+    def sync_addon(self, import_first=False):
+        """Read what the addon saved (if new), then rewrite its Data.lua. Never raises: the
+        addon is optional and WoW may be mid-write."""
+        try:
+            changed = addon.import_saved(self) if import_first else None
+            if not import_first or changed:
+                addon.write_data(self)
+            return changed
+        except Exception as e:  # noqa: BLE001 - shown in Setup
+            traceback.print_exc()
+            st = self.db.kv_get("addon") or {}
+            st["error"] = f"{type(e).__name__}: {e}"
+            self.db.kv_set("addon", st)
+            return None
+
+    def next_check_at(self, now=None):
+        """When the scheduler checks Blizzard next: about a minute after a house's usual
+        publish time (each house publishes at the same minute every hour), every 2 minutes
+        while a snapshot is overdue, and every REFRESH_MINUTES regardless."""
+        now = now or time.time()
+        regular = self.last_auto + config.REFRESH_MINUTES * 60
+        houses = [(reg, hid) for reg, hs in self.tracked().items() for _rs, hid in hs]
+        due = auctions.next_publish(self.db, houses)
+        if due is None:
+            return regular
+        target = due + PUBLISH_GRACE
+        if target > self.last_auto:
+            return min(regular, target)
+        if now <= due + OVERDUE_WINDOW:  # late: keep checking briefly
+            return min(regular, self.last_auto + OVERDUE_RETRY)
+        return regular
+
+    def _scheduler(self):
+        delay = 3  # first check right after startup
+        while not self._stop.wait(delay):
+            delay = min(15, max(1, config.REFRESH_MINUTES * 60))
+            cid, secret = config.credentials()
+            if not config.REFRESH_MINUTES or not cid or not secret:
+                continue
+            if time.time() - self.last_addon_check >= ADDON_CHECK_SECONDS:
+                self.last_addon_check = time.time()
+                self.sync_addon(import_first=True)
+            try:
+                due = self.next_check_at()
+            except Exception:  # noqa: BLE001 - never let scheduling stop collection
+                traceback.print_exc()
+                due = self.last_auto + config.REFRESH_MINUTES * 60
+            if time.time() >= due:
+                self.last_auto = time.time()
+                self.start("Checking for new auction data", self.refresh)
+
+    # ---- cached analyses ---------------------------------------------------------------
+    def _snapshot_ts(self, region, house):
+        return self.db.scalar("SELECT MAX(ts) FROM snapshots WHERE region=? AND house_id=?",
+                              (region, house), 0)
+
+    def cached(self, key, fn, keep=12):
+        """Compute once per key (concurrent requests wait for the first), keep the most
+        recently used results. Keys include the snapshot time, so new data = new key."""
+        with self._cache_lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
+            lock = self._inflight.setdefault(key, threading.Lock())
+        with lock:
+            with self._cache_lock:
+                if key in self._cache:
+                    return self._cache[key]
+            val = fn()
+            with self._cache_lock:
+                self._cache[key] = val
+                self._cache.move_to_end(key)
+                while len(self._cache) > keep:
+                    self._cache.popitem(last=False)
+                self._inflight.pop(key, None)
+            return val
+
+    def market(self, p, house_label):
+        hid = config.houses_for(p, other=True)[house_label]
+        ts = self._snapshot_ts(p["region"], hid)
+        return self.cached(("market", p["region"], hid, ts, p["history_days"]),
+                           lambda: auctions.Market(self.db, p["region"], hid, p["history_days"]))
+
+    @staticmethod
+    def cut_for(p, house_label):
+        return p["blackwater_cut"] if house_label == "blackwater" else p["faction_cut"]
+
+    def items(self):
+        n = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(MAX(fetched_at), 0) FROM items", default="0")
+        meta = json.dumps(self.db.kv_get("thresholds_meta"))
+        analysis.SUFFIXES = self.cached(("suffixes", meta), lambda: staticdata.load_bonus_names(self.db))
+        return self.cached(("items", n), lambda: staticdata.load_items(self.db))
+
+    def run_flips(self, p, house_label):
+        return analysis.flips(self.market(p, house_label), self.items(), p, self.cut_for(p, house_label),
+                              blackwater=house_label == "blackwater")
+
+    def run_vendor(self, p, house_label):
+        return analysis.vendor_flips(self.market(p, house_label), self.items(), p)
+
+    def run_arbitrage(self, p):
+        home, bw = self.market(p, "home"), self.market(p, "blackwater")
+        other = self.market(p, "other") if p["track_other_faction"] else None
+        items = self.items()
+        rows = analysis.arbitrage(bw, home, items, p, p["faction_cut"], "blackwater_to_home")
+        rows += analysis.arbitrage(home, bw, items, p, p["blackwater_cut"], "home_to_blackwater",
+                                   sell_blackwater=True, other_faction=other)
+        rows.sort(key=lambda r: r["profit"], reverse=True)
+        return rows
+
+    def run_crafting(self, p):
+        m = self.market(p, "home")
+        prof_ids = [x["id"] for x in p["professions"]]
+        recipes = staticdata.load_recipes(self.db, prof_ids)
+        meta_key = json.dumps(self.db.kv_get("thresholds_meta"))
+        thresholds = self.cached(("thresholds", meta_key), lambda: staticdata.load_thresholds(self.db))
+        rmeta = self.cached(("recipe_meta", meta_key), lambda: staticdata.load_recipe_meta(self.db))
+        rows, meta = analysis.crafting(m, self.items(), recipes, thresholds, p, self.professions_by_id(), rmeta)
+        synced = {r[0] for r in self.db.q("SELECT profession_id FROM profession_sync")}
+        meta["professions_pending"] = [pid for pid in prof_ids if pid not in synced]
+        meta["has_thresholds"] = bool(thresholds)
+        return rows, meta
+
+    def run_forever(self, p):
+        """Crates -> Merchant's Favor, disenchanting and Craftsman's Writs on your faction AH."""
+        m = self.market(p, "home")
+        items = self.items()
+        recipes = staticdata.load_recipes(self.db, [x["id"] for x in p["professions"]])
+        meta_key = json.dumps(self.db.kv_get("thresholds_meta"))
+        thresholds = self.cached(("thresholds", meta_key), lambda: staticdata.load_thresholds(self.db))
+        rmeta = self.cached(("recipe_meta", meta_key), lambda: staticdata.load_recipe_meta(self.db))
+        craftable, _ = analysis.craftable_recipes(recipes, thresholds, p)
+        model = analysis.CostModel(m, items, [r for r, _req, _k in craftable], p["faction"], rmeta,
+                                   owned=p["own_materials"], own_value=p["own_value"], cut=p["faction_cut"])
+        data = analysis.forever_data()
+        return {
+            "crates": analysis.crates(m, items, p, model),
+            "favor_buys": data["crates"]["favor_buys"],
+            "disenchant": analysis.disenchant(m, items, p, p["faction_cut"], self.cached(
+                ("no_disenchant", meta_key), lambda: staticdata.load_no_disenchant(self.db))),
+            "has_enchanting": any(x["id"] == 333 for x in p["professions"]),
+            "writs": analysis.writs(m, items, p, model),
+            "writ_rewards": {k: data["writs"][k] for k in ("reputation", "pouch_estimate")},
+        }
+
+    def geo(self):
+        meta = json.dumps(self.db.kv_get("foreverdb_meta"))
+        return self.cached(("geo", meta), lambda: gathering.load_geo(self.db), keep=16)
+
+    def run_gathering(self, p, party=False):
+        m = self.market(p, "home")
+        members = gathering.members_from(p, p["party"] if party else None, self.profession_names())
+        loc = p.get("location") or {}
+        key = ("gathering", p["region"], m.ts, json.dumps(members, sort_keys=True), p["node_competition"],
+               p["kill_rate"], p["faction_cut"], json.dumps(loc, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")))
+
+        def compute():
+            geo = self.geo()
+            pos = (loc.get("x"), loc.get("y")) if loc.get("x") is not None else None
+            out = gathering.finder(m, self.items(), geo, p, members, p["faction_cut"],
+                                   current_map=loc.get("map_id"), current_pos=pos)
+            out["has_data"] = bool(geo["spawns"])
+            out["location"] = loc or None
+            out["foreverdb"] = self.db.kv_get("foreverdb_meta")
+            out["foreverdb_error"] = self.db.kv_get("foreverdb_error")
+            return out
+        return self.cached(key, compute)
+
+    def profession_names(self):
+        return {x["id"]: x["name"] for x in staticdata.professions(self.db)}
+
+    def run_plan(self, p, mode="gold", party=False, include_unproven=False):
+        """The Plan tab: every opportunity as a task, the best set for your gold and time.
+        Cached per snapshot and profile (and 5 minutes, since listings age)."""
+        key = ("plan", self._snapshot_ts(p["region"], config.houses_for(p)["home"]), json.dumps(p, sort_keys=True),
+               mode, party, include_unproven, int(time.time() // 300))
+        return self.cached(key, lambda: self._plan(p, mode, party, include_unproven))
+
+    def _plan(self, p, mode, party, include_unproven):
+        tasks, members, markets = self._tasks(p, party)
+        budget = int(p["gold"] * analysis.COPPER_PER_GOLD)
+        out = planner.plan(tasks, budget, mode, include_unproven, p["min_profit_gold"] * analysis.COPPER_PER_GOLD)
+        planner.assign(out["tasks"], members)
+        out["members"] = members
+        out["available"] = {"tasks": len(tasks), "verified": sum(1 for t in tasks if t["verified"])}
+        out["snapshot_ts"] = markets["home"].ts
+        out["quest_stats"] = addon.quest_stats(self.db)
+        return out
+
+    def plan_pool(self, p):
+        """Every task for you and your whole party (for the addon, which picks live)."""
+        tasks, members, _m = self._tasks(p, True)
+        planner.assign(tasks, members)
+        return tasks, members
+
+    def _tasks(self, p, party):
+        members = gathering.members_from(p, p["party"] if party else None, self.profession_names())
+        cp = p
+        if party:  # recipes of the whole party (each member crafts their own)
+            merged = {}
+            for mem in [p] + p["party"]:
+                for x in mem["professions"]:
+                    merged[x["id"]] = max(merged.get(x["id"], 0), x["skill"])
+            cp = dict(p, professions=[{"id": k, "skill": v} for k, v in merged.items()])
+        markets = {"home": self.market(p, "home"), "blackwater": self.market(p, "blackwater")}
+        crafting_rows, _meta = self.run_crafting(cp)
+        forever = self.run_forever(cp)
+        results = {
+            "flips": {h: self.run_flips(p, h) for h in ("home", "blackwater")},
+            "vendor": {h: self.run_vendor(p, h) for h in ("home", "blackwater")},
+            "arbitrage": self.run_arbitrage(p), "crafting": crafting_rows,
+            "disenchant": forever["disenchant"] if any(x["id"] == 333 for x in cp["professions"]) else [],
+            "gathering": self.run_gathering(p, party=party),
+        }
+        tasks = planner.tasks_from(results, markets, time.time(), members)
+        planner.calibrate(tasks, planner.calibration(addon.quest_stats(self.db)))
+        return tasks, members, markets
+
+    def professions_by_id(self):
+        return {x["id"]: x for x in staticdata.professions(self.db)}
+
+    def run_trends(self, p, house_label, tz=0):
+        m = self.market(p, house_label)
+        hid = config.houses_for(p)[house_label]
+        key = ("trends", p["region"], hid, m.ts, p["gold"], self.cut_for(p, house_label), p["history_days"],
+               tz, tuple(sorted(p["watchlist"])), p["post_hours"])
+        return self.cached(key, lambda: self._trends(m, p, house_label, hid, tz))
+
+    def _liquid(self, m):
+        """Markets worth running stock-style analysis on: all stackable goods, and gear with
+        several listings. A lone listing's 'price' is just one seller's ask."""
+        return {k for k, lad in m.ladders.items()
+                if m.feed_of.get(k) == "commodities" or len(lad) >= auctions.LIQUID_LISTINGS}
+
+    def _trends(self, m, p, house_label, hid, tz):
+        watch = set(p["watchlist"])
+        liquid = self._liquid(m)
+        analyse = liquid | (watch & set(m.ladders))
+        since = (m.ts or time.time()) - (trends.LOOKBACK_DAYS + 1) * trends.DAY
+        series = trends.load_series(self.db, p["region"], hid, since, keys=analyse)
+        items = self.items()
+        vendor_ids = staticdata.vendor_item_ids()
+        cut = self.cut_for(p, house_label)
+        budget = int(p["gold"] * analysis.COPPER_PER_GOLD)
+        rows = []
+        for key, lad in m.ladders.items():
+            iid = m.item_of[key]
+            row = analysis._base(key, iid, items)
+            row.update({"price": m.mv.get(key), "min_price": lad[0][0], "qty": m.quantity(key),
+                        "sold_per_day": m.sold_per_day.get(key), "sold_price": m.sold_price.get(key),
+                        "liquid": key in liquid, "evidence": m.evidence(key)})
+            sigs = []
+            if key in analyse:
+                st = trends.analyze(series.get(key, ()), now=m.ts)
+                if st:
+                    row.update({k: st[k] for k in ("change_24h", "change_72h", "change_7d", "vs_median",
+                                                     "median", "rsi", "trend_per_day", "volatility",
+                                                     "spark", "points", "span_hours", "window_days")})
+                    sigs = trends.signals(st, m, key, p, cut, budget,
+                                          analysis._vendor_price(iid, items, vendor_ids))
+            row["signals"] = sigs
+            row["rank"] = max((x.get("profit") or 0 for x in sigs if x["tone"] == "buy"), default=0)
+            row["strength"] = max((x["strength"] for x in sigs), default=0)
+            rows.append(row)
+        commodities = {k: v for k, v in series.items()
+                       if m.feed_of.get(k) == "commodities" and m.sold_per_day.get(k)}
+        return {
+            "rows": rows,
+            "track_record": alerts.track_record(self.db, p["region"], hid),
+            "profile": trends.hour_profile(commodities, tz),
+            "snapshots": m.snapshot_count,
+            "first_ts": min((pts[0][0] for pts in series.values() if pts), default=None),
+            "ts": m.ts,
+            "liquid": len(liquid),
+            "window_days": trends.LOOKBACK_DAYS,
+        }
+
+    def run_market(self, p, house_label, tz=0, chip="all", q="", thin=False, limit=300):
+        """Screener for the Market tab, filtered and sorted here so the page gets a few
+        hundred rows instead of every listed item."""
+        d = self.run_trends(p, house_label, tz)
+        watch = set(p["watchlist"])
+        rows = d["rows"]
+        if chip == "watch":
+            rows = [r for r in rows if r["key"] in watch]
+            listed = {r["key"] for r in rows}
+            rows = rows + self._unlisted_watch(p, house_label, [k for k in p["watchlist"] if k not in listed])
+        elif not thin:
+            rows = [r for r in rows if r["liquid"] or r["key"] in watch]
+        q = (q or "").strip().lower()
+        if q:
+            rows = [r for r in rows if q in r["name"].lower()]
+        sorters = {
+            "gainers": (lambda r: (r.get("change_24h") or 0) > 0, lambda r: -(r.get("change_24h") or 0)),
+            "losers": (lambda r: (r.get("change_24h") or 0) < 0, lambda r: r.get("change_24h") or 0),
+            "sellers": (lambda r: (r.get("sold_per_day") or 0) > 0, lambda r: -(r.get("sold_per_day") or 0)),
+        }
+        if chip in sorters:
+            keep, order = sorters[chip]
+            rows = sorted((r for r in rows if keep(r)), key=order)
+        else:
+            rows = sorted(rows, key=lambda r: -(r.get("qty") or 0))
+        return {"rows": rows[:limit], "total": len(rows), "liquid": d["liquid"], "snapshots": d["snapshots"]}
+
+    def _unlisted_watch(self, p, house_label, keys):
+        hid = config.houses_for(p)[house_label]
+        items = self.items()
+        out = []
+        for key in keys:
+            last = self.db.one("SELECT day, close FROM price_daily WHERE region=? AND house_id=? AND item_key=? "
+                               "AND close IS NOT NULL ORDER BY day DESC LIMIT 1", (p["region"], hid, key))
+            row = analysis._base(key, int(key.split(":")[0]), items)
+            row.update({"price": last["close"] if last else None, "qty": 0, "signals": [], "liquid": False,
+                        "unlisted": True, "last_seen": last["day"] if last else None})
+            out.append(row)
+        return out
+
+    def item_detail(self, p, key, house_label, tz=0):
+        houses = config.houses_for(p)
+        hid = houses[house_label]
+        other_label = "blackwater" if house_label == "home" else "home"
+        m = self.market(p, house_label)
+        since = (m.ts or int(time.time())) - auctions.HISTORY_KEEP_DAYS * trends.DAY
+        pts = trends.load_series(self.db, p["region"], hid, since, key).get(key, [])
+        other = trends.load_series(self.db, p["region"], houses[other_label], since, key).get(key, [])
+        st = trends.analyze(pts, now=m.ts)  # same window as the Trends tab, so numbers agree
+        cut = self.cut_for(p, house_label)
+        iid = int(key.split(":")[0])
+        items = self.items()
+        meta = dict(items.get(iid) or {"id": iid, "name": f"Item #{iid}"})
+        meta["name"] = analysis.variant_name(key, meta.get("name") or f"Item #{iid}")
+        book = m.ladders.get(key, [])
+        vendor = analysis._vendor_price(iid, items, staticdata.vendor_item_ids())
+        return {
+            "key": key, "house": house_label, "item": meta, "variant": ":" in key,
+            "stats": {k: v for k, v in (st or {}).items() if k != "spark"},
+            "signals": trends.signals(st, m, key, p, cut, int(p["gold"] * analysis.COPPER_PER_GOLD), vendor),
+            "points": pts,
+            "other_points": other,
+            "other_house": other_label,
+            "daily": trends.load_daily(self.db, p["region"], hid, key),
+            "sales": trends.load_sales(self.db, p["region"], hid, key, since),
+            "profile": trends.hour_profile({key: pts}, tz),
+            "order_book": book[:25],
+            "book_total": {"levels": len(book), "units": sum(q for _, q in book)},
+            "current": {"price": m.mv.get(key), "min_price": m.min_price(key), "qty": m.quantity(key),
+                        "hist_value": m.hist.get(key), "sold_per_day": m.sold_per_day.get(key),
+                        "sold_price": m.sold_price.get(key), "recent_sold": m.recent_sold_price(key),
+                        "listings": len(book), "evidence": m.evidence(key),
+                        "exposure_h": round(m.exposure_h.get(key, 0), 1)},
+            "cut": cut,
+            "watched": key in p["watchlist"],
+            "liquid": key in self._liquid(m),
+        }
+
+    def search_items(self, p, q, limit=60):
+        home = self.market(p, "home")
+        rows = self.db.q("SELECT id, name, quality FROM items WHERE name LIKE ? ORDER BY length(name), name LIMIT ?",
+                         (f"%{q}%", limit))
+        keys_by_item = {}
+        for k, iid in home.item_of.items():
+            keys_by_item.setdefault(iid, []).append(k)
+        out = []
+        for r in rows:
+            for k in (keys_by_item.get(r["id"]) or [str(r["id"])])[:5]:
+                out.append({"key": k, "item_id": r["id"], "name": r["name"], "quality": r["quality"],
+                            "variant": ":" in k, "price": home.mv.get(k), "qty": home.quantity(k)})
+        return out
+
+    def _names(self, ids):
+        ids = list(ids)[:2000]
+        if not ids:
+            return {}
+        return {str(r[0]): r[1] for r in self.db.q(
+            f"SELECT id, name FROM items WHERE id IN ({','.join('?' * len(ids))})", ids)}
+
+    # ---- status --------------------------------------------------------------------------
+    def status(self, user):
+        p = self.profile(user)
+        cid, secret = config.credentials()
+        houses = config.houses_for(p, other=p["track_other_faction"])
+        index = {h["id"]: h["name"] for h in (self.db.kv_get(f"house_index:{p['region']}") or [])}
+        warnings = []
+        expected = {"home": p["faction"], "blackwater": "blackwater",
+                    "other": "horde" if p["faction"] == "alliance" else "alliance"}
+        house_info = {}
+        for label, hid in houses.items():
+            name = index.get(hid)
+            if name and expected[label] not in name.lower():
+                warnings.append(f"House {hid} is named '{name}', expected {expected[label].title()}. "
+                                "The community house mapping may have changed.")
+            house_info[label] = {
+                "id": hid, "name": name, "last_ts": self._snapshot_ts(p["region"], hid) or None,
+                "snapshots": self.db.scalar("SELECT COUNT(DISTINCT ts) FROM snapshots WHERE region=? AND house_id=?",
+                                            (p["region"], hid), 0),
+                "auctions": self.db.scalar("SELECT COUNT(*) FROM listings WHERE region=? AND house_id=?",
+                                           (p["region"], hid), 0),
+            }
+        live_ids = self.db.kv_get(f"rulesets:{p['region']}") or config.DEFAULT_RULESET_IDS
+        order = [2, 1, 3, 15, 4]
+        ruleset_ids = sorted(set(live_ids) | {p["ruleset"]}, key=lambda i: order.index(i) if i in order else 99)
+        char = p.get("character") or {}
+        if char.get("ruleset") and char["ruleset"] != p["ruleset"]:
+            warnings.append(f"Your imported character {char.get('name', '')} plays on "
+                            f"{config.RULESETS.get(char['ruleset'], char.get('ruleset_name'))}, but the app is set to "
+                            f"{config.RULESETS.get(p['ruleset'])}. Prices may be from the wrong auction house.")
+        if char.get("faction") and char["faction"] != p["faction"]:
+            warnings.append(f"Your imported character is {char['faction'].title()}, but the app is set to "
+                            f"{p['faction'].title()}.")
+        for label, hid in houses.items():
+            for feed in auctions.FEEDS:
+                h = self.db.kv_get(f"feed:{p['region']}:{hid}:{feed}") or {}
+                if h.get("error") and (h.get("error_at", 0) > h.get("ok_at", 0)):
+                    warnings.append(f"Downloading {feed} from the {label} auction house (#{hid}) failed: "
+                                    f"{h['error']}. The app keeps retrying.")
+            last = self._snapshot_ts(p["region"], hid)
+            if last and time.time() - last > 3 * 3600 and cid:
+                warnings.append(f"The newest snapshot of the {label} auction house is {int((time.time() - last) // 3600)} "
+                                "hours old. Blizzard may be slow to publish, or downloads are failing.")
+        if p["ruleset"] not in live_ids:
+            warnings.append(f"The {config.RULESETS.get(p['ruleset'], 'chosen')} ruleset isn't live in this "
+                            "region, so its auction houses are empty. Pick another ruleset in My Character.")
+        thr_err = self.db.kv_get("thresholds_error")
+        if thr_err and not self.db.kv_get("thresholds_meta"):
+            warnings.append("Couldn't download recipe skill levels from wago.tools, so recipes aren't "
+                            f"filtered by skill. ({thr_err})")
+        from .server import VERSION
+        return {
+            "version": VERSION,
+            "mode": config.MODE,
+            "user": user,
+            "has_credentials": bool(cid and secret),
+            "profile": p,
+            "houses": house_info,
+            "job": self.job.snapshot(),
+            "warnings": warnings,
+            "professions": staticdata.professions(self.db),
+            "items_cached": self.db.scalar("SELECT COUNT(*) FROM items", default=0),
+            "thresholds": self.db.kv_get("thresholds_meta"),
+            "last_refresh": self.db.kv_get("last_refresh"),
+            "refresh_minutes": config.REFRESH_MINUTES,
+            "next_check_at": int(self.next_check_at()) if config.REFRESH_MINUTES and cid else None,
+            "background": service.status() if config.MODE != "server" else None,
+            "token": self.token_info(),
+            "alerts": [dict(r) for r in self.db.q(
+                "SELECT id, ts, item_key, house_id, text, seen FROM alert_events WHERE user=? ORDER BY id DESC LIMIT 30",
+                (user,))],
+            "rulesets": [[i, config.RULESETS.get(i, f"Ruleset {i}")] for i in ruleset_ids],
+            "own_material_names": self._names([int(k) for k in p["own_materials"]]),
+            "addon": addon.status(self.db) if config.MODE != "server" else None,
+            "foreverdb": self.db.kv_get("foreverdb_meta"),
+            "regions": config.REGIONS,
+            "now": int(time.time()),
+        }

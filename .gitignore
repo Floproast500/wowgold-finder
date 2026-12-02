@@ -1,0 +1,8 @@
+data/
+dist/
+__pycache__/
+*.pyc
+*.tmp
+config.json
+wow_dir.txt
+.claude/

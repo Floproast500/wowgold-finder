@@ -1,0 +1,526 @@
+"""End-to-end test: fake Blizzard API -> refresh jobs -> analyses -> HTTP API.
+
+Run:  python3 -m unittest discover -s tests -v
+"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _isolate  # noqa: F401  (must come first: keeps tests away from your real data/)
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+HOURS = 72
+TMP = tempfile.mkdtemp(prefix="wowgold-test-")
+os.environ["WOWGOLD_DATA_DIR"] = TMP
+os.environ["WOWGOLD_REFRESH_MINUTES"] = "0"
+os.environ.pop("BLIZZARD_CLIENT_ID", None)
+os.environ.pop("BLIZZARD_CLIENT_SECRET", None)
+
+import fake_blizzard  # noqa: E402
+
+START = int(time.time()) // 3600 * 3600 - HOURS * 3600
+FAKE, SIM = fake_blizzard.start(START, HOURS)
+BASE = f"http://127.0.0.1:{FAKE.server_address[1]}"
+os.environ["WOWGOLD_API_BASE"] = BASE
+os.environ["WOWGOLD_OAUTH_URL"] = BASE + "/token"
+os.environ["WOWGOLD_WAGO_BASE"] = BASE
+
+from wowgold import analysis, auctions, config, trends  # noqa: E402
+from wowgold.app import App  # noqa: E402
+
+# Other test modules may have imported wowgold.config first (with the real Blizzard URLs and
+# the default data folder), so point it at the fake API and a temp folder explicitly.
+from pathlib import Path  # noqa: E402
+config.API_BASE, config.OAUTH_URL, config.WAGO_BASE = BASE, BASE + "/token", BASE
+config.DATA_DIR = Path(TMP)
+config.DB_PATH, config.CONFIG_PATH = config.DATA_DIR / "wowgold.db", config.DATA_DIR / "config.json"
+config.REFRESH_MINUTES = 0
+
+
+def wait_job(app, timeout=60):
+    t = time.time()
+    while app.job.snapshot()["running"]:
+        if time.time() - t > timeout:
+            raise TimeoutError("job did not finish")
+        time.sleep(0.05)
+    err = app.job.snapshot()["error"]
+    if err:
+        raise AssertionError(err)
+
+
+class Pipeline(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        config.save_credentials("id", "secret")
+        cls.app = App()
+        cls.app.save_profile("local", {"region": "us", "ruleset": 2, "faction": "alliance", "gold": 50, "min_profit_gold": 0.1,
+                                       "professions": [{"id": 186, "skill": 120}, {"id": 171, "skill": 150}],
+                                       "alerts": [
+                                           {"id": "t1", "key": "2592", "house": "home", "kind": "below", "value": 95, "name": "Wool Cloth"},
+                                           {"id": "t2", "key": "4306", "house": "home", "kind": "above", "value": 550, "name": "Silk Cloth"},
+                                           {"id": "t3", "key": "2592", "house": "home", "kind": "buy_signal", "value": 0, "name": "Wool Cloth"},
+                                       ]})
+        t = time.time()
+        for h in range(HOURS):
+            SIM.step()
+            assert cls.app.start("refresh", cls.app.refresh)
+            wait_job(cls.app)
+            if h == 0:  # ground truth from here on (the first snapshot has nothing to diff)
+                cls.truth0 = (SIM.bought.copy(), SIM.paid.copy())
+        cls.elapsed = time.time() - t
+        cls.p = cls.app.profile("local")
+
+    @classmethod
+    def tearDownClass(cls):
+        FAKE.shutdown()
+        shutil.rmtree(TMP, ignore_errors=True)
+
+    def test_snapshots_and_history(self):
+        db = self.app.db
+        n = db.scalar("SELECT COUNT(DISTINCT ts) FROM snapshots WHERE house_id=111")
+        self.assertEqual(n, HOURS)
+        self.assertGreater(db.scalar("SELECT COUNT(*) FROM price_history"), 1000)
+        self.assertGreater(db.scalar("SELECT SUM(units) FROM sales"), 0)
+        self.assertGreater(db.scalar("SELECT COUNT(*) FROM price_daily"), 10)
+        # second refresh with no new data must be a cheap no-op (304)
+        before = db.scalar("SELECT COUNT(*) FROM snapshots")
+        self.app.start("refresh", self.app.refresh)
+        wait_job(self.app)
+        self.assertEqual(before, db.scalar("SELECT COUNT(*) FROM snapshots"))
+
+    def test_items_and_fallback(self):
+        items = self.app.items()
+        self.assertEqual(items[2840]["name"], "Copper Bar")
+        self.assertEqual(items[720]["source"], "classic")  # 404 in Forever namespace
+        self.assertEqual(items[3371]["purchase_price"], 4)
+
+    def test_flips(self):
+        rows = self.app.run_flips(self.p, "home")
+        gloves = [r for r in rows if r["item_id"] == 720]
+        self.assertTrue(gloves, [r["name"] for r in rows][:10])
+        self.assertEqual(gloves[0]["buy_up_to"], 20000)
+        self.assertGreater(gloves[0]["profit"], 30000)
+
+    def test_vendor_flips(self):
+        rows = self.app.run_vendor(self.p, "home")
+        linen = [r for r in rows if r["item_id"] == 2589]
+        self.assertTrue(linen)
+        self.assertEqual(linen[0]["units"], 60)
+        self.assertEqual(linen[0]["profit"], 60 * (13 - 5))
+
+    def test_arbitrage(self):
+        rows = self.app.run_arbitrage(self.p)
+        copper = [r for r in rows if r["item_id"] == 2840 and r["direction"] == "blackwater_to_home"]
+        self.assertTrue(copper, [(r["name"], r["direction"]) for r in rows])
+
+    def test_overpriced_listings_that_never_sell_are_ignored(self):
+        rows = self.app.run_arbitrage(self.p)
+        bad = [(r["name"], r["sell_price"]) for r in rows if r["item_id"] in (159, 3818)]
+        self.assertFalse(bad, bad)
+        bw = self.app.market(self.p, "blackwater")
+        self.assertEqual(bw.sale_price("3818")[1], "no-sales")
+        self.assertEqual(bw.sold_per_day.get("3818"), 0.0)
+
+    def test_sold_price_is_what_buyers_paid(self):
+        home = self.app.market(self.p, "home")
+        self.assertTrue(35 <= home.sold_price["2840"] <= 60, home.sold_price["2840"])  # Copper Bar ~45c
+        rows = self.app.run_arbitrage(self.p)
+        copper = [r for r in rows if r["item_id"] == 2840 and r["direction"] == "blackwater_to_home"][0]
+        self.assertTrue(copper["verified"])
+        self.assertEqual(copper["price_source"], "sales")
+
+    def truth(self, house, iid):
+        units = SIM.bought[(house, iid)] - self.truth0[0][(house, iid)]
+        paid = SIM.paid[(house, iid)] - self.truth0[1][(house, iid)]
+        return units, (paid / units if units else None)
+
+    def test_inferred_sales_match_what_buyers_really_bought(self):
+        home = self.app.market(self.p, "home")
+        for iid in (2840, 2447, 765, 2592, 118):
+            units, avg = self.truth(111, iid)
+            got = home.sold[str(iid)]
+            self.assertTrue(0.5 * units <= got["units"] <= 1.1 * units, (iid, units, got))
+            self.assertAlmostEqual(home.sold_price[str(iid)], avg, delta=avg * 0.05)
+        # the undercut bot cancels and re-posts Briarthorn every hour: never counted as demand
+        units, _ = self.truth(111, 2450)
+        self.assertLessEqual(home.sold["2450"]["units"], 1.1 * units)
+
+    def test_cancel_and_repost_scams_never_become_proven(self):
+        bw = self.app.market(self.p, "blackwater")
+        self.assertEqual(bw.evidence("3818"), "no-sales")       # overpriced stack, re-listed every 2h
+        self.assertNotEqual(bw.evidence("2075:b9999"), "sold")  # lone overpriced mace, re-listed
+        rows = self.app.run_arbitrage(self.p)
+        self.assertFalse([r for r in rows if r["key"] in ("3818", "2075:b9999")])
+        home = self.app.market(self.p, "home")
+        self.assertEqual(home.evidence("2075:b6.1702"), "sold")  # real gear sales still count
+        # and the variant is named by its random suffix
+        self.app.items()
+        self.assertEqual(analysis.variant_name("2075:b6.1702", "Priest's Mace"), "Priest's Mace of the Owl")
+
+    def test_crafting_explains_rows_below_minimums(self):
+        strict = config.validate_profile({**self.p, "min_profit_gold": 1000})
+        rows, meta = self.app.run_crafting(strict)
+        self.assertEqual(rows, [])
+        self.assertGreater(meta["skipped"].get("below your minimums", 0), 0)
+        self.assertTrue(meta["best_below_minimum"]["recipe"])
+
+    def test_cooldown_recipe_item_and_station(self):
+        # one transmute per cooldown is only a few silver here, so lower the minimum profit
+        rows, _ = self.app.run_crafting(config.validate_profile({**self.p, "min_profit_gold": 0.01}))
+        tr = [r for r in rows if r["recipe"] == "Transmute: Tin to Silver"]
+        self.assertTrue(tr, [r["recipe"] for r in rows])
+        self.assertEqual(tr[0]["crafts"], 1)
+        self.assertTrue(tr[0]["limited_by"].startswith("cooldown"), tr[0]["limited_by"])
+        self.assertEqual(tr[0]["cooldown_group"], "Transmute - Alchemy")
+        self.assertEqual(tr[0]["teach_item"]["item_id"], 9303)
+        smelt = [r for r in rows if r["recipe"] == "Smelt Copper"]
+        if smelt:
+            self.assertEqual(smelt[0]["station"], "Forge")
+
+    def test_alerts_fire_once_when_condition_becomes_true(self):
+        events = self.app.db.q("SELECT alert_id, text FROM alert_events WHERE user='local'")
+        fired = {}
+        for aid, _text in events:
+            fired[aid] = fired.get(aid, 0) + 1
+        self.assertIn("t1", fired, events)   # Wool Cloth dipped below 95c
+        self.assertIn("t2", fired, events)   # Silk Cloth spiked above 5s 50c
+        self.assertIn("t3", fired, events)   # a buy pattern appeared on Wool Cloth
+        self.assertLessEqual(fired["t1"], 2)  # fires on the change, not every hour
+        st = self.app.status("local")
+        self.assertTrue(st["alerts"] and not st["alerts"][0]["seen"])
+
+    def test_pattern_track_record(self):
+        logged = self.app.db.scalar("SELECT COUNT(*) FROM signal_log")
+        scored = self.app.db.scalar("SELECT COUNT(*) FROM signal_log WHERE hit IS NOT NULL")
+        self.assertGreater(logged, 0)
+        self.assertGreater(scored, 0)  # patterns older than a day have been judged
+        rec = self.app.run_trends(self.p, "home")["track_record"]
+        self.assertTrue(any(v["n"] for v in rec.values()), rec)
+
+    def test_deposits_are_charged(self):
+        rows = self.app.run_arbitrage(self.p)
+        self.assertTrue(all("deposit" in r and r["deposit"] >= 0 for r in rows))
+        gloves = [r for r in rows if r["item_id"] == 720 and r["direction"] == "home_to_blackwater"]
+        if gloves:  # vendor 40s x 300% at Blackwater for a 24h posting
+            self.assertGreater(gloves[0]["deposit"], 0)
+
+    def test_crafting(self):
+        rows, meta = self.app.run_crafting(self.p)
+        names = {r["recipe"]: r for r in rows}
+        self.assertIn("Minor Healing Potion", names, meta)
+        self.assertNotIn("Elixir of Very High Skill", names)  # yellow 280 > skill 150
+        self.assertGreater(meta["skipped"].get("skill too low", 0), 0)
+        bronze = names.get("Smelt Bronze")
+        self.assertIsNotNone(bronze, list(names))
+        mhp = names["Minor Healing Potion"]
+        vial = [r for r in mhp["reagents"] if r["item_id"] == 3371][0]
+        self.assertEqual(vial["source"], "Vendor")
+        lesser = names.get("Lesser Healing Potion")
+        if lesser:  # intermediate crafting: potion bought or crafted, whichever is cheaper
+            src = [r for r in lesser["reagents"] if r["item_id"] == 118][0]["source"]
+            self.assertIn(src, ("AH", "Craft (Minor Healing Potion)"))
+
+    def test_trends_signals(self):
+        data = self.app.run_trends(self.p, "home")
+        by_item = {}
+        for r in data["rows"]:
+            by_item.setdefault(r["item_id"], set()).update(s["type"] for s in r["signals"])
+        self.assertIn("dip", by_item[2592], by_item[2592])          # Wool Cloth
+        self.assertIn("spike", by_item[4306], by_item[4306])        # Silk Cloth
+        self.assertIn("uptrend", by_item[2842], by_item[2842])      # Silver Bar
+        self.assertIsNotNone(data["profile"])
+        hours = data["profile"]["hours"]
+        self.assertEqual(len(hours), 24)
+        dip = [s for r in data["rows"] if r["item_id"] == 2592 for s in r["signals"] if s["type"] == "dip"][0]
+        self.assertGreater(dip["profit"], 0)
+
+    def test_item_detail(self):
+        d = self.app.item_detail(self.p, "2842", "home")
+        self.assertGreater(len(d["points"]), 60)
+        self.assertGreater(len(d["other_points"]), 60)
+        self.assertTrue(d["daily"])
+        self.assertTrue(d["order_book"])
+        self.assertGreater(d["stats"]["trend_per_day"], 0.03)
+
+    def test_character_import(self):
+        self.app.save_profile("other", {"region": "eu"})  # wrong region: import must find it in US
+        p = self.app.import_character("other", "Brumboldt", "Doomlet")
+        self.assertEqual(p["region"], "us")
+        self.assertEqual({x["id"] for x in p["professions"]}, {186, 171})
+        self.assertIn(1600, p["character"]["known_recipes"])
+        wait_job(self.app)
+        rows, _ = self.app.run_crafting(self.app.profile("other"))
+        names = {r["recipe"] for r in rows}
+        self.assertNotIn("Smelt Silver", names)  # not in the known list
+        self.assertNotIn("Elixir of Lion's Strength", names)
+        with self.assertRaises(LookupError):
+            self.app.import_character("other", "Nobody", "Here")
+
+    def test_party_and_live_character_refresh(self):
+        user = "partytest"
+        self.app.save_profile(user, {"region": "us"})
+        p = self.app.add_party_member(user, "Brumboldt", "Doomlet")
+        self.assertEqual(p["party"][0]["name"], "Brumboldt")
+        self.assertEqual({x["id"] for x in p["party"][0]["professions"]}, {186, 171})
+        with self.assertRaises(LookupError):
+            self.app.add_party_member(user, "Nobody", "Here")
+        # imported character: skill goes up in game, the app picks it up within 30 minutes
+        p = self.app.import_character(user, "Brumboldt", "Doomlet")
+        wait_job(self.app)
+        self.app.save_profile(user, {"professions": p["professions"] + [{"id": 164, "skill": 5}]})  # added by hand
+        old = fake_blizzard.CHARACTER["professions"][186]
+        fake_blizzard.CHARACTER["professions"][186] = (old[0] + 12, old[1])
+        try:
+            self.app.update_characters(now=time.time() + 10)  # just imported: not yet
+            self.assertEqual(next(x["skill"] for x in self.app.profile(user)["professions"] if x["id"] == 186), old[0])
+            self.app.update_characters(now=time.time() + 31 * 60)
+            profs = {x["id"]: x["skill"] for x in self.app.profile(user)["professions"]}
+            self.assertEqual(profs[186], old[0] + 12)
+            self.assertEqual(profs[164], 5)  # kept
+        finally:
+            fake_blizzard.CHARACTER["professions"][186] = old
+        p = self.app.remove_party_member(user, "Brumboldt", "Doomlet")
+        self.assertEqual(p["party"], [])
+
+    def test_gathering_and_plan(self):
+        import fdb_fixture
+        from wowgold import foreverdb
+        foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+        self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
+        p = self.app.profile("local")  # Mining 120, Alchemy 150
+        g = self.app.run_gathering(p)
+        self.assertTrue(g["has_data"])
+        zones = {r["zone"] for r in g["routes"]}
+        self.assertIn("Westfall", zones)
+        self.assertNotIn("Badlands", zones)  # iron needs 125
+        self.assertTrue(all(r["gold_h"] > 0 for r in g["routes"]))
+        for mode in ("gold", "hour", "quick"):
+            out = self.app.run_plan(p, mode)
+            self.assertLessEqual(out["totals"]["cost"], p["gold"] * 10000)
+            seen = set()
+            for t in out["tasks"]:  # no two tasks share listings or buyers
+                keys = {tuple(k) for k in t["buy"] + t["sell"]}
+                self.assertFalse(keys & seen, (mode, t["id"]))
+                seen |= keys
+            self.assertTrue(all(t["verified"] for t in out["tasks"]))
+        broke = self.app.run_plan(dict(p, gold=0, min_profit_gold=0), "hour", include_unproven=True)  # no gold: gathering is free
+        self.assertTrue(broke["tasks"])
+        self.assertEqual({t["kind"] for t in broke["tasks"]}, {"gather"})
+        self.assertTrue(broke["tasks"][0]["waypoints"])
+
+    def test_addon_round_trip(self):
+        """App writes Data.lua -> the addon runs (stubbed WoW, Lua 5.1) -> WoW-style
+        SavedVariables -> the app imports skills, zone, gold, materials and quest results."""
+        import shutil
+        import subprocess
+        import fdb_fixture
+        from wowgold import addon, foreverdb
+        lua = shutil.which("lua5.1")
+        if not lua:
+            self.skipTest("lua5.1 not installed")
+        if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):
+            foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+            self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
+        wow = Path(tempfile.mkdtemp(prefix="wowgold-wow-")) / "_forever_"
+        (wow / "Interface" / "AddOns").mkdir(parents=True)
+        sv = wow / "WTF" / "Account" / "123#1" / "SavedVariables"
+        sv.mkdir(parents=True)
+        old = os.environ.get("WOWGOLD_WOW_DIR")
+        os.environ["WOWGOLD_WOW_DIR"] = str(wow)
+        user = "addon"
+        try:
+            base = self.app.profile("local")
+            self.app.save_profile(user, dict(base, character={"name": "Brumboldt", "surname": "Doomlet",
+                                                              "imported_at": 1, "professions": [186]}))
+            res = addon.install(self.app.db)
+            self.assertTrue(res["first_install"])
+            n = addon.write_data(self.app, user)
+            data_file = wow / "Interface" / "AddOns" / "WoWGoldFinder" / "Data.lua"
+            self.assertTrue(n and data_file.exists())
+            self.assertLess(n, 2_000_000)
+            r = subprocess.run([shutil.which("luac5.1") or "luac", "-p", str(data_file)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            harness = Path(__file__).with_name("addon_harness.lua")
+            r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("HARNESS OK", r.stdout)
+            summary = addon.import_saved(self.app, user)
+            self.assertEqual(summary["character"], "Brumboldt-Doomlet")
+            p = self.app.profile(user)
+            profs = {x["id"]: x["skill"] for x in p["professions"]}
+            self.assertEqual((profs[186], profs[164]), (150, 110))
+            self.assertEqual(p["gold"], 18)
+            self.assertIsNotNone(p["location"])
+            self.assertIn("2770", p["own_materials"])  # Copper Ore from the bags
+            self.assertEqual(len(self.app.db.kv_get("quest_results")), 2)
+            self.assertIsNone(addon.import_saved(self.app, user))  # nothing new
+            st = addon.status(self.app.db)
+            self.assertTrue(st["installed"])
+            self.assertFalse(st["outdated"])
+            self.assertEqual(st["characters"], ["Brumboldt-Doomlet"])
+        finally:
+            if old is None:
+                os.environ.pop("WOWGOLD_WOW_DIR", None)
+            else:
+                os.environ["WOWGOLD_WOW_DIR"] = old
+            self.app.db.kv_set("addon", None)
+            self.app.db.x("DELETE FROM profiles WHERE user=?", (user,))
+
+    def test_http_api(self):
+        from http.server import ThreadingHTTPServer
+        import threading
+        from wowgold import server
+        server.Handler.app = self.app
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        try:
+            def get(path):
+                with urllib.request.urlopen(base + path) as r:
+                    return json.loads(r.read())
+
+            st = get("/api/status")
+            self.assertTrue(st["has_credentials"])
+            self.assertEqual(st["houses"]["home"]["id"], 111)
+            self.assertFalse(st["warnings"], st["warnings"])
+            self.assertEqual([r[0] for r in st["rulesets"]], [2, 1, 3, 15])  # live list, no Hardcore
+            for path in ("/api/crafting", "/api/flips", "/api/vendor", "/api/arbitrage",
+                         "/api/trends?house=blackwater", "/api/item?key=2840", "/api/search?q=bar",
+                         "/api/gathering", "/api/gathering?party=1", "/api/plan?mode=hour", "/api/plan?mode=quick&unproven=1"):
+                self.assertIsInstance(get(path), dict, path)
+            with urllib.request.urlopen(base + "/") as r:
+                self.assertIn(b"<title>", r.read())
+            # POST without the custom header is rejected
+            req = urllib.request.Request(base + "/api/settings", data=b"{}", method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(req)
+            self.assertEqual(cm.exception.code, 403)
+            req = urllib.request.Request(base + "/api/settings", data=json.dumps({"gold": 75}).encode(),
+                                         method="POST", headers={"X-WoWGold": "1", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(json.loads(r.read())["profile"]["gold"], 75)
+            # path traversal
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(base + "/../wowgold/config.py")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+class StubMarket:
+    """Just enough of auctions.Market for unit-testing the opportunity math."""
+
+    def __init__(self, ladders, feed="commodities", sold_price=None, rate=None, evidence="sold"):
+        self.ladders = ladders
+        self.item_of = {k: int(k.split(":")[0]) for k in ladders}
+        self.feed_of = {k: feed for k in ladders}
+        self.mv = {k: auctions.market_value(v) for k, v in ladders.items()}
+        self.hist = {}
+        self.sold_price = sold_price or {}
+        self.sold_per_day = {k: rate for k in ladders} if rate is not None else {}
+        self.sold = {k: {"units": 30, "value": 1, "events": 5, "auctions": 9} for k in ladders}
+        self.exposure_h = {k: 72 for k in ladders}
+        self._rate, self._ev = rate, evidence
+
+    def evidence(self, key):
+        return self._ev
+
+    def rate_lower(self, key):
+        return self._rate
+
+    def competitor_price(self, key):
+        lad = self.ladders.get(key)
+        return (lad[0][0] - 1, 0) if lad else (None, 0)
+
+    def sale_price(self, key):
+        return self.sold_price.get(key), self._ev
+
+
+class OpportunityMath(unittest.TestCase):
+    def profile(self, **kw):
+        return config.validate_profile({"gold": 1000, "min_profit_gold": 0.0001, "min_roi": 0.05, **kw})
+
+    def test_flip_respects_demand(self):
+        # 300 units dumped below a market that only sells ~9/day: buying 27 of them leaves 273
+        # cheaper units in front of you, so there is no flip
+        m = StubMarket({"999": [(700, 300), (1000, 50), (1010, 50)]}, sold_price={"999": 1000}, rate=9)
+        self.assertEqual(analysis.flips(m, {}, self.profile(), 0.05), [])
+        # a small underpriced batch within ~3 days of demand is a flip, relisted no higher than
+        # what buyers have actually paid
+        m = StubMarket({"999": [(700, 20), (1000, 50), (1010, 50)]}, sold_price={"999": 990}, rate=9)
+        rows = analysis.flips(m, {}, self.profile(), 0.05)
+        self.assertEqual(rows[0]["units"], 20)
+        self.assertEqual(rows[0]["sell_price"], 990)
+
+    def test_flip_partial_level_not_relisted_above_leftovers(self):
+        # budget runs out inside the 700c level: the rest of it stays listed below any higher price
+        m = StubMarket({"999": [(700, 300), (1000, 50), (1010, 50)]}, sold_price={"999": 1000}, rate=500)
+        rows = analysis.flips(m, {}, self.profile(gold=1.26), 0.05)
+        for r in rows:
+            self.assertLessEqual(r["sell_price"], 699, r)
+
+    def test_deposit_math(self):
+        items = {5: {"sell_price": 100}}
+        p = self.profile()
+        self.assertEqual(analysis._deposit(5, items, p, True), 300)   # Blackwater 300% for 24h
+        self.assertEqual(analysis._deposit(5, items, p, False), 60)   # faction 60%
+        self.assertEqual(analysis._deposit(5, items, self.profile(post_hours=2), False), 5)
+        self.assertEqual(analysis._relists(None, p), 1.0)            # unknown speed: one lost posting
+        self.assertEqual(analysis._relists(12, p), 0.25)
+
+    def test_infer_sales_rules(self):
+        LONG = "VERY_LONG"
+        # a lone overpriced stack cancelled (no repost): the other house says it's worth 50c
+        prev = [(1, "77", 20, 5000, LONG)]
+        self.assertEqual(auctions.infer_sales(prev, [], "commodities", 3600, {"77": 50}), {})
+        # cheapest-first: the 200c stack vanished while the 100c stack survived untouched
+        prev = [(1, "77", 10, 100, LONG), (2, "77", 10, 200, LONG)]
+        now = [(1, 77, "77", 10, 100, LONG)]
+        self.assertEqual(auctions.infer_sales(prev, now, "commodities", 3600), {})
+        # a real purchase: the cheapest stack partly bought
+        now = [(1, 77, "77", 4, 100, LONG), (2, 77, "77", 10, 200, LONG)]
+        self.assertEqual(auctions.infer_sales(prev, now, "commodities", 3600), {"77": [6, 600, 1]})
+        # undercut repost: cheapest stack cancelled, same amount re-listed 1c cheaper
+        prev = [(1, "77", 10, 100, LONG), (2, "77", 10, 120, LONG)]
+        now = [(2, 77, "77", 10, 120, LONG), (3, 77, "77", 10, 99, LONG)]
+        self.assertEqual(auctions.infer_sales(prev, now, "commodities", 3600), {})
+        # listings about to expire anyway don't count
+        prev = [(1, "77", 10, 100, "SHORT")]
+        self.assertEqual(auctions.infer_sales(prev, [], "commodities", 3600), {})
+
+
+class Math(unittest.TestCase):
+    def test_market_value_ignores_outliers(self):
+        lad = [(10, 1), (100, 5), (102, 10), (105, 20), (500, 50)]
+        mv = auctions.market_value(lad)
+        self.assertTrue(95 <= mv <= 110, mv)
+
+    def test_rsi(self):
+        self.assertGreater(trends.rsi(list(range(1, 40))), 90)
+        self.assertLess(trends.rsi(list(range(40, 1, -1))), 10)
+
+    def test_walk_budget_partial(self):
+        steps = list(analysis._walk([(10, 5), (20, 5)], budget=80, partial_ok=True))
+        self.assertEqual(steps[-1][:2], (6, 70))
+
+    def test_profile_validation(self):
+        p = config.validate_profile({"gold": "abc", "ruleset": 99, "faction": "x",
+                                     "professions": [{"id": "171", "skill": "999999"}, {"id": None}]})
+        self.assertEqual(p["gold"], 100)
+        self.assertEqual(p["ruleset"], 2)
+        self.assertEqual(p["faction"], "alliance")
+        self.assertEqual(p["professions"], [{"id": 171, "skill": 1000}])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,220 @@
+"""The statistics review's fixes: what counts as a sale, reference prices, the cautious sales
+rate, sell-price caps and the Plan's expected-profit math."""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _isolate  # noqa: F401,E402  (must come first: keeps tests away from your real data/)
+import tempfile  # noqa: E402
+import time  # noqa: E402
+import unittest  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from wowgold import auctions, planner  # noqa: E402
+from wowgold.db import DB  # noqa: E402
+
+
+def temp_db():
+    return DB(Path(tempfile.mkdtemp(prefix="wowgold-stats-")) / "t.db")
+
+
+def now_rows(rows):
+    """(auction_id, key, qty, price, time_left) -> the 'now' tuple shape."""
+    return [(a, int(k.split(":")[0]), k, q, p, t) for a, k, q, p, t in rows]
+
+
+class WhatCountsAsASale(unittest.TestCase):
+    def test_cheapest_first_applies_to_identical_gear(self):
+        prev = [(1, "500", 1, 100_000, "VERY_LONG"), (2, "500", 1, 150_000, "VERY_LONG"), (3, "500", 1, 160_000, "LONG")]
+        now = now_rows([(1, "500", 1, 100_000, "VERY_LONG"), (3, "500", 1, 160_000, "LONG")])
+        # the 15g one vanished while an identical 10g one stayed: a cancellation
+        self.assertEqual(auctions.infer_sales(prev, now, "items", 3600), {})
+
+    def test_lone_gear_needs_an_anchor_or_a_sane_price(self):
+        prev = [(1, "600", 1, 500_000, "VERY_LONG")]  # 50g lone listing, vendor price 1s
+        vendor = {600: 100}
+        self.assertEqual(auctions.infer_sales(prev, [], "items", 3600, vendor=vendor), {})
+        cheap = [(1, "600", 1, 2_000, "VERY_LONG")]  # 20s = 20x vendor: plausible
+        self.assertEqual(auctions.infer_sales(cheap, [], "items", 3600, vendor=vendor), {"600": [1, 2_000, 1]})
+        # another house sells it around 40g: then 50g is within the normal tolerance
+        self.assertEqual(auctions.infer_sales(prev, [], "items", 3600, anchor={"600": 400_000}, vendor=vendor),
+                         {"600": [1, 500_000, 1]})
+
+    def test_big_lot_split_into_big_stacks_is_a_repost(self):
+        prev = [(1, "3464", 7200, 45, "VERY_LONG")] + [(10 + i, "3464", 200, 46, "VERY_LONG") for i in range(6)]
+        now = now_rows([(10 + i, "3464", 200, 46, "VERY_LONG") for i in range(6)]
+                       + [(100, "3464", 4499, 45, "VERY_LONG"), (101, "3464", 4411, 45, "VERY_LONG")])
+        self.assertEqual(auctions.infer_sales(prev, now, "commodities", 3600), {})
+
+    def test_ordinary_goods_sales_still_count(self):
+        # copper: a common 20-stack sold while others post new 20-stacks (new supply, not reposts)
+        prev = [(i, "2770", 20, 30 + i, "VERY_LONG") for i in range(10)]
+        now = now_rows([(i, "2770", 20, 30 + i, "VERY_LONG") for i in range(1, 10)]
+                       + [(100 + i, "2770", 20, 31, "VERY_LONG") for i in range(3)])
+        self.assertEqual(auctions.infer_sales(prev, now, "commodities", 3600), {"2770": [20, 600, 1]})
+
+    def test_odd_quantity_back_cheaper_is_a_repost(self):
+        prev = [(1, "2449", 137, 40, "VERY_LONG"), (2, "2449", 20, 41, "VERY_LONG"), (3, "2449", 20, 42, "VERY_LONG")]
+        now = now_rows([(2, "2449", 20, 41, "VERY_LONG"), (3, "2449", 20, 42, "VERY_LONG"), (9, "2449", 137, 39, "VERY_LONG")])
+        self.assertEqual(auctions.infer_sales(prev, now, "commodities", 3600), {})
+
+    def test_thin_gear_reposted_cheaper_is_a_repost(self):
+        prev = [(1, "700:b12731", 1, 30_000, "VERY_LONG"), (2, "700:b12731", 1, 35_000, "VERY_LONG")]
+        now = now_rows([(2, "700:b12731", 1, 35_000, "VERY_LONG"), (9, "700:b12731", 1, 24_000, "VERY_LONG")])
+        self.assertEqual(auctions.infer_sales(prev, now, "items", 3600), {})
+
+    def test_a_lot_that_comes_back_next_hour_is_taken_back(self):
+        lots = [("3464", 7200, 45)]
+        now = now_rows([(100, "3464", 4563, 43, "VERY_LONG"), (101, "3464", 4408, 43, "VERY_LONG")])
+        self.assertEqual(auctions.retract_reposted(lots, now, set()), {"3464": [7200, 7200 * 45, 1]})
+        small = now_rows([(100, "3464", 200, 43, "VERY_LONG")])
+        self.assertEqual(auctions.retract_reposted(lots, small, set()), {})
+
+    def test_ingest_retracts_last_hours_sale(self):
+        db = temp_db()
+        base = int(time.time()) // 3600 * 3600 - 3 * 3600
+        stacks = [(10 + i, 3464, "3464", 200, 46, "VERY_LONG") for i in range(6)]
+        auctions.ingest(db, "us", 116, "commodities", base, stacks + [(1, 3464, "3464", 7200, 45, "VERY_LONG")])
+        auctions.ingest(db, "us", 116, "commodities", base + 3600, stacks)  # the lot vanished: "sold"
+        self.assertEqual(db.scalar("SELECT SUM(units) FROM sales"), 7200)
+        auctions.ingest(db, "us", 116, "commodities", base + 7200,
+                        stacks + [(100, 3464, "3464", 4563, 43, "VERY_LONG"), (101, 3464, "3464", 4408, 43, "VERY_LONG")])
+        self.assertEqual(db.scalar("SELECT COALESCE(SUM(units), 0) FROM sales"), 0)  # taken back
+
+
+class ReferencePrices(unittest.TestCase):
+    def setUp(self):
+        self.db = temp_db()
+        self.now = int(time.time()) // 3600 * 3600
+        for h in range(10):
+            for feed in ("items", "commodities"):
+                self.db.x("INSERT INTO snapshots VALUES ('us', 113, ?, ?, ?, 10, ?)",
+                          (feed, self.now - h * 3600, self.now, 3600 if h < 7 else 0))
+
+    def test_history_ignores_lone_listings_and_stale_points(self):
+        db, now = self.db, self.now
+        rows = [("lone", now - h * 3600, 500_000, 1) for h in range(5)]          # one seller's ask
+        rows += [("old", now - (7 + h) * 3600, 900, 5) for h in range(3)]       # too old
+        rows += [("good", now - h * 3600, 1_000 + h, 6) for h in range(4)]
+        db.many("INSERT INTO price_history VALUES ('us', 113, ?, ?, 1, ?, 1, ?)", rows)
+        m = auctions.Market(db, "us", 113)
+        self.assertNotIn("lone", m.hist)
+        self.assertNotIn("old", m.hist)
+        self.assertIn("good", m.hist)
+
+    def test_exposure_counts_only_watched_hours(self):
+        db, now = self.db, self.now
+        db.x("INSERT INTO listings VALUES ('us', 113, 'commodities', 1, 2770, '2770', 5, 30, 'LONG')")
+        db.x("INSERT INTO price_daily VALUES ('us', 113, '2770', ?, 1, 1, 1, 1, 1, 1, 10, 0)", (now - now % 86400,))
+        m = auctions.Market(db, "us", 113)
+        self.assertAlmostEqual(m.exposure_h["2770"], 10 * 1 * 7 / 10, places=1)  # 7 of 10 snapshots compared
+
+    def test_unproven_gear_without_any_sale_has_no_price(self):
+        db, now = self.db, self.now
+        db.x("INSERT INTO listings VALUES ('us', 113, 'items', 1, 800, '800', 1, 4_999_900, 'VERY_LONG')")
+        m = auctions.Market(db, "us", 113)
+        self.assertEqual(m.sale_price("800"), (None, "unproven"))
+        # bought elsewhere at 15s: never valued above that
+        db.x("INSERT INTO sales VALUES ('us', 116, 'items', '800', ?, 1, 1500, 1)", (now - 3600,))
+        m = auctions.Market(db, "us", 113)
+        self.assertEqual(m.sale_price("800")[0], 1500)
+
+
+class SalesRateAndPrice(unittest.TestCase):
+    def market(self, feed, key, sales, mv_points=None, listing_price=100):
+        db = temp_db()
+        now = int(time.time()) // 3600 * 3600
+        for h in range(12):
+            db.x("INSERT INTO snapshots VALUES ('us', 113, ?, ?, ?, 10, 3600)", (feed, now - h * 3600, now))
+        db.x("INSERT INTO listings VALUES ('us', 113, ?, 1, 1, ?, 5, ?, 'VERY_LONG')", (feed, key, listing_price))
+        db.x("INSERT INTO price_daily VALUES ('us', 113, ?, ?, 1, 1, 1, 1, 1, 1, 12, 0)", (key, now - now % 86400))
+        if now % 86400 < 12 * 3600:
+            db.x("INSERT INTO price_daily VALUES ('us', 113, ?, ?, 1, 1, 1, 1, 1, 1, 12, 0)", (key, now - now % 86400 - 86400))
+        for h, units, price, auc in sales:
+            db.x("INSERT INTO sales VALUES ('us', 113, ?, ?, ?, ?, ?, ?)", (feed, key, now - h * 3600, units, units * price, auc))
+        for h, mv in (mv_points or []):
+            db.x("INSERT INTO price_history VALUES ('us', 113, ?, ?, 1, ?, 50, 20)", (key, now - h * 3600, mv))
+        return auctions.Market(db, "us", 113)
+
+    def test_bursty_sales_get_a_lower_bound(self):
+        steady = self.market("commodities", "a", [(h, 10, 100, 2) for h in range(1, 11)])
+        bursty = self.market("commodities", "a", [(1, 90, 100, 18), (5, 10, 100, 2)])
+        self.assertAlmostEqual(steady.sold_per_day["a"], bursty.sold_per_day["a"], places=5)
+        self.assertLess(bursty.rate_lower("a"), steady.rate_lower("a") * 0.6)
+        self.assertLess(steady.rate_lower("a"), steady.sold_per_day["a"])
+
+    def test_gear_rate_is_halved_early_on(self):
+        goods = self.market("commodities", "g", [(h, 1, 100, 1) for h in range(1, 9)])
+        gear = self.market("items", "g", [(h, 1, 100, 1) for h in range(1, 9)])
+        self.assertAlmostEqual(gear.rate_lower("g"), goods.rate_lower("g") * auctions.GEAR_HAIRCUT, places=5)
+
+    def test_sell_price_follows_recent_sales_and_the_trend(self):
+        sales = [(10, 5, 200, 2), (9, 5, 200, 2), (8, 5, 200, 2), (3, 5, 120, 2), (1, 5, 120, 2)]
+        m = self.market("commodities", "p", sales, listing_price=150)
+        self.assertEqual(m.evidence("p"), "sold")
+        self.assertLessEqual(m.proven_cap("p"), 120)          # last 6 hours: 120
+        self.assertLessEqual(m.sale_price("p")[0], m.mv["p"])   # never above today's market value
+        falling = self.market("commodities", "p", sales, mv_points=[(h, 200 - 8 * (10 - h)) for h in range(1, 11)],
+                              listing_price=150)
+        self.assertLess(falling.proven_cap("p", hours=24), falling.proven_cap("p", hours=1))
+
+
+class PlanMath(unittest.TestCase):
+    def test_expected_sold(self):
+        self.assertEqual(planner.expected_sold(10, 0, 0, 3, 48), 0)
+        self.assertAlmostEqual(planner.expected_sold(5, 0, 1000, 3, 48), 5, places=3)   # plenty of buyers
+        self.assertEqual(planner.expected_sold(100, 13_000, 3000, 3, 48), 0)           # stuck behind the queue
+        a = planner.expected_sold(10, 0, 5, 1.0, 48)
+        b = planner.expected_sold(10, 0, 5, 4.0, 48)
+        self.assertGreater(a, b)  # bursty demand sells less of a fixed position
+        self.assertLessEqual(planner.expected_sold(10, 3, 5, 2, 48), planner.expected_sold(10, 0, 5, 2, 48))
+        self.assertAlmostEqual(planner.expected_sold(5000, 0, 2400, 3, 48), 4800, delta=150)  # normal approx
+
+    def test_deposits_count_against_the_budget(self):
+        t = ready(task_dict(1, cost=1000, profit=600, dep=600))
+        out = planner.plan([t], 1500, "gold")
+        self.assertTrue(out["tasks"][0].get("partial"))
+        self.assertLessEqual(out["totals"]["cost"] + out["totals"]["deposits"], 1500)
+
+    def test_unproven_gear_is_never_planned(self):
+        t = ready(task_dict(1, cost=100, profit=5000, gear=True, verified=False))
+        self.assertFalse(planner.plan([t], 10_000, "gold", include_unproven=True)["tasks"])
+        g = ready(task_dict(2, cost=100, profit=50, gear=False, verified=False))
+        self.assertTrue(planner.plan([g], 10_000, "gold", include_unproven=True)["tasks"])
+
+    def test_thin_evidence_gets_at_most_half_the_gold(self):
+        t = ready(task_dict(1, cost=10_000, profit=3000, n_eff=4))
+        out = planner.plan([t], 10_000, "gold")
+        self.assertLessEqual(out["totals"]["cost"], 5000)
+        solid = ready(task_dict(2, cost=10_000, profit=3000, n_eff=12))
+        self.assertEqual(planner.plan([solid], 10_000, "gold")["totals"]["cost"], 10_000)
+
+    def test_gold_mode_caps_huge_returns(self):
+        lottery = ready(task_dict(1, cost=10, profit=5000))      # 500x "return"
+        solid = ready(task_dict(2, cost=1000, profit=900, hours=2))
+        self.assertEqual(lottery["return_per_day"], planner.ROI_CAP)
+        self.assertEqual(solid["return_per_day"], 0.9)
+
+    def test_demand_model_is_used_when_rows_have_it(self):
+        t = task_dict(1, cost=1000, profit=1500, units=100)
+        t["demand"] = {"units": 100, "ahead": 0, "rate": 10, "phi": 3, "net_unit": 25, "dep_loss": 0}
+        r = ready(t)
+        sold = planner.expected_sold(100, 0, 10, 3, 48)
+        self.assertAlmostEqual(r["expected"], sold * 25 + (100 - sold) * 10 * planner.SALVAGE - 1000, places=3)
+        self.assertLess(r["expected"], 1500)
+
+
+def task_dict(i, cost, profit, dep=0, gear=False, verified=True, n_eff=20, units=10, hours=10):
+    return {"id": f"t{i}", "kind": "flip", "title": f"t{i}", "detail": "", "cost": cost, "profit": profit,
+            "units": units, "play_minutes": 5, "hours_to_sell": hours, "fill": 1.0, "verified": verified,
+            "buy": [("home", f"k{i}")], "sell": [("home", f"k{i}")], "scalable": True, "dep": dep, "gear": gear,
+            "n_eff": n_eff,
+            "steps": [{"do": "buy", "house": "home", "key": f"k{i}", "item_id": i, "qty": units, "max_price": 1}]}
+
+
+def ready(t):
+    """Run the planner's per-task scoring on a hand-made task."""
+    planner.score_tasks([t])
+    return t
+
+
+if __name__ == "__main__":
+    unittest.main()

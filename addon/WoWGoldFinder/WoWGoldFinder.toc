@@ -1,0 +1,17 @@
+## Interface: 16001
+## Title: WoW Gold Finder
+## Notes: Prices, your gold plan, gathering routes and gold-making quests from the WoW Gold Finder app.
+## Author: WoW Gold Finder
+## Version: 1.7.1
+## SavedVariables: WoWGoldFinderDB
+## IconTexture: Interface\Icons\INV_Misc_Coin_01
+
+Data.lua
+Core.lua
+UI.lua
+Export.lua
+Tooltip.lua
+AuctionHouse.lua
+Gathering.lua
+Party.lua
+Quests.lua

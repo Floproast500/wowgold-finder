@@ -1,0 +1,216 @@
+-- WoW Gold Finder: a panel next to the auction house.
+--   Buy   - your plan's shopping list and accepted quests (click: search for it)
+--   Sell  - what in your bags is worth posting, at what price (or vendoring instead)
+--   Deals - while you browse, listings under your plan's price limit (or well under market)
+-- Buying and posting stay your own clicks on Blizzard's buttons (the game requires that).
+local ADDON, ns = ...
+if not CreateFrame then return end
+
+local panel, view = nil, "buy"
+local deals = {}
+
+local function atBlackwater()
+  -- Blackwater auctioneers are neutral: the faction check below is the most reliable signal
+  local name = UnitName and UnitName("npc")
+  return name and UnitReaction and UnitReaction("player", "npc") == 4
+end
+
+local function search(id)
+  local name = ns.ItemName(id)
+  local bar = AuctionHouseFrame and AuctionHouseFrame.SearchBar
+  if bar and bar.SearchBox then
+    bar.SearchBox:SetText(name)
+    if bar.StartSearch then pcall(bar.StartSearch, bar) end
+  end
+end
+
+local function buyRows()
+  local d, rows = ns.Data(), {}
+  local bw = atBlackwater()
+  local house = bw and "blackwater" or "home"
+  local seen = {}
+  for _, q in pairs(ns.db.quests or {}) do
+    for i, st in ipairs(q.task.steps or {}) do
+      if st["do"] == "buy" and st.house == house and st.item and not (q.done and q.done[i]) then
+        seen[st.item] = true
+        local _, prog = ns.StepProgress(q, i, ns.Count)
+        rows[#rows + 1] = { left = ns.ItemName(st.item), right = "<= " .. ns.Money(st.max),
+                            sub = string.format("quest: %s  (%s)", q.task.title or "", prog or ""), tip = st.item,
+                            color = { 1, 0.82, 0 }, onClick = function() search(st.item) end }
+      end
+    end
+  end
+  for _, s in ipairs(d and d.shopping or {}) do
+    if s.house == house and not seen[s.item] then
+      rows[#rows + 1] = { left = ns.ItemName(s.item), right = "<= " .. ns.Money(s.max),
+                          sub = string.format("plan: buy %d", s.qty), tip = s.item,
+                          onClick = function() search(s.item) end }
+    end
+  end
+  if #rows == 0 then
+    rows[1] = { left = "Nothing to buy here.", sub = bw and "Your plan buys at your faction's auction house." or "Accept a quest in /wgf quests." }
+  end
+  return rows
+end
+
+local function sellRows()
+  local rows = {}
+  local counts = {}
+  if C_Container then
+    for bag = 0, 5 do
+      for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        if info and info.itemID and not info.isBound then
+          counts[info.itemID] = (counts[info.itemID] or 0) + (info.stackCount or 1)
+        end
+      end
+    end
+  end
+  local d = ns.Data()
+  local cut = d and d.cut or 0.05
+  for id, n in pairs(counts) do
+    local p = ns.Price(id)
+    local vendor = select(11, C_Item.GetItemInfo(id)) or 0
+    local ah = p and (p.sale or p.mv)
+    if ah or vendor > 0 then
+      local net = (ah or 0) * (1 - cut)
+      local better = net > vendor
+      local value = (better and net or vendor) * n
+      if value >= 100 then
+        rows[#rows + 1] = {
+          left = string.format("%s x%d", ns.ItemName(id), n),
+          right = better and ("post at " .. ns.Money(ah)) or ("|cffaaaaaavendor|r " .. ns.Money(vendor)),
+          sub = better and string.format("about %s after the cut%s%s", ns.Money(value),
+            p and p.spd and p.spd > 0 and string.format(", ~%.0f sell a day", p.spd) or "",
+            p and not p.proven and " (asking price, unproven)" or "")
+            or string.format("a vendor pays more than the auction house nets (%s)", ns.Money(net)),
+          tip = id, value = value, onClick = function() search(id) end,
+          color = better and { 0.4, 1, 0.4 } or { 0.7, 0.7, 0.7 },
+        }
+      end
+    end
+  end
+  table.sort(rows, function(a, b) return a.value > b.value end)
+  if #rows == 0 then rows[1] = { left = "Nothing in your bags worth selling." } end
+  return rows
+end
+
+local function dealRows()
+  local rows = {}
+  for _, dl in pairs(deals) do rows[#rows + 1] = dl end
+  table.sort(rows, function(a, b) return (a.saving or 0) > (b.saving or 0) end)
+  if #rows == 0 then rows[1] = { left = "Search for something.", sub = "Listings under your plan's price, or 20%+ under market value, show up here." } end
+  return rows
+end
+
+function ns.UpdateAHPanel()
+  if not panel then return end
+  local open = AuctionHouseFrame and AuctionHouseFrame:IsShown()
+  panel:SetShown(open and ns.db.settings.ahPanel and true or false)
+  if not panel:IsShown() then return end
+  if not ns.HasData() then
+    panel.list:Set({ { left = "No data from the app yet.", sub = "In the app: Setup -> In-game addon -> Install / Update, then /reload." } })
+    return
+  end
+  local rows = view == "buy" and buyRows() or view == "sell" and sellRows() or dealRows()
+  panel.list:Set(rows)
+  for k, b in pairs(panel.tabs) do b:SetEnabled(k ~= view) end
+  local age = ns.DataAgeHours()
+  panel.age:SetText(age and string.format("prices %s old", ns.Hours(age)) or "")
+end
+
+local function build()
+  if panel or not AuctionHouseFrame then return end
+  panel = ns.Panel("WoWGoldFinderAH", AuctionHouseFrame, 300, 440, "WoW Gold Finder")
+  panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 2, 0)
+  panel:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMRIGHT", 2, 0)
+  panel.age = ns.Text(panel, "GameFontDisableSmall")
+  panel.age:SetPoint("TOPRIGHT", -10, -12)
+  panel.tabs = {}
+  for i, k in ipairs({ "buy", "sell", "deals" }) do
+    local b = ns.Button(panel, k == "buy" and "Buy" or k == "sell" and "Sell" or "Deals", 88, function()
+      view = k
+      ns.UpdateAHPanel()
+    end)
+    b:SetPoint("TOPLEFT", 10 + (i - 1) * 92, -30)
+    panel.tabs[k] = b
+  end
+  panel.list = ns.List(panel, 34)
+  panel.list:SetPoint("TOPLEFT", 8, -56)
+  panel.list:SetPoint("BOTTOMRIGHT", -28, 8)
+end
+
+local function onOpen()
+  build()
+  deals = {}
+  ns.UpdateAHPanel()
+end
+
+ns.On("AUCTION_HOUSE_SHOW", onOpen)
+ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
+  if Enum and Enum.PlayerInteractionType and kind == Enum.PlayerInteractionType.Auctioneer then
+    if C_Timer then C_Timer.After(0, onOpen) else onOpen() end
+  end
+end)
+ns.On("AUCTION_HOUSE_CLOSED", function() if panel then panel:Hide() end end)
+ns.On("WGF_BAGS", function() if panel and panel:IsShown() then ns.UpdateAHPanel() end end)
+
+-- the price you'd pay at most for an item: your plan/quest limit, else 80% of market value
+local function limitFor(id)
+  for _, q in pairs(ns.db.quests or {}) do
+    for _, st in ipairs(q.task.steps or {}) do
+      if st["do"] == "buy" and st.item == id and st.max then return st.max, "quest" end
+    end
+  end
+  for _, s in ipairs((ns.Data() or {}).shopping or {}) do
+    if s.item == id then return s.max, "plan" end
+  end
+  local p = ns.Price(id, atBlackwater())
+  if p and (p.sale or p.mv) then return math.floor((p.sale or p.mv) * 0.8), "market" end
+  return nil
+end
+
+local function recordDeal(id, units, cheapest, limit, why)
+  if units <= 0 then deals[id] = nil return end
+  deals[id] = {
+    left = string.format("%s: %d under %s", ns.ItemName(id), units, ns.Money(limit)),
+    right = ns.Money(cheapest),
+    sub = why == "market" and "20%+ under market value" or ("within your " .. why .. "'s limit"),
+    saving = units * (limit - cheapest), tip = id, color = { 0.4, 1, 0.4 },
+    onClick = function() search(id) end,
+  }
+  view = "deals"
+  ns.UpdateAHPanel()
+end
+
+ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(id)
+  if not C_AuctionHouse or not id then return end
+  local limit, why = limitFor(id)
+  if not limit then return end
+  local units, cheapest = 0, nil
+  for i = 1, (C_AuctionHouse.GetNumCommoditySearchResults(id) or 0) do
+    local r = C_AuctionHouse.GetCommoditySearchResultInfo(id, i)
+    if r and r.unitPrice and r.unitPrice <= limit then
+      units = units + (r.quantity or 0)
+      cheapest = cheapest and math.min(cheapest, r.unitPrice) or r.unitPrice
+    end
+  end
+  recordDeal(id, units, cheapest or 0, limit, why)
+end)
+
+ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
+  if not C_AuctionHouse or not itemKey or not itemKey.itemID then return end
+  local id = itemKey.itemID
+  local limit, why = limitFor(id)
+  if not limit then return end
+  local units, cheapest = 0, nil
+  for i = 1, (C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0) do
+    local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
+    local price = r and (r.buyoutAmount or r.bidAmount)
+    if price and price <= limit then
+      units = units + (r.quantity or 1)
+      cheapest = cheapest and math.min(cheapest, price) or price
+    end
+  end
+  recordDeal(id, units, cheapest or 0, limit, why)
+end)

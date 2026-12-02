@@ -1,0 +1,1137 @@
+{
+ "_comment": "WoW: Forever specific data, researched Dec 2026 (method.gg, conquestcapped.com, wow-professions.com, Wowhead Forever tooltips, warcraft.wiki.gg). Edit if Blizzard changes things.",
+ "crates": {
+  "unidentified_crate": 248549,
+  "reward": {
+   "_comment": "Merchant's Favor + silver (copper) per sealed crate. Gathered crates pay the base, crafted crates double. Artisan silver unconfirmed (0 here).",
+   "gathered": {
+    "Apprentice": [
+     5,
+     250
+    ],
+    "Journeyman": [
+     10,
+     500
+    ],
+    "Expert": [
+     15,
+     750
+    ],
+    "Artisan": [
+     20,
+     0
+    ]
+   },
+   "crafted": {
+    "Apprentice": [
+     10,
+     500
+    ],
+    "Journeyman": [
+     20,
+     1000
+    ],
+    "Expert": [
+     30,
+     1500
+    ],
+    "Artisan": [
+     40,
+     0
+    ]
+   }
+  },
+  "types": [
+   {
+    "id": 248683,
+    "name": "Waylaid Crate: Apprentice Ore",
+    "tier": "Apprentice",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 2770,
+      "name": "Copper Ore"
+     },
+     {
+      "qty": 20,
+      "item": 2771,
+      "name": "Tin Ore"
+     }
+    ]
+   },
+   {
+    "id": 248687,
+    "name": "Waylaid Crate: Journeyman Ore",
+    "tier": "Journeyman",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 10,
+      "item": 2775,
+      "name": "Silver Ore"
+     },
+     {
+      "qty": 20,
+      "item": 2772,
+      "name": "Iron Ore"
+     }
+    ]
+   },
+   {
+    "id": 248692,
+    "name": "Waylaid Crate: Expert Ore",
+    "tier": "Expert",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 10,
+      "item": 2776,
+      "name": "Gold Ore"
+     },
+     {
+      "qty": 20,
+      "item": 3858,
+      "name": "Mithril Ore"
+     }
+    ]
+   },
+   {
+    "id": 248697,
+    "name": "Waylaid Crate: Artisan Ore",
+    "tier": "Artisan",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 10,
+      "item": 7911,
+      "name": "Truesilver Ore"
+     },
+     {
+      "qty": 20,
+      "item": 10620,
+      "name": "Thorium Ore"
+     },
+     {
+      "qty": 20,
+      "item": 11099,
+      "name": "Dark Iron Ore"
+     }
+    ]
+   },
+   {
+    "id": 248703,
+    "name": "Waylaid Crate: Apprentice Ingots",
+    "tier": "Apprentice",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 2840,
+      "name": "Copper Bar"
+     },
+     {
+      "qty": 20,
+      "item": 3576,
+      "name": "Tin Bar"
+     },
+     {
+      "qty": 10,
+      "item": 2841,
+      "name": "Bronze Bar"
+     }
+    ]
+   },
+   {
+    "id": 248706,
+    "name": "Waylaid Crate: Journeyman Ingots",
+    "tier": "Journeyman",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 10,
+      "item": 2842,
+      "name": "Silver Bar"
+     },
+     {
+      "qty": 20,
+      "item": 3575,
+      "name": "Iron Bar"
+     }
+    ]
+   },
+   {
+    "id": 248709,
+    "name": "Waylaid Crate: Expert Ingots",
+    "tier": "Expert",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 3860,
+      "name": "Mithril Bar"
+     },
+     {
+      "qty": 15,
+      "item": 3859,
+      "name": "Steel Bar"
+     },
+     {
+      "qty": 10,
+      "item": 3577,
+      "name": "Gold Bar"
+     }
+    ]
+   },
+   {
+    "id": 248712,
+    "name": "Waylaid Crate: Artisan Ingots",
+    "tier": "Artisan",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 2,
+      "item": 11371,
+      "name": "Dark Iron Bar"
+     },
+     {
+      "qty": 10,
+      "item": 6037,
+      "name": "Truesilver Bar"
+     },
+     {
+      "qty": 20,
+      "item": 12359,
+      "name": "Thorium Bar"
+     }
+    ]
+   },
+   {
+    "id": 248682,
+    "name": "Waylaid Crate: Apprentice Herbs",
+    "tier": "Apprentice",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 2447,
+      "name": "Peacebloom"
+     },
+     {
+      "qty": 20,
+      "item": 765,
+      "name": "Silverleaf"
+     },
+     {
+      "qty": 10,
+      "item": 2449,
+      "name": "Earthroot"
+     },
+     {
+      "qty": 10,
+      "item": 785,
+      "name": "Mageroyal"
+     },
+     {
+      "qty": 10,
+      "item": 2450,
+      "name": "Briarthorn"
+     }
+    ]
+   },
+   {
+    "id": 248686,
+    "name": "Waylaid Crate: Journeyman Herbs",
+    "tier": "Journeyman",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 10,
+      "item": 3820,
+      "name": "Stranglekelp"
+     },
+     {
+      "qty": 10,
+      "item": 2453,
+      "name": "Bruiseweed"
+     },
+     {
+      "qty": 10,
+      "item": 3355,
+      "name": "Wild Steelbloom"
+     },
+     {
+      "qty": 10,
+      "item": 3369,
+      "name": "Grave Moss"
+     },
+     {
+      "qty": 10,
+      "item": 3356,
+      "name": "Kingsblood"
+     }
+    ]
+   },
+   {
+    "id": 248690,
+    "name": "Waylaid Crate: Earthly Expert Herbs",
+    "tier": "Expert",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 3357,
+      "name": "Liferoot"
+     },
+     {
+      "qty": 10,
+      "item": 3818,
+      "name": "Fadeleaf"
+     },
+     {
+      "qty": 10,
+      "item": 3821,
+      "name": "Goldthorn"
+     },
+     {
+      "qty": 10,
+      "item": 3358,
+      "name": "Khadgar's Whisker"
+     }
+    ]
+   },
+   {
+    "id": 248691,
+    "name": "Waylaid Crate: Flowering Expert Herbs",
+    "tier": "Expert",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 10,
+      "item": 3819,
+      "name": "Wintersbite"
+     },
+     {
+      "qty": 10,
+      "item": 4625,
+      "name": "Firebloom"
+     },
+     {
+      "qty": 20,
+      "item": 8831,
+      "name": "Purple Lotus"
+     },
+     {
+      "qty": 10,
+      "item": 8836,
+      "name": "Arthas' Tears"
+     }
+    ]
+   },
+   {
+    "id": 248695,
+    "name": "Waylaid Crate: Earthly Artisan Herbs",
+    "tier": "Artisan",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 10,
+      "item": 13464,
+      "name": "Golden Sansam"
+     },
+     {
+      "qty": 20,
+      "item": 8838,
+      "name": "Sungrass"
+     },
+     {
+      "qty": 10,
+      "item": 8839,
+      "name": "Blindweed"
+     },
+     {
+      "qty": 10,
+      "item": 8845,
+      "name": "Ghost Mushroom"
+     },
+     {
+      "qty": 10,
+      "item": 8846,
+      "name": "Gromsblood"
+     }
+    ]
+   },
+   {
+    "id": 248696,
+    "name": "Waylaid Crate: Flowering Artisan Herbs",
+    "tier": "Artisan",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 13463,
+      "name": "Dreamfoil"
+     },
+     {
+      "qty": 20,
+      "item": 13465,
+      "name": "Mountain Silversage"
+     },
+     {
+      "qty": 20,
+      "item": 13466,
+      "name": "Plaguebloom"
+     },
+     {
+      "qty": 20,
+      "item": 13467,
+      "name": "Icecap"
+     }
+    ]
+   },
+   {
+    "id": 248704,
+    "name": "Waylaid Crate: Apprentice Parts",
+    "tier": "Apprentice",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 16,
+      "item": 4359,
+      "name": "Handful Of Copper Bolts"
+     },
+     {
+      "qty": 16,
+      "item": 4361,
+      "name": "Copper Tube"
+     },
+     {
+      "qty": 4,
+      "item": 4363,
+      "name": "Copper Modulator"
+     }
+    ]
+   },
+   {
+    "id": 248707,
+    "name": "Waylaid Crate: Journeyman Parts",
+    "tier": "Journeyman",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 8,
+      "item": 4371,
+      "name": "Bronze Tube"
+     },
+     {
+      "qty": 7,
+      "item": 4375,
+      "name": "Whirring Bronze Gizmo"
+     },
+     {
+      "qty": 4,
+      "item": 4382,
+      "name": "Bronze Framework"
+     },
+     {
+      "qty": 45,
+      "item": 10558,
+      "name": "Gold Power Core"
+     }
+    ]
+   },
+   {
+    "id": 248710,
+    "name": "Waylaid Crate: Expert Parts",
+    "tier": "Expert",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 8,
+      "item": 4387,
+      "name": "Iron Strut"
+     },
+     {
+      "qty": 5,
+      "item": 10559,
+      "name": "Mithril Tube"
+     },
+     {
+      "qty": 12,
+      "item": 10560,
+      "name": "Unstable Trigger"
+     },
+     {
+      "qty": 5,
+      "item": 10561,
+      "name": "Mithril Casing"
+     }
+    ]
+   },
+   {
+    "id": 248713,
+    "name": "Waylaid Crate: Artisan Parts",
+    "tier": "Artisan",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 5,
+      "item": 15994,
+      "name": "Thorium Widget"
+     },
+     {
+      "qty": 5,
+      "item": 18631,
+      "name": "Truesilver Transformer"
+     },
+     {
+      "qty": 2,
+      "item": 16000,
+      "name": "Thorium Tube"
+     }
+    ]
+   },
+   {
+    "id": 248684,
+    "name": "Waylaid Crate: Apprentice Textiles",
+    "tier": "Apprentice",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 40,
+      "item": 2589,
+      "name": "Linen Cloth"
+     },
+     {
+      "qty": 20,
+      "item": 2318,
+      "name": "Light Leather"
+     }
+    ]
+   },
+   {
+    "id": 248688,
+    "name": "Waylaid Crate: Journeyman Textiles",
+    "tier": "Journeyman",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 2592,
+      "name": "Wool Cloth"
+     },
+     {
+      "qty": 40,
+      "item": 4306,
+      "name": "Silk Cloth"
+     },
+     {
+      "qty": 20,
+      "item": 2319,
+      "name": "Medium Leather"
+     }
+    ]
+   },
+   {
+    "id": 248693,
+    "name": "Waylaid Crate: Expert Textiles",
+    "tier": "Expert",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 40,
+      "item": 4338,
+      "name": "Mageweave Cloth"
+     },
+     {
+      "qty": 20,
+      "item": 4234,
+      "name": "Heavy Leather"
+     }
+    ]
+   },
+   {
+    "id": 248698,
+    "name": "Waylaid Crate: Artisan Textiles",
+    "tier": "Artisan",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 40,
+      "item": 14047,
+      "name": "Runecloth"
+     },
+     {
+      "qty": 20,
+      "item": 4304,
+      "name": "Thick Leather"
+     },
+     {
+      "qty": 20,
+      "item": 8170,
+      "name": "Rugged Leather"
+     }
+    ]
+   },
+   {
+    "id": 248702,
+    "name": "Waylaid Crate: Apprentice Fabrics",
+    "tier": "Apprentice",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 2,
+      "item": 4231,
+      "name": "Cured Light Hide"
+     },
+     {
+      "qty": 20,
+      "item": 2996,
+      "name": "Bolt Of Linen Cloth"
+     }
+    ]
+   },
+   {
+    "id": 248705,
+    "name": "Waylaid Crate: Journeyman Fabrics",
+    "tier": "Journeyman",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 6,
+      "item": 2997,
+      "name": "Bolt Of Woolen Cloth"
+     },
+     {
+      "qty": 10,
+      "item": 4305,
+      "name": "Bolt Of Silk Cloth"
+     },
+     {
+      "qty": 2,
+      "item": 4233,
+      "name": "Cured Medium Hide"
+     }
+    ]
+   },
+   {
+    "id": 248708,
+    "name": "Waylaid Crate: Expert Fabrics",
+    "tier": "Expert",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 8,
+      "item": 4339,
+      "name": "Bolt Of Mageweave"
+     },
+     {
+      "qty": 2,
+      "item": 4236,
+      "name": "Cured Heavy Hide"
+     }
+    ]
+   },
+   {
+    "id": 248711,
+    "name": "Waylaid Crate: Artisan Fabrics",
+    "tier": "Artisan",
+    "kind": "crafted",
+    "bundles": [
+     {
+      "qty": 8,
+      "item": 14048,
+      "name": "Bolt Of Runecloth"
+     },
+     {
+      "qty": 2,
+      "item": 8172,
+      "name": "Cured Thick Hide"
+     }
+    ]
+   },
+   {
+    "id": 248685,
+    "name": "Waylaid Crate: Apprentice Curiosities",
+    "tier": "Apprentice",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 10940,
+      "name": "Strange Dust"
+     },
+     {
+      "qty": 4,
+      "item": 10939,
+      "name": "Greater Magic Essence"
+     },
+     {
+      "qty": 6,
+      "item": 10978,
+      "name": "Small Glimmering Shard"
+     },
+     {
+      "qty": 2,
+      "item": 11084,
+      "name": "Large Glimmering Shard"
+     }
+    ]
+   },
+   {
+    "id": 248689,
+    "name": "Waylaid Crate: Journeyman Curiosities",
+    "tier": "Journeyman",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 11083,
+      "name": "Soul Dust"
+     },
+     {
+      "qty": 4,
+      "item": 11082,
+      "name": "Greater Astral Essence"
+     },
+     {
+      "qty": 6,
+      "item": 11138,
+      "name": "Small Glowing Shard"
+     },
+     {
+      "qty": 2,
+      "item": 11139,
+      "name": "Large Glowing Shard"
+     }
+    ]
+   },
+   {
+    "id": 248694,
+    "name": "Waylaid Crate: Expert Curiosities",
+    "tier": "Expert",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 11137,
+      "name": "Vision Dust"
+     },
+     {
+      "qty": 4,
+      "item": 11135,
+      "name": "Greater Mystic Essence"
+     },
+     {
+      "qty": 6,
+      "item": 11177,
+      "name": "Small Radiant Shard"
+     },
+     {
+      "qty": 2,
+      "item": 11178,
+      "name": "Large Radiant Shard"
+     }
+    ]
+   },
+   {
+    "id": 248699,
+    "name": "Waylaid Crate: Artisan Curiosities",
+    "tier": "Artisan",
+    "kind": "gathered",
+    "bundles": [
+     {
+      "qty": 20,
+      "item": 11176,
+      "name": "Dream Dust"
+     },
+     {
+      "qty": 4,
+      "item": 11175,
+      "name": "Greater Nether Essence"
+     },
+     {
+      "qty": 6,
+      "item": 14343,
+      "name": "Small Brilliant Shard"
+     },
+     {
+      "qty": 2,
+      "item": 14344,
+      "name": "Large Brilliant Shard"
+     }
+    ]
+   }
+  ],
+  "favor_buys": [
+   {
+    "what": "Profession recipes (about 316, bind on pickup; some need Friendly/Honored)",
+    "favor": "30-360"
+   },
+   {
+    "what": "Reins of the Pack Kodo (mount)",
+    "favor": 6000
+   },
+   {
+    "what": "Packmule Treat (pet)",
+    "favor": 1500
+   },
+   {
+    "what": "Advertising License Application (toy)",
+    "favor": 1200
+   },
+   {
+    "what": "Profession Certification titles (skill 300)",
+    "favor": 1000
+   },
+   {
+    "what": "Tabard",
+    "favor": 200
+   },
+   {
+    "what": "Forger's Quill (reroll a writ)",
+    "favor": 15
+   }
+  ]
+ },
+ "writs": {
+  "_comment": "Craftsman's Writ: {Item} orders, item ids 264011-264160; sealed writs 262888-262890 open into a random order of that tier. Reward: reputation 75/125/200 by tier + a coin pouch (gold unconfirmed, reported averages ~35s/75s/1g52s). No Favor.",
+  "first_id": 264011,
+  "last_id": 264160,
+  "sealed": {
+   "262888": "Journeyman",
+   "262889": "Expert",
+   "262890": "Artisan"
+  },
+  "pouch_estimate": {
+   "Journeyman": 3500,
+   "Expert": 7500,
+   "Artisan": 15200
+  },
+  "reputation": {
+   "Journeyman": 75,
+   "Expert": 125,
+   "Artisan": 200
+  }
+ },
+ "disenchant": {
+  "_comment": "Classic disenchant tables (unchanged in Forever as far as players have recorded). Uncommon rows: [min_ilvl, max_ilvl, dust_id, dust_qty_min, dust_qty_max, essence_id, ess_min, ess_max, shard_id, armor %dust/%ess/%shard, weapon %dust/%ess/%shard].",
+  "uncommon": [
+   [
+    5,
+    15,
+    10940,
+    1,
+    2,
+    10938,
+    1,
+    2,
+    null,
+    [
+     80,
+     20,
+     0
+    ],
+    [
+     20,
+     80,
+     0
+    ]
+   ],
+   [
+    16,
+    20,
+    10940,
+    2,
+    3,
+    10939,
+    1,
+    2,
+    10978,
+    [
+     75,
+     20,
+     5
+    ],
+    [
+     20,
+     75,
+     5
+    ]
+   ],
+   [
+    21,
+    25,
+    10940,
+    4,
+    6,
+    10998,
+    1,
+    2,
+    10978,
+    [
+     75,
+     15,
+     10
+    ],
+    [
+     15,
+     75,
+     10
+    ]
+   ],
+   [
+    26,
+    30,
+    11083,
+    1,
+    2,
+    11082,
+    1,
+    2,
+    11084,
+    [
+     75,
+     20,
+     5
+    ],
+    [
+     20,
+     75,
+     5
+    ]
+   ],
+   [
+    31,
+    35,
+    11083,
+    2,
+    5,
+    11134,
+    1,
+    2,
+    11138,
+    [
+     75,
+     20,
+     5
+    ],
+    [
+     20,
+     75,
+     5
+    ]
+   ],
+   [
+    36,
+    40,
+    11137,
+    1,
+    2,
+    11135,
+    1,
+    2,
+    11139,
+    [
+     75,
+     20,
+     5
+    ],
+    [
+     20,
+     75,
+     5
+    ]
+   ],
+   [
+    41,
+    45,
+    11137,
+    2,
+    5,
+    11174,
+    1,
+    2,
+    11177,
+    [
+     75,
+     20,
+     5
+    ],
+    [
+     20,
+     75,
+     5
+    ]
+   ],
+   [
+    46,
+    50,
+    11176,
+    1,
+    2,
+    11175,
+    1,
+    2,
+    11178,
+    [
+     75,
+     20,
+     5
+    ],
+    [
+     20,
+     75,
+     5
+    ]
+   ],
+   [
+    51,
+    55,
+    11176,
+    2,
+    5,
+    16202,
+    1,
+    2,
+    14343,
+    [
+     75,
+     20,
+     5
+    ],
+    [
+     22,
+     75,
+     3
+    ]
+   ],
+   [
+    56,
+    60,
+    16204,
+    1,
+    2,
+    16203,
+    1,
+    2,
+    14344,
+    [
+     75,
+     20,
+     5
+    ],
+    [
+     22,
+     75,
+     3
+    ]
+   ],
+   [
+    61,
+    65,
+    16204,
+    2,
+    5,
+    16203,
+    2,
+    3,
+    14344,
+    [
+     75,
+     20,
+     5
+    ],
+    [
+     22,
+     75,
+     3
+    ]
+   ]
+  ],
+  "rare": [
+   [
+    1,
+    25,
+    10978
+   ],
+   [
+    26,
+    30,
+    11084
+   ],
+   [
+    31,
+    35,
+    11138
+   ],
+   [
+    36,
+    40,
+    11139
+   ],
+   [
+    41,
+    45,
+    11177
+   ],
+   [
+    46,
+    50,
+    11178
+   ],
+   [
+    51,
+    55,
+    14343
+   ],
+   [
+    56,
+    65,
+    14344
+   ]
+  ],
+  "rare_nexus_chance": {
+   "min_ilvl": 56,
+   "item": 20725,
+   "chance": 0.005
+  },
+  "epic": [
+   [
+    40,
+    45,
+    11177,
+    2,
+    4
+   ],
+   [
+    46,
+    50,
+    11178,
+    2,
+    4
+   ],
+   [
+    51,
+    55,
+    14343,
+    2,
+    4
+   ],
+   [
+    56,
+    60,
+    20725,
+    1,
+    1
+   ],
+   [
+    61,
+    99,
+    20725,
+    1,
+    2
+   ]
+  ]
+ }
+}

@@ -1,0 +1,94 @@
+"""Network faults: truncated downloads are retried, and one failing auction house doesn't
+stop the others (audit finding E8)."""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _isolate  # noqa: F401  (must come first: keeps tests away from your real data/)
+import os
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fake_blizzard  # noqa: E402
+from wowgold import blizzard, config  # noqa: E402
+
+
+class NetworkFaults(unittest.TestCase):
+    def setUp(self):
+        start = int(time.time()) // 3600 * 3600 - 5 * 3600
+        self.fake, self.sim = fake_blizzard.start(start, 5)
+        fake_blizzard.FakeHandler.TOKEN_TTL = 86399
+        fake_blizzard.FakeHandler.VALID_CLIENTS = None
+        base = f"http://127.0.0.1:{self.fake.server_address[1]}"
+        tmp = Path(tempfile.mkdtemp(prefix="wowgold-faults-"))
+        self.patches = [mock.patch.object(config, k, v) for k, v in {
+            "DB_PATH": tmp / "db.sqlite", "CONFIG_PATH": tmp / "config.json", "API_BASE": base,
+            "OAUTH_URL": base + "/token", "WAGO_BASE": base}.items()]
+        # instant retries inside the API client only (patching time.sleep globally would make
+        # the test's own wait loop spin and starve the app's threads)
+        fast_time = types.SimpleNamespace(sleep=lambda s: None, time=time.time, monotonic=time.monotonic,
+                                          strftime=time.strftime)
+        self.patches.append(mock.patch.object(blizzard, "time", fast_time))
+        for p in self.patches:
+            p.start()
+        config.save_credentials("id", "secret")
+        from wowgold.app import App
+        self.app = App()
+
+    def tearDown(self):
+        fake_blizzard.FakeHandler.faults = {}
+        for p in self.patches:
+            p.stop()
+        self.fake.shutdown()
+        self.fake.server_close()
+
+    def refresh(self):
+        self.sim.step()
+        self.app.start("refresh", self.app.refresh)
+        while self.app.job.snapshot()["running"]:
+            time.sleep(0.02)
+        return self.app.job.snapshot()
+
+    def test_token_rotated_before_it_expires(self):
+        """Blizzard hands back the same token while it's valid; the client must revoke it ~30 min
+        before the real expiry (read from check_token) to get a genuinely new one."""
+        H = fake_blizzard.FakeHandler
+        c = blizzard.BlizzardClient("id", "secret", "us")
+        t1 = c.token()
+        self.assertGreater(c._token_exp - time.time(), 80000)        # real expiry learned
+        self.assertEqual(c.token(), t1)                               # reused while fresh
+        c._token_exp = time.time() + c._margin / 2                    # inside the rotation window
+        revoked = H.revoked
+        t2 = c.token()
+        self.assertNotEqual(t1, t2)
+        self.assertEqual(H.revoked, revoked + 1)
+        self.assertNotIn(t1, H.tokens)                                # the old one is dead
+        # and a request with the new token works
+        self.assertTrue(c.get_json("/data/wow/ruleset/index", "dynamic")["rulesets"])
+
+    def test_truncated_download_is_retried(self):
+        fake_blizzard.FakeHandler.faults = {"/auctions/111/commodities": ["truncate", 2]}
+        job = self.refresh()
+        self.assertIsNone(job["error"], job)
+        n = self.app.db.scalar("SELECT COUNT(*) FROM snapshots WHERE house_id=111 AND feed='commodities'")
+        self.assertEqual(n, 1)
+
+    def test_one_failing_house_does_not_block_the_others(self):
+        fake_blizzard.FakeHandler.faults = {"/auctions/117": ["500", 999]}
+        job = self.refresh()
+        self.assertIsNone(job["error"], job)  # the refresh itself finished
+        self.assertEqual(self.app.db.scalar("SELECT COUNT(*) FROM snapshots WHERE house_id=111"), 2)
+        self.assertEqual(self.app.db.scalar("SELECT COUNT(*) FROM snapshots WHERE house_id=117"), 0)
+        warnings = self.app.status("local")["warnings"]
+        self.assertTrue(any("blackwater auction house" in w and "failed" in w for w in warnings), warnings)
+        self.assertGreater(self.app.db.scalar("SELECT COUNT(*) FROM items"), 0)  # item names still synced
+
+
+if __name__ == "__main__":
+    unittest.main()

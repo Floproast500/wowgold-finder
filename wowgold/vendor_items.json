@@ -1,0 +1,8 @@
+{
+  "_comment": "Crafting reagents sold by NPC vendors. Their cost is min(vendor price, auction price); the vendor price comes from the item API (purchase_price). Add or remove item IDs if WoW: Forever changed what vendors sell.",
+  "items": [
+    159, 1179, 2320, 2321, 2324, 2325, 2596, 2604, 2605, 2665, 2678, 2692, 2880, 2894,
+    2928, 2930, 3371, 3372, 3466, 3713, 4289, 4291, 4340, 4341, 4342, 4399, 4400, 4470,
+    5173, 6217, 6260, 6261, 8343, 8923, 8924, 8925, 10290, 10647, 10648, 11291, 14341, 18256
+  ]
+}

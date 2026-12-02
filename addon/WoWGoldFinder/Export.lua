@@ -1,0 +1,146 @@
+-- WoW Gold Finder: what the app reads back (WoW writes it on /reload or logout):
+-- professions and skill, level, zone and position, gold, materials in bags and bank,
+-- who's in your party, and names of items the app doesn't know yet.
+local ADDON, ns = ...
+if not CreateFrame then return end
+
+-- item classes worth reporting: gems (3), reagents (5), trade goods (7)
+local KEEP_CLASS = { [3] = true, [5] = true, [7] = true }
+
+function ns.CharKey()
+  local name, realm = UnitFullName("player")
+  return (name or "?") .. "-" .. (realm or GetRealmName() or "?"), name, realm
+end
+
+function ns.Char()
+  if not ns.db then return nil end
+  local key, name, realm = ns.CharKey()
+  local c = ns.db.chars[key]
+  if not c then
+    c = {}
+    ns.db.chars[key] = c
+  end
+  c.name, c.surname = name, realm
+  return c
+end
+
+-- live professions: {{id = skill line, name, skill, max}} and {Mining = 148, ...}
+function ns.Professions()
+  local list, byName = {}, {}
+  if not GetProfessions then return list, byName end
+  local idx = { GetProfessions() }
+  for i = 1, 6 do
+    local p = idx[i]
+    if p then
+      local name, _icon, skill, maxSkill, _n, _off, skillLine = GetProfessionInfo(p)
+      if name then
+        list[#list + 1] = { id = skillLine, name = name, skill = skill, max = maxSkill }
+        byName[name] = skill
+      end
+    end
+  end
+  return list, byName
+end
+
+function ns.Where()
+  local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  local x, y
+  if map and C_Map.GetPlayerMapPosition then
+    local pos = C_Map.GetPlayerMapPosition(map, "player")
+    if pos then x, y = pos:GetXY() end
+  end
+  local zone = GetZoneText and GetZoneText() or nil
+  if map and C_Map.GetMapInfo then
+    local info = C_Map.GetMapInfo(map)
+    -- report the zone, not a sub-map (a cave or a city district)
+    while info and info.mapType and info.mapType > 3 and info.parentMapID and info.parentMapID > 0 do
+      local parent = C_Map.GetMapInfo(info.parentMapID)
+      if not parent then break end
+      if x and C_Map.GetPlayerMapPosition then
+        local pos = C_Map.GetPlayerMapPosition(info.parentMapID, "player")
+        if pos then x, y = pos:GetXY() end
+      end
+      map, info = info.parentMapID, parent
+    end
+    if info and info.name then zone = info.name end
+  end
+  return map, zone, x, y
+end
+
+local function scanBags(bags)
+  local out = {}
+  if not C_Container then return out end
+  for _, bag in ipairs(bags) do
+    local n = C_Container.GetContainerNumSlots(bag) or 0
+    for slot = 1, n do
+      local info = C_Container.GetContainerItemInfo(bag, slot)
+      if info and info.itemID then
+        local classID = select(6, C_Item.GetItemInfoInstant(info.itemID))
+        if classID and KEEP_CLASS[classID] then
+          out[info.itemID] = (out[info.itemID] or 0) + (info.stackCount or 1)
+        end
+      end
+    end
+  end
+  return out
+end
+
+function ns.SaveState(what)
+  local c = ns.Char()
+  if not c then return end
+  c.seen = time()
+  c.level = UnitLevel("player")
+  c.faction = UnitFactionGroup("player")
+  c.money = GetMoney()
+  if what == nil or what == "profs" then c.profs = ns.Professions() end
+  if what == nil or what == "zone" then
+    local map, zone, x, y = ns.Where()
+    if map then c.zone = { map = map, name = zone, sub = GetSubZoneText and GetSubZoneText() or nil, x = x, y = y } end
+  end
+  if what == nil or what == "bags" then c.bags = scanBags({ 0, 1, 2, 3, 4, 5 }) end
+end
+
+local function scanBank()
+  local c = ns.Char()
+  if c then c.bank = scanBags({ -1, 6, 7, 8, 9, 10, 11, 12, -3 }) end
+end
+
+ns.On("PLAYER_ENTERING_WORLD", function() ns.SaveState() end)
+ns.On("SKILL_LINES_CHANGED", function() ns.SaveState("profs"); ns.Fire("WGF_SKILLS") end)
+ns.On("ZONE_CHANGED_NEW_AREA", function() ns.SaveState("zone"); ns.Fire("WGF_ZONE") end)
+ns.On("PLAYER_MONEY", function() local c = ns.Char(); if c then c.money = GetMoney() end end)
+ns.On("BAG_UPDATE_DELAYED", function() ns.SaveState("bags"); ns.Fire("WGF_BAGS") end)
+ns.On("BANKFRAME_OPENED", scanBank)
+ns.On("BANKFRAME_CLOSED", scanBank)
+ns.On("PLAYER_LOGOUT", function() ns.SaveState() end)
+
+-------------------------------------------------------------------------------
+-- names of items the app doesn't know (the game client knows them all)
+-------------------------------------------------------------------------------
+local pending = {}
+ns.On("WGF_READY", function()
+  local d = ns.Data()
+  if not d or not d.unknown or not C_Item then return end
+  local queue = {}
+  for _, id in ipairs(d.unknown) do
+    if not ns.db.names[id] then queue[#queue + 1] = id end
+  end
+  local i = 0
+  if #queue == 0 or not C_Timer then return end
+  C_Timer.NewTicker(0.25, function(ticker)
+    for _ = 1, 10 do
+      i = i + 1
+      local id = queue[i]
+      if not id then ticker:Cancel() return end
+      local name = C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
+      if name then ns.db.names[id] = name else pending[id] = true; pcall(C_Item.RequestLoadItemDataByID, id) end
+    end
+  end)
+end)
+ns.On("ITEM_DATA_LOAD_RESULT", function(id, ok)
+  if ok and pending[id] then
+    pending[id] = nil
+    local name = C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
+    if name then ns.db.names[id] = name end
+  end
+end)
