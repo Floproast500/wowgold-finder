@@ -176,10 +176,16 @@ def order_loop(points, zone, start=None):
     return tour, length
 
 
-def plan_route(zone, points, value_of, cell=60, max_cells=14, start=None):
+MAX_ROUTE_SPOTS = 240  # spawn points shown on the in-game map per route
+
+
+def plan_route(zone, points, value_of, cell=60, max_cells=14, start=None, name_of=None):
     """points: [(object id, x, y)] you can gather; value_of(object) -> value per node.
     Groups spawn points into cells, keeps the most valuable ones and loops through them.
-    -> {waypoints, loop_yards, covered: {object: spawn points on the route}} or None"""
+    Every stop is a real spawn point (the one nearest the middle of its cell's value), so the
+    map pin points at a place where a node can be, not at empty ground between them.
+    -> {waypoints: [[x, y, spots here, main node]], spots: [[x, y]], loop_yards,
+        covered: {object: spawn points on the route}} or None"""
     cells = defaultdict(list)
     for oid, x, y in points:
         cells[(x // cell, y // cell)].append((oid, x, y))
@@ -187,9 +193,11 @@ def plan_route(zone, points, value_of, cell=60, max_cells=14, start=None):
     for key, pts in cells.items():
         val = sum(value_of(o) for o, _x, _y in pts)
         if val > 0:
-            cx = sum(x for _o, x, _y in pts) / len(pts)
-            cy = sum(y for _o, _x, y in pts) / len(pts)
-            scored.append((val, (round(cx), round(cy)), pts))
+            w = [max(value_of(o), 1e-9) for o, _x, _y in pts]
+            cx = sum(wi * x for wi, (_o, x, _y) in zip(w, pts)) / sum(w)
+            cy = sum(wi * y for wi, (_o, _x, y) in zip(w, pts)) / sum(w)
+            _o, sx, sy = min(pts, key=lambda p: (p[1] - cx) ** 2 + (p[2] - cy) ** 2)
+            scored.append((val, (sx, sy), pts))
     if not scored:
         return None
     scored.sort(key=lambda s: -s[0])
@@ -203,8 +211,18 @@ def plan_route(zone, points, value_of, cell=60, max_cells=14, start=None):
             covered[oid] += 1
     if len(chosen) == 1:  # one hot spot: circle it
         length = 2 * math.pi * cell / 1000 * min(zone["w"], zone["h"]) / 2
-    return {"waypoints": [list(centers[i]) for i in tour], "loop_yards": round(length),
-            "covered": dict(covered)}
+    def stop(i):
+        _v, (x, y), pts = chosen[i]
+        names = defaultdict(int)
+        for o, _x, _y in pts:
+            names[(name_of(o) if name_of else None) or ""] += 1
+        main = max(names, key=names.get)
+        return [x, y, len(pts), main] if main else [x, y, len(pts)]
+    spots = sorted({(x, y) for _v, _c, pts in chosen for _o, x, y in pts})
+    if len(spots) > MAX_ROUTE_SPOTS:
+        spots = spots[::len(spots) // MAX_ROUTE_SPOTS + 1]
+    return {"waypoints": [stop(i) for i in tour], "spots": [list(s) for s in spots],
+            "loop_yards": round(length), "covered": dict(covered)}
 
 
 # ---- the finder ----------------------------------------------------------------------
@@ -273,7 +291,8 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
             continue
         start = current_pos if current_map == mid else None
         r = plan_route(zone, mine, lambda o: node_vals[o], cell=a["route_cell_permille"],
-                       max_cells=a["route_max_cells"], start=start)
+                       max_cells=a["route_max_cells"], start=start,
+                       name_of=lambda o: geo["nodes"][o]["name"])
         if not r:
             continue
         travel_s = max(60.0, r["loop_yards"] / speed)
@@ -321,7 +340,8 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
             "value_node": round(gold_h / nodes_h) if nodes_h else 0,
             "skillups_h": {k: round(v, 1) for k, v in skillups.items()},
             "loop_yards": r["loop_yards"], "loop_minutes": round(loop_s / 60, 1),
-            "waypoints": r["waypoints"], "mix": sorted(merged.values(), key=lambda x: -x["spawns"]),
+            "waypoints": r["waypoints"], "spots": r["spots"],
+            "mix": sorted(merged.values(), key=lambda x: -x["spawns"]),
             "items": item_rows[:12], "proven_share": round(proven_h / gold_h, 2) if gold_h else 0,
             "here": mid == current_map,
         })

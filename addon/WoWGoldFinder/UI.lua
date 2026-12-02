@@ -62,6 +62,11 @@ function ns.Panel(name, parent, w, h, title)
   return f
 end
 
+local function savePos(f, key)
+  local point, _, rel, x, y = f:GetPoint()
+  ns.db.settings["pos_" .. key] = { point, rel, x, y }
+end
+
 function ns.Movable(f, key)
   f:SetMovable(true)
   f:EnableMouse(true)
@@ -70,14 +75,67 @@ function ns.Movable(f, key)
   f:SetScript("OnDragStart", f.StartMoving)
   f:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
-    local point, _, rel, x, y = self:GetPoint()
-    ns.db.settings["pos_" .. key] = { point, rel, x, y }
+    savePos(self, key)
   end)
   local pos = ns.db and ns.db.settings["pos_" .. key]
   if pos then
     f:ClearAllPoints()
     f:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
   end
+end
+
+-- drag the grip in the bottom-right corner to resize; the size is remembered
+function ns.Resizable(f, key, minW, minH, maxW, maxH)
+  f:SetResizable(true)
+  if f.SetResizeBounds then
+    f:SetResizeBounds(minW, minH, maxW, maxH)
+  elseif f.SetMinResize then
+    f:SetMinResize(minW, minH)
+    if f.SetMaxResize then f:SetMaxResize(maxW, maxH) end
+  end
+  local size = ns.db and ns.db.settings["size_" .. key]
+  if type(size) == "table" and size[1] and size[2] then
+    f:SetSize(math.min(maxW, math.max(minW, size[1])), math.min(maxH, math.max(minH, size[2])))
+  end
+  local grip = CreateFrame("Button", nil, f)
+  grip:SetSize(16, 16)
+  grip:SetPoint("BOTTOMRIGHT", -3, 3)
+  grip:SetFrameLevel((f:GetFrameLevel() or 1) + 20)
+  grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+  grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+  grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+  grip:SetScript("OnMouseDown", function(_, button)
+    if button == "LeftButton" then f:StartSizing("BOTTOMRIGHT") end
+  end)
+  grip:SetScript("OnMouseUp", function()
+    f:StopMovingOrSizing()
+    ns.db.settings["size_" .. key] = { math.floor(f:GetWidth() + 0.5), math.floor(f:GetHeight() + 0.5) }
+    savePos(f, key)
+    ns.RefreshOpen()
+  end)
+  grip:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText("Drag to resize", 1, 0.82, 0)
+    GameTooltip:AddLine("Right-click: back to the normal size.", 0.7, 0.7, 0.7)
+    GameTooltip:Show()
+  end)
+  grip:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  grip:RegisterForClicks("RightButtonUp")
+  grip:SetScript("OnClick", function()
+    ns.db.settings["size_" .. key] = nil
+    f:SetSize(f.defaultW or minW, f.defaultH or minH)
+    ns.RefreshOpen()
+  end)
+  -- re-lay out while dragging (lists re-fit their rows a moment after the size settles)
+  local pending = false
+  f:SetScript("OnSizeChanged", function()
+    if f.Layout then f:Layout() end
+    if pending or not C_Timer then return end
+    pending = true
+    C_Timer.After(0.15, function() pending = false ns.RefreshOpen() end)
+  end)
+  f.grip = grip
+  return grip
 end
 
 function ns.CloseButton(f)
@@ -294,7 +352,8 @@ end
 
 function ns.Main()
   if ns.main then return ns.main end
-  local f = ns.Panel("WoWGoldFinderMain", UIParent, 600, 560, "WoW Gold Finder")
+  local f = ns.Panel("WoWGoldFinderMain", UIParent, 640, 560, "WoW Gold Finder")
+  f.defaultW, f.defaultH = 640, 560
   f:SetPoint("CENTER")
   f:SetFrameStrata("HIGH")
   ns.Movable(f, "main")
@@ -306,8 +365,14 @@ function ns.Main()
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     GameTooltip:SetText("Refresh", 1, 0.82, 0)
     if ns.AtAH and ns.AtAH() then
-      GameTooltip:AddLine("Checks the live prices of your tasks at this auction house, right now "
-        .. "(a few seconds). Tasks whose cheap listings are gone disappear.", 1, 1, 1, true)
+      local wait = ns.FullScanWait and ns.FullScanWait() or 0
+      if wait <= 0 then
+        GameTooltip:AddLine("Scans the whole auction house for live prices (a few seconds). Tasks whose "
+          .. "cheap listings are gone disappear. Blizzard allows one full scan every 15 minutes.", 1, 1, 1, true)
+      else
+        GameTooltip:AddLine(string.format("Next full scan allowed in %d min. Until then this checks just "
+          .. "the items your tasks would buy (a few seconds).", math.ceil(wait / 60)), 1, 1, 1, true)
+      end
     else
       GameTooltip:AddLine("Loads the app's newest prices: reloads your interface (about 5 seconds). "
         .. "The app gets new prices from Blizzard every hour.", 1, 1, 1, true)
@@ -322,7 +387,6 @@ function ns.Main()
   f.pages, f.buttons = {}, {}
   for i, tab in ipairs(ns.tabs) do
     local b = ns.Button(f, tab.label, 110, function() ns.ShowTab(tab.key) end)
-    b:SetPoint("TOPLEFT", 12 + (i - 1) * 114, -32)
     f.buttons[tab.key] = b
     local page = CreateFrame("Frame", nil, f)
     page:SetPoint("TOPLEFT", 12, -62)
@@ -331,6 +395,19 @@ function ns.Main()
     tab.build(page)
     f.pages[tab.key] = page
   end
+  -- tab buttons share the width (they shrink when the window is narrow)
+  function f:Layout()
+    local n = #ns.tabs
+    local bw = math.min(118, math.floor((self:GetWidth() - 24 - (n - 1) * 4) / n))
+    for i, tab in ipairs(ns.tabs) do
+      local b = self.buttons[tab.key]
+      b:SetWidth(bw)
+      b:ClearAllPoints()
+      b:SetPoint("TOPLEFT", 12 + (i - 1) * (bw + 4), -32)
+    end
+  end
+  ns.Resizable(f, "main", 580, 400, 1400, 1100)
+  f:Layout()
   f:Hide()
   ns.main = f
   return f

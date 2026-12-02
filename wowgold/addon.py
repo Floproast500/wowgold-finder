@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import analysis, config, gathering, luaparse
+from . import analysis, config, gathering, luaparse, planner, staticdata
 
 NAME = "WoWGoldFinder"
 SOURCE = config.ROOT / "addon" / NAME
@@ -24,6 +24,8 @@ SAVED_FILE = f"{NAME}.lua"
 DATA_VERSION = 1
 MAX_PRICES = 25000
 MAX_TASKS = 120
+CRAFT_LOOKAHEAD = 50  # recipes up to this many points above your skill show as "coming up"
+MAX_CRAFTS = 160      # crafting rows sent to the addon
 
 
 # ---- finding WoW: Forever ------------------------------------------------------------------
@@ -258,6 +260,55 @@ def _compact_task(t):
         out["map"], out["zone"] = t["map_id"], t.get("zone")
     if t.get("waypoints"):
         out["waypoints"] = [list(w) for w in t["waypoints"]]
+    if t.get("spots"):
+        out["spots"] = [list(s) for s in t["spots"]]
+    return out
+
+
+def crafting_tab(app, p):
+    """Profitable crafts for the in-game Crafting tab: everything you can craft now and what
+    unlocks in the next CRAFT_LOOKAHEAD points (the addon filters by your live skill), each as
+    a quest the addon can start, with the skill-up colours of the recipe."""
+    if not p["professions"]:
+        return []
+    ahead = dict(p, use_known_recipes=False,
+                 professions=[{"id": x["id"], "skill": x["skill"] + CRAFT_LOOKAHEAD} for x in p["professions"]])
+    rows, _meta = app.run_crafting(ahead)
+    rows = rows[:MAX_CRAFTS]
+    markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
+    tasks = {t["id"]: t for t in planner.tasks_from({"crafting": rows}, markets, time.time())}
+    planner.calibrate(list(tasks.values()), planner.calibration(quest_stats(app.db)))
+    thresholds = app.cached(("thresholds", json.dumps(app.db.kv_get("thresholds_meta"))),
+                            lambda: staticdata.load_thresholds(app.db))
+    prof_ids = {x["name"]: x["id"] for x in app.professions_by_id().values()}
+    have = {x["id"]: x["skill"] for x in p["professions"]}
+    out = []
+    for r in rows:
+        t = tasks.get(f"craft:{r['recipe_id']}")
+        if not t:
+            continue
+        c = _compact_task(t)
+        th = thresholds.get(r["recipe_id"]) or (None, None, None)
+        c.update(recipe=r["recipe"], prof=r.get("profession"), pid=prof_ids.get(r.get("profession")),
+                 skill=r.get("required_skill") or 1, each=int(r["profit"]), crafts=int(r["crafts"]),
+                 to=r["sell_to"], limit=r.get("limited_by"))
+        if have.get(c["pid"]) is not None:
+            c["have"] = have[c["pid"]]  # your skill as of your last logout (the addon reads it live)
+        if r.get("known") is not None:
+            c["known"] = bool(r["known"])
+        if th[1]:
+            c["yellow"] = th[1]
+        if th[2]:
+            c["grey"] = th[2]
+        if r.get("sell_price"):
+            c["sell"] = int(r["sell_price"])
+        if r.get("sold_per_day"):
+            c["spd"] = round(r["sold_per_day"], 1)
+        teach = r.get("teach_item")
+        if teach:
+            c["learn"] = {"item": teach["item_id"], "price": teach.get("price") or 0}
+        c["reagents"] = [[g["item_id"], g["qty"], g.get("unit_cost") or 0, g.get("source") or ""] for g in r["reagents"]]
+        out.append(c)
     return out
 
 
@@ -329,7 +380,8 @@ def build_data(app, p):
         z = zones.get(r["map_id"])
         if z is not None:
             z.setdefault("routes", {})["+".join(r["professions"])] = {
-                "waypoints": [list(w) for w in r["waypoints"]], "gold_h": r["gold_h"], "nodes_h": r["nodes_h"],
+                "waypoints": [list(w) for w in r["waypoints"]], "spots": [list(s) for s in r.get("spots") or []],
+                "gold_h": r["gold_h"], "nodes_h": r["nodes_h"],
                 "loop": r["loop_minutes"]}
 
     names = app.profession_names()
@@ -350,6 +402,7 @@ def build_data(app, p):
         "shopping": [{"item": s["item_id"], "house": s["house"], "qty": s["qty"], "max": s["max_price"]}
                      for s in solo_plan["shopping"]],
         "crafts": crafts,
+        "crafting": crafting_tab(app, p),
         "gather": {"families": families, "zones": zones, "colors": gathering.data()["colors"],
                    "professions": gathering.data()["professions"],
                    "unlocks": g["unlocks"]},

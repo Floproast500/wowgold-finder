@@ -86,6 +86,15 @@ class GatheringMathTest(unittest.TestCase):
         w = zones["Westfall"]
         self.assertGreater(w["gold_h"], 0)
         self.assertTrue(w["waypoints"])
+        # every stop is a real spawn point (the map pin points where a node can be), with how
+        # many spots it covers and the main node there; the route's spots are all real too
+        real = {(x, y) for _o, x, y in geo["spawns"][w["map_id"]]}
+        for stop in w["waypoints"]:
+            self.assertIn((stop[0], stop[1]), real)
+            self.assertGreaterEqual(stop[2], 1)
+            self.assertTrue(stop[3].endswith("Vein"), stop)
+        self.assertTrue(w["spots"] and all(tuple(s) in real for s in w["spots"]))
+        self.assertGreaterEqual(len(w["spots"]), len(w["waypoints"]))
         self.assertIn("Mining", w["skillups_h"])
         unlocks = [(u["node"], u["skill"], u["points_away"]) for u in out["unlocks"]]
         self.assertEqual(unlocks[0], ("Silver Vein", 75, 5))

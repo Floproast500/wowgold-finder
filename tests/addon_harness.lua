@@ -42,7 +42,9 @@ function Frame:GetWidth() return 400 end
 function Frame:GetHeight() return 300 end
 function Frame:GetPoint() return "CENTER", nil, "CENTER", 0, 0 end
 function Frame:CreateFontString() return setmetatable({ kind = "fs" }, Frame) end
-function Frame:CreateTexture() return setmetatable({ kind = "tex" }, Frame) end
+local textures = 0
+function Frame:CreateTexture() textures = textures + 1 return setmetatable({ kind = "tex" }, Frame) end
+function Frame:GetFrameLevel() return 5 end
 function Frame:SetScrollChild(c) self.child = c end
 function Frame:IsEnabled() return self.enabled ~= false end
 function Frame:SetEnabled(v) self.enabled = v end
@@ -118,18 +120,26 @@ C_Item = {
   RequestLoadItemDataByID = function() end,
 }
 local MAP = 1436
+PX, PY, HAS_PIN = 0.5, 0.5, true
 local waypointsSet = 0
 C_Map = {
   GetBestMapForUnit = function() return MAP end,
-  GetPlayerMapPosition = function() return { GetXY = function() return 0.5, 0.5 end } end,
+  GetPlayerMapPosition = function() return { GetXY = function() return PX, PY end } end,
+  HasUserWaypoint = function() return HAS_PIN end,
   GetMapInfo = function(id) return { name = "Zone" .. id, mapType = 3, parentMapID = 1415 } end,
   SetUserWaypoint = function() waypointsSet = waypointsSet + 1 end,
 }
 UiMapPoint = { CreateFromCoordinates = function(m, x, y) return { m, x, y } end }
 C_SuperTrack = { SetSuperTrackedUserWaypoint = function() end }
 local tickers = {}
+local later = {} -- long timers (timeouts) wait until a scenario runs them
+local function runLater()
+  local l = later
+  later = {}
+  for _, fn in ipairs(l) do fn() end
+end
 C_Timer = {
-  After = function(_, fn) fn() end,
+  After = function(delay, fn) if delay >= 60 then later[#later + 1] = fn else fn() end end,
   NewTicker = function(_, fn) local t = { fn = fn, Cancel = function(self) self.cancelled = true end }; tickers[#tickers + 1] = t; return t end,
 }
 local addonMessages = {}
@@ -142,6 +152,7 @@ TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) tooltipCallback = 
 Enum = { TooltipDataType = { Item = 0 }, PlayerInteractionType = { Auctioneer = 21 }, AuctionHouseSortOrder = { Price = 0 } }
 local COMMODITY = { { unitPrice = 1, quantity = 50 }, { unitPrice = 999999, quantity = 5 } }
 local searched, reloads = {}, 0
+local REPL, replicated = {}, 0
 function ReloadUI() reloads = reloads + 1 end
 C_AuctionHouse = {
   MakeItemKey = function(id) return { itemID = id } end,
@@ -151,6 +162,13 @@ C_AuctionHouse = {
   GetCommoditySearchResultInfo = function(_, i) return COMMODITY[i] end,
   GetNumItemSearchResults = function() return 1 end,
   GetItemSearchResultInfo = function() return { buyoutAmount = 1, quantity = 1 } end,
+  ReplicateItems = function() replicated = replicated + 1 end,
+  GetNumReplicateItems = function() return #REPL end,
+  GetReplicateItemInfo = function(i)
+    local a = REPL[i + 1] -- the game counts from 0
+    if not a then return nil end
+    return "x", 0, a.count, 1, true, 1, 0, 0, 0, a.buyout, 0, false, nil, "Seller", nil, 0, a.id, true
+  end,
 }
 
 -------------------------------------------------------------------------------
@@ -238,6 +256,47 @@ step("accept a buy task", function()
   end
 end)
 
+step("crafting tab", function()
+  -- skill-up colours, Classic rules
+  local r = { skill = 100, yellow = 110, grey = 130 }
+  local want = { [90] = nil, [105] = "orange", [115] = "yellow", [125] = "green", [130] = "grey" }
+  for sk, c in pairs(want) do
+    if ns.RecipeColor(r, sk) ~= c then error("colour at " .. sk .. ": " .. tostring(ns.RecipeColor(r, sk))) end
+  end
+  if ns.RecipeColor(r, 90) ~= nil then error("too low should have no colour") end
+  if not d.crafting or #d.crafting == 0 then error("no crafting rows from the app") end
+  for _, c in ipairs(d.crafting) do
+    if not (c.recipe and c.skill and c.steps and c.reagents and c.pid) then error("crafting row incomplete: " .. tostring(c.id)) end
+  end
+  ns.ShowTab("crafting")
+  for _, show in ipairs({ "now", "soon" }) do
+    ns.db.settings.craftShow = show
+    for _, by in ipairs({ "profit", "each", "skillup", "unlock" }) do ns.db.settings.craftSort = by; ns.RefreshOpen() end
+  end
+  ns.db.settings.craftShow, ns.db.settings.craftSort = "now", "profit"
+  local now = ns.CraftRows("now", {}, {}, true)
+  if #now == 0 then error("nothing craftable at the app's skill") end
+  for _, e in ipairs(now) do if e.away > 0 then error("'now' shows a recipe above your skill") end end
+  local hi = ns.CraftRows("now", {}, { [now[1].task.prof] = 1 }, true)
+  for _, e in ipairs(hi) do if e.task.prof == now[1].task.prof then error("live skill 1 should hide that profession's recipes") end end
+  ns.Accept(now[1].task)
+  if not ns.db.quests[now[1].task.id] then error("craft quest not accepted") end
+  ns.Finish(now[1].task.id, true)
+  ns.RefreshOpen()
+end)
+
+step("resizable window", function()
+  local f = ns.Main()
+  if not f.grip then error("no resize grip") end
+  f.grip.scripts.OnMouseDown(f.grip, "LeftButton")
+  f.grip.scripts.OnMouseUp(f.grip)
+  local size = ns.db.settings.size_main
+  if not size or size[1] ~= 400 then error("size not saved") end
+  f.scripts.OnSizeChanged(f)
+  f.grip.scripts.OnClick(f.grip)
+  if ns.db.settings.size_main then error("right-click should reset the size") end
+end)
+
 step("route quest with waypoints", function()
   local _, skills = ns.Professions()
   local zones = ns.RankZones(skills)
@@ -247,6 +306,38 @@ step("route quest with waypoints", function()
   ns.Accept(q)
   runTickers(2)
   if waypointsSet == 0 and #q.waypoints > 0 then error("no waypoint set") end
+  if #q.waypoints > 1 then
+    if not q.waypoints[1][3] then error("stops should say how many spawn spots they cover") end
+    if not q.spots or #q.spots < #q.waypoints then error("route spots missing") end
+    -- walk to the current stop: the pin moves on and says what to look for
+    local before = #printed
+    local said = ""
+    for _, w in ipairs(q.waypoints) do  -- stand on each stop in turn until the current one is found
+      PX, PY = w[1] / 1000, w[2] / 1000
+      runTickers(1)
+      said = table.concat(printed, "\n", before + 1)
+      if said:find("Stop %d+ of") then break end
+    end
+    if not said:find("Stop %d+ of %d+: %d+ .- spawn around here") then error("arriving at a stop said nothing: " .. said) end
+    -- Blizzard clears its pin when you get there: that counts as arriving too
+    local cur
+    for _, line in ipairs(printed) do cur = line:match("Next: stop (%d+)") or cur end
+    local nxt = q.waypoints[tonumber(cur)]
+    PX, PY, HAS_PIN = nxt[1] / 1000 + 0.03, nxt[2] / 1000, false
+    before = #printed
+    runTickers(1)
+    if not table.concat(printed, "\n", before + 1):find("Stop") then error("a cleared pin near the stop should count as arriving") end
+    HAS_PIN, PX, PY = true, 0.5, 0.5
+    -- dots on the world map
+    WorldMapFrame = CreateFrame("Frame", "WorldMapFrame")
+    local canvas = CreateFrame("Frame")
+    WorldMapFrame.GetCanvas = function() return canvas end
+    WorldMapFrame.GetMapID = function() return q.map end
+    local t0 = textures
+    ns.DrawRouteDots()
+    if textures - t0 < #q.spots then error("route spots not drawn on the world map") end
+    WorldMapFrame = nil
+  end
   table.insert(BAGS[0], { itemID = 2770, stackCount = 6 })
   ns.UpdateTracker()
   NOW = NOW + 3700
@@ -306,6 +397,63 @@ step("live prices at the auction house", function()
   ns.RefreshOpen()
   COMMODITY = { { unitPrice = 1, quantity = 50 }, { unitPrice = 999999, quantity = 5 } }
   AuctionHouseFrame.shown = shown
+end)
+
+step("full auction house scan", function()
+  AuctionHouseFrame.shown = true
+  ns.db.lastFullScan = nil
+  local items = ns.LiveItems()
+  if #items < 2 then error("need two task items for the scan test") end
+  local inScan = items[1]
+  -- the scan: the first task item cheap (50 units), plus 9000 auctions of other things
+  REPL = { { id = inScan.id, count = 20, buyout = 20 }, { id = inScan.id, count = 30, buyout = 30 },
+           { id = inScan.id, count = 5, buyout = 5 * 999999 } }
+  for k = 1, 9000 do REPL[#REPL + 1] = { id = 900000 + k % 700, count = 1, buyout = 1000 + k } end
+  searched = {}
+  local r0 = replicated
+  ns.Refresh()
+  if replicated ~= r0 + 1 then error("Refresh at the AH should ask for a full scan") end
+  if ns.FullScanState() ~= "waiting" then error("scan should be waiting for the AH") end
+  fire("REPLICATE_ITEM_LIST_UPDATE")
+  runTickers(1)
+  local state, pct = ns.FullScanState()
+  if state ~= "reading" or pct <= 0 or pct >= 100 then error("scan progress wrong: " .. tostring(state) .. " " .. tostring(pct)) end
+  ns.RefreshOpen()
+  runTickers(5)
+  if ns.FullScanState() then error("scan didn't finish") end
+  local s = ns.ScanFor(inScan.id)
+  if not s or s.min ~= 1 or s.qty ~= 55 then error("scan result wrong for the task item") end
+  if not ns.scan or ns.scan.auctions ~= #REPL then error("scan didn't read every auction") end
+  local l = ns.LiveFor(inScan.id, ns.House())
+  if not l or l.units ~= 50 then error("task item not priced from the scan") end
+  for _, id in ipairs(searched) do if id == inScan.id then error("searched again for an item the scan had") end end
+  if #searched == 0 then error("items missing from the scan should get a quick search") end
+  -- tooltip shows the live price
+  GameTooltip.lines = {}
+  tooltipCallback(GameTooltip, { id = inScan.id })
+  if not table.concat(GameTooltip.lines, "\n"):find("Live") then error("tooltip has no live price after a scan") end
+  -- second Refresh within 15 minutes: quick check instead, and says when the next scan is allowed
+  local before = #printed
+  searched = {}
+  ns.Refresh()
+  if replicated ~= r0 + 1 then error("asked for a second full scan within 15 minutes") end
+  if #searched == 0 then error("no quick check while the full scan is cooling down") end
+  if not table.concat(printed, "\n", before + 1):find("Full scan available again") then error("didn't say when the next full scan is allowed") end
+  -- the auction house never answers: fall back to a quick check
+  NOW = NOW + 16 * 60
+  searched = {}
+  ns.Refresh()
+  if replicated ~= r0 + 2 then error("no full scan after the cooldown") end
+  runLater()
+  if ns.FullScanState() then error("timed-out scan still pending") end
+  if #searched == 0 then error("no quick check after the full scan timed out") end
+  -- closing the auction house while waiting drops the scan
+  NOW = NOW + 16 * 60
+  ns.Refresh()
+  fire("AUCTION_HOUSE_CLOSED")
+  if ns.FullScanState() then error("scan still pending after closing the AH") end
+  runLater()
+  REPL = {}
 end)
 
 step("party share round trip", function()

@@ -23,7 +23,8 @@ function ns.RouteQuest(zone)
   return {
     id = "route:" .. zone.map .. ":" .. table.concat(zone.profs, "+"), kind = "gather",
     title = table.concat(zone.profs, " & ") .. " loop in " .. zone.name,
-    map = zone.map, zone = zone.name, waypoints = r and r.waypoints or {}, profit = r and r.gold_h or 0,
+    map = zone.map, zone = zone.name, waypoints = r and r.waypoints or {}, spots = r and r.spots or nil,
+    profs = zone.profs, profit = r and r.gold_h or 0,
     cost = 0, play = 60, verified = true,
     steps = { { ["do"] = "gather", map = zone.map, zone = zone.name, minutes = 60, items = items } },
   }

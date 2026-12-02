@@ -355,6 +355,15 @@ class Pipeline(unittest.TestCase):
             self.assertLess(n, 2_000_000)
             r = subprocess.run([shutil.which("luac5.1") or "luac", "-p", str(data_file)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
+            # the Crafting tab gets what you can craft now and what unlocks in the next 50 points
+            data = addon.build_data(self.app, self.app.profile(user))
+            crafting = data["crafting"]
+            self.assertTrue(crafting)
+            skills = {x["id"]: x["skill"] for x in self.app.profile(user)["professions"]}
+            for c in crafting:
+                self.assertLessEqual(c["skill"], skills[c["pid"]] + addon.CRAFT_LOOKAHEAD)
+                self.assertEqual(c["have"], skills[c["pid"]])
+                self.assertTrue(c["id"].startswith("craft:") and c["steps"] and c["reagents"])
             harness = Path(__file__).with_name("addon_harness.lua")
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
                                capture_output=True, text=True, timeout=60)

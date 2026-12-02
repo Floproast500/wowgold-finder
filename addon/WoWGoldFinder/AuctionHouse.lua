@@ -87,6 +87,11 @@ local function sellRows()
     local p = ns.Price(id)
     local vendor = select(11, C_Item.GetItemInfo(id)) or 0
     local ah = p and (p.sale or p.mv)
+    local live = ns.ScanFor and ns.ScanFor(id)
+    if live and live.min then
+      -- undercut what's listed right now, but never above what buyers pay
+      ah = ah and math.min(ah, math.max(1, live.min - 1)) or math.max(1, live.min - 1)
+    end
     if ah or vendor > 0 then
       local net = (ah or 0) * (1 - cut)
       local better = net > vendor
@@ -146,7 +151,11 @@ function ns.UpdateAHPanel()
   local age = ns.DataAgeHours()
   local running, left = false, 0
   if ns.LiveBusy then running, left = ns.LiveBusy() end
-  if running then
+  local fstate, fpct = ns.FullScanState and ns.FullScanState()
+  if fstate then
+    panel.age:SetText(fstate == "waiting" and "|cffffd700Asking for a full scan...|r"
+      or string.format("|cffffd700Scanning the whole auction house... %d%%|r", fpct or 0))
+  elseif running then
     panel.age:SetText(string.format("|cffffd700Checking live prices... (%d to go)|r", left))
   elseif ns.liveDone and time() - ns.liveDone < 900 then
     panel.age:SetText("|cff40ff40Live prices checked " .. (time() - ns.liveDone < 60 and "just now" or ns.Minutes((time() - ns.liveDone) / 60) .. " ago") .. "|r")
@@ -160,13 +169,19 @@ local function build()
   panel = ns.Panel("WoWGoldFinderAH", AuctionHouseFrame, 320, 440, "WoW Gold Finder")
   panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 2, 0)
   panel:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMRIGHT", 2, 0)
-  panel.check = ns.Button(panel, "Check now", 84, function() if ns.LiveCheck then ns.LiveCheck(ns.LiveItems()) end end)
+  panel.check = ns.Button(panel, "Scan now", 84, function() if ns.Refresh then ns.Refresh() end end)
   panel.check:SetPoint("TOPRIGHT", -8, -6)
   panel.check:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:SetText("Check now", 1, 0.82, 0)
-    GameTooltip:AddLine("Searches this auction house for everything your plan and quests would buy, "
-      .. "to see what's still there at your price (a few seconds). It also runs by itself when you open the auction house.", 1, 1, 1, true)
+    GameTooltip:SetText("Scan now", 1, 0.82, 0)
+    local wait = ns.FullScanWait and ns.FullScanWait() or 0
+    if wait <= 0 then
+      GameTooltip:AddLine("Scans the whole auction house for live prices (a few seconds). Blizzard allows "
+        .. "one full scan every 15 minutes; it also runs by itself when you open the auction house.", 1, 1, 1, true)
+    else
+      GameTooltip:AddLine(string.format("Next full scan allowed in %d min. Until then this checks just the "
+        .. "items your plan and quests would buy.", math.ceil(wait / 60)), 1, 1, 1, true)
+    end
     GameTooltip:Show()
   end)
   panel.check:SetScript("OnLeave", function() GameTooltip:Hide() end)

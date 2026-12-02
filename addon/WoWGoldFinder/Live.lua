@@ -13,6 +13,11 @@ local STEP = 1.2            -- seconds between searches
 ns.live = {}                -- [item id] = {ts, house, units (at or under the limit), cheapest, limit}
 local queue, wanted = {}, {}
 local busy, lastAuto = false, 0
+local FULL_COOLDOWN = 15 * 60 -- Blizzard allows one full scan every 15 minutes per account
+local FULL_TIMEOUT = 90       -- no answer by then: the scan wasn't allowed yet
+local READ_BATCH = 4000       -- auctions read per frame (keeps the game smooth)
+local scan                    -- the full scan in progress
+ns.scan = nil                 -- the last full scan: {ts, house, auctions, items = {[id] = {ladder, min, qty, mv}}}
 
 function ns.AtAH()
   return AuctionHouseFrame and AuctionHouseFrame:IsShown() and true or false
@@ -31,6 +36,103 @@ end
 function ns.LiveBusy()
   return busy, #queue
 end
+
+function ns.FullScanWait()
+  return math.max(0, FULL_COOLDOWN - (time() - ((ns.db and ns.db.lastFullScan) or 0)))
+end
+
+function ns.FullScanState()
+  if not scan then return nil end
+  if scan.state == "waiting" then return "waiting", 0 end
+  return "reading", scan.n > 0 and math.floor(scan.i / scan.n * 100) or 0
+end
+
+-- live data for one item from the last full scan (this auction house, last 15 minutes)
+function ns.ScanFor(id, house)
+  local s = ns.scan
+  if s and s.house == (house or ns.House()) and time() - s.ts < LIVE_FRESH then return s.items[id] end
+  return nil
+end
+
+local function finishScan()
+  local items, nitems = {}, 0
+  for id, prices in pairs(scan.raw) do
+    local ladder = {}
+    for p, q in pairs(prices) do ladder[#ladder + 1] = { p, q } end
+    table.sort(ladder, function(a, b) return a[1] < b[1] end)
+    local qty = 0
+    for _, l in ipairs(ladder) do qty = qty + l[2] end
+    while #ladder > 40 do table.remove(ladder) end -- the cheap end is what matters
+    items[id] = { ladder = ladder, min = ladder[1][1], qty = qty, mv = ns.MarketValue(ladder) }
+    nitems = nitems + 1
+  end
+  ns.scan = { ts = time(), house = scan.house, auctions = scan.n, items = items }
+  local took = time() - scan.started
+  scan = nil
+  -- what the tasks would buy: from the scan, or a quick search if the scan didn't have it
+  local missing = {}
+  for _, it in ipairs(ns.LiveItems()) do
+    local s = items[it.id]
+    if s then
+      ns.live[it.id] = { ts = time(), house = ns.scan.house, units = ns.UnitsAtOrUnder(s.ladder, it.max), cheapest = s.min, limit = it.max }
+    else
+      missing[#missing + 1] = it
+    end
+  end
+  ns.liveDone = time()
+  ns.Print(string.format("Scanned the whole auction house: %d auctions, %d items (%ds).", ns.scan.auctions, nitems, took))
+  if #missing > 0 then ns.LiveCheck(missing) end
+  ns.Fire("WGF_LIVE")
+end
+
+-- the whole auction house in one go (at most every 15 minutes)
+function ns.FullScan()
+  if not ns.AtAH() or not C_AuctionHouse or not C_AuctionHouse.ReplicateItems or scan then return false end
+  if ns.FullScanWait() > 0 then return false end
+  scan = { state = "waiting", started = time(), house = ns.House() }
+  ns.db.lastFullScan = time()
+  local ok = pcall(C_AuctionHouse.ReplicateItems)
+  if not ok then scan = nil return false end
+  local this = scan
+  C_Timer.After(FULL_TIMEOUT, function()
+    if scan == this and scan.state == "waiting" then
+      scan = nil
+      ns.Print("The auction house didn't send a full scan (Blizzard allows one every 15 minutes). Checked your tasks' items instead.")
+      ns.LiveCheck(ns.LiveItems())
+      ns.Fire("WGF_LIVE")
+    end
+  end)
+  ns.Fire("WGF_LIVE")
+  return true
+end
+
+ns.On("REPLICATE_ITEM_LIST_UPDATE", function()
+  if not scan or scan.state ~= "waiting" then return end
+  scan.state, scan.i, scan.raw = "reading", 0, {}
+  scan.n = C_AuctionHouse.GetNumReplicateItems() or 0
+  local ticks = 0
+  C_Timer.NewTicker(0.02, function(tk)
+    if not scan then tk:Cancel() return end
+    local stop = math.min(scan.n, scan.i + READ_BATCH)
+    for idx = scan.i, stop - 1 do  -- indexes start at 0
+      local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = C_AuctionHouse.GetReplicateItemInfo(idx)
+      if itemID and buyout and buyout > 0 and count and count > 0 then
+        local unit = math.floor(buyout / count)
+        local prices = scan.raw[itemID]
+        if not prices then prices = {} scan.raw[itemID] = prices end
+        prices[unit] = (prices[unit] or 0) + count
+      end
+    end
+    scan.i = stop
+    ticks = ticks + 1
+    if scan.i >= scan.n then
+      tk:Cancel()
+      finishScan()
+    elseif ticks % 15 == 0 then
+      ns.Fire("WGF_LIVE") -- progress
+    end
+  end)
+end)
 
 local function sendNext()
   if not ns.AtAH() then
@@ -139,13 +241,26 @@ function ns.LiveItems()
       if st["do"] == "buy" and st.house == house then add(st.item, st.max) end
     end
   end
+  if ns.CraftRows then  -- materials for what you can craft right now
+    for _, e in ipairs(ns.CraftRows("now", nil, select(2, ns.Professions()), true)) do
+      for _, st in ipairs(e.task.steps or {}) do
+        if st["do"] == "buy" and st.house == house then add(st.item, st.max) end
+      end
+    end
+  end
   return out
 end
 
 -- the Refresh button: live prices at an auction house, the app's newest data anywhere else
 function ns.Refresh()
   if ns.AtAH() then
-    ns.LiveCheck(ns.LiveItems())
+    if not ns.FullScan() then
+      local wait = ns.FullScanWait()
+      if wait > 0 and not scan then
+        ns.Print(string.format("Full scan available again in %d min; checking your tasks' items now.", math.ceil(wait / 60)))
+      end
+      if not scan then ns.LiveCheck(ns.LiveItems()) end
+    end
   else
     ns.Print("Loading the app's newest prices (reloading your interface)...")
     ReloadUI()
@@ -154,9 +269,9 @@ end
 
 -- automatic: when the auction house or the quest board opens at an auction house
 function ns.AutoLiveCheck()
-  if ns.AtAH() and time() - lastAuto > AUTO_EVERY then
+  if ns.AtAH() and not scan and time() - lastAuto > AUTO_EVERY then
     lastAuto = time()
-    ns.LiveCheck(ns.LiveItems())
+    if not ns.FullScan() then ns.LiveCheck(ns.LiveItems()) end
   end
 end
 
@@ -202,4 +317,7 @@ ns.On("WGF_LIVE", function()
   if ns.UpdateAHPanel then ns.UpdateAHPanel() end
 end)
 ns.On("AUCTION_HOUSE_SHOW", function() C_Timer.After(1, ns.AutoLiveCheck) end)
-ns.On("AUCTION_HOUSE_CLOSED", function() queue, busy = {}, false end)
+ns.On("AUCTION_HOUSE_CLOSED", function()
+  queue, busy = {}, false
+  if scan and scan.state == "waiting" then scan = nil end
+end)

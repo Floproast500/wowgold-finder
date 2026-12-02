@@ -13,7 +13,7 @@ local function addLines(tt, id)
   local craft = d.crafts and d.crafts[id]
   local shop
   for _, s in ipairs(d.shopping or {}) do if s.item == id then shop = s end end
-  if not p and not craft and not shop then return end
+  if not p and not craft and not shop and not (ns.ScanFor and ns.ScanFor(id)) then return end
   tt:AddLine(" ")
   tt:AddLine("WoW Gold Finder", 1, 0.82, 0)
   if p then
@@ -23,6 +23,11 @@ local function addLines(tt, id)
     if p.mv and p.mv ~= p.sale then line(tt, "Market value", ns.Money(p.mv)) end
     if p.min then line(tt, "Cheapest listed", ns.Money(p.min)) end
     if p.spd and p.spd > 0 then line(tt, "Sells per day", string.format("%.0f%s", p.spd, p.proven and " (proven)" or "")) end
+  end
+  local live = ns.ScanFor and ns.ScanFor(id)
+  if live then
+    line(tt, "Live (scanned " .. ns.Minutes((time() - ns.scan.ts) / 60) .. " ago)",
+      string.format("%s, %d listed", ns.Money(live.min), live.qty), 0.6, 0.9, 1)
   end
   local vendor = ns.VendorPrice(id)
   if vendor and vendor > 0 then

@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 ns = ns or {}
 ns.name = ADDON or "WoWGoldFinder"
-ns.version = "1.7.5"
+ns.version = "1.7.6"
 
 local floor, max, min = math.floor, math.max, math.min
 
@@ -43,6 +43,31 @@ function ns.DataAgeHours(now)
   local d = WoWGoldFinderData
   if not d or not d.snapshot or d.snapshot == 0 then return nil end
   return ((now or time()) - d.snapshot) / 3600
+end
+
+-- "typical cheapest price" of a sorted {{price, qty}} ladder: the average of the cheapest
+-- 15-30% of units (the same rule the app uses)
+function ns.MarketValue(ladder)
+  local total = 0
+  for _, l in ipairs(ladder) do total = total + l[2] end
+  if total == 0 then return nil end
+  local lo, hi = 0.15 * total, 0.30 * total
+  local cum, sum, n, prev = 0, 0, 0, nil
+  for _, l in ipairs(ladder) do
+    if n > 0 and cum >= hi then break end
+    if n > 0 and cum >= lo and l[1] > prev * 1.2 then break end
+    sum, n, cum, prev = sum + l[1] * l[2], n + l[2], cum + l[2], l[1]
+  end
+  return n > 0 and math.floor(sum / n + 0.5) or nil
+end
+
+function ns.UnitsAtOrUnder(ladder, price)
+  local units = 0
+  for _, l in ipairs(ladder) do
+    if l[1] > price then break end
+    units = units + l[2]
+  end
+  return units
 end
 
 -------------------------------------------------------------------------------

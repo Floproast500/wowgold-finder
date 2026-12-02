@@ -5,7 +5,9 @@ local ADDON, ns = ...
 if not CreateFrame then return end
 
 local tracker
-local wp = {} -- current waypoint per quest
+local wp = {}     -- current waypoint per quest
+local pinned = {} -- quests whose stop is on Blizzard's map pin (it clears itself when you arrive)
+local ARRIVE_YARDS = 40
 
 -------------------------------------------------------------------------------
 -- accepting, finishing, abandoning
@@ -37,12 +39,105 @@ end
 local function setWaypoint(task, i)
   local w = task.waypoints and task.waypoints[i]
   if not w or not task.map then return end
+  pinned[task.id] = nil
   if TomTom and TomTom.AddWaypoint then
     pcall(TomTom.AddWaypoint, TomTom, task.map, w[1] / 1000, w[2] / 1000, { title = task.title .. " (" .. i .. ")" })
   elseif C_Map and C_Map.SetUserWaypoint and UiMapPoint then
     local ok = pcall(C_Map.SetUserWaypoint, UiMapPoint.CreateFromCoordinates(task.map, w[1] / 1000, w[2] / 1000))
+    if ok then pinned[task.id] = true end
     if ok and C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
       pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true)
+    end
+  end
+  if ns.DrawRouteDots then ns.DrawRouteDots() end
+end
+
+-- "Copper Vein: 7 spots around it" for a stop (the app sends how many spawn points each stop covers)
+local function stopText(w)
+  if not w or not w[3] then return "" end
+  return string.format("%d %s spot%s", w[3], w[4] and w[4] ~= "" and w[4] or "node", w[3] == 1 and "" or "s")
+end
+ns.StopText = stopText
+
+-- within ARRIVE_YARDS of a stop (map sizes in yards when the game tells us, else ~2% of the map)
+local function closeTo(map, w, x, y, factor)
+  local dx, dy = w[1] / 1000 - x, w[2] / 1000 - y
+  local ok, ww, hh = false, nil, nil
+  if C_Map.GetMapWorldSize then ok, ww, hh = pcall(C_Map.GetMapWorldSize, map) end
+  local r = ARRIVE_YARDS * (factor or 1)
+  if ok and ww and hh and ww > 0 and hh > 0 then
+    return (dx * ww) ^ 2 + (dy * hh) ^ 2 < r * r
+  end
+  local f = 0.02 * (factor or 1)
+  return dx * dx + dy * dy < f * f
+end
+
+local function findHint(task)
+  local profs = task.profs or task.needs or {}
+  local have = {}
+  for _, p in ipairs(profs) do have[p] = true end
+  if have.Mining and have.Herbalism then return "Find Minerals / Find Herbs" end
+  if have.Herbalism then return "Find Herbs" end
+  if have.Mining then return "Find Minerals" end
+  return nil
+end
+
+-- you reached a stop: say what to look for, then point at the next one
+local function arrived(id, q)
+  local list = q.task.waypoints
+  local i = wp[id] or 1
+  local here = list[i]
+  wp[id] = i % #list + 1
+  local nxt = list[wp[id]]
+  local find = findHint(q.task)
+  local msg = string.format("Stop %d of %d: %s spawn around here.%s Next: stop %d (%.0f, %.0f).", i, #list,
+    here and here[3] and stopText(here) or "nodes", find and (" Turn on " .. find .. " to see them on your minimap.") or "",
+    wp[id], nxt[1] / 10, nxt[2] / 10)
+  ns.Print(msg)
+  if UIErrorsFrame and UIErrorsFrame.AddMessage then
+    UIErrorsFrame:AddMessage(string.format("Stop %d reached: look around for %s", i, here and here[4] or "nodes"), 0.25, 1, 0.25)
+  end
+  if PlaySound and SOUNDKIT and SOUNDKIT.MAP_PING then pcall(PlaySound, SOUNDKIT.MAP_PING) end
+  setWaypoint(q.task, wp[id])
+  ns.UpdateTracker()
+end
+
+-------------------------------------------------------------------------------
+-- the route on the world map: a dot for every spot a node can spawn, the next stop in green
+-------------------------------------------------------------------------------
+local dots, layer = {}, nil
+function ns.DrawRouteDots()
+  for _, t in ipairs(dots) do t:Hide() end
+  if not WorldMapFrame or not WorldMapFrame.GetCanvas or not WorldMapFrame:IsShown() or not ns.db then return end
+  local canvas = WorldMapFrame:GetCanvas()
+  local mapID = WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
+  if not canvas or not mapID then return end
+  local W, H = canvas:GetWidth(), canvas:GetHeight()
+  if not W or W <= 0 or not H or H <= 0 then return end
+  if not layer then
+    layer = CreateFrame("Frame", nil, canvas)
+    layer:SetAllPoints(canvas)
+  end
+  layer:SetFrameLevel((canvas:GetFrameLevel() or 0) + 1000)
+  local size, n = math.max(4, W / 180), 0
+  local function dot(x, y, s, r, g, b)
+    n = n + 1
+    local t = dots[n]
+    if not t then
+      t = layer:CreateTexture(nil, "OVERLAY")
+      dots[n] = t
+    end
+    t:SetColorTexture(r, g, b, 0.95)
+    t:SetSize(s, s)
+    t:ClearAllPoints()
+    t:SetPoint("CENTER", layer, "TOPLEFT", x / 1000 * W, -y / 1000 * H)
+    t:Show()
+  end
+  for id, q in pairs(ns.db.quests) do
+    if q.task.map == mapID then
+      for _, s in ipairs(q.task.spots or {}) do dot(s[1], s[2], size, 1, 0.82, 0) end
+      local w = q.task.waypoints and q.task.waypoints[wp[id] or 1]
+      if w then dot(w[1], w[2], size * 2.2, 0.25, 1, 0.25) end
     end
   end
 end
@@ -57,6 +152,11 @@ function ns.Accept(task)
     setWaypoint(task, wp[task.id])
   end
   ns.Print("Quest accepted: " .. (task.title or "?"))
+  if task.waypoints and #task.waypoints > 0 then
+    local find = findHint(task)
+    ns.Print("Follow the map pin from stop to stop. Yellow dots on your world map: every spot a node can spawn on this route."
+      .. (find and (" Turn on " .. find .. " (minimap tracking) to see the nodes that are up.") or ""))
+  end
   ns.UpdateTracker()
   ns.RefreshOpen()
 end
@@ -80,6 +180,8 @@ function ns.Finish(id, abandoned)
   end
   ns.db.quests[id] = nil
   wp[id] = nil
+  pinned[id] = nil
+  ns.DrawRouteDots()
   ns.UpdateTracker()
   ns.RefreshOpen()
 end
@@ -223,13 +325,25 @@ function ns.UpdateTracker()
         if tracker.lines[n] then tracker.lines[n]:Hide() end
         tracker.lines[n] = l
       end
-      l:SetScript("OnEnter", nil)
       local i = wp[id] or 1
       local w = q.task.waypoints[i]
       l:ClearAllPoints()
       l:SetPoint("TOPLEFT", 16, y)
       l:SetPoint("TOPRIGHT", -10, y)
-      l.text:SetText(string.format("  Next stop %d of %d: %.0f, %.0f on your map (click to skip it)", i, #q.task.waypoints, w[1] / 10, w[2] / 10))
+      l.text:SetText(string.format("  Stop %d of %d at %.0f, %.0f%s (click to skip)", i, #q.task.waypoints, w[1] / 10, w[2] / 10,
+        w[3] and (": " .. stopText(w)) or ""))
+      l:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(string.format("Stop %d of %d", i, #q.task.waypoints), 1, 0.82, 0)
+        GameTooltip:AddLine("The map pin points at a real spawn spot. Nodes spawn on some of the spots around it "
+          .. "(the yellow dots on your world map), not all of them at once.", 1, 1, 1, true)
+        local find = findHint(q.task)
+        if find then GameTooltip:AddLine("Turn on " .. find .. " in your minimap tracking to see the nodes that are up.", 0.6, 0.9, 1, true) end
+        GameTooltip:AddLine("When you get close, the pin moves on to the next stop by itself.", 0.7, 0.7, 0.7, true)
+        GameTooltip:AddLine("Click: skip this stop.", 0.7, 0.7, 0.7, true)
+        GameTooltip:Show()
+      end)
+      l:SetScript("OnLeave", function() GameTooltip:Hide() end)
       l:SetScript("OnClick", function()
         wp[id] = (wp[id] or 1) % #q.task.waypoints + 1
         setWaypoint(q.task, wp[id])
@@ -261,11 +375,10 @@ ns.On("WGF_READY", function()
         local w = list[wp[id]]
         if pos and w then
           local x, y = pos:GetXY()
-          local dx, dy = w[1] / 1000 - x, w[2] / 1000 - y
-          if dx * dx + dy * dy < 0.0004 then -- within ~2% of the map
-            wp[id] = wp[id] % #list + 1
-            setWaypoint(q.task, wp[id])
-            ns.UpdateTracker()
+          -- arrived, or Blizzard cleared the pin because you got there first
+          local cleared = pinned[id] and C_Map.HasUserWaypoint and not C_Map.HasUserWaypoint()
+          if closeTo(map, w, x, y) or (cleared and closeTo(map, w, x, y, 3)) then
+            arrived(id, q)
           end
         end
       end
@@ -273,6 +386,14 @@ ns.On("WGF_READY", function()
   end)
 end)
 ns.On("WGF_BAGS", function() ns.UpdateTracker() end)
+ns.On("WGF_READY", function()
+  if WorldMapFrame and WorldMapFrame.HookScript then
+    WorldMapFrame:HookScript("OnShow", function() ns.DrawRouteDots() end)
+    if WorldMapFrame.OnMapChanged and hooksecurefunc then
+      pcall(hooksecurefunc, WorldMapFrame, "OnMapChanged", function() ns.DrawRouteDots() end)
+    end
+  end
+end)
 ns.On("PLAYER_MONEY", function() ns.UpdateTracker() end)
 
 -------------------------------------------------------------------------------
@@ -390,7 +511,12 @@ local function refresh(page)
   local running, left = false, 0
   if ns.LiveBusy then running, left = ns.LiveBusy() end
   local status = ""
-  if running then
+  local fstate, fpct = ns.FullScanState and ns.FullScanState()
+  if fstate == "waiting" then
+    status = "|cffffd700Asking the auction house for a full scan...|r  "
+  elseif fstate == "reading" then
+    status = string.format("|cffffd700Scanning the whole auction house... %d%%|r  ", fpct or 0)
+  elseif running then
     status = string.format("|cffffd700Checking live prices... (%d to go)|r  ", left)
   elseif livecount > 0 or #gone > 0 then
     status = string.format("|cff40ff40Checked live just now: %d still there, %d gone.|r  ", livecount, #gone)

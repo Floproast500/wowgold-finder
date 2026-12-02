@@ -198,7 +198,7 @@ def tasks_from(results, markets, now, members=None):
             "hours_to_sell": 24 * (1 - r.get("proven_share", 0)) + 6, "fill": 1.0,
             "verified": r.get("proven_share", 0) >= 0.5, "zone": r["zone"], "map_id": r["map_id"],
             "buy": [], "sell": [("home", str(i["item_id"])) for i in r["items"][:4]], "scalable": False,
-            "waypoints": r["waypoints"], "professions": r["professions"],
+            "waypoints": r["waypoints"], "spots": r.get("spots"), "professions": r["professions"],
             "steps": [{"do": "gather", "map_id": r["map_id"], "zone": r["zone"], "minutes": GATHER_SESSION,
                        "items": [i["item_id"] for i in r["items"][:6]]}],
         })
