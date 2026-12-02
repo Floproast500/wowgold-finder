@@ -74,8 +74,22 @@ function IsShiftKeyDown() return false end
 function GetRealmName() return "Doomlet" end
 
 local MONEY = 180000
+function GetTime() return NOW + 0.0 end
+function strsplit(sep, str)
+  local out = {}
+  for part in (str .. sep):gmatch("(.-)" .. sep:gsub("%-", "%%-")) do out[#out + 1] = part end
+  return unpack(out)
+end
+local CLEU = {}
+function CombatLogGetCurrentEventInfo() return unpack(CLEU) end
+function UnitGUID(u)
+  if u == "player" then return "Player-1-00000001" end
+  if u == "target" then return TARGET_GUID end
+  return nil
+end
 function GetMoney() return MONEY end
-function UnitLevel(u) return u == "player" and 34 or 30 end
+PLAYER_LEVEL = 34
+function UnitLevel(u) return u == "player" and PLAYER_LEVEL or 30 end
 function UnitFactionGroup() return "Horde" end
 function UnitName(u)
   if u == "player" then return "Brumboldt" end
@@ -581,6 +595,61 @@ step("settings tab", function()
   end
   own.buttons[2].scripts.OnClick(own.buttons[2])
   ns.db.settings.tooltip, ns.db.settings.ahPanel, ns.db.settings.hideMinimap = true, true, nil
+end)
+
+step("farming tab and kill speed", function()
+  local f = d.farming
+  if not f or not f.rows or #f.rows == 0 then error("no farming rows from the app") end
+  for _, r in ipairs(f.rows) do
+    if not (r.npc and r.name and r.value and r.waypoints and r.spots and r.drops) then error("farming row incomplete: " .. tostring(r.name)) end
+  end
+  PLAYER_LEVEL = 10
+  ns.ShowTab("farming")
+  for _, band in ipairs({ "level", "easy" }) do
+    ns.db.settings.farmBand = band
+    for _, by in ipairs({ "gold", "kill", "sure" }) do ns.db.settings.farmSort = by ns.RefreshOpen() end
+  end
+  ns.db.settings.farmBand, ns.db.settings.farmSort = "level", "gold"
+  ns.RefreshOpen()
+  local rows = ns.FarmRows(10, "level")
+  if #rows == 0 then error("nothing to farm at level 10") end
+  local before = rows[1].kills
+  -- fight: hit a creature, it dies 8 s later, 5 s to the next one, twelve times
+  local target = rows[1].row
+  ns.db.combat = nil
+  for k = 1, 12 do
+    local guid = "Creature-0-1-2-3-" .. target.npc .. "-" .. k
+    TARGET_GUID = guid
+    CLEU = { NOW, "SWING_DAMAGE", false, "Player-1-00000001", "Brumboldt", 0, 0, guid }
+    ns.Fire("COMBAT_LOG_EVENT_UNFILTERED")
+    NOW = NOW + 8
+    CLEU = { NOW, "UNIT_DIED", false, "", "", 0, 0, guid }
+    ns.Fire("COMBAT_LOG_EVENT_UNFILTERED")
+    NOW = NOW + 5
+  end
+  local c = ns.Combat()
+  if not c or c.kills ~= 12 then error("fights not measured") end
+  if math.abs(c.downtime - 5) > 0.01 then error("time between kills wrong: " .. tostring(c.downtime)) end
+  if c.ratio >= 1 then error("8 s fights should measure faster than the model") end
+  local after = ns.FarmRows(10, "level")[1]
+  if after.row.npc == target.npc and after.kills < before then error("faster fights should not mean fewer kills an hour") end
+  -- farm it as a quest: spots on the map, kills counted
+  local page = ns.main.pages.farming
+  page.list.rows[1].scripts.OnClick(page.list.rows[1])
+  local q
+  for _, qq in pairs(ns.db.quests) do if qq.task.kind == "farm" then q = qq end end
+  if not q then error("farming quest not started") end
+  if not q.task.spots or #q.task.spots == 0 then error("farm quest has no spawn spots") end
+  local guid = "Creature-0-1-2-3-" .. q.task.npc .. "-99"
+  CLEU = { NOW, "SPELL_DAMAGE", false, "Player-1-00000001", "Brumboldt", 0, 0, guid }
+  ns.Fire("COMBAT_LOG_EVENT_UNFILTERED")
+  NOW = NOW + 9
+  CLEU = { NOW, "UNIT_DIED", false, "", "", 0, 0, guid }
+  ns.Fire("COMBAT_LOG_EVENT_UNFILTERED")
+  if (q.kills or 0) ~= 1 then error("kill not counted for the farming quest") end
+  ns.UpdateTracker()
+  ns.Finish(q.task.id)
+  PLAYER_LEVEL = 34
 end)
 
 step("party share round trip", function()

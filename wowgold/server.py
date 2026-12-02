@@ -28,7 +28,7 @@ from .blizzard import ApiError, BlizzardClient
 DEFAULT_PORT = 8650
 BG_WAIT_SECONDS = int(os.environ.get("WOWGOLD_BG_WAIT", "60"))  # background copy re-checks this often
 APP_ID = "wowgold"
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 USER_RE = re.compile(r"[^A-Za-z0-9_.@+-]")
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 MIME = {
@@ -344,6 +344,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not qs.get("key"):
                     return self._send(400, {"error": "key required"})
                 return self._send(200, app.item_detail(p, qs["key"][:64], self._house(qs), tz))
+            if route == ("GET", "/api/farming"):
+                return self._send(200, app.run_farming(p, _int(qs.get("level"), 0, 0, 80) or None))
             if route == ("GET", "/api/gathering"):
                 return self._send(200, app.run_gathering(p, party=qs.get("party") == "1"))
             if route == ("GET", "/api/plan"):

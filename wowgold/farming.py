@@ -1,0 +1,223 @@
+"""Where to farm: the creatures around your level that make the most gold an hour.
+
+Per creature (from forever-db's WoW Forever kill recordings):
+  value of a kill = money it drops (recorded average) + for every item: how often it dropped
+                    x what one is worth to you (net auction price with demand caps; greys and
+                    anything the auction house doesn't want: what a merchant pays)
+  kills an hour   = time per kill (fight + loot + walk to the next one, plus resting) or how fast
+                    its spawns come back, whichever is slower
+Drop rates come from small samples (often 5-30 recorded kills), so every rate is shrunk toward
+zero by PRIOR_KILLS pseudo-kills: one lucky drop in three kills doesn't top the list.
+
+Time to kill isn't in any database (creature health isn't), so it starts from a level-based model
+and the in-game addon measures yours (fight length and the time between kills) to replace it."""
+import math
+from collections import defaultdict
+
+from . import gathering
+
+LEVEL_BELOW, LEVEL_ABOVE = 6, 2    # creatures this far below / above your level are listed
+EXPORT_BELOW, EXPORT_ABOVE = 10, 5  # sent to the addon (it filters by your live level)
+MIN_KILLS = 5                      # fewer recorded kills: too little to go on
+PRIOR_KILLS = 5                    # drop-rate shrinkage (pseudo-kills with no drop)
+RESPAWN_SECONDS = 300              # normal creatures in Classic: about 5 minutes
+LOOT_SECONDS = 3
+SKIN_SECONDS = 2
+RUN_YARDS_S = 7.0                  # you walk between the creatures you fight
+REST_SHARE = 0.25                  # eating and drinking, until the addon has measured yours
+FIGHT_BASE, FIGHT_PER_LEVEL = 12.0, 0.25   # seconds for a same-level creature: 12 + level / 4
+LEVEL_STEP = 1.12                  # each level above you: 12% longer fights (below: shorter)
+CELL_PERMILLE = 50                 # spawn clusters for the farming loop
+MAX_STOPS = 10
+NORMAL_RANKS = (0, None)           # elites (1, 2), bosses (3) and rares (4) are left out
+# random green+ gear and recipes are world drops: a creature's recorded rate for one specific
+# piece says nothing, so they count at the vendor price (or half of what buyers really paid)
+WORLD_DROP_CLASSES = {"Armor", "Weapon", "Recipe"}
+WORLD_DROP_QUALITY = {"UNCOMMON", "RARE", "EPIC"}
+WORLD_DROP_HAIRCUT = 0.5
+
+
+def fight_seconds(mob_level, level, ratio=1.0):
+    """Model: how long a fight with a creature of mob_level takes at your level."""
+    rel = min(2.5, max(0.4, LEVEL_STEP ** ((mob_level or level) - level)))
+    return (FIGHT_BASE + FIGHT_PER_LEVEL * level) * rel * (ratio or 1.0)
+
+
+def load(db):
+    """Creatures with recorded loot: {id: mob}, drops {id: [(item, count, kills)]},
+    spawns {id: {map: [(x, y)]}}."""
+    mobs = {}
+    for r in db.q("SELECT id, name, min_lv, max_lv, rank, fac, gold_avg, gold_min, gold_max, gold_n, kills FROM mobs"):
+        mobs[r[0]] = {"id": r[0], "name": r[1], "min": r[2], "max": r[3], "rank": r[4], "fac": r[5],
+                      "gold": r[6], "gold_min": r[7], "gold_max": r[8], "gold_n": r[9], "kills": r[10] or 0}
+    drops = defaultdict(list)
+    for nid, iid, count, kills in db.q("SELECT npc_id, item_id, count, kills FROM mob_drops"):
+        drops[nid].append((iid, count, kills))
+    spawns = defaultdict(lambda: defaultdict(list))
+    for nid, mid, x, y in db.rows("SELECT npc_id, map_id, x, y FROM mob_spawns"):
+        spawns[nid][mid].append((x, y))
+    return {"mobs": mobs, "drops": drops, "spawns": spawns}
+
+
+def _friendly(fac, faction):
+    """forever-db: 'A' / 'H' = friendly to that faction, 'AH' = neutral to both (attackable)."""
+    me = "A" if faction == "alliance" else "H"
+    return fac == me
+
+
+def _money_by_level(mobs):
+    """Average money a kill drops, by creature level (for creatures nobody recorded money for)."""
+    by = defaultdict(list)
+    for m in mobs.values():
+        if m["gold"] and (m["gold_n"] or 0) >= 5 and m["max"]:
+            by[m["max"]].append(m["gold"])
+    out = {}
+    for lv in range(1, 64):
+        near = [g for d in (0, -1, 1, -2, 2) for g in by.get(lv + d, ())]
+        if near:
+            near.sort()
+            out[lv] = near[len(near) // 2]
+    return out
+
+
+def _unit(prices, items, iid):
+    """(value of one, proven, kind): kind "grey" (a merchant buys it), "world" (random gear or
+    recipe: level-based world drop) or "goods"."""
+    it = items.get(iid) or {}
+    vendor = it.get("sell_price") or 0
+    if it.get("quality") == "POOR":
+        return vendor, True, "grey"
+    if it.get("item_class") in WORLD_DROP_CLASSES and it.get("quality") in WORLD_DROP_QUALITY:
+        sale, sold = prices.unit(iid)
+        return (max(vendor, sale * WORLD_DROP_HAIRCUT) if sold else vendor), True, "world"
+    unit, proven = prices.unit(iid)
+    return unit, proven, "goods"
+
+
+def _world_by_level(data, prices, items):
+    """Random gear and recipes per kill, pooled over every recorded kill of normal creatures
+    within 2 levels (one creature's few kills can't tell which random piece it drops)."""
+    value, kills = defaultdict(float), defaultdict(int)
+    for nid, mob in data["mobs"].items():
+        lv = mob["max"] or mob["min"]
+        if not lv or mob["rank"] not in NORMAL_RANKS or not mob["kills"]:
+            continue
+        kills[lv] += mob["kills"]
+        for iid, count, _k in data["drops"].get(nid, ()):
+            unit, _p, kind = _unit(prices, items, iid)
+            if kind == "world":
+                value[lv] += count * unit
+    out = {}
+    for lv in range(1, 64):
+        k = sum(kills.get(lv + d, 0) for d in range(-2, 3))
+        if k >= 50:
+            out[lv] = (sum(value.get(lv + d, 0.0) for d in range(-2, 3)) / k, k)
+    return out
+
+
+def _spacing(zone, cells, spawns_in_cells):
+    """Average walk between neighbouring spawns (yards) in the chosen clusters."""
+    if not spawns_in_cells:
+        return 60.0
+    cell_yd2 = (CELL_PERMILLE / 1000 * zone["w"]) * (CELL_PERMILLE / 1000 * zone["h"])
+    density = spawns_in_cells / max(1.0, cells * cell_yd2)
+    return 0.5 / math.sqrt(density)
+
+
+def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
+            below=LEVEL_BELOW, above=LEVEL_ABOVE, top=40):
+    """The best creatures to farm at this level. combat: what the addon measured
+    {"ratio": fight length vs the model, "downtime": seconds between kills, "kills": n}."""
+    level = int(level or 1)
+    prices = gathering.Prices(m, items, cut)
+    competition = p.get("node_competition", 0.5)
+    money_lv = _money_by_level(data["mobs"])
+    world_lv = _world_by_level(data, prices, items)
+    measured = combat if combat and (combat.get("kills") or 0) >= 10 else None
+    ratio = (measured or {}).get("ratio") or 1.0
+    skins = geo.get("skins") or {}
+    rows = []
+    for nid, mob in data["mobs"].items():
+        lv = mob["max"] or mob["min"]
+        if not lv or mob["rank"] not in NORMAL_RANKS or _friendly(mob["fac"], p["faction"]):
+            continue
+        if not (level - below <= lv <= level + above) or mob["kills"] < MIN_KILLS:
+            continue
+        kills = mob["kills"]
+        # items: recorded drops, shrunk toward zero
+        loot, world_seen = [], []
+        for iid, count, k in data["drops"].get(nid, ()):
+            unit, proven, kind = _unit(prices, items, iid)
+            it = items.get(iid) or {}
+            if kind == "world":
+                world_seen.append(it.get("name") or f"Item #{iid}")
+                continue
+            rate = count / ((k or kills) + PRIOR_KILLS)
+            if unit <= 0:
+                continue
+            loot.append({"item_id": iid, "name": it.get("name") or f"Item #{iid}", "rate": rate, "unit": unit,
+                         "proven": proven, "grey": kind == "grey", "seen": count, "of": k or kills})
+        world_value, world_kills = world_lv.get(lv, (0.0, 0))
+        money = mob["gold"] if mob["gold"] and (mob["gold_n"] or 0) >= 3 else None
+        money_est = money is None
+        if money_est:
+            money = money_lv.get(lv, 0)
+        skin = 0.0
+        if skinning_skill and nid in skins and (gathering.skinning_required(lv) or 999) <= skinning_skill:
+            skin = sum(ch * prices.unit(iid)[0] for iid, ch in skins[nid])
+        # where: the zone with the most spawns, and a loop through its densest clusters
+        best_map, pts = None, []
+        for mid, xy in (data["spawns"].get(nid) or {}).items():
+            if mid in geo["zones"] and len(xy) > len(pts):
+                best_map, pts = mid, xy
+        if not best_map or len(pts) < 4:
+            continue
+        zone = geo["zones"][best_map]
+        route = gathering.plan_route(zone, [(nid, x, y) for x, y in pts], lambda _o: 1.0,
+                                     cell=CELL_PERMILLE, max_cells=MAX_STOPS, name_of=lambda _o: mob["name"])
+        if not route:
+            continue
+        on_route = sum(w[2] for w in route["waypoints"])
+        walk = _spacing(zone, len(route["waypoints"]), on_route) / RUN_YARDS_S
+        fight = fight_seconds(lv, level, ratio)
+        handling = LOOT_SECONDS + (SKIN_SECONDS if skin else 0)
+        if measured:
+            per_kill = fight + max(measured.get("downtime") or 0, handling + walk)
+        else:
+            per_kill = (fight + handling + walk) / (1 - REST_SHARE)
+        by_speed = 3600 / per_kill
+        by_spawns = on_route * 3600 / RESPAWN_SECONDS * (1 - competition)
+        kills_h = min(by_speed, by_spawns)
+        # value with demand caps at this many kills an hour
+        item_value, proven_value = 0.0, 0.0
+        for x in loot:
+            if x["grey"]:
+                val = x["unit"]
+            else:
+                val, _pr, _capped = prices.capped(x["item_id"], x["rate"] * kills_h)
+            x["value"] = val * x["rate"]
+            item_value += x["value"]
+            proven_value += x["value"] if x["proven"] else 0
+        item_value += world_value
+        proven_value += world_value
+        value = money + item_value + skin
+        loot.sort(key=lambda x: -x["value"])
+        rows.append({
+            "npc_id": nid, "name": mob["name"], "min_level": mob["min"], "max_level": mob["max"],
+            "map_id": best_map, "zone": zone["name"], "spawns": len(pts), "spawns_route": on_route,
+            "kills_recorded": kills, "money": round(money), "money_estimated": money_est,
+            "money_range": [mob["gold_min"], mob["gold_max"]] if not money_est else None,
+            "item_value": round(item_value), "skin_value": round(skin), "value_kill": round(value),
+            "fight_s": round(fight, 1), "walk_s": round(walk, 1), "handling_s": handling,
+            "rest_share": 0 if measured else REST_SHARE, "measured": bool(measured),
+            "kills_h": round(kills_h, 1), "limited_by": "respawns" if by_spawns < by_speed else "kill speed",
+            "kills_h_spawns": round(by_spawns, 1),
+            "gold_h": round(value * kills_h),
+            "proven_share": round((money + proven_value + skin) / value, 2) if value else 0,
+            "drops": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in x.items()} for x in loot[:12]],
+            "world_value": round(world_value, 1), "world_kills": world_kills, "world_seen": world_seen[:6],
+            "waypoints": route["waypoints"], "spots": [[x, y] for x, y in pts][::len(pts) // gathering.MAX_ROUTE_SPOTS + 1],
+            "loop_yards": route["loop_yards"],
+        })
+    rows.sort(key=lambda r: -r["gold_h"])
+    return rows[:top]

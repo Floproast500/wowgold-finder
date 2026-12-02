@@ -134,6 +134,11 @@ local function build(page)
     { value = true, label = "On" }, { value = false, label = "Off" },
   }, function() return ns.db.settings.ahPanel and true or false end,
      function(v) ns.db.settings.ahPanel = v if ns.UpdateAHPanel then ns.UpdateAHPanel() end end, 60)):SetPoint("TOPLEFT", 14, -328)
+  add(ns.Choice(page, "Line to follow:", {
+    { value = true, label = "On", tip = "A dotted line on your minimap and world map from where you are to the next stop: around mapped cliffs and through the passes between zones." },
+    { value = false, label = "Off", tip = "Map pins only." },
+  }, function() return ns.db.settings.routeLine ~= false end,
+     function(v) ns.db.settings.routeLine = v if not v and ns.NavigateStop then ns.NavigateStop() end end, 60)):SetPoint("TOPLEFT", 300, -302)
   add(ns.Choice(page, "Minimap button:", {
     { value = true, label = "On" }, { value = false, label = "Off" },
   }, function() return not ns.db.settings.hideMinimap end,

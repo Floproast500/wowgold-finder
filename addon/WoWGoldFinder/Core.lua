@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 ns = ns or {}
 ns.name = ADDON or "WoWGoldFinder"
-ns.version = "1.8.0"
+ns.version = "1.9.0"
 
 local floor, max, min = math.floor, math.max, math.min
 
@@ -309,6 +309,10 @@ function ns.StepProgress(q, i, counts)
     local mins = st.minutes or 60
     local elapsed = ((q.now or time()) - (q.accepted or time())) / 60
     return min(1, elapsed / mins), string.format("%d gathered, %d/%d min", got, min(floor(elapsed), mins), mins)
+  elseif st["do"] == "farm" then
+    local mins = st.minutes or 60
+    local elapsed = ((q.now or time()) - (q.accepted or time())) / 60
+    return min(1, elapsed / mins), string.format("%d killed, %d/%d min", q.kills or 0, min(floor(elapsed), mins), mins)
   end
   return 0, nil
 end
@@ -325,7 +329,7 @@ end
 function ns.GatheredValue(q, counts)
   local total = 0
   for _, st in ipairs(q.task.steps or {}) do
-    if st["do"] == "gather" then
+    if st["do"] == "gather" or st["do"] == "farm" then
       for _, item in ipairs(st.items or {}) do
         local got = max(0, (counts(item) or 0) - ((q.counts0 or {})[item] or 0))
         total = total + got * (ns.NetSale(item) or 0)

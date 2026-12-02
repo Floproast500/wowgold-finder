@@ -21,6 +21,7 @@ import urllib.request
 URL = os.environ.get("WOWGOLD_FOREVERDB_URL",
                      "https://github.com/Woulve/forever-db/releases/latest/download/forever.json.gz")
 REFRESH_DAYS = 7
+DATA_VERSION = 2  # bump when extract() keeps more: the next start downloads again
 RETRY_HOURS = 24
 MAX_BYTES = 400 * 1024 * 1024
 
@@ -37,7 +38,7 @@ def needs_sync(db, now=None):
         return False  # switched off (WOWGOLD_FOREVERDB_URL="")
     now = now or time.time()
     meta = db.kv_get("foreverdb_meta") or {}
-    if meta.get("fetched_at", 0) > now - REFRESH_DAYS * 86400:
+    if meta.get("fetched_at", 0) > now - REFRESH_DAYS * 86400 and meta.get("v", 1) >= DATA_VERSION:
         return False
     return (db.kv_get("foreverdb_error") or {}).get("at", 0) < now - RETRY_HOURS * 3600
 
@@ -77,17 +78,29 @@ def _valid(name, v):
         return k[:1] in ("c", "o") and isinstance(x, dict)
     if name == "zbord":
         return isinstance(x, dict) and "ui" in x
-    if name in ("oskill", "umap", "item", "npc", "obj", "skin"):
+    if name in ("oskill", "umap", "item", "npc", "obj", "skin", "gold", "umaa"):
         return k.lstrip("-").isdigit() and isinstance(x, list)
+    if name == "seen":
+        return k[:1] == "c" and isinstance(x, dict)
+    if name == "nfac":
+        return k.isdigit() and isinstance(x, str)
+    if name in ("walls", "zcross", "zcrossDel"):
+        return k.isdigit() and isinstance(x, dict)
+    if name == "spf":
+        return isinstance(v.get("Zones"), dict) and isinstance(v.get("ZoneCells"), dict)
     return True
 
 
-def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", "npc")):
+# tables only some features need: missing ones are empty (the rest still works)
+OPTIONAL = ("seen", "gold", "nfac", "spf", "walls", "zcross", "zcrossDel", "umaa")
+
+
+def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", "npc"), optional=OPTIONAL):
     """{name: decoded table} for top-level tables of the forever-db JSON. The same key can
     also appear nested (e.g. meta counts), so every candidate is checked and the biggest
     valid one wins."""
     out = {}
-    for name in names:
+    for name in tuple(names) + tuple(optional):
         best = None
         for m in re.finditer(b'"' + name.encode() + b'":\\{', raw):
             try:
@@ -97,6 +110,9 @@ def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", 
             if _valid(name, v) and (best is None or len(v) > len(best)):
                 best = v
         if best is None:
+            if name in optional:
+                out[name] = {}
+                continue
             raise ValueError(f"forever-db has no '{name}' table (format changed?)")
         out[name] = best
     return out
@@ -175,8 +191,32 @@ def extract(t):
     for nid in skinnable:
         for mid, coords in (t["spz"].get(f"c{nid}") or {}).items():
             npc_spawns += [(nid, int(mid), x, y) for x, y in _pairs(coords)]
+    # creatures with recorded loot (WoW Forever kill recordings): who drops what, how often
+    mobs, mob_drops, mob_spawns = [], [], []
+    gold, nfac = t.get("gold") or {}, t.get("nfac") or {}
+    for key, loot in (t.get("seen") or {}).items():
+        if key[:1] != "c" or not key[1:].isdigit() or not isinstance(loot, dict) or not loot:
+            continue
+        nid = int(key[1:])
+        v = t["npc"].get(str(nid))
+        if not v or not isinstance(v[0], str) or "[UNUSED]" in v[0]:
+            continue
+        get = lambda i: v[i] if len(v) > i and isinstance(v[i], int) else None  # noqa: E731
+        kills = max((c[1] for c in loot.values() if isinstance(c, list) and len(c) > 1 and isinstance(c[1], int)), default=0)
+        g = gold.get(str(nid))
+        g = g if isinstance(g, list) and len(g) >= 4 else [None] * 4
+        fac = nfac.get(str(nid))
+        mobs.append((nid, v[0], get(2), get(3), get(4), fac if isinstance(fac, str) else None,
+                     g[0], g[1], g[2], g[3], kills))
+        for iid, c in loot.items():
+            if iid.isdigit() and isinstance(c, list) and len(c) >= 2 and isinstance(c[0], int) and c[1]:
+                mob_drops.append((nid, int(iid), c[0], c[1]))
+        for mid, coords in (t["spz"].get(f"c{nid}") or {}).items():
+            if mid.isdigit():
+                mob_spawns += [(nid, int(mid), x, y) for x, y in _pairs(coords)]
     return {"fdb_items": items, "gather_nodes": nodes, "zones": zones, "gather_spawns": spawns,
-            "skin_sources": skin, "npcs": npcs, "npc_spawns": npc_spawns}
+            "skin_sources": skin, "npcs": npcs, "npc_spawns": npc_spawns,
+            "mobs": mobs, "mob_drops": mob_drops, "mob_spawns": mob_spawns}
 
 
 def store(db, rows):
@@ -206,13 +246,22 @@ def sync(db, force=False, url=None):
         return None
     try:
         raw = download(url)
-        rows = extract(tables(raw))
+        t = tables(raw)
         del raw
+        rows = extract(t)
+        try:
+            from . import navigation
+            nav = navigation.build(t)
+        except Exception as e:  # noqa: BLE001 - map lines are optional
+            nav = None
+            db.kv_set("nav_error", f"{type(e).__name__}: {e}")
+        del t
         store(db, rows)
+        db.kv_set("nav", nav)
     except Exception as e:  # noqa: BLE001 - optional data source
         db.kv_set("foreverdb_error", {"at": int(time.time()), "error": f"{type(e).__name__}: {e}"})
         return None
-    info = {"fetched_at": int(time.time()), "counts": {k: len(v) for k, v in rows.items()}}
+    info = {"fetched_at": int(time.time()), "v": DATA_VERSION, "counts": {k: len(v) for k, v in rows.items()}}
     db.kv_set("foreverdb_meta", info)
     db.kv_set("foreverdb_error", None)
     return info

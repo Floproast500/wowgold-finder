@@ -399,8 +399,8 @@ end
 
 function ns.Main()
   if ns.main then return ns.main end
-  local f = ns.Panel("WoWGoldFinderMain", UIParent, 640, 560, "WoW Gold Finder")
-  f.defaultW, f.defaultH = 640, 560
+  local f = ns.Panel("WoWGoldFinderMain", UIParent, 700, 580, "WoW Gold Finder")
+  f.defaultW, f.defaultH = 700, 580
   f:SetPoint("CENTER")
   f:SetFrameStrata("HIGH")
   ns.Movable(f, "main")
@@ -453,7 +453,7 @@ function ns.Main()
       b:SetPoint("TOPLEFT", 12 + (i - 1) * (bw + 4), -32)
     end
   end
-  ns.Resizable(f, "main", 580, 480, 1400, 1100)
+  ns.Resizable(f, "main", 620, 480, 1400, 1100)
   f:Layout()
   f:Hide()
   ns.main = f

@@ -8,7 +8,7 @@ import unittest  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import fdb_fixture  # noqa: E402
-from wowgold import config, foreverdb, gathering, planner  # noqa: E402
+from wowgold import config, farming, foreverdb, gathering, navigation, planner  # noqa: E402
 from wowgold.db import DB  # noqa: E402
 
 
@@ -212,3 +212,133 @@ class PlannerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FarmingTest(unittest.TestCase):
+    """Creatures to farm: recorded drop rates (shrunk), money, kill speed, respawns."""
+    ITEMS = {2589: {"name": "Linen Cloth", "sell_price": 13, "quality": "COMMON", "item_class": "Trade Goods"},
+             2770: {"name": "Copper Ore", "sell_price": 5, "quality": "COMMON", "item_class": "Trade Goods"},
+             900003: {"name": "Lucky Green Ring", "sell_price": 400, "quality": "UNCOMMON", "item_class": "Armor"},
+             5000: {"name": "Broken Fang", "sell_price": 50, "quality": "POOR", "item_class": "Miscellaneous"}}
+
+    def setUp(self):
+        self.db = geo_db()
+        self.data = farming.load(self.db)
+        self.geo = gathering.load_geo(self.db)
+        self.m = FakeMarket({"2589": 100, "2770": 30})
+
+    def rows(self, faction="horde", level=10, combat=None, **kw):
+        p = profile(faction=faction, node_competition=0.5)
+        return {r["name"]: r for r in farming.farming(self.m, self.ITEMS, self.data, self.geo, p, level, 0.05,
+                                                       combat, **kw)}
+
+    def test_extract_and_filters(self):
+        self.assertEqual(self.db.scalar("SELECT COUNT(*) FROM mobs"), 5)  # the empty record is skipped
+        rows = self.rows()
+        self.assertIn("Defias Thug", rows)
+        self.assertIn("Harvest Golem", rows)   # neutral (AH) creatures can be farmed
+        self.assertIn("Stormwind Guard", rows)  # friendly to the Alliance: fair game for the Horde
+        self.assertNotIn("Stormwind Guard", self.rows(faction="alliance"))
+        self.assertNotIn("Hogger", rows)       # elite
+        self.assertNotIn("Few Records", rows)  # 3 recorded kills: too few
+        self.assertNotIn("Defias Thug", self.rows(level=20))  # 10 levels below: out of the band
+
+    def test_value_of_a_kill(self):
+        r = self.rows()["Defias Thug"]
+        linen = next(d for d in r["drops"] if d["item_id"] == 2589)
+        self.assertAlmostEqual(linen["rate"], 12 / 25)  # 12 drops in 20 kills, shrunk by 5 pseudo-kills
+        self.assertAlmostEqual(linen["unit"], 95)        # net of the 5% cut
+        fang = next(d for d in r["drops"] if d["item_id"] == 5000)
+        self.assertEqual(fang["unit"], 50)               # grey: what a merchant pays
+        self.assertFalse(any(d["item_id"] == 900003 for d in r["drops"]))  # random green: pooled instead
+        self.assertIn("Lucky Green Ring", r["world_seen"])
+        self.assertEqual(r["money"], 40)
+        self.assertFalse(r["money_estimated"])
+        self.assertTrue(self.rows()["Harvest Golem"]["money_estimated"])  # no money recorded: level estimate
+        self.assertAlmostEqual(r["value_kill"], round(40 + r["item_value"]), delta=1)
+
+    def test_kill_speed_and_respawns(self):
+        r = self.rows()["Defias Thug"]
+        fight = farming.fight_seconds(10, 10)
+        self.assertAlmostEqual(r["fight_s"], round(fight, 1))
+        per_kill = (fight + r["handling_s"] + r["walk_s"]) / (1 - farming.REST_SHARE)
+        cap = r["spawns_route"] * 3600 / farming.RESPAWN_SECONDS * 0.5
+        self.assertAlmostEqual(r["kills_h"], round(min(3600 / per_kill, cap), 1), delta=0.2)
+        self.assertGreater(farming.fight_seconds(12, 10), farming.fight_seconds(10, 10))  # harder = longer
+        # measured: fights half as long, 10 s between kills -> faster (unless respawns limit it)
+        fast = self.rows(combat={"ratio": 0.5, "downtime": 10, "kills": 50})["Defias Thug"]
+        self.assertTrue(fast["measured"])
+        self.assertGreaterEqual(fast["kills_h"], r["kills_h"])
+        few = self.rows(combat={"ratio": 0.5, "downtime": 10, "kills": 3})["Defias Thug"]
+        self.assertFalse(few["measured"])  # 3 kills measured isn't enough
+        self.assertTrue(r["waypoints"] and r["spots"])
+        self.assertAlmostEqual(r["gold_h"], r["value_kill"] * r["kills_h"], delta=r["value_kill"])
+
+
+def nav_world():
+    """Two zones side by side (A: y 0-1000, B: y 1000-2000), one crossing at (500, 1000) and a
+    wall across zone A at y=500 from x=300 to x=700."""
+    return {
+        "zbord": {"1": {"c": 0, "ui": 1001, "w": [[0, 0, 1000, 0, 1000, 1000, 0, 1000]]},
+                  "2": {"c": 0, "ui": 1002, "w": [[0, 1000, 1000, 1000, 1000, 2000, 0, 2000]]}},
+        "umaa": {"1": [1001, 0, 11, 0, 0, 1, 1, 0, 0, -1e6, 1000, 1000, 1e6],
+                 "2": [1002, 0, 12, 0, 0, 1, 1, 0, 1000, -1e6, 1000, 2000, 1e6]},
+        "zcross": {"0": {"11-12": [500, 1000]}},
+        "walls": {"0": {"w1": {"n": [300, 500, 700, 500]}}},
+    }
+
+
+class NavigationTest(unittest.TestCase):
+    """Routes stay in zones, change zone only at a crossing and go around walls."""
+
+    def setUp(self):
+        self.nav = navigation.build(nav_world())
+
+    def length(self, r):
+        import math
+        return sum(math.dist(r[k], r[k + 1]) for k in range(len(r) - 1))
+
+    def test_map_world_round_trip(self):
+        c, x, y = navigation.map_to_world(self.nav, 1001, 0.25, 0.75)
+        self.assertEqual(c, "0")
+        mx, my = navigation.world_to_map(self.nav, 1001, x, y)
+        self.assertAlmostEqual(mx, 0.25)
+        self.assertAlmostEqual(my, 0.75)
+
+    def test_routes(self):
+        cont = navigation.Continent(self.nav["conts"]["0"], self.nav["conts"]["0"]["walls"])
+        self.assertEqual(cont.zone(100, 100), 1001)
+        self.assertEqual(cont.zone(100, 1500), 1002)
+        # same zone, nothing in the way: straight
+        self.assertEqual(navigation.route(self.nav, "0", (100, 100), (200, 900)), [(100, 100), (200, 900)])
+        # through the wall: around one of its ends
+        r = navigation.route(self.nav, "0", (500, 100), (500, 900))
+        self.assertGreater(len(r), 2)
+        self.assertFalse(any(cont.blocked(r[k], r[k + 1]) for k in range(len(r) - 1)))
+        # to the other zone: only through the crossing
+        r = navigation.route(self.nav, "0", (100, 100), (100, 1900))
+        self.assertIn((500.0, 1000.0), [tuple(p) for p in r])
+        self.assertGreater(self.length(r), 1800)
+
+    def test_addon_finds_the_same_routes(self):
+        import shutil
+        import subprocess
+        from wowgold import addon
+        lua = shutil.which("lua5.1")
+        if not lua:
+            self.skipTest("lua5.1 not installed")
+        d = Path(tempfile.mkdtemp(prefix="wowgold-nav-"))
+        (d / "Nav.lua").write_text(addon.nav_lua(self.nav))
+        here = Path(__file__).parent
+        for start, goal in (((100, 100), (200, 900)), ((500, 100), (500, 900)), ((100, 100), (100, 1900))):
+            out = subprocess.run([lua, str(here / "nav_harness.lua"), str(here.parent / "addon" / "WoWGoldFinder"),
+                                  str(d / "Nav.lua"), *map(str, start + goal)], capture_output=True, text=True, timeout=30)
+            self.assertIn("OK", out.stdout, out.stdout + out.stderr)
+            got = [tuple(float(v) for v in p.split(",")) for p in out.stdout.split("PATH ")[1].split("\n")[0].split()]
+            want = navigation.route(self.nav, "0", start, goal)
+            self.assertEqual(len(got), len(want), (start, goal, got, want))
+            for a, b in zip(got, want):
+                self.assertAlmostEqual(a[0], b[0], delta=0.2)
+                self.assertAlmostEqual(a[1], b[1], delta=0.2)
+            self.assertGreater(int(out.stdout.split("DOTS ")[1].split()[0]), 3)  # a line on the minimap
+            self.assertGreater(int(out.stdout.split("MAPDOTS ")[1].split()[0]), 3)  # and on the world map

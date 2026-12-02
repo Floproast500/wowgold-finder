@@ -11,7 +11,8 @@ import time
 import traceback
 import urllib.parse
 
-from . import addon, alerts, analysis, auctions, config, foreverdb, gathering, planner, service, staticdata, trends
+from . import (addon, alerts, analysis, auctions, config, farming, foreverdb, gathering, planner, service, staticdata,
+               trends)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -500,6 +501,27 @@ class App:
     def geo(self):
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))
         return self.cached(("geo", meta), lambda: gathering.load_geo(self.db), keep=16)
+
+    def mob_data(self):
+        meta = json.dumps(self.db.kv_get("foreverdb_meta"))
+        return self.cached(("mobs", meta), lambda: farming.load(self.db), keep=16)
+
+    def run_farming(self, p, level=None, below=farming.LEVEL_BELOW, above=farming.LEVEL_ABOVE, top=40):
+        """The best creatures to farm at your level (or the level given)."""
+        m = self.market(p, "home")
+        level = int(level or (p.get("character") or {}).get("level") or 1)
+        skin = next((x["skill"] for x in p["professions"] if x["id"] == 393), 0)
+        combat = self.db.kv_get("combat_stats")
+        key = ("farming", p["region"], m.ts, level, below, above, top, skin, p["faction"], p["faction_cut"],
+               p["node_competition"], json.dumps(combat, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")))
+
+        def compute():
+            data = self.mob_data()
+            rows = farming.farming(m, self.items(), data, self.geo(), p, level, p["faction_cut"], combat, skin,
+                                   below=below, above=above, top=top)
+            return {"rows": rows, "level": level, "has_data": bool(data["mobs"]), "combat": combat,
+                    "foreverdb": self.db.kv_get("foreverdb_meta")}
+        return self.cached(key, compute)
 
     def run_gathering(self, p, party=False):
         m = self.market(p, "home")

@@ -15,11 +15,12 @@ import sys
 import time
 from pathlib import Path
 
-from . import analysis, config, gathering, luaparse, planner, staticdata
+from . import analysis, config, farming, gathering, luaparse, planner, staticdata
 
 NAME = "WoWGoldFinder"
 SOURCE = config.ROOT / "addon" / NAME
 DATA_FILE = "Data.lua"
+NAV_FILE = "Nav.lua"
 SAVED_FILE = f"{NAME}.lua"
 DATA_VERSION = 1
 MAX_PRICES = 25000
@@ -211,8 +212,10 @@ def install_files(root, source=SOURCE):
     first = not dest.exists()
     dest.mkdir(parents=True, exist_ok=True)
     for f in Path(source).iterdir():
-        if f.is_file() and f.name != DATA_FILE:
+        if f.is_file() and f.name not in (DATA_FILE, NAV_FILE):
             shutil.copy2(f, dest / f.name)
+    if not (dest / NAV_FILE).exists() and (Path(source) / NAV_FILE).exists():
+        shutil.copy2(Path(source) / NAV_FILE, dest / NAV_FILE)
     if not (dest / DATA_FILE).exists():
         shutil.copy2(Path(source) / DATA_FILE, dest / DATA_FILE)
     return first
@@ -422,6 +425,29 @@ def market_tab(app, p, names):
             "snapshots": d.get("snapshots"), "window_days": d.get("window_days")}
 
 
+def farming_tab(app, p, names):
+    """Creatures to farm around your level, with what the addon needs to rank them by your live
+    level and your measured kill speed."""
+    level = int((p.get("character") or {}).get("level") or 1)
+    out = app.run_farming(p, level, below=farming.EXPORT_BELOW, above=farming.EXPORT_ABOVE, top=160)
+    rows = []
+    for r in out["rows"]:
+        for x in r["drops"][:8]:
+            names[x["item_id"]] = x["name"]
+        rows.append({
+            "npc": r["npc_id"], "name": r["name"], "min": r["min_level"], "max": r["max_level"],
+            "map": r["map_id"], "zone": r["zone"], "value": r["value_kill"], "money": r["money"],
+            "money_est": r["money_estimated"], "items": r["item_value"], "skin": r["skin_value"],
+            "kills": r["kills_recorded"], "proven": r["proven_share"], "walk": r["walk_s"], "handling": r["handling_s"],
+            "cap": r["kills_h_spawns"], "spawns": r["spawns"], "world": round(r["world_value"]),
+            "drops": [[x["item_id"], x["rate"], round(x["value"])] for x in r["drops"][:8]],
+            "waypoints": r["waypoints"], "spots": r["spots"],
+        })
+    return {"rows": rows, "level": level,
+            "model": {"base": farming.FIGHT_BASE, "per_level": farming.FIGHT_PER_LEVEL, "step": farming.LEVEL_STEP,
+                      "rest": farming.REST_SHARE, "respawn": farming.RESPAWN_SECONDS}}
+
+
 def build_data(app, p):
     """Everything the addon shows, as plain Python (written as Lua by write_data)."""
     home = app.market(p, "home")
@@ -504,6 +530,7 @@ def build_data(app, p):
     # names for the items the addon lists and searches (your game only knows names it has seen)
     names = {}
     deals = deals_tab(app, p, names)
+    farm = farming_tab(app, p, names)
     market = market_tab(app, p, names)
     prices = price_table(home, MAX_PRICES)
     for iid in prices:
@@ -513,7 +540,7 @@ def build_data(app, p):
             it = items.get(iid) or {}
             if it.get("name") and it.get("source") != "missing":
                 names[iid] = it["name"]
-    names = {k: v for k, v in names.items() if isinstance(k, int) and v}
+    names = {k: v for k, v in names.items() if isinstance(k, int) and k > 0 and v}
     return {
         "version": DATA_VERSION, "generated": int(time.time()), "snapshot": home.ts or 0,
         "faction": p["faction"], "ruleset": config.RULESETS.get(p["ruleset"]),
@@ -526,7 +553,7 @@ def build_data(app, p):
                      for s in solo_plan["shopping"]],
         "crafts": crafts,
         "crafting": crafting_tab(app, p),
-        "deals": deals, "market": market,
+        "deals": deals, "market": market, "farming": farm,
         "settings": {k: p[k] for k in ADDON_SETTINGS},
         "names": names,
         "gather": {"families": families, "zones": zones, "colors": gathering.data()["colors"],
@@ -534,6 +561,45 @@ def build_data(app, p):
                    "unlocks": g["unlocks"]},
         "party": party, "unknown": unknown,
     }
+
+
+def nav_lua(nav):
+    """The route network as Lua (1-based node numbers, flat coordinate lists)."""
+    conts = {}
+    for c, v in (nav.get("conts") or {}).items():
+        conts[c] = {
+            "i0": v["i0"], "j0": v["j0"], "columns": v["columns"], "crossings": v["crossings"],
+            "walls": v["walls"], "zones": v["zones"],
+            "nodes": [round(x, 1) for p in v["nodes"] for x in p],
+            "edges": [[(m + 1) if k % 2 == 0 else m for k, m in enumerate(e)] for e in v["edges"]],
+        }
+    return ("-- Written by the WoW Gold Finder app from forever-db (Shortest Path Forever: walls and zone crossings).\n"
+            "WoWGoldFinderNav = " + luaparse.dumps({"cell": nav.get("cell"), "conts": conts, "maps": nav.get("maps") or {}},
+                                                    compact_depth=2) + "\n")
+
+
+def write_nav(db, force=False):
+    """Write Nav.lua when the route data changed (once per forever-db download)."""
+    root = wow_dir(db)
+    if not root or not addon_dir(root).is_dir():
+        return None
+    meta = db.kv_get("foreverdb_meta") or {}
+    st = db.kv_get("addon") or {}
+    dest = addon_dir(root) / NAV_FILE
+    stamp = meta.get("fetched_at")
+    if not force and dest.exists() and st.get("nav_for") == stamp:
+        return None
+    nav = db.kv_get("nav")
+    if not nav:
+        return None
+    text = nav_lua(nav)
+    tmp = dest.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(dest)
+    st = db.kv_get("addon") or {}
+    st.update(nav_for=stamp, nav_bytes=len(text.encode()))
+    db.kv_set("addon", st)
+    return len(text)
 
 
 def write_data(app, user="local"):
@@ -553,6 +619,10 @@ def write_data(app, user="local"):
     st = app.db.kv_get("addon") or {}
     st.update(data_written_at=int(time.time()), data_bytes=len(text.encode()), error=None)
     app.db.kv_set("addon", st)
+    try:
+        write_nav(app.db)
+    except OSError:
+        pass
     return len(text)
 
 
@@ -667,6 +737,14 @@ def import_saved(app, user="local", force=False):
             app.save_profile(user, new)  # validated and clamped like every profile change
             summary["settings"] = sorted(new)
         st["settings_ts"] = sets["ts"]
+    cs = saved.get("combat")
+    if isinstance(cs, dict) and isinstance(cs.get("kills"), int) and cs["kills"] > 0:
+        def num(k, lo, hi):
+            v = cs.get(k)
+            return min(hi, max(lo, float(v))) if isinstance(v, (int, float)) else None
+        app.db.kv_set("combat_stats", {"ratio": num("ratio", 0.2, 5), "downtime": num("downtime", 0, 120),
+                                       "kills": min(cs["kills"], 1_000_000), "ts": int(cs.get("ts") or mtime)})
+        summary["combat"] = cs["kills"]
     ops = saved.get("watchOps")
     if isinstance(ops, list):
         last = st.get("watch_ts", 0)

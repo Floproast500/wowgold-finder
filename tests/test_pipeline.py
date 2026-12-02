@@ -345,7 +345,7 @@ class Pipeline(unittest.TestCase):
         user = "addon"
         try:
             base = self.app.profile("local")
-            self.app.save_profile(user, dict(base, character={"name": "Brumboldt", "surname": "Doomlet",
+            self.app.save_profile(user, dict(base, character={"name": "Brumboldt", "surname": "Doomlet", "level": 10,
                                                               "imported_at": 1, "professions": [186]}))
             res = addon.install(self.app.db)
             self.assertTrue(res["first_install"])
@@ -380,7 +380,8 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(p["gold"], 18)
             self.assertIsNotNone(p["location"])
             self.assertIn("2770", p["own_materials"])  # Copper Ore from the bags
-            self.assertEqual(len(self.app.db.kv_get("quest_results")), 2)
+            self.assertEqual(len(self.app.db.kv_get("quest_results")), 3)
+            self.assertEqual(self.app.db.kv_get("combat_stats")["kills"], 13)  # measured kill speed reached the app
             # settings and stars changed in game reach the app
             self.assertEqual((p["min_profit_gold"], p["min_roi"], p["own_value"]), (3, 0.25, "free"))
             self.assertIn("2770", p["watchlist"])

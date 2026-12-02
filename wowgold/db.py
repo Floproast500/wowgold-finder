@@ -104,6 +104,11 @@ CREATE TABLE IF NOT EXISTS zones (
 CREATE TABLE IF NOT EXISTS skin_sources (item_id INTEGER, npc_id INTEGER, chance REAL);
 CREATE TABLE IF NOT EXISTS npcs (id INTEGER PRIMARY KEY, name TEXT, min_lv INTEGER, max_lv INTEGER);
 CREATE TABLE IF NOT EXISTS npc_spawns (npc_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);
+CREATE TABLE IF NOT EXISTS mobs (id INTEGER PRIMARY KEY, name TEXT, min_lv INTEGER, max_lv INTEGER, rank INTEGER,
+                                 fac TEXT, gold_avg REAL, gold_min INTEGER, gold_max INTEGER, gold_n INTEGER,
+                                 kills INTEGER);
+CREATE TABLE IF NOT EXISTS mob_drops (npc_id INTEGER, item_id INTEGER, count INTEGER, kills INTEGER);
+CREATE TABLE IF NOT EXISTS mob_spawns (npc_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);
 CREATE INDEX IF NOT EXISTS npc_spawns_map ON npc_spawns(map_id);
 """
 

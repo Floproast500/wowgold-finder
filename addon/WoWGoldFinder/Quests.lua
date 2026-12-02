@@ -49,6 +49,7 @@ local function setWaypoint(task, i)
       pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true)
     end
   end
+  if ns.NavigateTo then ns.NavigateTo(task.map, w[1] / 1000, w[2] / 1000, task.title .. " (" .. i .. ")", task.id) end
   if ns.DrawRouteDots then ns.DrawRouteDots() end
 end
 
@@ -140,6 +141,12 @@ function ns.DrawRouteDots()
       if w then dot(w[1], w[2], size * 2.2, 0.25, 1, 0.25) end
     end
   end
+  -- the way there
+  local line, straight = nil, false
+  if ns.NavMapPoints then line, straight = ns.NavMapPoints(mapID) end
+  for _, p in ipairs(line or {}) do
+    dot(p[1] * 1000, p[2] * 1000, size * 0.8, straight and 1 or 0.3, straight and 0.6 or 0.9, straight and 0.2 or 1)
+  end
 end
 
 function ns.Accept(task)
@@ -175,12 +182,15 @@ function ns.Finish(id, abandoned)
     })
     while #ns.db.results > 200 do table.remove(ns.db.results, 1) end
     ns.Print(string.format("Quest complete: %s (%s, %s%s)", q.task.title or "?", ns.Minutes(minutes),
-      q.task.kind == "gather" and "gathered " or "gold change ", ns.Money(q.task.kind == "gather" and gathered or (GetMoney() - q.money0))))
+      q.task.kind == "gather" and "gathered " or (q.task.kind == "farm" and "looted " or "gold change "),
+      ns.Money(q.task.kind == "gather" and gathered or (q.task.kind == "farm" and (gathered + math.max(0, GetMoney() - q.money0)))
+        or (GetMoney() - q.money0))))
     if PlaySound and SOUNDKIT then pcall(PlaySound, SOUNDKIT.IG_QUEST_LIST_COMPLETE) end
   end
   ns.db.quests[id] = nil
   wp[id] = nil
   pinned[id] = nil
+  if ns.navState and ns.navState.quest == id and ns.NavigateStop then ns.NavigateStop() end
   ns.DrawRouteDots()
   ns.UpdateTracker()
   ns.RefreshOpen()
@@ -209,6 +219,8 @@ function ns.StepText(st, task)
     return string.format("Disenchant the %d %s and sell the materials", st.qty or 0, ns.ItemName(st.item))
   elseif d == "gather" then
     return string.format("Gather in %s for %d minutes (follow the waypoints)", st.zone or task.zone or "the zone", st.minutes or 60)
+  elseif d == "farm" then
+    return string.format("Kill %s in %s for %d minutes (follow the waypoints)", st.name or "them", st.zone or task.zone or "the zone", st.minutes or 60)
   end
   return tostring(d)
 end
