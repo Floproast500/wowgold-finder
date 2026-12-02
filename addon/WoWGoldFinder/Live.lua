@@ -82,6 +82,7 @@ local function finishScan()
   ns.liveDone = time()
   ns.Print(string.format("Scanned the whole auction house: %d auctions, %d items (%ds).", ns.scan.auctions, nitems, took))
   if #missing > 0 then ns.LiveCheck(missing) end
+  ns.Fire("WGF_SCANNED")
   ns.Fire("WGF_LIVE")
 end
 

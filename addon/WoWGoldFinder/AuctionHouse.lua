@@ -35,6 +35,8 @@ local function search(id)
   end
 end
 
+ns.SearchAH = search
+
 local function buyRows()
   local d, rows = ns.Data(), {}
   local bw = atBlackwater()

@@ -2,7 +2,7 @@
 ## Title: WoW Gold Finder
 ## Notes: Prices, your gold plan, gathering routes and gold-making quests from the WoW Gold Finder app.
 ## Author: WoW Gold Finder
-## Version: 1.7.6
+## Version: 1.8.0
 ## SavedVariables: WoWGoldFinderDB
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 
@@ -17,3 +17,6 @@ Gathering.lua
 Party.lua
 Quests.lua
 Crafting.lua
+Deals.lua
+Market.lua
+Settings.lua

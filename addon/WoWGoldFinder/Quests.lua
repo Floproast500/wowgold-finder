@@ -466,6 +466,8 @@ local function taskTip(t, who, active)
   return lines
 end
 
+ns.TaskTip = taskTip
+
 local function refresh(page)
   page.rank:Update()
   page.who:Update()
@@ -499,7 +501,7 @@ local function refresh(page)
     end
   end
   local chosen, totals = ns.Plan(tasks, mode, {
-    budget = GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 12,
+    budget = ns.Budget and ns.Budget() or GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 12,
   })
   if #chosen > 0 then
     page.summary:SetText(string.format("Spend %s now, make about |cff40ff40+%s|r in %s of play%s",
@@ -525,9 +527,12 @@ local function refresh(page)
   elseif not (ns.AtAH and ns.AtAH()) then
     status = "|cffaaaaaaPrices can change fast: at an auction house, Refresh checks them live.|r  "
   end
-  page.detail:SetText(status .. string.format("Picked for %s. Planning for %s. %s. Gold in your bags: %s.",
+  local budget = ns.Budget and ns.Budget() or GetMoney()
+  local spend = budget < GetMoney() and string.format("Spending up to %s of your %s (Settings)", ns.Money(budget), ns.Money(GetMoney()))
+    or ("Gold in your bags: " .. ns.Money(GetMoney()))
+  page.detail:SetText(status .. string.format("Picked for %s. Planning for %s. %s. %s.",
     RANK_HELP[mode], party and string.format("your party (%d)", #members) or "just you",
-    ns.db.settings.unproven and "Including unproven tasks" or "Proven tasks only", ns.Money(GetMoney())))
+    ns.db.settings.unproven and "Including unproven tasks" or "Proven tasks only", spend))
   -- the list order (which tasks were picked doesn't change)
   local order = {}
   for i, t in ipairs(chosen) do order[i] = t end

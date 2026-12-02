@@ -26,6 +26,11 @@ MAX_PRICES = 25000
 MAX_TASKS = 120
 CRAFT_LOOKAHEAD = 50  # recipes up to this many points above your skill show as "coming up"
 MAX_CRAFTS = 160      # crafting rows sent to the addon
+MAX_DEALS = 60        # rows per Deals view
+MAX_TREND_ROWS = 400  # rows for the in-game Market tab
+MAX_NAMES = 6000      # item names sent along (so search works for items your game hasn't cached)
+# app settings the in-game Settings tab can change (applied at the next /reload)
+ADDON_SETTINGS = ("min_profit_gold", "min_roi", "max_crafts", "own_value", "use_known_recipes", "node_competition")
 
 
 # ---- finding WoW: Forever ------------------------------------------------------------------
@@ -312,6 +317,111 @@ def crafting_tab(app, p):
     return out
 
 
+def _deal(t, r, names):
+    """A deal for the in-game Deals tab: the quest it becomes plus what the row shows."""
+    c = _compact_task(t)
+    c["name"] = r.get("name")
+    names[r["item_id"]] = r.get("name")
+    for k_in, k_out in (("units", "units"), ("buy_up_to", "buy"), ("sell_price", "sell"), ("roi", "roi"),
+                        ("sold_per_day", "spd"), ("days_to_sell", "days"), ("vendor_price", "vendor"),
+                        ("de_value", "de"), ("gone_rate", "gone")):
+        v = r.get(k_in)
+        if v is not None:
+            c[k_out] = round(v, 2) if isinstance(v, float) else v
+    return c
+
+
+def deals_tab(app, p, names):
+    """Flips, vendor flips, Cross-AH and disenchanting as quests, plus crates and writs, the
+    same rows the app's tabs show."""
+    markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
+    now = time.time()
+    stats = planner.calibration(quest_stats(app.db))
+
+    def convert(results, rows):
+        tasks = planner.tasks_from(results, markets, now)
+        planner.calibrate(tasks, stats)
+        by_key = {(t["kind"], t.get("house"), t["key"]): t for t in tasks}
+        out = []
+        for kind, house, r in rows:
+            t = by_key.get((kind, house, r["key"]))
+            if t:
+                out.append(_deal(t, r, names))
+        return out
+
+    out = {}
+    flips = {h: app.run_flips(p, h)[:MAX_DEALS] for h in ("home", "blackwater")}
+    out["flips"] = convert({"flips": flips}, [("flip", h, r) for h in flips for r in flips[h]])
+    vendor = {h: app.run_vendor(p, h)[:MAX_DEALS] for h in ("home", "blackwater")}
+    out["vendor"] = convert({"vendor": vendor}, [("vendor", h, r) for h in vendor for r in vendor[h]])
+    cross = app.run_arbitrage(p)[:MAX_DEALS]
+    out["cross"] = convert({"arbitrage": cross},
+                           [("cross", "blackwater" if r["direction"] == "blackwater_to_home" else "home", r) for r in cross])
+    forever = app.run_forever(p)
+    de = forever["disenchant"][:MAX_DEALS]
+    out["disenchant"] = convert({"disenchant": de}, [("disenchant", "home", r) for r in de])
+    out["enchanter"] = bool(forever["has_enchanting"])
+    crates = []
+    for r in forever["crates"]:
+        b = r.get("best") or {}
+        names[r["item_id"]] = r["name"]
+        if b.get("item_id"):
+            names[b["item_id"]] = b.get("name")
+        crates.append({"item": r["item_id"], "name": r["name"], "tier": r.get("tier"), "favor": r.get("favor"),
+                       "silver": r.get("silver"), "crate": r.get("crate_price"), "listed": r.get("crate_listed"),
+                       "per": r.get("per_favor"), "per_own": r.get("per_favor_own"),
+                       "best": {"item": b.get("item_id"), "qty": b.get("qty"), "cost": b.get("cost"),
+                                "src": b.get("source")} if b else None})
+    out["crates"] = crates
+    out["favor_buys"] = [{"what": f["what"], "favor": str(f["favor"])} for f in forever["favor_buys"]]
+    writs = []
+    for r in forever["writs"][:MAX_DEALS]:
+        names[r["item_id"]] = r["name"]
+        writs.append({"item": r["item_id"], "name": r["name"], "tier": r.get("sealed_tier"), "price": r.get("writ_price"),
+                      "listed": r.get("listed"), "total": r.get("total"), "item_cost": r.get("item_cost"),
+                      "src": r.get("item_source")})
+    out["writs"] = writs
+    out["writ_rewards"] = forever["writ_rewards"]
+    return out
+
+
+def market_tab(app, p, names):
+    """The in-game Market tab: movers, best sellers and price signals (with a small price
+    history each), your watchlist and alerts."""
+    d = app.run_trends(p, "home")
+    rows = [r for r in d["rows"] if r.get("liquid") or r["key"] in set(p["watchlist"])]
+    pick = {}
+
+    def take(rs, n):
+        for r in rs[:n]:
+            pick.setdefault(r["key"], r)
+    take(sorted((r for r in rows if r["key"] in set(p["watchlist"])), key=lambda r: r["name"]), 100)
+    take(sorted((r for r in rows if r.get("signals")), key=lambda r: -(r.get("strength") or 0)), 120)
+    take(sorted((r for r in rows if (r.get("change_24h") or 0) > 0), key=lambda r: -(r.get("change_24h") or 0)), 80)
+    take(sorted((r for r in rows if (r.get("change_24h") or 0) < 0), key=lambda r: r.get("change_24h") or 0), 80)
+    take(sorted((r for r in rows if r.get("sold_per_day")), key=lambda r: -(r.get("sold_per_day") or 0)), 80)
+    out = []
+    for r in list(pick.values())[:MAX_TREND_ROWS]:
+        names[r["item_id"]] = r["name"]
+        row = {"key": r["key"], "item": r["item_id"], "name": r["name"], "price": r.get("price") or 0,
+               "min": r.get("min_price") or 0, "qty": r.get("qty") or 0, "proven": 1 if r.get("evidence") == "sold" else 0}
+        for k_in, k_out in (("change_24h", "c24"), ("change_7d", "c7"), ("sold_per_day", "spd"), ("median", "median"),
+                            ("vs_median", "vsmed")):
+            if r.get(k_in) is not None:
+                row[k_out] = round(r[k_in], 3) if isinstance(r[k_in], float) else r[k_in]
+        if r.get("spark"):
+            row["spark"] = [int(x) for x in r["spark"] if x is not None]
+        sigs = [{"tone": s.get("tone"), "text": s.get("text"), "strength": s.get("strength") or 0}
+                for s in (r.get("signals") or [])[:3]]
+        if sigs:
+            row["signals"] = sigs
+        out.append(row)
+    return {"rows": out, "watch": list(p["watchlist"]),
+            "alerts": [{"key": a["key"], "house": a["house"], "kind": a["kind"], "value": a["value"],
+                        "name": a.get("name")} for a in p["alerts"]],
+            "snapshots": d.get("snapshots"), "window_days": d.get("window_days")}
+
+
 def build_data(app, p):
     """Everything the addon shows, as plain Python (written as Lua by write_data)."""
     home = app.market(p, "home")
@@ -391,18 +501,34 @@ def build_data(app, p):
                             "profs": {names.get(x["id"], str(x["id"])): x["skill"] for x in m["professions"]}}
     unknown = [r[0] for r in app.db.q("SELECT id FROM items WHERE source='missing' LIMIT 500")]
     char = p.get("character") or {}
+    # names for the items the addon lists and searches (your game only knows names it has seen)
+    names = {}
+    deals = deals_tab(app, p, names)
+    market = market_tab(app, p, names)
+    prices = price_table(home, MAX_PRICES)
+    for iid in prices:
+        if len(names) >= MAX_NAMES:
+            break
+        if isinstance(iid, int) and iid not in names:
+            it = items.get(iid) or {}
+            if it.get("name") and it.get("source") != "missing":
+                names[iid] = it["name"]
+    names = {k: v for k, v in names.items() if isinstance(k, int) and v}
     return {
         "version": DATA_VERSION, "generated": int(time.time()), "snapshot": home.ts or 0,
         "faction": p["faction"], "ruleset": config.RULESETS.get(p["ruleset"]),
         "home": index.get(houses["home"]) or "your faction's auction house",
         "character": char.get("name"), "budget": int(p["gold"] * analysis.COPPER_PER_GOLD),
         "cut": p["faction_cut"], "bw_cut": p["blackwater_cut"],
-        "prices": price_table(home, MAX_PRICES), "bw": price_table(bw, 6000),
+        "prices": prices, "bw": price_table(bw, 6000),
         "tasks": [_compact_task(t) for t in pick.values()],
         "shopping": [{"item": s["item_id"], "house": s["house"], "qty": s["qty"], "max": s["max_price"]}
                      for s in solo_plan["shopping"]],
         "crafts": crafts,
         "crafting": crafting_tab(app, p),
+        "deals": deals, "market": market,
+        "settings": {k: p[k] for k in ADDON_SETTINGS},
+        "names": names,
         "gather": {"families": families, "zones": zones, "colors": gathering.data()["colors"],
                    "professions": gathering.data()["professions"],
                    "unlocks": g["unlocks"]},
@@ -533,6 +659,30 @@ def import_saved(app, user="local", force=False):
                 app.db.x("UPDATE items SET name=?, source='addon' WHERE id=? AND source='missing'", (name[:120], iid))
                 named += 1
     summary["names"] = named
+    # settings changed in game (newer than the last ones applied: the web app's changes stay)
+    sets = saved.get("appSettings")
+    if isinstance(sets, dict) and isinstance(sets.get("ts"), int) and sets["ts"] > st.get("settings_ts", 0):
+        new = {k: sets[k] for k in ADDON_SETTINGS if k in sets and isinstance(sets[k], (int, float, str, bool))}
+        if new:
+            app.save_profile(user, new)  # validated and clamped like every profile change
+            summary["settings"] = sorted(new)
+        st["settings_ts"] = sets["ts"]
+    ops = saved.get("watchOps")
+    if isinstance(ops, list):
+        last = st.get("watch_ts", 0)
+        fresh = sorted((o for o in ops if isinstance(o, dict) and isinstance(o.get("ts"), int) and o["ts"] > last
+                        and isinstance(o.get("key"), str)), key=lambda o: o["ts"])
+        if fresh:
+            watch = list(app.profile(user)["watchlist"])
+            for o in fresh:
+                k = o["key"][:64]
+                if o.get("on") and k not in watch:
+                    watch.append(k)
+                elif not o.get("on") and k in watch:
+                    watch.remove(k)
+            app.save_profile(user, {"watchlist": watch})
+            st["watch_ts"] = fresh[-1]["ts"]
+            summary["watch"] = len(fresh)
     results = saved.get("results") or []
     if isinstance(results, list) and results:
         old = app.db.kv_get("quest_results") or []
@@ -541,7 +691,7 @@ def import_saved(app, user="local", force=False):
         app.db.kv_set("quest_results", (old + new)[-300:])
         summary["results"] = len(new)
     chars = saved.get("chars") or {}
-    st = app.db.kv_get("addon") or {}
+    st = dict(app.db.kv_get("addon") or {}, settings_ts=st.get("settings_ts", 0), watch_ts=st.get("watch_ts", 0))
     st.update(saved_at=mtime, imported_at=int(time.time()), last_import=summary,
               characters=sorted(chars) if isinstance(chars, dict) else [])
     app.db.kv_set("addon", st)

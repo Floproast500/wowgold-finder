@@ -364,6 +364,9 @@ class Pipeline(unittest.TestCase):
                 self.assertLessEqual(c["skill"], skills[c["pid"]] + addon.CRAFT_LOOKAHEAD)
                 self.assertEqual(c["have"], skills[c["pid"]])
                 self.assertTrue(c["id"].startswith("craft:") and c["steps"] and c["reagents"])
+            self.assertTrue(set(data["deals"]) >= {"flips", "vendor", "cross", "disenchant", "crates", "writs"})
+            self.assertTrue(data["market"]["rows"] and data["names"])
+            self.assertEqual(set(data["settings"]), set(addon.ADDON_SETTINGS))
             harness = Path(__file__).with_name("addon_harness.lua")
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
                                capture_output=True, text=True, timeout=60)
@@ -378,7 +381,16 @@ class Pipeline(unittest.TestCase):
             self.assertIsNotNone(p["location"])
             self.assertIn("2770", p["own_materials"])  # Copper Ore from the bags
             self.assertEqual(len(self.app.db.kv_get("quest_results")), 2)
+            # settings and stars changed in game reach the app
+            self.assertEqual((p["min_profit_gold"], p["min_roi"], p["own_value"]), (3, 0.25, "free"))
+            self.assertIn("2770", p["watchlist"])
+            self.assertNotIn("2589", p["watchlist"])
+            self.assertEqual(summary["settings"], sorted(addon.ADDON_SETTINGS))
             self.assertIsNone(addon.import_saved(self.app, user))  # nothing new
+            # ...but never overwrite a later change made in the web app
+            self.app.save_profile(user, {"min_profit_gold": 7})
+            addon.import_saved(self.app, user, force=True)
+            self.assertEqual(self.app.profile(user)["min_profit_gold"], 7)
             st = addon.status(self.app.db)
             self.assertTrue(st["installed"])
             self.assertFalse(st["outdated"])

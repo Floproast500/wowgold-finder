@@ -324,7 +324,54 @@ function ns.ItemName(id)
   if not name and C_Item and C_Item.GetItemInfo then name = C_Item.GetItemInfo(id) end
   if not name and GetItemInfo then name = GetItemInfo(id) end
   if not name and C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+  if not name then
+    local d = WoWGoldFinderData
+    name = d and d.names and d.names[id]
+  end
   return name or ("item " .. id)
+end
+
+-- a small bar chart of prices (oldest left). chart:Set(values) or chart:Set(nil) to clear.
+function ns.Spark(parent, height)
+  local f = CreateFrame("Frame", nil, parent)
+  f:SetHeight(height or 120)
+  f.bg = f:CreateTexture(nil, "BACKGROUND")
+  f.bg:SetAllPoints()
+  f.bg:SetColorTexture(1, 1, 1, 0.04)
+  f.bars = {}
+  f.hi = ns.OneLine(f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"))
+  f.hi:SetPoint("TOPLEFT", 4, -2)
+  f.lo = ns.OneLine(f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"))
+  f.lo:SetPoint("BOTTOMLEFT", 4, 2)
+  function f:Set(values)
+    for _, b in ipairs(self.bars) do b:Hide() end
+    self.hi:SetText("")
+    self.lo:SetText("")
+    if not values or #values < 2 then return end
+    local lo, hi = math.huge, -math.huge
+    for _, v in ipairs(values) do lo, hi = math.min(lo, v), math.max(hi, v) end
+    local w, h = self:GetWidth(), self:GetHeight()
+    if not w or w <= 0 then w = 400 end
+    local n = #values
+    local bw = math.max(2, (w - 8) / n - 2)
+    local span = math.max(1, hi - lo)
+    for i, v in ipairs(values) do
+      local b = self.bars[i]
+      if not b then
+        b = self:CreateTexture(nil, "ARTWORK")
+        self.bars[i] = b
+      end
+      local bh = math.max(2, (h - 28) * (0.15 + 0.85 * (v - lo) / span))
+      b:SetSize(bw, bh)
+      b:ClearAllPoints()
+      b:SetPoint("BOTTOMLEFT", 4 + (i - 1) * (bw + 2), 14)
+      if i == n then b:SetColorTexture(0.25, 1, 0.25, 0.9) else b:SetColorTexture(1, 0.82, 0, 0.7) end
+      b:Show()
+    end
+    self.hi:SetText("high " .. ns.Money(hi))
+    self.lo:SetText("low " .. ns.Money(lo) .. "   (green: now)")
+  end
+  return f
 end
 
 -- what a vendor pays for one (from the game: 0 = vendors won't buy it), or nil if unknown yet
@@ -406,7 +453,7 @@ function ns.Main()
       b:SetPoint("TOPLEFT", 12 + (i - 1) * (bw + 4), -32)
     end
   end
-  ns.Resizable(f, "main", 580, 400, 1400, 1100)
+  ns.Resizable(f, "main", 580, 480, 1400, 1100)
   f:Layout()
   f:Hide()
   ns.main = f

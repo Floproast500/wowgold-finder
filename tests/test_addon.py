@@ -78,7 +78,8 @@ class AddonFilesTest(unittest.TestCase):
         for line in text.splitlines():
             if line.endswith(".lua"):
                 self.assertTrue((ADDON / line).exists(), line)
-        self.assertEqual(addon.bundled_version(), "1.7.5")
+        from wowgold import server
+        self.assertEqual(addon.bundled_version(), server.VERSION)  # addon and app ship together
 
 
 class FolderDetectionTest(unittest.TestCase):

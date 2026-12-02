@@ -456,6 +456,133 @@ step("full auction house scan", function()
   REPL = {}
 end)
 
+local function shownRows(list)
+  local n = 0
+  for _, r in ipairs(list.rows or {}) do if r.shown ~= false then n = n + 1 end end
+  return n
+end
+
+step("deals tab", function()
+  if not d.deals then error("no deals from the app") end
+  if not ns.TaskTip then error("TaskTip not shared") end
+  ns.ShowTab("deals")
+  local total = 0
+  for _, view in ipairs({ "flips", "vendor", "cross", "disenchant", "crates", "writs" }) do
+    ns.db.settings.dealView = view
+    for _, where in ipairs({ "all", "home", "blackwater" }) do
+      ns.db.settings.dealWhere = where
+      for _, u in ipairs({ false, true }) do ns.db.settings.unproven = u ns.RefreshOpen() end
+    end
+    for _, by in ipairs({ "profit", "hour", "cost", "soon" }) do ns.db.settings.dealSort = by ns.RefreshOpen() end
+  end
+  for _, view in ipairs({ "flips", "vendor", "cross", "disenchant" }) do
+    for _, t in ipairs(d.deals[view] or {}) do
+      total = total + 1
+      if not (t.id and t.steps and #t.steps > 0 and t.name) then error(view .. " deal incomplete: " .. tostring(t.id)) end
+    end
+  end
+  if total == 0 then error("no flips, vendor, cross or disenchant deals at all") end
+  ns.db.settings.dealView, ns.db.settings.dealWhere, ns.db.settings.unproven = "flips", "all", true
+  ns.RefreshOpen()
+  local page = ns.main.pages.deals
+  local first
+  for _, view in ipairs({ "flips", "vendor", "cross", "disenchant" }) do
+    if not first and #(d.deals[view] or {}) > 0 then ns.db.settings.dealView = view first = view end
+  end
+  ns.RefreshOpen()
+  if shownRows(page.list) == 0 then error("deals list empty for " .. first) end
+  local before = 0
+  for _ in pairs(ns.db.quests) do before = before + 1 end
+  page.list.rows[1].scripts.OnClick(page.list.rows[1])
+  local after = 0
+  for id in pairs(ns.db.quests) do after = after + 1 end
+  if after ~= before + 1 then error("clicking a deal should start it as a quest") end
+  for id, q in pairs(ns.db.quests) do if q.task.kind ~= "gather" then ns.Finish(id, true) end end
+  ns.db.settings.unproven = false
+end)
+
+step("market tab", function()
+  if not d.market or not d.names then error("no market data or names from the app") end
+  ns.ShowTab("market")
+  for _, chip in ipairs({ "signals", "gainers", "losers", "sellers", "watch", "alerts" }) do
+    ns.db.settings.marketChip = chip
+    ns.RefreshOpen()
+  end
+  local page = ns.main.pages.market
+  -- search by name finds items the game hasn't cached (names come from the app)
+  local id, name = next(d.names)
+  page.search:SetText(name:sub(2, 6))
+  ns.RefreshOpen()
+  if shownRows(page.list) == 0 then error("search found nothing for '" .. name:sub(2, 6) .. "'") end
+  if ns.ItemName(287013) == "item 287013" and d.names[287013] then error("names from the app not used") end
+  -- an item's detail and price chart
+  page.list.rows[1].scripts.OnClick(page.list.rows[1])
+  if not page.detailFrame.shown then error("detail view didn't open") end
+  ns.RefreshOpen()
+  page.detailFrame.back.scripts.OnClick(page.detailFrame.back)
+  page.search:SetText("")
+  for _, r in ipairs(d.market.rows) do
+    if r.spark and #r.spark > 1 then
+      ns.db.settings.marketChip = "signals"
+      local f = page.detailFrame
+      f.spark:Set(r.spark)
+      break
+    end
+  end
+  -- watchlist: star, unstar, star another; the app gets the changes
+  ns.ToggleWatch("2589")
+  if not ns.Watched("2589") then error("star didn't stick") end
+  ns.ToggleWatch("2589")
+  if ns.Watched("2589") then error("unstar didn't stick") end
+  ns.ToggleWatch("2770")
+  ns.db.settings.marketChip = "watch"
+  ns.RefreshOpen()
+  -- alerts: checked against what's listed
+  d.market.alerts = { { key = "2770", house = "home", kind = "below", value = 99999999, name = "Copper Ore" },
+                      { key = "2589", house = "home", kind = "above", value = 99999999, name = "Linen Cloth" } }
+  local hit = ns.AlertState(d.market.alerts[1])
+  local miss = ns.AlertState(d.market.alerts[2])
+  if ns.Price(2770) and (hit ~= true or miss ~= false) then error("alert states wrong") end
+  ns.db.settings.marketChip = "alerts"
+  ns.RefreshOpen()
+  local before = #printed
+  ns.Fire("WGF_SCANNED")
+  if ns.Price(2770) and not table.concat(printed, "\n", before + 1):find("Alert:") then error("triggered alert not announced") end
+  d.market.alerts = {}
+end)
+
+step("settings tab", function()
+  ns.ShowTab("settings")
+  local page = ns.main.pages.settings
+  ns.db.settings.budget = "all"
+  if ns.Budget() ~= MONEY then error("budget all") end
+  ns.db.settings.budget = "keep"
+  if ns.Budget() ~= math.floor(MONEY * 0.75) then error("budget keep") end
+  ns.db.settings.budget, ns.db.settings.budgetGold = "fixed", 5
+  if ns.Budget() ~= 50000 then error("budget fixed") end
+  ns.RefreshOpen()
+  ns.ShowTab("quests")
+  ns.db.settings.budget = "all"
+  ns.ShowTab("settings")
+  -- the app's settings: typed here, sent at the next reload
+  local minProfit, minRoi = page.controls[3], page.controls[4]
+  minProfit:SetText("3")
+  minProfit.scripts.OnEnterPressed(minProfit)
+  minRoi:SetText("25")
+  minRoi.scripts.OnEnterPressed(minRoi)
+  local own = page.controls[7]
+  own.buttons[2].scripts.OnClick(own.buttons[2])
+  local s = ns.AppSettings()
+  if s.min_profit_gold ~= 3 or math.abs(s.min_roi - 0.25) > 1e-9 or s.own_value ~= "free" then error("settings not changed") end
+  if not ns.db.appSettings.ts then error("settings change has no time") end
+  ns.RefreshOpen()
+  for _, c in ipairs(page.controls) do
+    if c.buttons then for _, b in ipairs(c.buttons) do b.scripts.OnClick(b) end end
+  end
+  own.buttons[2].scripts.OnClick(own.buttons[2])
+  ns.db.settings.tooltip, ns.db.settings.ahPanel, ns.db.settings.hideMinimap = true, true, nil
+end)
+
 step("party share round trip", function()
   local t = { id = "route:1:Mining", title = "Mining loop in Westfall", map = 1436, waypoints = { { 100, 200 }, { 300, 400 } } }
   ns.ShareQuest(t)
