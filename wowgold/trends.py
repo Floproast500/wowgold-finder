@@ -119,6 +119,20 @@ def _mean_between(ts, vals, start, end):
     return sum(sel) / len(sel) if sel else None
 
 
+def _over(st, days):
+    """"3 days", or the hours there are while there's less history than that."""
+    h = min(days * 24, st.get("span_hours") or 0)
+    if h >= days * 24 - 1:
+        return f"{days} days" if days > 1 else "24 hours"
+    return f"{h / 24:.0f} days" if h >= 48 else f"{h:.0f} hours"
+
+
+def _span(st, days):
+    """"7-day", or "24-hour" while there's only a day of history."""
+    words = _over(st, days).split()
+    return f"{words[0]}-{words[1].rstrip('s')}"
+
+
 def analyze(points, now=None, window_days=LOOKBACK_DAYS):
     """Indicators for one item. points: [(ts, min, mv, qty)] oldest first (may extend a day
     past the window, for the 7-day change). Every window is measured in time, not points,
@@ -257,23 +271,23 @@ def signals(st, m, key, s, cut, budget, vendor_price=None):
         units, cost = _walk_cap(m, key, net * 0.95, max(1, math.ceil(rate * 3)) if rate
                                 else max(1, int(qty_med * 0.25)), budget)
         profit = units * net - cost
-        add("dip", "buy", -pct * 200, f"{-pct:.0%} below its {st['window_days']}-day median",
+        add("dip", "buy", -pct * 200, f"{-pct:.0%} below its {_span(st, st['window_days'])} median",
             units=units, cost=cost, target=round(target), profit=round(profit) if units else 0,
             verified=evidence == "sold" and bool(recent))
     if z >= 2.5 and pct >= 0.25:
-        add("spike", "sell", pct * 100, f"{pct:.0%} above its {st['window_days']}-day median: sell into it")
+        add("spike", "sell", pct * 100, f"{pct:.0%} above its {_span(st, st['window_days'])} median: sell into it")
 
     if tr is not None and r2 is not None and r2 >= 0.5:
         if tr >= 0.04:
-            add("uptrend", "info", tr * 500 * r2, f"Rising {tr:.0%}/day over 3 days (fit {r2:.2f})")
+            add("uptrend", "info", tr * 500 * r2, f"Rising {tr:.0%}/day over {_over(st, 3)} (fit {r2:.2f})")
         elif tr <= -0.04:
-            add("downtrend", "info", -tr * 500 * r2, f"Falling {-tr:.0%}/day over 3 days (fit {r2:.2f})")
+            add("downtrend", "info", -tr * 500 * r2, f"Falling {-tr:.0%}/day over {_over(st, 3)} (fit {r2:.2f})")
 
     hi, lo, cur = st["channel_high"], st["channel_low"], st["price"]
     if hi and cur > hi * 1.03:
-        add("breakout_up", "info", (cur / hi - 1) * 300, "Broke above its 3-day high")
+        add("breakout_up", "info", (cur / hi - 1) * 300, f"Broke above its {_span(st, 3)} high")
     if lo and cur < lo * 0.97:
-        add("breakout_down", "info", (1 - cur / lo) * 300, "Broke below its 3-day low")
+        add("breakout_down", "info", (1 - cur / lo) * 300, f"Broke below its {_span(st, 3)} low")
 
     r = st["rsi"]
     if r is not None and st["span_hours"] >= 24:
@@ -308,7 +322,7 @@ def signals(st, m, key, s, cut, budget, vendor_price=None):
             units, cost = _walk_cap(m, key, st["p20"] * 1.05, max(1, math.ceil(rate * 3)) if rate
                                     else max(1, int(qty_med * 0.25)), budget) if buy_now else (0, 0)
             add("range", "buy" if buy_now else "info", margin * 100,
-                f"Swings between {_g(st['p20'])} and {_g(st['p80'])} ({st['swings']} times in 3 days): "
+                f"Swings between {_g(st['p20'])} and {_g(st['p80'])} ({st['swings']} times in {_over(st, 3)}): "
                 f"buy under {_g(st['p20'])}, sell near {_g(sell_near)}",
                 buy_below=st["p20"], sell_near=round(sell_near), margin=margin,
                 units=units, cost=cost, profit=round(units * sell_near * (1 - cut) - cost) if units else 0,

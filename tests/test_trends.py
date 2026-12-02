@@ -94,6 +94,21 @@ class Indicators(unittest.TestCase):
         self.assertLessEqual(dip["target"], 9500)  # recent sales, not a stale median
         self.assertGreater(dip["profit"], 0)
 
+    def test_wording_matches_the_history_there_is(self):
+        """With one day of history, signals say "24-hour median", not "7-day"."""
+        day = [10000 + (i % 3) * 50 for i in range(24)] + [7000]
+        sigs = trends.signals(trends.analyze(series(day)), StubMarket(ladder=[(7000, 30)], recent=9500), "1", {}, 0.05, 10**9)
+        text = " ".join(x["text"] for x in sigs)
+        self.assertIn("24-hour median", text)
+        self.assertNotIn("7-day", text)
+        week = [10000 + (i % 3) * 50 for i in range(7 * 24)] + [7000]
+        sigs = trends.signals(trends.analyze(series(week)), StubMarket(ladder=[(7000, 30)], recent=9500), "1", {}, 0.05, 10**9)
+        self.assertIn("7-day median", " ".join(x["text"] for x in sigs))
+        osc = [10000 if (i // 6) % 2 else 13500 for i in range(30)]  # about a day of swings
+        sigs = trends.signals(trends.analyze(series(osc)), StubMarket(sold=13000), "1", {}, 0.05, 10**9)
+        rng = [x["text"] for x in sigs if x["type"] == "range"]
+        self.assertTrue(rng and "in 3 days" not in rng[0], rng)
+
     def test_scores_comparable_and_info_signals_not_ranked(self):
         osc = [10000 if (i // 6) % 2 else 13500 for i in range(72)]
         for s in trends.signals(trends.analyze(series(osc)), StubMarket(sold=13000), "1", {}, 0.05, 10**9):
