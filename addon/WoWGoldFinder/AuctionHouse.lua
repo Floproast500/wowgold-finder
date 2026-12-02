@@ -15,6 +15,17 @@ local function atBlackwater()
   return name and UnitReaction and UnitReaction("player", "npc") == 4
 end
 
+ns.AtBlackwater = atBlackwater
+
+local function liveText(id, house)
+  local l = ns.LiveFor and ns.LiveFor(id, house)
+  if not l then return nil end
+  if l.units <= 0 then
+    return string.format("|cffff6060gone: cheapest now %s|r", l.cheapest and ns.Money(l.cheapest) or "none listed")
+  end
+  return string.format("|cff40ff40%d left at your price (checked just now)|r", l.units)
+end
+
 local function search(id)
   local name = ns.ItemName(id)
   local bar = AuctionHouseFrame and AuctionHouseFrame.SearchBar
@@ -27,7 +38,7 @@ end
 local function buyRows()
   local d, rows = ns.Data(), {}
   local bw = atBlackwater()
-  local house = bw and "blackwater" or "home"
+  local house = bw and "blackwater" or "home"  -- (used for live prices too)
   local seen = {}
   for _, q in pairs(ns.db.quests or {}) do
     for i, st in ipairs(q.task.steps or {}) do
@@ -35,7 +46,7 @@ local function buyRows()
         seen[st.item] = true
         local _, prog = ns.StepProgress(q, i, ns.Count)
         rows[#rows + 1] = { left = ns.ItemName(st.item), right = ns.Money(st.max), badge = "max each",
-                            sub = string.format("for your quest (%s bought)", prog or "0"),
+                            sub = liveText(st.item, house) or string.format("for your quest (%s bought)", prog or "0"),
                             tip = { ns.ItemName(st.item), string.format("Buy %d for %s or less each.", st.qty or 0, ns.Money(st.max)),
                                     "For your quest: " .. (q.task.title or ""), "Click to search for it." },
                             color = { 1, 0.82, 0 }, onClick = function() search(st.item) end }
@@ -45,7 +56,7 @@ local function buyRows()
   for _, s in ipairs(d and d.shopping or {}) do
     if s.house == house and not seen[s.item] then
       rows[#rows + 1] = { left = ns.ItemName(s.item), right = ns.Money(s.max), badge = "max each",
-                          sub = string.format("your plan: buy %d", s.qty),
+                          sub = liveText(s.item, house) or string.format("your plan: buy %d", s.qty),
                           tip = { ns.ItemName(s.item), string.format("Your plan buys %d for %s or less each.", s.qty, ns.Money(s.max)),
                                   "Click to search for it." },
                           onClick = function() search(s.item) end }
@@ -133,7 +144,15 @@ function ns.UpdateAHPanel()
   panel.caption:SetText(VIEW_CAPTION[view])
   panel.list:Set(rows)
   local age = ns.DataAgeHours()
-  panel.age:SetText(age and string.format("prices from %s ago", ns.Hours(age):gsub("~", "")) or "")
+  local running, left = false, 0
+  if ns.LiveBusy then running, left = ns.LiveBusy() end
+  if running then
+    panel.age:SetText(string.format("|cffffd700Checking live prices... (%d to go)|r", left))
+  elseif ns.liveDone and time() - ns.liveDone < 900 then
+    panel.age:SetText("|cff40ff40Live prices checked " .. (time() - ns.liveDone < 60 and "just now" or ns.Minutes((time() - ns.liveDone) / 60) .. " ago") .. "|r")
+  else
+    panel.age:SetText(age and string.format("app prices from %s ago", ns.Hours(age):gsub("~", "")) or "")
+  end
 end
 
 local function build()
@@ -141,19 +160,29 @@ local function build()
   panel = ns.Panel("WoWGoldFinderAH", AuctionHouseFrame, 320, 440, "WoW Gold Finder")
   panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 2, 0)
   panel:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMRIGHT", 2, 0)
-  panel.age = ns.Text(panel, "GameFontDisableSmall")
-  panel.age:SetPoint("TOPRIGHT", -10, -12)
+  panel.check = ns.Button(panel, "Check now", 84, function() ns.LiveCheck(ns.LiveItems()) end)
+  panel.check:SetPoint("TOPRIGHT", -8, -6)
+  panel.check:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Check now", 1, 0.82, 0)
+    GameTooltip:AddLine("Searches this auction house for everything your plan and quests would buy, "
+      .. "to see what's still there at your price (a few seconds). It also runs by itself when you open the auction house.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  panel.check:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  panel.age = ns.OneLine(ns.Text(panel, "GameFontDisableSmall"))
+  panel.age:SetPoint("TOPLEFT", 12, -26)
   panel.views = ns.Choice(panel, "", {
     { value = "buy", label = "Buy", tip = "Your plan's shopping list and the quests you've accepted." },
     { value = "sell", label = "Sell", tip = "Items in your bags worth selling, and at what price." },
     { value = "deals", label = "Deals", tip = "Listings under your price limit (or well under market value) as you search." },
   }, function() return view end, function(v) view = v ns.UpdateAHPanel() end, 88)
-  panel.views:SetPoint("TOPLEFT", 10, -30)
+  panel.views:SetPoint("TOPLEFT", 10, -40)
   panel.caption = ns.OneLine(ns.Text(panel, "GameFontDisableSmall"))
-  panel.caption:SetPoint("TOPLEFT", 12, -56)
-  panel.caption:SetPoint("TOPRIGHT", -12, -56)
+  panel.caption:SetPoint("TOPLEFT", 12, -66)
+  panel.caption:SetPoint("TOPRIGHT", -12, -66)
   panel.list = ns.List(panel, 38)
-  panel.list:SetPoint("TOPLEFT", 8, -72)
+  panel.list:SetPoint("TOPLEFT", 8, -82)
   panel.list:SetPoint("BOTTOMRIGHT", -28, 22)
   panel.hint = ns.Hint(panel, "Buying and posting stay your own clicks.")
   panel.hint:ClearAllPoints()

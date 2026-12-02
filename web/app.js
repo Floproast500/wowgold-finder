@@ -1,6 +1,6 @@
 'use strict';
 /* WoW Gold Finder UI - vanilla JS, talks to the local Python server at /api/*. */
-const UI_VERSION = '1.7.4'; // keep in step with wowgold/server.py VERSION
+const UI_VERSION = '1.7.5'; // keep in step with wowgold/server.py VERSION
 const TZ = new Date().getTimezoneOffset(); // minutes; sent so time-of-day stats use your local time
 
 const $ = (s, el = document) => el.querySelector(s);

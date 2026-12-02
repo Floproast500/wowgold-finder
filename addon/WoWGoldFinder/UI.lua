@@ -300,8 +300,25 @@ function ns.Main()
   ns.Movable(f, "main")
   ns.CloseButton(f)
   table.insert(UISpecialFrames, "WoWGoldFinderMain")
-  f.age = ns.Text(f, "GameFontDisableSmall")
-  f.age:SetPoint("TOPRIGHT", -32, -12)
+  f.refresh = ns.Button(f, "Refresh", 84, function() ns.Refresh() end)
+  f.refresh:SetPoint("TOPRIGHT", -34, -8)
+  f.refresh:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText("Refresh", 1, 0.82, 0)
+    if ns.AtAH and ns.AtAH() then
+      GameTooltip:AddLine("Checks the live prices of your tasks at this auction house, right now "
+        .. "(a few seconds). Tasks whose cheap listings are gone disappear.", 1, 1, 1, true)
+    else
+      GameTooltip:AddLine("Loads the app's newest prices: reloads your interface (about 5 seconds). "
+        .. "The app gets new prices from Blizzard every hour.", 1, 1, 1, true)
+      GameTooltip:AddLine("At an auction house this checks live prices instead.", 0.7, 0.7, 0.7, true)
+    end
+    GameTooltip:Show()
+  end)
+  f.refresh:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  f.age = ns.OneLine(ns.Text(f, "GameFontDisableSmall"))
+  f.age:SetPoint("RIGHT", f.refresh, "LEFT", -8, 0)
+  f.age:SetJustifyH("RIGHT")
   f.pages, f.buttons = {}, {}
   for i, tab in ipairs(ns.tabs) do
     local b = ns.Button(f, tab.label, 110, function() ns.ShowTab(tab.key) end)
@@ -328,6 +345,7 @@ function ns.ShowTab(key)
     if on then b:LockHighlight() setButtonColor(b, 1, 1, 1) else b:UnlockHighlight() setButtonColor(b, 0.75, 0.68, 0.45) end
     if on and tab.refresh then tab.refresh(f.pages[tab.key]) end
   end
+  if key == "quests" and ns.AutoLiveCheck then ns.AutoLiveCheck() end
   local age = ns.DataAgeHours()
   if not ns.HasData() then
     f.age:SetText("|cffff6060No data from the app yet|r")

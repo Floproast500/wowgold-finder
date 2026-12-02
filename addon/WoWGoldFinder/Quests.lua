@@ -362,9 +362,20 @@ local function refresh(page)
   local skills, who = ns.PartySkills(members)
   local map = C_Map.GetBestMapForUnit("player")
   -- the game has the final word on what vendors buy: drop vendor tasks it says can't be sold
-  local tasks = {}
+  -- ...and live prices (checked at an auction house) beat the app's hourly data
+  local house = ns.House and ns.House() or "home"
+  local tasks, gone, livecount = {}, {}, 0
   for _, t in ipairs(ns.Data().tasks or {}) do
-    if not (t.kind == "vendor" and ns.VendorPrice(t.item) == 0) then tasks[#tasks + 1] = t end
+    if not (t.kind == "vendor" and ns.VendorPrice(t.item) == 0) then
+      local now, why = t, nil
+      if ns.ApplyLive then now, why = ns.ApplyLive(t, house) end
+      if now then
+        tasks[#tasks + 1] = now
+        if now.live then livecount = livecount + 1 end
+      else
+        gone[#gone + 1] = { task = t, why = why }
+      end
+    end
   end
   local chosen, totals = ns.Plan(tasks, mode, {
     budget = GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 12,
@@ -376,7 +387,19 @@ local function refresh(page)
   else
     page.summary:SetText("Nothing worth doing right now with these choices.")
   end
-  page.detail:SetText(string.format("Picked for %s. Planning for %s. %s. Gold in your bags: %s.",
+  local running, left = false, 0
+  if ns.LiveBusy then running, left = ns.LiveBusy() end
+  local status = ""
+  if running then
+    status = string.format("|cffffd700Checking live prices... (%d to go)|r  ", left)
+  elseif livecount > 0 or #gone > 0 then
+    status = string.format("|cff40ff40Checked live just now: %d still there, %d gone.|r  ", livecount, #gone)
+  elseif (ns.DataAgeHours() or 0) > 1.1 and not (ns.AtAH and ns.AtAH()) then
+    status = "|cffff9933Newer prices are ready: click Refresh.|r  "
+  elseif not (ns.AtAH and ns.AtAH()) then
+    status = "|cffaaaaaaPrices can change fast: at an auction house, Refresh checks them live.|r  "
+  end
+  page.detail:SetText(status .. string.format("Picked for %s. Planning for %s. %s. Gold in your bags: %s.",
     RANK_HELP[mode], party and string.format("your party (%d)", #members) or "just you",
     ns.db.settings.unproven and "Including unproven tasks" or "Proven tasks only", ns.Money(GetMoney())))
   -- the list order (which tasks were picked doesn't change)
@@ -403,6 +426,18 @@ local function refresh(page)
       onClick = function()
         if IsShiftKeyDown() then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
       end,
+    }
+  end
+  for i = 1, math.min(5, #gone) do
+    local g = gone[i]
+    rows[#rows + 1] = {
+      left = "|cff888888" .. (g.task.title or "?") .. "|r",
+      right = "|cffff6060gone|r",
+      sub = string.format("|cff888888cheapest now %s, the task needed %s or less|r",
+        g.why.cheapest and ns.Money(g.why.cheapest) or "none listed", ns.Money(g.why.limit)),
+      tip = { g.task.title or "?", "Checked live: the cheap listings this task needed are gone.",
+              string.format("Cheapest now: %s. The task needed %s or less.",
+                g.why.cheapest and ns.Money(g.why.cheapest) or "none listed", ns.Money(g.why.limit)) },
     }
   end
   page.list:Set(rows, ns.db.settings.unproven and "Nothing fits right now. Try another ranking, or check back after the next auction snapshot."

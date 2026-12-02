@@ -68,7 +68,6 @@ UISpecialFrames = {}
 SlashCmdList = {}
 SOUNDKIT = { IG_QUEST_LIST_COMPLETE = 1 }
 function PlaySound() end
-function ReloadUI() end
 function IsShiftKeyDown() return false end
 function GetRealmName() return "Doomlet" end
 
@@ -140,9 +139,14 @@ C_ChatInfo = {
 }
 local tooltipCallback
 TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) tooltipCallback = fn end }
-Enum = { TooltipDataType = { Item = 0 }, PlayerInteractionType = { Auctioneer = 21 } }
+Enum = { TooltipDataType = { Item = 0 }, PlayerInteractionType = { Auctioneer = 21 }, AuctionHouseSortOrder = { Price = 0 } }
 local COMMODITY = { { unitPrice = 1, quantity = 50 }, { unitPrice = 999999, quantity = 5 } }
+local searched, reloads = {}, 0
+function ReloadUI() reloads = reloads + 1 end
 C_AuctionHouse = {
+  MakeItemKey = function(id) return { itemID = id } end,
+  SendSearchQuery = function(key) searched[#searched + 1] = key.itemID end,
+  IsThrottledMessageSystemReady = function() return true end,
   GetNumCommoditySearchResults = function() return #COMMODITY end,
   GetCommoditySearchResultInfo = function(_, i) return COMMODITY[i] end,
   GetNumItemSearchResults = function() return 1 end,
@@ -269,6 +273,39 @@ step("auction house", function()
   fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 2589 })
   fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 21)
   fire("AUCTION_HOUSE_CLOSED")
+end)
+
+step("live prices at the auction house", function()
+  -- away from the auction house, Refresh reloads the interface for the app's newest prices
+  local shown = AuctionHouseFrame.shown
+  AuctionHouseFrame.shown = false
+  ns.Refresh()
+  if reloads ~= 1 then error("Refresh away from the AH should reload") end
+  AuctionHouseFrame.shown = true
+  searched = {}
+  ns.Refresh()  -- at the auction house: live searches for what the tasks would buy
+  if #searched == 0 then error("no live searches sent") end
+  for _, id in ipairs(searched) do fire("COMMODITY_SEARCH_RESULTS_UPDATED", id) end
+  local l = ns.live[searched[1]]
+  if not l or l.units ~= 50 then error("live result not recorded") end
+  ns.ShowTab("quests")
+  -- everything now pricier than any task would pay: tasks are gone
+  COMMODITY = { { unitPrice = 99999999, quantity = 5 } }
+  for id in pairs(ns.live) do ns.live[id] = nil end
+  searched = {}
+  ns.LiveCheck(ns.LiveItems())
+  for _, id in ipairs(searched) do fire("COMMODITY_SEARCH_RESULTS_UPDATED", id) end
+  local t
+  for _, task in ipairs(WoWGoldFinderData.tasks) do
+    for _, st in ipairs(task.steps) do if st["do"] == "buy" and st.house == ns.House() and ns.LiveFor(st.item, ns.House()) then t = task end end
+  end
+  if t then
+    local now, why = ns.ApplyLive(t, ns.House())
+    if now ~= nil or not why then error("a task whose listings are gone should drop out") end
+  end
+  ns.RefreshOpen()
+  COMMODITY = { { unitPrice = 1, quantity = 50 }, { unitPrice = 999999, quantity = 5 } }
+  AuctionHouseFrame.shown = shown
 end)
 
 step("party share round trip", function()
