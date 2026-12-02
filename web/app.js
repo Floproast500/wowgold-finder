@@ -1,6 +1,6 @@
 'use strict';
 /* WoW Gold Finder UI - vanilla JS, talks to the local Python server at /api/*. */
-const UI_VERSION = '1.7.2'; // keep in step with wowgold/server.py VERSION
+const UI_VERSION = '1.7.3'; // keep in step with wowgold/server.py VERSION
 const TZ = new Date().getTimezoneOffset(); // minutes; sent so time-of-day stats use your local time
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -315,7 +315,7 @@ function renderStatus() {
   if (!st.remote_session && state.tab === 'setup' && !state.remoteLoaded) { state.remoteLoaded = true; loadRemote(); }
   renderAlerts(st.alerts || []);
   const thr = st.thresholds;
-  $('#data-status').innerHTML = `
+  $('#data-status').innerHTML = `<div class="table-wrap">
     <table class="book"><tbody>
       <tr><td>Faction auction house</td><td>#${home.id} ${esc(home.name || '')}</td><td>${num(home.auctions)} auctions · ${home.snapshots} snapshots · ${ago(home.last_ts)}</td></tr>
       <tr><td>Blackwater auction house</td><td>#${st.houses.blackwater.id} ${esc(st.houses.blackwater.name || '')}</td><td>${num(st.houses.blackwater.auctions)} auctions · ${st.houses.blackwater.snapshots} snapshots · ${ago(st.houses.blackwater.last_ts)}</td></tr>
@@ -324,7 +324,7 @@ function renderStatus() {
       <tr><td>Recipe skill data</td><td colspan="2">${thr ? `client build ${esc(thr.version)} (${num(thr.rows)} rows)` : 'not loaded'}</td></tr>
       <tr><td>Auto refresh</td><td colspan="2">${st.refresh_minutes ? `checks about a minute after Blizzard publishes each auction house (and at least every ${st.refresh_minutes} min)${st.next_check_at ? `; next check ${new Date(st.next_check_at * 1000).toLocaleTimeString([], { timeStyle: 'short' })}` : ''}` : 'off'}</td></tr>
       <tr><td>Blizzard access token</td><td colspan="2">${st.token ? `renewed automatically ${ago(st.token.issued_at)}, valid until ${new Date(st.token.expires_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : 'requested on the next download'}</td></tr>
-    </tbody></table>`;
+    </tbody></table></div>`;
 
   if (!state.formFilled) fillProfile(p);
   renderProfessionOptions();
@@ -541,7 +541,7 @@ async function loadPlan(force) {
   const t = d.totals;
   const partyNote = party === '1' && d.members.length < 2 ? ' <span class="warning-inline">No party members yet: add them in My Character → Party.</span>' : '';
   $('#plan-meta').innerHTML = `${MODE_TEXT[d.mode]} ${party === '1' ? `Party: ${membersText(d.members)}.` : ''}${partyNote}
-    <div class="small" style="margin-top:6px">${d.available.verified} of ${d.available.tasks} possible tasks are backed by real sales. <button class="btn" data-unproven>${state.showUnproven ? 'Only proven' : 'Include unproven'}</button> <span class="muted">Unproven gear is never included: its "price" is only what a seller is asking. Profits count only what's likely to sell within 2 days.</span></div>`;
+    <div class="small" style="margin-top:6px">${d.available.verified} of ${d.available.tasks} possible tasks are backed by real sales. <button class="btn" data-unproven>${state.showUnproven ? 'Only proven' : 'Include unproven'}</button><span class="muted plan-note">Unproven gear is never included: its "price" is only what a seller is asking. Profits count only what's likely to sell within 2 days.</span></div>`;
   $('#plan-summary').innerHTML = d.tasks.length ? `
     <div class="stat"><span>Spend</span><b>${money(t.cost)}</b><small>${t.deposits ? `+ ${money(t.deposits)} deposits (back when it sells) · ` : ''}of ${money(d.budget)}</small></div>
     <div class="stat"><span>Expected profit</span><b class="up">+${money(t.expected)}</b><small>${t.profit_24h ? `${money(t.profit_24h)} within a day` : ''}</small></div>

@@ -285,3 +285,10 @@ body.remote [data-app], body.remote #btn-resync { display: none !important; }
   .drawer { width: 100vw; }
   .route { width: 100%; height: auto; aspect-ratio: 3 / 2; }
 }
+
+/* ---- 1.7.2: long paths and commands wrap instead of widening the page ---- */
+.card code, .meta code, #remote-steps code, #addon-status code { overflow-wrap: anywhere; word-break: break-word; }
+.plan-note { display: block; margin-top: 6px; }
+#data-status .book td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+@media (max-width: 760px) { #data-status .book td:first-child { width: 34%; } }
+.seg-label { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin: 0 2px 0 6px; align-self: center; }

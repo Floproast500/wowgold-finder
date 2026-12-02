@@ -94,40 +94,72 @@ function ns.Button(parent, text, w, onClick)
   return b
 end
 
--- a scrolling list of clickable rows: list:Set({{left=, right=, sub=, onClick=, tip=, color={r,g,b}}})
+-- One line of text that never wraps: anything too long ends in "..." (hover the row for all of it).
+local function oneLine(fs)
+  if fs.SetWordWrap then fs:SetWordWrap(false) end
+  if fs.SetNonSpaceWrap then fs:SetNonSpaceWrap(false) end
+  if fs.SetMaxLines then fs:SetMaxLines(1) end
+  return fs
+end
+ns.OneLine = oneLine
+
+local AMOUNT_W = 96 -- the right-hand column (gold amounts)
+
+-- A scrolling list. list:Set(rows, emptyText) with rows like
+--   {left = "title", right = "+1g 20s", badge = "unproven", sub = "details",
+--    tip = {"Title", "line", ...} or an item id, onClick = fn, color = {r, g, b}}
+-- Every row is exactly two lines tall; nothing ever wraps into the next row.
 function ns.List(parent, rowHeight)
-  rowHeight = rowHeight or 30
+  rowHeight = rowHeight or 38
   local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
   local content = CreateFrame("Frame", nil, scroll)
   content:SetSize(10, 10)
   scroll:SetScrollChild(content)
   scroll.rows = {}
-  function scroll:Set(items)
-    local w = self:GetWidth() - 4
+  scroll.empty = scroll:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  scroll.empty:SetPoint("TOPLEFT", 8, -12)
+  scroll.empty:SetPoint("TOPRIGHT", -8, -12)
+  scroll.empty:SetJustifyH("LEFT")
+  scroll.empty:SetJustifyV("TOP")
+  function scroll:Set(items, emptyText)
+    local w = math.max(200, self:GetWidth() - 4)
     content:SetWidth(w)
+    self.empty:SetText(#items == 0 and (emptyText or "Nothing here right now.") or "")
+    self.empty:SetShown(#items == 0)
     for i, it in ipairs(items) do
       local row = self.rows[i]
       if not row then
         row = CreateFrame("Button", nil, content)
         row:SetHeight(rowHeight)
+        row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         row.hl = row:CreateTexture(nil, "HIGHLIGHT")
         row.hl:SetAllPoints()
-        row.hl:SetColorTexture(1, 1, 1, 0.06)
-        row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        row.left:SetPoint("TOPLEFT", 4, -3)
+        row.hl:SetColorTexture(1, 1, 1, 0.07)
+        row.stripe = row:CreateTexture(nil, "BACKGROUND")
+        row.stripe:SetAllPoints()
+        row.left = oneLine(row:CreateFontString(nil, "OVERLAY", "GameFontHighlight"))
+        row.left:SetPoint("TOPLEFT", 6, -4)
         row.left:SetJustifyH("LEFT")
-        row.right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        row.right:SetPoint("TOPRIGHT", -4, -3)
+        row.right = oneLine(row:CreateFontString(nil, "OVERLAY", "GameFontHighlight"))
+        row.right:SetPoint("TOPRIGHT", -6, -4)
         row.right:SetJustifyH("RIGHT")
-        row.sub = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        row.sub:SetPoint("TOPLEFT", row.left, "BOTTOMLEFT", 0, -2)
+        row.badge = oneLine(row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"))
+        row.badge:SetPoint("TOPRIGHT", row.right, "BOTTOMRIGHT", 0, -3)
+        row.badge:SetJustifyH("RIGHT")
+        row.sub = oneLine(row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"))
+        row.sub:SetPoint("TOPLEFT", row.left, "BOTTOMLEFT", 0, -4)
         row.sub:SetJustifyH("LEFT")
         row:SetScript("OnEnter", function(r)
-          if r.tip then
-            GameTooltip:SetOwner(r, "ANCHOR_RIGHT")
-            if type(r.tip) == "number" then GameTooltip:SetItemByID(r.tip) else GameTooltip:SetText(r.tip, 1, 1, 1, 1, true) end
-            GameTooltip:Show()
+          local tip = r.tip
+          if not tip then return end
+          GameTooltip:SetOwner(r, "ANCHOR_RIGHT")
+          if type(tip) == "number" then
+            GameTooltip:SetItemByID(tip)
+          else
+            GameTooltip:SetText(tip[1] or "", 1, 0.82, 0, 1, true)
+            for k = 2, #tip do GameTooltip:AddLine(tip[k], 1, 1, 1, true) end
           end
+          GameTooltip:Show()
         end)
         row:SetScript("OnLeave", function() GameTooltip:Hide() end)
         self.rows[i] = row
@@ -135,10 +167,14 @@ function ns.List(parent, rowHeight)
       row:ClearAllPoints()
       row:SetPoint("TOPLEFT", 0, -(i - 1) * rowHeight)
       row:SetWidth(w)
-      row.left:SetWidth(w * 0.68)
+      row.stripe:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.03 or 0)
+      row.left:SetWidth(w - AMOUNT_W - 18)
       row.left:SetText(it.left or "")
+      row.right:SetWidth(AMOUNT_W)
       row.right:SetText(it.right or "")
-      row.sub:SetWidth(w - 8)
+      row.badge:SetWidth(AMOUNT_W)
+      row.badge:SetText(it.badge or "")
+      row.sub:SetWidth(w - AMOUNT_W - 18)
       row.sub:SetText(it.sub or "")
       local c = it.color
       if c then row.left:SetTextColor(c[1], c[2], c[3]) else row.left:SetTextColor(1, 1, 1) end
@@ -150,6 +186,69 @@ function ns.List(parent, rowHeight)
     content:SetHeight(math.max(10, #items * rowHeight))
   end
   return scroll
+end
+
+local function setButtonColor(b, r, g, bl)
+  local fs = b.GetFontString and b:GetFontString()
+  if fs then fs:SetTextColor(r, g, bl) end
+end
+
+-- A labelled choice: "Rank by: [A] [B] [C]". The selected button stays lit (and white); the
+-- others are dimmer. Every button stays clickable, so "grey" never means "unavailable".
+-- options: {{value =, label =, tip =}}; get() returns the current value; set(v) changes it.
+function ns.Choice(parent, caption, options, get, set, buttonWidth)
+  local f = CreateFrame("Frame", nil, parent)
+  f.caption = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  f.caption:SetText(caption)
+  f.buttons = {}
+  local x = 0
+  f:SetHeight(22)
+  f.caption:SetPoint("LEFT", f, "LEFT", 0, 0)
+  x = (f.caption.GetStringWidth and f.caption:GetStringWidth() or 60) + 8
+  for _, o in ipairs(options) do
+    local b = ns.Button(f, o.label, buttonWidth or 112, function()
+      set(o.value)
+      f:Update()
+    end)
+    b:SetPoint("LEFT", f, "LEFT", x, 0)
+    if o.tip then
+      b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(o.label, 1, 0.82, 0)
+        GameTooltip:AddLine(o.tip, 1, 1, 1, true)
+        GameTooltip:Show()
+      end)
+      b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    b.value = o.value
+    f.buttons[#f.buttons + 1] = b
+    x = x + (buttonWidth or 112) + 2
+  end
+  f:SetWidth(x)
+  function f:Update()
+    local cur = get()
+    for _, b in ipairs(self.buttons) do
+      if b.value == cur then
+        b:LockHighlight()
+        setButtonColor(b, 1, 1, 1)
+      else
+        b:UnlockHighlight()
+        setButtonColor(b, 0.75, 0.68, 0.45)
+      end
+    end
+  end
+  f:Update()
+  return f
+end
+
+-- a grey hint line at the bottom of a page
+function ns.Hint(parent, text)
+  local fs = oneLine(parent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"))
+  fs:SetPoint("BOTTOMLEFT", 2, 0)
+  fs:SetPoint("BOTTOMRIGHT", -2, 0)
+  fs:SetJustifyH("LEFT")
+  fs:SetText(text or "")
+  return fs
 end
 
 function ns.Text(parent, template)
@@ -195,7 +294,7 @@ end
 
 function ns.Main()
   if ns.main then return ns.main end
-  local f = ns.Panel("WoWGoldFinderMain", UIParent, 560, 470, "WoW Gold Finder")
+  local f = ns.Panel("WoWGoldFinderMain", UIParent, 600, 520, "WoW Gold Finder")
   f:SetPoint("CENTER")
   f:SetFrameStrata("HIGH")
   ns.Movable(f, "main")
@@ -205,12 +304,12 @@ function ns.Main()
   f.age:SetPoint("TOPRIGHT", -32, -12)
   f.pages, f.buttons = {}, {}
   for i, tab in ipairs(ns.tabs) do
-    local b = ns.Button(f, tab.label, 104, function() ns.ShowTab(tab.key) end)
-    b:SetPoint("TOPLEFT", 10 + (i - 1) * 108, -30)
+    local b = ns.Button(f, tab.label, 110, function() ns.ShowTab(tab.key) end)
+    b:SetPoint("TOPLEFT", 12 + (i - 1) * 114, -32)
     f.buttons[tab.key] = b
     local page = CreateFrame("Frame", nil, f)
-    page:SetPoint("TOPLEFT", 10, -56)
-    page:SetPoint("BOTTOMRIGHT", -10, 10)
+    page:SetPoint("TOPLEFT", 12, -62)
+    page:SetPoint("BOTTOMRIGHT", -12, 12)
     page:Hide()
     tab.build(page)
     f.pages[tab.key] = page
@@ -225,14 +324,16 @@ function ns.ShowTab(key)
   for _, tab in ipairs(ns.tabs) do
     local on = tab.key == key
     f.pages[tab.key]:SetShown(on)
-    f.buttons[tab.key]:SetEnabled(not on)
+    local b = f.buttons[tab.key]
+    if on then b:LockHighlight() setButtonColor(b, 1, 1, 1) else b:UnlockHighlight() setButtonColor(b, 0.75, 0.68, 0.45) end
     if on and tab.refresh then tab.refresh(f.pages[tab.key]) end
   end
   local age = ns.DataAgeHours()
   if not ns.HasData() then
     f.age:SetText("|cffff6060No data from the app yet|r")
   elseif age then
-    f.age:SetText(string.format("prices %s old%s", ns.Hours(age), age > 3 and " - /reload for newer" or ""))
+    f.age:SetText(age > 3 and string.format("|cffff9933prices %s old: /reload for newer|r", ns.Hours(age))
+      or string.format("prices from %s ago", age < 1 and "under an hour" or ns.Hours(age):gsub("~", "")))
   end
   ns.db.settings.tab = key
   f:Show()
@@ -254,27 +355,50 @@ end
 -------------------------------------------------------------------------------
 -- minimap button and slash commands
 -------------------------------------------------------------------------------
+-- the coin on the minimap: sits on the outer ring (not over the map) and can be dragged around it
+local function placeMinimapButton(b)
+  local angle = math.rad(ns.db.settings.minimapAngle or 135)
+  local r = (Minimap:GetWidth() or 140) / 2 + 12
+  b:ClearAllPoints()
+  b:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * r, math.sin(angle) * r)
+end
+
 ns.On("WGF_READY", function()
   local b = CreateFrame("Button", "WoWGoldFinderMinimapButton", Minimap)
-  b:SetSize(28, 28)
+  b:SetSize(31, 31)
   b:SetFrameStrata("MEDIUM")
+  b:SetFrameLevel(8)
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  b:RegisterForDrag("LeftButton")
   local icon = b:CreateTexture(nil, "ARTWORK")
   icon:SetTexture("Interface\\Icons\\INV_Misc_Coin_01")
-  icon:SetSize(20, 20)
-  icon:SetPoint("CENTER")
+  icon:SetSize(19, 19)
+  icon:SetPoint("CENTER", 0, 1)
   local border = b:CreateTexture(nil, "OVERLAY")
   border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
-  border:SetSize(52, 52)
+  border:SetSize(53, 53)
   border:SetPoint("TOPLEFT")
   b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
-  local angle = math.rad(ns.db.settings.minimapAngle or 200)
-  b:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * 80, math.sin(angle) * 80)
+  placeMinimapButton(b)
+  b:SetScript("OnDragStart", function(self)
+    self:SetScript("OnUpdate", function()
+      local mx, my = Minimap:GetCenter()
+      local cx, cy = GetCursorPosition()
+      local scale = Minimap:GetEffectiveScale()
+      if mx and cx then
+        ns.db.settings.minimapAngle = math.deg(math.atan2(cy / scale - my, cx / scale - mx))
+        placeMinimapButton(self)
+      end
+    end)
+  end)
+  b:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
   b:SetScript("OnClick", function() ns.Toggle() end)
   b:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
     GameTooltip:SetText("WoW Gold Finder")
-    GameTooltip:AddLine("Click: quests, gathering and party", 1, 1, 1)
-    GameTooltip:AddLine("/wgf help for commands", 0.7, 0.7, 0.7)
+    GameTooltip:AddLine("Click: gold-making quests, gathering and party", 1, 1, 1)
+    GameTooltip:AddLine("Drag: move this button around the map", 0.7, 0.7, 0.7)
+    GameTooltip:AddLine("/wgf help for all commands", 0.7, 0.7, 0.7)
     GameTooltip:Show()
   end)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)

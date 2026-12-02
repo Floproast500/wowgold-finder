@@ -34,21 +34,25 @@ local function buyRows()
       if st["do"] == "buy" and st.house == house and st.item and not (q.done and q.done[i]) then
         seen[st.item] = true
         local _, prog = ns.StepProgress(q, i, ns.Count)
-        rows[#rows + 1] = { left = ns.ItemName(st.item), right = "<= " .. ns.Money(st.max),
-                            sub = string.format("quest: %s  (%s)", q.task.title or "", prog or ""), tip = st.item,
+        rows[#rows + 1] = { left = ns.ItemName(st.item), right = ns.Money(st.max), badge = "max each",
+                            sub = string.format("for your quest (%s bought)", prog or "0"),
+                            tip = { ns.ItemName(st.item), string.format("Buy %d for %s or less each.", st.qty or 0, ns.Money(st.max)),
+                                    "For your quest: " .. (q.task.title or ""), "Click to search for it." },
                             color = { 1, 0.82, 0 }, onClick = function() search(st.item) end }
       end
     end
   end
   for _, s in ipairs(d and d.shopping or {}) do
     if s.house == house and not seen[s.item] then
-      rows[#rows + 1] = { left = ns.ItemName(s.item), right = "<= " .. ns.Money(s.max),
-                          sub = string.format("plan: buy %d", s.qty), tip = s.item,
+      rows[#rows + 1] = { left = ns.ItemName(s.item), right = ns.Money(s.max), badge = "max each",
+                          sub = string.format("your plan: buy %d", s.qty),
+                          tip = { ns.ItemName(s.item), string.format("Your plan buys %d for %s or less each.", s.qty, ns.Money(s.max)),
+                                  "Click to search for it." },
                           onClick = function() search(s.item) end }
     end
   end
   if #rows == 0 then
-    rows[1] = { left = "Nothing to buy here.", sub = bw and "Your plan buys at your faction's auction house." or "Accept a quest in /wgf quests." }
+    rows[1] = { left = "Nothing to buy here.", sub = bw and "Your plan buys at your faction's auction house." or "Start a quest from /wgf to fill this list." }
   end
   return rows
 end
@@ -79,12 +83,18 @@ local function sellRows()
       if value >= 100 then
         rows[#rows + 1] = {
           left = string.format("%s x%d", ns.ItemName(id), n),
-          right = better and ("post at " .. ns.Money(ah)) or ("|cffaaaaaavendor|r " .. ns.Money(vendor)),
+          right = better and ns.Money(ah) or ns.Money(vendor),
+          badge = better and "post each at" or "|cffaaaaaavendor it|r",
           sub = better and string.format("about %s after the cut%s%s", ns.Money(value),
             p and p.spd and p.spd > 0 and string.format(", ~%.0f sell a day", p.spd) or "",
             p and not p.proven and " (asking price, unproven)" or "")
             or string.format("a vendor pays more than the auction house nets (%s)", ns.Money(net)),
-          tip = id, value = value, onClick = function() search(id) end,
+          tip = { ns.ItemName(id) .. " x" .. n,
+                  better and string.format("Post at %s each; about %s for all after the auction house cut.", ns.Money(ah), ns.Money(value))
+                    or string.format("A vendor pays %s each, more than the auction house would net you.", ns.Money(vendor)),
+                  p and (p.proven and "Price backed by real sales." or "|cffff9933Price is what sellers ask: nobody may buy at it.|r") or "",
+                  "Click to search for it and see the competition." },
+          value = value, onClick = function() search(id) end,
           color = better and { 0.4, 1, 0.4 } or { 0.7, 0.7, 0.7 },
         }
       end
@@ -103,6 +113,12 @@ local function dealRows()
   return rows
 end
 
+local VIEW_CAPTION = {
+  buy = "Your shopping list. Click an item to search for it.",
+  sell = "What's worth selling from your bags. Click to search.",
+  deals = "Cheap listings found while you search (yours to buy).",
+}
+
 function ns.UpdateAHPanel()
   if not panel then return end
   local open = AuctionHouseFrame and AuctionHouseFrame:IsShown()
@@ -113,31 +129,36 @@ function ns.UpdateAHPanel()
     return
   end
   local rows = view == "buy" and buyRows() or view == "sell" and sellRows() or dealRows()
+  panel.views:Update()
+  panel.caption:SetText(VIEW_CAPTION[view])
   panel.list:Set(rows)
-  for k, b in pairs(panel.tabs) do b:SetEnabled(k ~= view) end
   local age = ns.DataAgeHours()
-  panel.age:SetText(age and string.format("prices %s old", ns.Hours(age)) or "")
+  panel.age:SetText(age and string.format("prices from %s ago", ns.Hours(age):gsub("~", "")) or "")
 end
 
 local function build()
   if panel or not AuctionHouseFrame then return end
-  panel = ns.Panel("WoWGoldFinderAH", AuctionHouseFrame, 300, 440, "WoW Gold Finder")
+  panel = ns.Panel("WoWGoldFinderAH", AuctionHouseFrame, 320, 440, "WoW Gold Finder")
   panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 2, 0)
   panel:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMRIGHT", 2, 0)
   panel.age = ns.Text(panel, "GameFontDisableSmall")
   panel.age:SetPoint("TOPRIGHT", -10, -12)
-  panel.tabs = {}
-  for i, k in ipairs({ "buy", "sell", "deals" }) do
-    local b = ns.Button(panel, k == "buy" and "Buy" or k == "sell" and "Sell" or "Deals", 88, function()
-      view = k
-      ns.UpdateAHPanel()
-    end)
-    b:SetPoint("TOPLEFT", 10 + (i - 1) * 92, -30)
-    panel.tabs[k] = b
-  end
-  panel.list = ns.List(panel, 34)
-  panel.list:SetPoint("TOPLEFT", 8, -56)
-  panel.list:SetPoint("BOTTOMRIGHT", -28, 8)
+  panel.views = ns.Choice(panel, "", {
+    { value = "buy", label = "Buy", tip = "Your plan's shopping list and the quests you've accepted." },
+    { value = "sell", label = "Sell", tip = "Items in your bags worth selling, and at what price." },
+    { value = "deals", label = "Deals", tip = "Listings under your price limit (or well under market value) as you search." },
+  }, function() return view end, function(v) view = v ns.UpdateAHPanel() end, 88)
+  panel.views:SetPoint("TOPLEFT", 10, -30)
+  panel.caption = ns.OneLine(ns.Text(panel, "GameFontDisableSmall"))
+  panel.caption:SetPoint("TOPLEFT", 12, -56)
+  panel.caption:SetPoint("TOPRIGHT", -12, -56)
+  panel.list = ns.List(panel, 38)
+  panel.list:SetPoint("TOPLEFT", 8, -72)
+  panel.list:SetPoint("BOTTOMRIGHT", -28, 22)
+  panel.hint = ns.Hint(panel, "Buying and posting stay your own clicks.")
+  panel.hint:ClearAllPoints()
+  panel.hint:SetPoint("BOTTOMLEFT", 12, 8)
+  panel.hint:SetPoint("BOTTOMRIGHT", -12, 8)
 end
 
 local function onOpen()
@@ -174,9 +195,12 @@ local function recordDeal(id, units, cheapest, limit, why)
   if units <= 0 then deals[id] = nil return end
   deals[id] = {
     left = string.format("%s: %d under %s", ns.ItemName(id), units, ns.Money(limit)),
-    right = ns.Money(cheapest),
+    right = ns.Money(cheapest), badge = "cheapest",
     sub = why == "market" and "20%+ under market value" or ("within your " .. why .. "'s limit"),
-    saving = units * (limit - cheapest), tip = id, color = { 0.4, 1, 0.4 },
+    saving = units * (limit - cheapest), color = { 0.4, 1, 0.4 },
+    tip = { ns.ItemName(id), string.format("%d listed at or under %s (cheapest %s).", units, ns.Money(limit), ns.Money(cheapest)),
+            why == "market" and "That's 20%+ under market value." or ("Within your " .. why .. "'s price limit."),
+            "Buy with Blizzard's Buy button. Click here to search again." },
     onClick = function() search(id) end,
   }
   view = "deals"

@@ -87,49 +87,72 @@ end
 -------------------------------------------------------------------------------
 -- the tracker
 -------------------------------------------------------------------------------
-local STEP_VERB = { buy = "Buy", post = "Post", craft = "Craft", vendor = "Vendor", disenchant = "Disenchant", gather = "Gather" }
+local HOUSE = { home = "your faction's auction house", blackwater = "a Blackwater auction house" }
+-- steps the addon can't see happen: you tick these off yourself
+local MANUAL = { post = true, craft = true, vendor = true, disenchant = true }
+
+function ns.StepText(st, task)
+  local d = st["do"]
+  if d == "buy" then
+    return string.format("Buy %d %s for %s or less each at %s", st.qty or 0, ns.ItemName(st.item), ns.Money(st.max),
+      HOUSE[st.house] or "the auction house")
+  elseif d == "post" then
+    return string.format("Post %d %s at %s each at %s", st.qty or 0, ns.ItemName(st.item), ns.Money(st.price),
+      HOUSE[st.house] or "the auction house")
+  elseif d == "craft" then
+    return string.format("Craft %d x %s", st.qty or 0, st.recipe or ns.ItemName(st.item))
+  elseif d == "vendor" then
+    return string.format("Sell %d %s to any vendor", st.qty or 0, ns.ItemName(st.item))
+  elseif d == "disenchant" then
+    return string.format("Disenchant the %d %s and sell the materials", st.qty or 0, ns.ItemName(st.item))
+  elseif d == "gather" then
+    return string.format("Gather in %s for %d minutes (follow the waypoints)", st.zone or task.zone or "the zone", st.minutes or 60)
+  end
+  return tostring(d)
+end
 
 local function stepLine(q, i)
   local st = q.task.steps[i]
   local p, prog = ns.StepProgress(q, i, ns.Count)
-  local what
-  if st["do"] == "buy" then
-    what = string.format("Buy %d %s at <= %s", st.qty or 0, ns.ItemName(st.item), ns.Money(st.max))
-  elseif st["do"] == "post" then
-    what = string.format("Post %d %s at %s", st.qty or 0, ns.ItemName(st.item), ns.Money(st.price))
-  elseif st["do"] == "craft" then
-    what = string.format("Craft %d %s", st.qty or 0, st.recipe or ns.ItemName(st.item))
-  elseif st["do"] == "gather" then
-    what = string.format("Gather in %s", st.zone or q.task.zone or "the zone")
-  else
-    what = (STEP_VERB[st["do"]] or st["do"]) .. " " .. (st.item and ns.ItemName(st.item) or "")
-  end
+  local what = ns.StepText(st, q.task)
   local color = p >= 1 and "|cff40ff40" or "|cffffffff"
-  return color .. "- " .. what .. (prog and p < 1 and ("  |cffaaaaaa" .. prog .. "|r") or "") .. "|r", p
+  local suffix = ""
+  if p < 1 then
+    if prog then suffix = "  |cffaaaaaa" .. prog .. "|r"
+    elseif MANUAL[st["do"]] then suffix = "  |cffaaaaaa(click when done)|r" end
+  end
+  return color .. "- " .. what .. "|r" .. suffix, p, what
 end
 
 function ns.UpdateTracker()
   if not ns.db then return end
   if not tracker then
-    tracker = ns.Panel("WoWGoldFinderTracker", UIParent, 300, 60, nil)
+    tracker = ns.Panel("WoWGoldFinderTracker", UIParent, 320, 60, nil)
     tracker:SetPoint("RIGHT", UIParent, "RIGHT", -60, 120)
-    tracker:SetBackdropColor(0, 0, 0, 0.45)
+    tracker:SetBackdropColor(0, 0, 0, 0.55)
     ns.Movable(tracker, "tracker")
+    tracker.head = ns.OneLine(tracker:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"))
+    tracker.head:SetPoint("TOPLEFT", 10, -7)
+    tracker.head:SetPoint("TOPRIGHT", -10, -7)
+    tracker.head:SetJustifyH("LEFT")
+    tracker.head:SetText("|cffffd700Gold Finder quests|r  |cff888888(drag to move)|r")
     tracker.lines = {}
   end
-  local n, y = 0, -8
+  local n, y = 0, -22
   local any = false
   for id, q in pairs(ns.db.quests) do
     any = true
     n = n + 1
     local head = tracker.lines[n]
-    if not head then
+    if not head or not head.isHead then
       head = CreateFrame("Button", nil, tracker)
+      head.isHead = true
       head:SetHeight(16)
-      head.text = head:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+      head.text = ns.OneLine(head:CreateFontString(nil, "OVERLAY", "GameFontNormal"))
       head.text:SetAllPoints()
       head.text:SetJustifyH("LEFT")
       head:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+      if tracker.lines[n] then tracker.lines[n]:Hide() end
       tracker.lines[n] = head
     end
     head:ClearAllPoints()
@@ -139,20 +162,40 @@ function ns.UpdateTracker()
     head:SetScript("OnClick", function(_, button)
       if button == "RightButton" then ns.Finish(id, true) ns.Print("Quest abandoned.") else ns.Toggle("quests") end
     end)
+    head:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+      GameTooltip:SetText(q.task.title or "?", 1, 0.82, 0, 1, true)
+      GameTooltip:AddLine("Left-click: open the quest board", 1, 1, 1)
+      GameTooltip:AddLine("Right-click: abandon this quest", 1, 0.5, 0.5)
+      GameTooltip:Show()
+    end)
+    head:SetScript("OnLeave", function() GameTooltip:Hide() end)
     head:Show()
     y = y - 16
     for i = 1, #q.task.steps do
       n = n + 1
       local l = tracker.lines[n]
-      if not l then
+      if not l or l.isHead then
         l = CreateFrame("Button", nil, tracker)
         l:SetHeight(14)
-        l.text = l:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        l.text = ns.OneLine(l:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"))
         l.text:SetAllPoints()
         l.text:SetJustifyH("LEFT")
+        if tracker.lines[n] then tracker.lines[n]:Hide() end
         tracker.lines[n] = l
       end
-      local text, p = stepLine(q, i)
+      local text, p, plain = stepLine(q, i)
+      l:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText(plain, 1, 1, 1, 1, true)
+        if MANUAL[q.task.steps[i]["do"]] then
+          GameTooltip:AddLine("Click when you've done this (click again to undo).", 0.7, 0.7, 0.7, true)
+        else
+          GameTooltip:AddLine("Ticks itself off as the items reach your bags.", 0.7, 0.7, 0.7, true)
+        end
+        GameTooltip:Show()
+      end)
+      l:SetScript("OnLeave", function() GameTooltip:Hide() end)
       l:ClearAllPoints()
       l:SetPoint("TOPLEFT", 16, y)
       l:SetPoint("TOPRIGHT", -10, y)
@@ -171,20 +214,22 @@ function ns.UpdateTracker()
     if q.task.waypoints and #q.task.waypoints > 0 then
       n = n + 1
       local l = tracker.lines[n]
-      if not l then
+      if not l or l.isHead then
         l = CreateFrame("Button", nil, tracker)
         l:SetHeight(14)
-        l.text = l:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        l.text = ns.OneLine(l:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"))
         l.text:SetAllPoints()
         l.text:SetJustifyH("LEFT")
+        if tracker.lines[n] then tracker.lines[n]:Hide() end
         tracker.lines[n] = l
       end
+      l:SetScript("OnEnter", nil)
       local i = wp[id] or 1
       local w = q.task.waypoints[i]
       l:ClearAllPoints()
       l:SetPoint("TOPLEFT", 16, y)
       l:SetPoint("TOPRIGHT", -10, y)
-      l.text:SetText(string.format("  next stop %d/%d at %.0f, %.0f (click: skip)", i, #q.task.waypoints, w[1] / 10, w[2] / 10))
+      l.text:SetText(string.format("  Next stop %d of %d: %.0f, %.0f on your map (click to skip it)", i, #q.task.waypoints, w[1] / 10, w[2] / 10))
       l:SetScript("OnClick", function()
         wp[id] = (wp[id] or 1) % #q.task.waypoints + 1
         setWaypoint(q.task, wp[id])
@@ -233,45 +278,78 @@ ns.On("PLAYER_MONEY", function() ns.UpdateTracker() end)
 -------------------------------------------------------------------------------
 -- the quest board
 -------------------------------------------------------------------------------
+local RANK_HELP = {
+  gold = "the most profit for every gold you put in, per day it's tied up",
+  hour = "the most profit for every hour you play (gathering counts)",
+  quick = "the most gold actually back in your bags within a day",
+}
+
 local function build(page)
-  page.info = ns.Text(page, "GameFontHighlight")
-  page.info:SetPoint("TOPLEFT", 4, -2)
-  page.info:SetWidth(380)
-  page.modes = {}
-  for i, m in ipairs(ns.MODES) do
-    local b = ns.Button(page, ns.MODE_LABEL[m], 120, function()
-      ns.db.settings.mode = m
-      ns.RefreshOpen()
-    end)
-    b:SetPoint("TOPLEFT", (i - 1) * 124, -36)
-    page.modes[m] = b
+  page.summary = ns.OneLine(ns.Text(page, "GameFontHighlight"))
+  page.summary:SetPoint("TOPLEFT", 2, -2)
+  page.summary:SetPoint("TOPRIGHT", -2, -2)
+  page.detail = ns.OneLine(ns.Text(page, "GameFontDisableSmall"))
+  page.detail:SetPoint("TOPLEFT", 2, -20)
+  page.detail:SetPoint("TOPRIGHT", -2, -20)
+  page.rank = ns.Choice(page, "Rank by:", {
+    { value = "gold", label = "Return on gold", tip = "Rank tasks by " .. RANK_HELP.gold .. "." },
+    { value = "hour", label = "Profit per hour", tip = "Rank tasks by " .. RANK_HELP.hour .. "." },
+    { value = "quick", label = "Quickest gold", tip = "Rank tasks by " .. RANK_HELP.quick .. "." },
+  }, function() return ns.db.settings.mode or "hour" end,
+     function(v) ns.db.settings.mode = v ns.RefreshOpen() end, 128)
+  page.rank:SetPoint("TOPLEFT", 2, -40)
+  page.who = ns.Choice(page, "Plan for:", {
+    { value = false, label = "Just me", tip = "Only tasks you can do with your own professions." },
+    { value = true, label = "My party", tip = "Also tasks that need your party members' professions." },
+  }, function() return ns.db.settings.party and true or false end,
+     function(v) ns.db.settings.party = v ns.RefreshOpen() end, 92)
+  page.who:SetPoint("TOPLEFT", 2, -66)
+  page.show = ns.Choice(page, "Show:", {
+    { value = false, label = "Proven only", tip = "Only tasks backed by real sales on your auction house." },
+    { value = true, label = "+ unproven", tip = "Also tasks priced from what sellers ask. Riskier: nobody may buy at that price." },
+  }, function() return ns.db.settings.unproven and true or false end,
+     function(v) ns.db.settings.unproven = v ns.RefreshOpen() end, 98)
+  page.show:SetPoint("TOPLEFT", page.who, "TOPRIGHT", 24, 0)
+  page.list = ns.List(page, 38)
+  page.list:SetPoint("TOPLEFT", 0, -94)
+  page.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  page.hint = ns.Hint(page, "Click a task to start it as a quest (it appears in your tracker). Shift-click: post it to party chat.")
+end
+
+local function taskTip(t, who, active)
+  local lines = { t.title or "?" }
+  lines[#lines + 1] = string.format("|cff40ff40Expected profit: +%s|r%s", ns.Money(ns.Expected(t)),
+    t.verified and "" or "  |cffff9933(unproven: priced from asking prices)|r")
+  if (t.cost or 0) > 0 then
+    lines[#lines + 1] = "Costs: " .. ns.Money(t.cost) .. ((t.dep or 0) > 0 and ("  + " .. ns.Money(t.dep) .. " deposit (back when it sells)") or "")
   end
-  page.party = ns.Button(page, "Solo", 70, function()
-    ns.db.settings.party = not ns.db.settings.party
-    ns.RefreshOpen()
-  end)
-  page.party:SetPoint("TOPLEFT", 3 * 124 + 4, -36)
-  page.unproven = ns.Button(page, "Proven only", 92, function()
-    ns.db.settings.unproven = not ns.db.settings.unproven
-    ns.RefreshOpen()
-  end)
-  page.unproven:SetPoint("TOPRIGHT", -4, -36)
-  page.list = ns.List(page, 34)
-  page.list:SetPoint("TOPLEFT", 0, -62)
-  page.list:SetPoint("BOTTOMRIGHT", -24, 0)
+  lines[#lines + 1] = string.format("Takes about %s to do; sold %s", ns.Minutes(t.play), t.sell_h and t.sell_h <= 0 and "instantly" or "within " .. ns.Hours(t.sell_h))
+  if t.fill and t.fill < 0.95 then
+    lines[#lines + 1] = string.format("|cffff9933About %d%% chance the cheap listings are still there|r", t.fill * 100)
+  end
+  if #who > 0 then lines[#lines + 1] = "Who: " .. table.concat(who, ", ") end
+  lines[#lines + 1] = " "
+  lines[#lines + 1] = "Steps:"
+  for i, st in ipairs(t.steps or {}) do lines[#lines + 1] = i .. ". " .. ns.StepText(st, t) end
+  lines[#lines + 1] = " "
+  lines[#lines + 1] = active and "|cff40ff40You're on this quest (see your tracker).|r"
+    or "|cffaaaaaaClick: start this as a quest.  Shift-click: post it to party chat.|r"
+  return lines
 end
 
 local function refresh(page)
-  local mode = ns.db.settings.mode or "hour"
-  for m, b in pairs(page.modes) do b:SetEnabled(m ~= mode) end
-  page.party:SetText(ns.db.settings.party and "Party" or "Solo")
-  page.unproven:SetText(ns.db.settings.unproven and "+ unproven" or "Proven only")
+  page.rank:Update()
+  page.who:Update()
+  page.show:Update()
   if not ns.HasData() then
-    page.info:SetText("No data from the app yet.\nIn the app: Setup -> In-game addon -> Install / Update, then /reload.")
-    page.list:Set({})
+    page.summary:SetText("No data from the WoW Gold Finder app yet.")
+    page.detail:SetText("In the app: Setup -> In-game addon -> Install addon, then type /reload here.")
+    page.list:Set({}, "Once the app has sent its data, the best gold-making tasks for you appear here.")
     return
   end
-  local members = ns.db.settings.party and ns.PartyMembers() or { { name = UnitName("player"), skills = select(2, ns.Professions()), me = true } }
+  local mode = ns.db.settings.mode or "hour"
+  local party = ns.db.settings.party and true or false
+  local members = party and ns.PartyMembers() or { { name = UnitName("player"), skills = select(2, ns.Professions()), me = true } }
   local skills, who = ns.PartySkills(members)
   local map = C_Map.GetBestMapForUnit("player")
   -- the game has the final word on what vendors buy: drop vendor tasks it says can't be sold
@@ -282,33 +360,40 @@ local function refresh(page)
   local chosen, totals = ns.Plan(tasks, mode, {
     budget = GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 12,
   })
-  page.info:SetText(string.format("Your %s: spend %s, about +%s in %s of play%s",
-    mode == "gold" and "gold plan" or mode == "hour" and "best use of your time" or "fastest gold",
-    ns.Money(totals.cost), ns.Money(totals.profit), ns.Minutes(totals.play),
-    totals.slowest > 0 and (", sold within " .. ns.Hours(totals.slowest)) or ""))
+  if #chosen > 0 then
+    page.summary:SetText(string.format("Spend %s now, make about |cff40ff40+%s|r in %s of play%s",
+      ns.Money(totals.cost + (totals.deposits or 0)), ns.Money(totals.profit), ns.Minutes(totals.play),
+      totals.slowest > 0 and (", all sold within " .. ns.Hours(totals.slowest)) or ""))
+  else
+    page.summary:SetText("Nothing worth doing right now with these choices.")
+  end
+  page.detail:SetText(string.format("Ranked by %s. Planning for %s. %s. Gold in your bags: %s.",
+    RANK_HELP[mode], party and string.format("your party (%d)", #members) or "just you",
+    ns.db.settings.unproven and "Including unproven tasks" or "Proven tasks only", ns.Money(GetMoney())))
   local rows = {}
   for _, t in ipairs(chosen) do
     local active = ns.db.quests[t.id]
     local by = {}
     for _, prof in ipairs(t.needs or {}) do if who[prof] then by[#by + 1] = who[prof] .. " (" .. prof .. ")" end end
+    local sub = {}
+    sub[#sub + 1] = (t.cost or 0) > 0 and ("costs " .. ns.Money(t.cost)) or "free"
+    sub[#sub + 1] = ns.Minutes(t.play)
+    sub[#sub + 1] = (t.sell_h and t.sell_h <= 0) and "sells instantly" or ("sells within " .. ns.Hours(t.sell_h))
+    if party and #by > 0 then sub[#sub + 1] = table.concat(by, ", ") end
     rows[#rows + 1] = {
-      left = (active and "|cff40ff40[on it]|r " or "") .. (t.title or "?") .. (t.verified and "" or " |cffff9933(unproven)|r"),
-      right = "+" .. ns.Money(ns.Expected(t)),
-      sub = string.format("%s%s, %s play, sold %s%s%s", t.cost > 0 and ("costs " .. ns.Money(t.cost)) or "free",
-        t.fill and t.fill < 0.95 and string.format(" (%d%% still listed)", t.fill * 100) or "",
-        ns.Minutes(t.play), ns.Hours(t.sell_h), #by > 0 and ("  -  " .. table.concat(by, ", ")) or "",
-        active and "" or "  -  click: accept, shift-click: share with party"),
-      color = active and { 0.6, 0.6, 0.6 } or nil,
-      tip = t.item,
+      left = t.title or "?",
+      right = "|cff40ff40+" .. ns.Money(ns.Expected(t)) .. "|r",
+      badge = active and "|cff40ff40on it|r" or (not t.verified and "|cffff9933unproven|r" or nil),
+      sub = table.concat(sub, "  -  "),
+      color = active and { 0.6, 0.9, 0.6 } or nil,
+      tip = taskTip(t, by, active),
       onClick = function()
         if IsShiftKeyDown() then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
       end,
     }
   end
-  if #rows == 0 then
-    rows[1] = { left = "Nothing fits right now.", sub = "Try another mode, include unproven tasks, or check back after the next snapshot." }
-  end
-  page.list:Set(rows)
+  page.list:Set(rows, ns.db.settings.unproven and "Nothing fits right now. Try another ranking, or check back after the next auction snapshot."
+    or "No proven tasks fit right now. Try another ranking, \"+ unproven\", or check back after the next auction snapshot.")
 end
 
 ns.AddTab("quests", "Quests", build, refresh, 1)

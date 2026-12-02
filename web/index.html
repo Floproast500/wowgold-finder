@@ -71,8 +71,8 @@
         <p class="muted" id="plan-intro">The best mix of trades, crafts and gathering for your gold and your time, right now. Tasks never compete for the same listings or buyers.</p>
       </div>
       <div class="row">
-        <div class="seg" data-opt="planMode"><button data-v="gold" class="on" title="Return on your gold per day it's tied up">Return on gold</button><button data-v="hour" title="Profit per hour you play (gathering counts)">Profit per hour</button><button data-v="quick" title="Gold you'll actually have back within a day">Quickest gold</button></div>
-        <div class="seg" data-opt="party"><button data-v="0" class="on">Solo</button><button data-v="1">Party</button></div>
+        <span class="seg-label">Rank by</span><div class="seg" data-opt="planMode"><button data-v="gold" class="on" title="Return on your gold per day it's tied up">Return on gold</button><button data-v="hour" title="Profit per hour you play (gathering counts)">Profit per hour</button><button data-v="quick" title="Gold you'll actually have back within a day">Quickest gold</button></div>
+        <span class="seg-label">Plan for</span><div class="seg" data-opt="party"><button data-v="0" class="on" title="Only your own professions">Just me</button><button data-v="1" title="Also your party members' professions (add them in My Character → Party)">My party</button></div>
       </div>
     </div>
     <div class="meta" id="plan-meta"></div>
@@ -92,7 +92,7 @@
         <p class="muted">Where your Mining, Herbalism, Skinning and Fishing make the most gold at your skill, valued at what buyers pay on your auction house, with a loop through each zone's best spots.</p>
       </div>
       <div class="row">
-        <div class="seg" data-opt="party"><button data-v="0" class="on">Solo</button><button data-v="1">Party</button></div>
+        <span class="seg-label">Plan for</span><div class="seg" data-opt="party"><button data-v="0" class="on" title="Only your own professions">Just me</button><button data-v="1" title="Also your party members' professions (add them in My Character → Party)">My party</button></div>
       </div>
     </div>
     <div class="meta" id="gathering-meta"></div>
@@ -116,7 +116,7 @@
         <p class="muted">Items with listings priced well under the rest of the market. Buy the cheap ones, relist just under the next price.</p>
       </div>
       <div class="row">
-        <div class="seg" data-house="flips"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
+        <span class="seg-label">Auction house</span><div class="seg" data-house="flips"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
         <input class="filter" data-filter="flips" placeholder="Filter…">
       </div>
     </div>
@@ -132,7 +132,7 @@
         <p class="muted" id="trends-coverage"></p>
       </div>
       <div class="row">
-        <div class="seg" data-house="trends"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
+        <span class="seg-label">Auction house</span><div class="seg" data-house="trends"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
         <input class="filter" data-filter="trends" placeholder="Filter…">
       </div>
     </div>
@@ -153,7 +153,7 @@
         <p class="muted">Every item on your auction house. Star items to build a watchlist; click any item for its chart.</p>
       </div>
       <div class="row">
-        <div class="seg" data-house="market"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
+        <span class="seg-label">Auction house</span><div class="seg" data-house="market"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
         <input class="filter" data-filter="market" placeholder="Search items…">
       </div>
     </div>
@@ -169,7 +169,7 @@
         <p class="muted">Listings cheaper than what a vendor pays for the item. Buy, then sell to any vendor. No risk, no auction house cut.</p>
       </div>
       <div class="row">
-        <div class="seg" data-house="vendor"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
+        <span class="seg-label">Auction house</span><div class="seg" data-house="vendor"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
         <input class="filter" data-filter="vendor" placeholder="Filter…">
       </div>
     </div>

@@ -96,26 +96,39 @@ end)
 -- the Party tab
 -------------------------------------------------------------------------------
 local function build(page)
-  page.info = ns.Text(page, "GameFontHighlight")
-  page.info:SetPoint("TOPLEFT", 4, -2)
-  page.info:SetWidth(530)
-  page.mode = ns.Button(page, "Party mode: off", 140, function()
-    ns.db.settings.party = not ns.db.settings.party
-    ns.RefreshOpen()
-  end)
-  page.mode:SetPoint("TOPRIGHT", -4, 0)
-  page.sync = ns.Button(page, "Sync with app", 110, function()
-    ns.Print("Saving for the app, then reloading. Wait ~30 seconds and press Load to get new party data.")
+  page.info = ns.OneLine(ns.Text(page, "GameFontHighlight"))
+  page.info:SetPoint("TOPLEFT", 2, -2)
+  page.info:SetPoint("TOPRIGHT", -2, -2)
+  page.info2 = ns.OneLine(ns.Text(page, "GameFontDisableSmall"))
+  page.info2:SetPoint("TOPLEFT", 2, -20)
+  page.info2:SetPoint("TOPRIGHT", -2, -20)
+  page.who = ns.Choice(page, "Plan for:", {
+    { value = false, label = "Just me", tip = "Quests and routes for your own professions only." },
+    { value = true, label = "My party", tip = "Quests and routes that use everyone's professions." },
+  }, function() return ns.db.settings.party and true or false end,
+     function(v) ns.db.settings.party = v ns.RefreshOpen() end, 92)
+  page.who:SetPoint("TOPLEFT", 2, -40)
+  page.sync = ns.Button(page, "Sync with app", 120, function()
+    ns.Print("Saving for the app and reloading. Wait about 30 seconds, then /reload once more to load your party's professions.")
     ReloadUI()
   end)
-  page.sync:SetPoint("TOPRIGHT", page.mode, "TOPLEFT", -6, 0)
-  page.list = ns.List(page, 34)
-  page.list:SetPoint("TOPLEFT", 0, -60)
-  page.list:SetPoint("BOTTOMRIGHT", -24, 0)
+  page.sync:SetPoint("TOPRIGHT", -2, -40)
+  page.sync:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Sync with app", 1, 0.82, 0)
+    GameTooltip:AddLine("Saves who's in your party for the app (it reloads your interface). The app looks up their "
+      .. "professions; about 30 seconds later, /reload once more to load them.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  page.sync:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  page.list = ns.List(page, 38)
+  page.list:SetPoint("TOPLEFT", 0, -68)
+  page.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  page.hint = ns.Hint(page, "Only you need the app and this addon; party members don't need anything installed.")
 end
 
 local function refresh(page)
-  page.mode:SetText(ns.db.settings.party and "Party mode: on" or "Party mode: off")
+  page.who:Update()
   local members = ns.PartyMembers()
   local unknown = 0
   local rows = {}
@@ -126,22 +139,30 @@ local function refresh(page)
     local where = m.map and C_Map.GetMapInfo(m.map)
     if not m.known then unknown = unknown + 1 end
     rows[#rows + 1] = {
-      left = (m.me and "You" or m.name) .. (m.level and ("  |cffaaaaaa" .. m.level .. "|r") or ""),
+      left = (m.me and "You" or m.name) .. (m.level and ("  |cffaaaaaalevel " .. m.level .. "|r") or ""),
       right = where and where.name or "",
       sub = m.known and (#skills > 0 and table.concat(skills, ", ") or "no professions")
-        or "professions not known yet: press Sync with app, wait ~30s, then /reload",
+        or "|cffff9933professions not known yet: click Sync with app|r",
       color = m.known and { 1, 1, 1 } or { 1, 0.6, 0.3 },
+      tip = m.known and { m.me and "You" or m.name, #skills > 0 and table.concat(skills, ", ") or "No professions" }
+        or { m.name, "The app doesn't know this character's professions yet.",
+             "Click Sync with app, wait about 30 seconds, then /reload. (Characters appear in Blizzard's data from level 10, after they log out once.)" },
     }
   end
   for _, q in pairs(ns.incoming) do
-    rows[#rows + 1] = { left = "Shared by " .. (q.from or "?") .. ": " .. (q.title or ""), right = "accept",
-                        color = { 1, 0.82, 0 }, onClick = function() ns.Accept(q); ns.incoming[q.id] = nil; ns.RefreshOpen() end }
+    rows[#rows + 1] = { left = "Shared by " .. (q.from or "?") .. ": " .. (q.title or ""), right = "|cff40ff40accept|r",
+                        sub = "A party member shared this quest. Click to accept it.", color = { 1, 0.82, 0 },
+                        tip = { q.title or "?", "Shared by " .. (q.from or "?"), "Click to accept it as your quest." },
+                        onClick = function() ns.Accept(q); ns.incoming[q.id] = nil; ns.RefreshOpen() end }
   end
   page.list:Set(rows)
-  page.info:SetText(#members > 1
-    and string.format("%d in your party%s. Party mode plans routes and quests with everyone's professions.", #members,
-      unknown > 0 and string.format(" (%d unknown to the app)", unknown) or "")
-    or "Not in a party. Party mode uses the professions of everyone you group with.")
+  if #members > 1 then
+    page.info:SetText(string.format("%d in your party%s", #members, unknown > 0 and string.format(", |cffff9933%d not known to the app yet|r", unknown) or ""))
+  else
+    page.info:SetText("You're not in a party.")
+  end
+  page.info2:SetText(ns.db.settings.party and "Party plans are on: quests and routes use everyone's professions."
+    or "Party plans are off: quests and routes use only your professions.")
 end
 
 ns.AddTab("party", "Party", build, refresh, 3)

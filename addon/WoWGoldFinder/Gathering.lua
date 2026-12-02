@@ -30,18 +30,39 @@ function ns.RouteQuest(zone)
 end
 
 local function build(page)
-  page.info = ns.Text(page, "GameFontHighlight")
-  page.info:SetPoint("TOPLEFT", 4, -2)
-  page.info:SetWidth(530)
-  page.list = ns.List(page, 34)
-  page.list:SetPoint("TOPLEFT", 0, -58)
-  page.list:SetPoint("BOTTOMRIGHT", -24, 0)
+  page.skills = ns.OneLine(ns.Text(page, "GameFontHighlight"))
+  page.skills:SetPoint("TOPLEFT", 2, -2)
+  page.skills:SetPoint("TOPRIGHT", -2, -2)
+  page.here = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
+  page.here:SetPoint("TOPLEFT", 2, -20)
+  page.here:SetPoint("TOPRIGHT", -2, -20)
+  page.next = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
+  page.next:SetPoint("TOPLEFT", 2, -34)
+  page.next:SetPoint("TOPRIGHT", -2, -34)
+  page.who = ns.Choice(page, "Plan for:", {
+    { value = false, label = "Just me", tip = "Zones for your own gathering professions." },
+    { value = true, label = "My party", tip = "Zones for everyone's gathering professions together." },
+  }, function() return ns.db.settings.party and true or false end,
+     function(v) ns.db.settings.party = v ns.RefreshOpen() end, 92)
+  page.who:SetPoint("TOPLEFT", 2, -54)
+  page.list = ns.List(page, 38)
+  page.list:SetPoint("TOPLEFT", 0, -82)
+  page.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  page.hint = ns.Hint(page, "Click a zone to start its gathering route as a quest, with waypoints on your map.")
+end
+
+local function colored(name, color)
+  local c = ns.COLOR_RGB[color or "grey"]
+  return string.format("|cff%02x%02x%02x%s|r", c[1] * 255, c[2] * 255, c[3] * 255, name)
 end
 
 local function refresh(page)
+  page.who:Update()
   if not ns.HasData() or not ns.Data().gather then
-    page.info:SetText("No gathering data from the app yet. In the app: Setup -> In-game addon -> Install / Update, then /reload.")
-    page.list:Set({})
+    page.skills:SetText("No gathering data from the app yet.")
+    page.here:SetText("In the app: Setup -> In-game addon -> Install addon, then type /reload here.")
+    page.next:SetText("")
+    page.list:Set({}, "Once the app has sent its data, the best gathering zones for your skill appear here.")
     return
   end
   local skills = skillsNow()
@@ -49,44 +70,50 @@ local function refresh(page)
   for prof, sk in pairs(skills) do
     if (ns.Data().gather.professions or {})[prof] then parts[#parts + 1] = prof .. " " .. sk end
   end
+  table.sort(parts)
   local map, zoneName = ns.Where()
   local zones = ns.RankZones(skills)
   local here
   for _, z in ipairs(zones) do if z.map == map then here = z end end
-  local lines = { (#parts > 0 and table.concat(parts, ", ") or "No gathering professions") ..
-    (ns.db.settings.party and "  |cffaaaaaa(whole party)|r" or "") }
+  page.skills:SetText(#parts > 0 and ("Your gathering skills: " .. table.concat(parts, ", ")
+    .. (ns.db.settings.party and "  |cffaaaaaa(whole party)|r" or "")) or "You have no gathering professions (Mining, Herbalism, Skinning, Fishing).")
   if here then
     local nodes = {}
-    for i = 1, math.min(4, #here.nodes) do
-      local n = here.nodes[i]
-      local c = ns.COLOR_RGB[n.color or "grey"]
-      nodes[#nodes + 1] = string.format("|cff%02x%02x%02x%s|r", c[1] * 255, c[2] * 255, c[3] * 255, n.name)
-    end
-    lines[2] = "Here in " .. (zoneName or here.name) .. ": " .. table.concat(nodes, ", ")
+    for i = 1, math.min(4, #here.nodes) do nodes[#nodes + 1] = colored(here.nodes[i].name, here.nodes[i].color) end
+    page.here:SetText("Here in " .. (zoneName or here.name) .. ": " .. table.concat(nodes, ", "))
   else
-    lines[2] = "Here in " .. (zoneName or "?") .. ": nothing you can gather"
+    page.here:SetText("Here in " .. (zoneName or "this zone") .. ": nothing you can gather")
   end
-  local unlock = ns.NextUnlocks(skills, 2)
-  if unlock[1] then
-    lines[3] = string.format("Next: %s at %s %d (+%d), ~%s per node", unlock[1].name, unlock[1].prof, unlock[1].skill,
-      unlock[1].away, ns.Money(unlock[1].value))
-  end
-  page.info:SetText(table.concat(lines, "\n"))
+  local unlock = ns.NextUnlocks(skills, 1)[1]
+  page.next:SetText(unlock and string.format("Next unlock: %s at %s %d (%d more points), about %s per node",
+    unlock.name, unlock.prof, unlock.skill, unlock.away, ns.Money(unlock.value)) or "")
   local rows = {}
   for i = 1, math.min(25, #zones) do
     local z = zones[i]
     local names = {}
-    for k = 1, math.min(3, #z.nodes) do names[k] = z.nodes[k].name end
+    for k = 1, math.min(3, #z.nodes) do names[k] = colored(z.nodes[k].name, z.nodes[k].color) end
+    local tip = { z.name, string.format("Nodes you can gather here: %d spots", z.count) }
+    for k = 1, math.min(6, #z.nodes) do
+      tip[#tip + 1] = string.format("  %s: %d spots, about %s each", colored(z.nodes[k].name, z.nodes[k].color), z.nodes[k].spawns, ns.Money(z.nodes[k].value))
+    end
+    if z.route then
+      tip[#tip + 1] = string.format("Route: about %s an hour, %.0f nodes an hour, %s per loop",
+        ns.Money(z.route.gold_h), z.route.nodes_h or 0, ns.Minutes(z.route.loop))
+    end
+    tip[#tip + 1] = "|cffaaaaaaOrange: always gives a skill point. Yellow: usually. Green: sometimes. Grey: never.|r"
+    tip[#tip + 1] = "|cffaaaaaaClick: start this route as a quest with waypoints.|r"
     rows[#rows + 1] = {
-      left = (z.map == map and "|cff40ff40> |r" or "") .. z.name,
-      right = z.route and (ns.Money(z.route.gold_h) .. "/h") or (ns.Money(z.avg) .. "/node"),
-      sub = table.concat(names, ", ") .. (z.route and string.format("  -  %.0f nodes/h, %s loop  -  click: start this route", z.route.nodes_h or 0, ns.Minutes(z.route.loop)) or ""),
+      left = (z.map == map and "|cff40ff40You are here: |r" or "") .. z.name,
+      right = z.route and ("|cff40ff40" .. ns.Money(z.route.gold_h) .. "/h|r") or ns.Money(z.avg),
+      badge = z.route and "" or "per node",
+      sub = table.concat(names, ", "),
+      tip = tip,
       onClick = function()
         if ns.Accept then ns.Accept(ns.RouteQuest(z)) end
       end,
     }
   end
-  page.list:Set(rows)
+  page.list:Set(rows, "No zones for your gathering skills yet.")
 end
 
 ns.AddTab("gathering", "Gathering", build, refresh, 2)
