@@ -67,6 +67,14 @@ class AddonFilesTest(unittest.TestCase):
             r = subprocess.run([LUAC, "-p", str(f)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, f"{f.name}: {r.stderr}")
 
+    def test_no_forbidden_apis(self):
+        """WoW: Forever's client blocks addons from the combat log (an "only available to the
+        Blizzard UI" warning in game): the addon must never touch it."""
+        for f in ADDON.glob("*.lua"):
+            text = f.read_text()
+            for name in ("CombatLogGetCurrentEventInfo", "COMBAT_LOG_EVENT"):
+                self.assertNotIn(name, text, f"{f.name} uses {name}")
+
     def test_tocs_list_existing_files_and_match(self):
         tocs = sorted(ADDON.glob("*.toc"))
         self.assertGreaterEqual(len(tocs), 2)

@@ -72,10 +72,18 @@ function ns.FarmRows(level, band)
 end
 
 -------------------------------------------------------------------------------
--- measuring your fights (combat log): fight length vs the model, and the time between kills
+-- measuring your fights. Addons may not read the combat log in this client (WoW blocks it
+-- and shows a warning), so a fight is the time you're in combat, and it's a kill when the
+-- creature you pulled is dead when combat ends. The time from leaving combat to the next
+-- pull is the time between kills (looting, walking, resting).
 -------------------------------------------------------------------------------
-local fights, lastKill, active = {}, nil, 0
-local DAMAGE = { SWING_DAMAGE = true, SPELL_DAMAGE = true, RANGE_DAMAGE = true, SPELL_PERIODIC_DAMAGE = true }
+local pulled, lastTarget, combatStart, lastEnd
+
+-- values the game hides from addons (in combat, in instances) are treated as unknown
+local function plain(v)
+  if issecretvalue and issecretvalue(v) then return nil end
+  return v
+end
 
 local function npcOf(guid)
   if type(guid) ~= "string" then return nil end
@@ -89,6 +97,18 @@ local function levelOf(npc)
     if r.npc == npc then return ((r.min or r.max) + (r.max or r.min)) / 2 end
   end
   return nil
+end
+
+-- the creature you have targeted: {npc, guid, level} or nil
+local function readTarget()
+  if not UnitExists or not plain(UnitExists("target")) then return nil end
+  local ok, guid = pcall(UnitGUID, "target")
+  guid = ok and plain(guid) or nil
+  local npc = npcOf(guid)
+  if not npc then return nil end
+  local okl, lvl = pcall(UnitLevel, "target")
+  lvl = okl and plain(lvl) or nil
+  return { npc = npc, guid = guid, level = (type(lvl) == "number" and lvl > 0) and lvl or levelOf(npc) }
 end
 
 local function ewma(old, new, w) if not old then return new end return old * (1 - w) + new * w end
@@ -111,34 +131,34 @@ function ns.RecordFight(npc, seconds, mobLevel, gap)
   end
 end
 
-ns.On("COMBAT_LOG_EVENT_UNFILTERED", function()
-  if not CombatLogGetCurrentEventInfo or not ns.db then return end
-  local ok, _, sub, _, src, _, _, _, dst = pcall(CombatLogGetCurrentEventInfo)
-  if not ok or not sub then return end
+ns.On("PLAYER_TARGET_CHANGED", function()
+  local t = readTarget()
+  if t then t.at = GetTime and GetTime() or time() lastTarget = t end
+end)
+
+ns.On("PLAYER_REGEN_DISABLED", function()
   local now = GetTime and GetTime() or time()
-  if DAMAGE[sub] and (src == UnitGUID("player") or (UnitGUID("pet") and src == UnitGUID("pet"))) and not fights[dst] then
-    local npc = npcOf(dst)
-    if npc then
-      local lvl
-      if UnitGUID("target") == dst then lvl = UnitLevel("target") end
-      fights[dst] = { start = now, npc = npc, level = (lvl and lvl > 0) and lvl or levelOf(npc),
-                      gap = (active == 0 and lastKill) and (now - lastKill) or nil }
-      active = active + 1
-    end
-  elseif sub == "UNIT_DIED" and fights[dst] then
-    local f = fights[dst]
-    fights[dst] = nil
-    active = math.max(0, active - 1)
-    lastKill = now
-    ns.RecordFight(f.npc, now - f.start, f.level, f.gap)
+  combatStart = now
+  pulled = readTarget() or lastTarget
+  if pulled then pulled.gap = lastEnd and (now - lastEnd) or nil end
+end)
+
+ns.On("PLAYER_REGEN_ENABLED", function()
+  if not combatStart or not ns.db then return end
+  local now = GetTime and GetTime() or time()
+  local seconds = now - combatStart
+  combatStart = nil
+  local p = pulled
+  pulled = nil
+  if not p then return end
+  local t = readTarget()
+  local ok, dead = pcall(UnitIsDead, "target")
+  dead = ok and plain(dead)
+  if dead and t and t.guid == p.guid then
+    lastEnd = now
+    ns.RecordFight(p.npc, seconds, p.level, p.gap)
     if ns.UpdateTracker then ns.UpdateTracker() end
   end
-end)
-ns.On("PLAYER_REGEN_ENABLED", function()  -- out of combat: forget fights that never ended (evade, flee)
-  local now = GetTime and GetTime() or time()
-  for g, f in pairs(fights) do if now - f.start > 60 then fights[g] = nil end end
-  active = 0
-  for _ in pairs(fights) do active = active + 1 end
 end)
 
 -------------------------------------------------------------------------------

@@ -386,10 +386,10 @@ ns.On("WGF_READY", function()
         local pos = C_Map.GetPlayerMapPosition(map, "player")
         local w = list[wp[id]]
         if pos and w then
-          local x, y = pos:GetXY()
+          local x, y = ns.XY(pos)
           -- arrived, or Blizzard cleared the pin because you got there first
           local cleared = pinned[id] and C_Map.HasUserWaypoint and not C_Map.HasUserWaypoint()
-          if closeTo(map, w, x, y) or (cleared and closeTo(map, w, x, y, 3)) then
+          if x and (closeTo(map, w, x, y) or (cleared and closeTo(map, w, x, y, 3))) then
             arrived(id, q)
           end
         end

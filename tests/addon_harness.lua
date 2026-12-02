@@ -31,7 +31,11 @@ Frame.__index = function(t, k)
 end
 function Frame:SetScript(name, fn) self.scripts = self.scripts or {}; self.scripts[name] = fn end
 function Frame:GetScript(name) return self.scripts and self.scripts[name] end
-function Frame:RegisterEvent(e) self.events = self.events or {}; self.events[e] = true end
+local FORBIDDEN_EVENTS = { COMBAT_LOG_EVENT_UNFILTERED = true, COMBAT_LOG_EVENT = true }
+function Frame:RegisterEvent(e)
+  if FORBIDDEN_EVENTS[e] then fail("registered " .. e .. ": WoW blocks addons from the combat log") end
+  self.events = self.events or {}; self.events[e] = true
+end
 function Frame:Show() self.shown = true end
 function Frame:Hide() self.shown = false end
 function Frame:SetShown(v) self.shown = v and true or false end
@@ -80,16 +84,16 @@ function strsplit(sep, str)
   for part in (str .. sep):gmatch("(.-)" .. sep:gsub("%-", "%%-")) do out[#out + 1] = part end
   return unpack(out)
 end
-local CLEU = {}
-function CombatLogGetCurrentEventInfo() return unpack(CLEU) end
+function CombatLogGetCurrentEventInfo() fail("called CombatLogGetCurrentEventInfo: WoW blocks addons from the combat log") end
 function UnitGUID(u)
   if u == "player" then return "Player-1-00000001" end
   if u == "target" then return TARGET_GUID end
   return nil
 end
+function UnitIsDead(u) return u == "target" and TARGET_DEAD or false end
 function GetMoney() return MONEY end
 PLAYER_LEVEL = 34
-function UnitLevel(u) return u == "player" and PLAYER_LEVEL or 30 end
+function UnitLevel(u) if u == "player" then return PLAYER_LEVEL end if u == "target" then return TARGET_LEVEL or 30 end return 30 end
 function UnitFactionGroup() return "Horde" end
 function UnitName(u)
   if u == "player" then return "Brumboldt" end
@@ -100,7 +104,7 @@ function UnitFullName(u)
   if u == "player" then return "Brumboldt", "Doomlet" end
   if u == "party1" then return "Tessa", "Ironbrook" end
 end
-function UnitExists(u) return u == "party1" end
+function UnitExists(u) return u == "party1" or (u == "target" and TARGET_GUID ~= nil) end
 function UnitReaction() return 5 end
 function IsInGroup() return true end
 function IsInRaid() return false end
@@ -614,19 +618,27 @@ step("farming tab and kill speed", function()
   local rows = ns.FarmRows(10, "level")
   if #rows == 0 then error("nothing to farm at level 10") end
   local before = rows[1].kills
-  -- fight: hit a creature, it dies 8 s later, 5 s to the next one, twelve times
+  -- fight: target a creature, pull it, it dies 8 s later, 5 s to the next pull, twelve times
   local target = rows[1].row
   ns.db.combat = nil
+  local function fight(guid, seconds, dies)
+    TARGET_GUID, TARGET_LEVEL, TARGET_DEAD = guid, target.max, false
+    fire("PLAYER_TARGET_CHANGED")
+    fire("PLAYER_REGEN_DISABLED")
+    NOW = NOW + seconds
+    TARGET_DEAD = dies
+    fire("PLAYER_REGEN_ENABLED")
+  end
   for k = 1, 12 do
-    local guid = "Creature-0-1-2-3-" .. target.npc .. "-" .. k
-    TARGET_GUID = guid
-    CLEU = { NOW, "SWING_DAMAGE", false, "Player-1-00000001", "Brumboldt", 0, 0, guid }
-    ns.Fire("COMBAT_LOG_EVENT_UNFILTERED")
-    NOW = NOW + 8
-    CLEU = { NOW, "UNIT_DIED", false, "", "", 0, 0, guid }
-    ns.Fire("COMBAT_LOG_EVENT_UNFILTERED")
+    fight("Creature-0-1-2-3-" .. target.npc .. "-" .. k, 8, true)
     NOW = NOW + 5
   end
+  -- running away (it's still alive) isn't a kill
+  fight("Creature-0-1-2-3-" .. target.npc .. "-77", 6, false)
+  NOW = NOW + 5
+  -- a player isn't a creature
+  fight("Player-1-00000002", 6, true)
+  NOW = NOW + 5
   local c = ns.Combat()
   if not c or c.kills ~= 12 then error("fights not measured") end
   if math.abs(c.downtime - 5) > 0.01 then error("time between kills wrong: " .. tostring(c.downtime)) end
@@ -640,12 +652,13 @@ step("farming tab and kill speed", function()
   for _, qq in pairs(ns.db.quests) do if qq.task.kind == "farm" then q = qq end end
   if not q then error("farming quest not started") end
   if not q.task.spots or #q.task.spots == 0 then error("farm quest has no spawn spots") end
-  local guid = "Creature-0-1-2-3-" .. q.task.npc .. "-99"
-  CLEU = { NOW, "SPELL_DAMAGE", false, "Player-1-00000001", "Brumboldt", 0, 0, guid }
-  ns.Fire("COMBAT_LOG_EVENT_UNFILTERED")
+  TARGET_GUID, TARGET_DEAD = "Creature-0-1-2-3-" .. q.task.npc .. "-99", false
+  fire("PLAYER_TARGET_CHANGED")
+  fire("PLAYER_REGEN_DISABLED")
   NOW = NOW + 9
-  CLEU = { NOW, "UNIT_DIED", false, "", "", 0, 0, guid }
-  ns.Fire("COMBAT_LOG_EVENT_UNFILTERED")
+  TARGET_DEAD = true
+  fire("PLAYER_REGEN_ENABLED")
+  TARGET_GUID, TARGET_DEAD = nil, false
   if (q.kills or 0) ~= 1 then error("kill not counted for the farming quest") end
   ns.UpdateTracker()
   ns.Finish(q.task.id)

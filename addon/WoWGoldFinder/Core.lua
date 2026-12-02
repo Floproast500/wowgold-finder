@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 ns = ns or {}
 ns.name = ADDON or "WoWGoldFinder"
-ns.version = "1.9.0"
+ns.version = "1.9.1"
 
 local floor, max, min = math.floor, math.max, math.min
 
@@ -21,6 +21,21 @@ function ns.HasData()
 end
 
 -- {mv, sale, soldPerDay, proven(1/0), cheapest} -> table, for your faction's house (or Blackwater)
+-- a value the game hides from addons (in combat or instances) counts as unknown
+function ns.Plain(v)
+  if issecretvalue and issecretvalue(v) then return nil end
+  return v
+end
+
+-- x, y of a map position (nil when the game hides it)
+function ns.XY(pos)
+  if not pos then return nil end
+  local x, y = pos:GetXY()
+  x, y = ns.Plain(x), ns.Plain(y)
+  if type(x) ~= "number" or type(y) ~= "number" then return nil end
+  return x, y
+end
+
 function ns.Price(itemID, blackwater)
   local d = WoWGoldFinderData
   if not d then return nil end

@@ -50,7 +50,7 @@ function ns.PlayerWorld()
   if not map then return nil end
   local pos = C_Map.GetPlayerMapPosition(map, "player")
   if not pos then return nil end
-  local mx, my = pos:GetXY()
+  local mx, my = ns.XY(pos)
   if not mx then return nil end
   return ns.MapToWorld(map, mx, my)
 end
@@ -342,7 +342,7 @@ local function drawMinimap()
   local radius = viewRadius()
   local scale = (Minimap:GetWidth() or 140) / (2 * radius)
   local rotate = GetCVar and GetCVar("rotateMinimap") == "1"
-  local facing = rotate and GetPlayerFacing and (GetPlayerFacing() or 0) or 0
+  local facing = rotate and GetPlayerFacing and ns.Plain(GetPlayerFacing()) or 0
   local cs, sn = math.cos(facing), math.sin(facing)
   local step = radius / 9
   local path = st.path

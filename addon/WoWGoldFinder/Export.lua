@@ -47,7 +47,7 @@ function ns.Where()
   local x, y
   if map and C_Map.GetPlayerMapPosition then
     local pos = C_Map.GetPlayerMapPosition(map, "player")
-    if pos then x, y = pos:GetXY() end
+    if pos then x, y = ns.XY(pos) end
   end
   local zone = GetZoneText and GetZoneText() or nil
   if map and C_Map.GetMapInfo then
@@ -58,7 +58,7 @@ function ns.Where()
       if not parent then break end
       if x and C_Map.GetPlayerMapPosition then
         local pos = C_Map.GetPlayerMapPosition(info.parentMapID, "player")
-        if pos then x, y = pos:GetXY() end
+        if pos then x, y = ns.XY(pos) end
       end
       map, info = info.parentMapID, parent
     end
