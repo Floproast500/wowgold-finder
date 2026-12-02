@@ -514,11 +514,7 @@ class App:
         loc = (p.get("location") or {}).get("map_id")
         if loc:
             out.append(int(loc))
-        try:
-            out += [r["map_id"] for r in self.run_gathering(p)["routes"][:2]]
-            out += [r["map_id"] for r in self.run_farming(p)["rows"][:2]]
-        except Exception:  # noqa: BLE001 - optional
-            pass
+        # (every zone's ground ships with the app: this only fills in zones it doesn't have)
         seen, order = set(), []
         for m in out:
             if m not in seen:

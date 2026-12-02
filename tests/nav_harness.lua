@@ -41,6 +41,7 @@ ns_ref.Print = function() end
 ns_ref.Plain = function(v) return v end
 ns_ref.XY = function(pos) if pos then return pos:GetXY() end end
 dofile(NAV_FILE)
+if arg[7] then dofile(arg[7]) end  -- optional: walkable ground
 local chunk = assert(loadfile(ADDON_DIR .. "/Navigate.lua"))
 chunk("WoWGoldFinder", ns_ref)
 local ns = ns_ref
@@ -56,9 +57,17 @@ local mx, my = ns.WorldToMap(1001, gx, gy)
 local gm = 1001
 if not mx or mx < 0 or mx > 1 or my < 0 or my > 1 then gm = 1002 mx, my = ns.WorldToMap(1002, gx, gy) end
 ns.NavigateTo(gm, mx, my, "test")
+for _ = 1, 2000 do ns.StepTerrain() end  -- the game gives it a slice every frame
+ns.UpdateNavLine()
 local shown = 0
 for _, t in ipairs(textures) do if t.shown then shown = shown + 1 end end
 print("DOTS " .. shown)
 local pts = ns.NavMapPoints(1001) or {}
 print("MAPDOTS " .. #pts)
+local st = ns.navState
+local rough = 0
+for _ in pairs(st.rough or {}) do rough = rough + 1 end
+local through = {}
+for k = 1, #st.path, 2 do through[#through + 1] = string.format("%.0f,%.0f", st.path[k], st.path[k + 1]) end
+print("GROUND " .. tostring(st.terrain) .. " ROUGH " .. rough .. " VIA " .. table.concat(through, " "))
 print("OK")

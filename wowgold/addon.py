@@ -589,7 +589,11 @@ def _terrain_lua(db):
             zones.append((z.get("at", 0), key[8:], z))
     zones.sort(reverse=True)
     zones = zones[:terrain.KEEP_ZONES]
-    stamp = ",".join(f"{k}:{z.get('at')}" for _at, k, z in sorted(zones, key=lambda t: t[1]))
+    # every zone that ships with the app (zones read here since then win)
+    b = terrain.bundled()
+    here = {k for _at, k, _z in zones}
+    zones += [(0, k, z) for k, z in (b.get("zones") or {}).items() if k not in here]
+    stamp = f"b{b.get('made')}:" + ",".join(f"{k}:{z.get('at')}" for _at, k, z in sorted(zones, key=lambda t: t[1]))
     if not zones:
         return "WoWGoldFinderTerrain = nil\n", stamp, []
     data = {"q": terrain.Q, "zones": {k: {"cont": z["cont"], "bounds": z["bounds"], "rows": z["rows"], "cols": z["cols"],

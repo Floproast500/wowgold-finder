@@ -145,7 +145,8 @@ function ns.DrawRouteDots()
   local line, straight = nil, false
   if ns.NavMapPoints then line, straight = ns.NavMapPoints(mapID) end
   for _, p in ipairs(line or {}) do
-    dot(p[1] * 1000, p[2] * 1000, size * 0.8, straight and 1 or 0.3, straight and 0.6 or 0.9, straight and 0.2 or 1)
+    local rough = p[3]
+    dot(p[1] * 1000, p[2] * 1000, size * 0.8, rough and 1 or 0.3, rough and 0.6 or 0.9, rough and 0.2 or 1)
   end
 end
 

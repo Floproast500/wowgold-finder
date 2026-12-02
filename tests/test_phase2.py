@@ -342,3 +342,34 @@ class NavigationTest(unittest.TestCase):
                 self.assertAlmostEqual(a[1], b[1], delta=0.2)
             self.assertGreater(int(out.stdout.split("DOTS ")[1].split()[0]), 3)  # a line on the minimap
             self.assertGreater(int(out.stdout.split("MAPDOTS ")[1].split()[0]), 3)  # and on the world map
+
+
+class StitchedRouteTest(unittest.TestCase):
+    def test_zone_to_zone_over_the_ground(self):
+        """With ground data for both zones, a route to the next zone goes through the crossing and
+        every leg follows the ground (nothing drawn as approximate)."""
+        import shutil
+        import subprocess
+        from wowgold import addon, luaparse, terrain
+        lua = shutil.which("lua5.1")
+        if not lua:
+            self.skipTest("lua5.1 not installed")
+        nav = navigation.build(nav_world())
+        n = math_ceil = -(-1000 // terrain.Q)  # squares per side
+        n = int(n)
+        row = "1:" + terrain._b36(n)
+        ground = {"q": terrain.Q, "zones": {
+            "1001": {"cont": "0", "bounds": [0, 0, 1000, 1000], "rows": n, "cols": n, "data": [row] * n},
+            "1002": {"cont": "0", "bounds": [0, 1000, 1000, 2000], "rows": n, "cols": n, "data": [row] * n}}}
+        d = Path(tempfile.mkdtemp(prefix="wowgold-stitch-"))
+        (d / "Nav.lua").write_text(addon.nav_lua(nav))
+        (d / "Ground.lua").write_text("WoWGoldFinderTerrain = " + luaparse.dumps(ground, compact_depth=3))
+        here = Path(__file__).parent
+        out = subprocess.run([lua, str(here / "nav_harness.lua"), str(here.parent / "addon" / "WoWGoldFinder"),
+                              str(d / "Nav.lua"), "100", "100", "100", "1900", str(d / "Ground.lua")],
+                             capture_output=True, text=True, timeout=60)
+        self.assertIn("OK", out.stdout, out.stdout + out.stderr)
+        line = out.stdout.split("GROUND ")[1].split("\n")[0]
+        self.assertTrue(line.startswith("true ROUGH 0"), line)
+        via = [tuple(float(v) for v in p.split(",")) for p in line.split(" VIA ")[1].split()]
+        self.assertTrue(any(abs(x - 500) < 6 and abs(y - 1000) < 6 for x, y in via), via)  # through the crossing

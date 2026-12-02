@@ -394,7 +394,7 @@ function ns.TerrainRoute(z, sx, sy, gx, gy, budget)
     if g <= best[id] then
       n = n + 1
       if n > (budget or 300000) then return nil end
-      if inCo and n % 2500 == 0 then coroutine.yield() end
+      if inCo and n % 700 == 0 then coroutine.yield() end  -- about 5 ms a frame
       for dr = -1, 1 do
         for dc = -1, 1 do
           if (dr ~= 0 or dc ~= 0) and walk(z, r + dr, c + dc)
@@ -460,50 +460,83 @@ local function onRoute(path, px, py)
   return bestD, bestK
 end
 
-local worker  -- the terrain path being worked out (a coroutine, a slice per frame)
+local worker  -- the path being worked out (a coroutine, a slice per frame)
+
+-- the smallest zone grid holding both points
+local function gridFor(c, ax, ay, bx, by)
+  local t = terrain()
+  if not t or not t.zones then return nil end
+  local best, bestArea
+  for id, z in pairs(t.zones) do
+    local b = z.bounds
+    if z.cont == c and ax >= b[1] and ax <= b[3] and ay >= b[2] and ay <= b[4]
+        and bx >= b[1] and bx <= b[3] and by >= b[2] and by <= b[4] then
+      local area = (b[3] - b[1]) * (b[4] - b[2])
+      if not best or area < bestArea then best, bestArea = z, area end
+    end
+  end
+  return best
+end
+
+-- the whole walk: over the ground of one zone, or zone to zone through the passes with every
+-- leg over the ground. -> points, rough (segments without ground data: {[k] = true}), partial
+local function buildPath(c, px, py, gx, gy)
+  local z = gridFor(c, px, py, gx, gy)
+  if z then
+    local pts, reached = ns.TerrainRoute(z, px, py, gx, gy)
+    if pts then
+      local rough = {}
+      if not reached then rough[#pts - 1] = true pts[#pts + 1] = gx pts[#pts + 1] = gy end
+      return pts, rough, not reached
+    end
+  end
+  local net = ns.Route(c, px, py, gx, gy) or { px, py, gx, gy }
+  local out, rough, partial = {}, {}, false
+  for k = 1, #net - 3, 2 do
+    local ax, ay, bx, by = net[k], net[k + 1], net[k + 2], net[k + 3]
+    local zz = gridFor(c, ax, ay, bx, by)
+    local leg, reached
+    if zz then leg, reached = ns.TerrainRoute(zz, ax, ay, bx, by) end
+    if #out == 0 then out[1], out[2] = ax, ay end
+    if leg then
+      for q = 3, #leg do out[#out + 1] = leg[q] end
+      if not reached then rough[#out - 1] = true out[#out + 1] = bx out[#out + 1] = by partial = partial or k + 3 >= #net end
+    else
+      rough[#out - 1] = true
+      out[#out + 1] = bx
+      out[#out + 1] = by
+    end
+  end
+  return out, rough, partial
+end
 
 local function reroute(st, px, py)
   st.routed = GetTime and GetTime() or time()
-  -- on mapped ground: a walking path over the terrain
-  local z = ns.TerrainAt(st.cont, st.gx, st.gy)
-  if z and ns.TerrainAt(st.cont, px, py) == z then
-    st.waitTerrain = nil
-    local co = coroutine.create(function() return ns.TerrainRoute(z, px, py, st.gx, st.gy) end)
-    worker = { co = co, st = st, px = px, py = py }
-    if not st.path then st.path, st.straight = { px, py, st.gx, st.gy }, true end
-    ns.StepTerrain()
-    return
-  end
-  -- elsewhere: the network (cliffs mapped by hand, passes between zones); the terrain takes
-  -- over once you're in the goal's zone
-  st.waitTerrain = z and true or nil
-  local path = ns.Route(st.cont, px, py, st.gx, st.gy)
-  st.straight, st.terrain, st.partial = path == nil, false, false
-  st.path = path or { px, py, st.gx, st.gy }
-  if ns.DrawRouteDots then ns.DrawRouteDots() end
+  local c, gx, gy = st.cont, st.gx, st.gy
+  worker = { co = coroutine.create(function() return buildPath(c, px, py, gx, gy) end), st = st, px = px, py = py }
+  if not st.path then st.path, st.rough = { px, py, gx, gy }, { [1] = true } end
+  ns.StepTerrain()
 end
 
 -- work on the terrain path for a moment (called every frame until it's done)
 function ns.StepTerrain()
   if not worker then return end
-  local ok, pts, reached = coroutine.resume(worker.co)
+  local ok, pts, rough, partial = coroutine.resume(worker.co)
   if not ok then worker = nil return end
   if coroutine.status(worker.co) ~= "dead" then return end
   local st = worker.st
-  local worker_px, worker_py = worker.px, worker.py
   worker = nil
-  if st ~= ns.navState then return end
-  if pts and #pts >= 4 then
-    if not reached then pts[#pts + 1] = st.gx pts[#pts + 1] = st.gy end  -- the last bit: no way on foot
-    st.path, st.terrain, st.straight, st.partial = pts, true, false, not reached
-    if not reached and not st.warned then
-      st.warned = true
-      ns.Print("That spot can't be reached on foot from here (probably a bridge or a lift): the line goes as close as the ground allows, the orange part is the rest.")
-    end
-  else  -- no way over the ground (or too far to work out): the network line
-    local path = ns.Route(st.cont, worker_px or st.gx, worker_py or st.gy, st.gx, st.gy)
-    st.path = path or { worker_px or st.gx, worker_py or st.gy, st.gx, st.gy }
-    st.terrain, st.partial, st.straight = false, false, path == nil
+  if st ~= ns.navState or not pts then return end
+  st.path, st.rough, st.partial = pts, rough or {}, partial
+  local any = false
+  for _ in pairs(st.rough) do any = true break end
+  st.terrain = not any
+  if partial and not st.warned then
+    st.warned = true
+    ns.Print("That spot can't be reached on foot from here (probably a bridge or a lift): the line goes as close as the ground allows, the orange part is the rest.")
+  elseif not st.terrain and not st.warned then
+    st.warned = true
+    ns.Print("Part of the way has no walking path (a lift, a bridge or a boat): that part of the line is orange.")
   end
   if ns.DrawRouteDots then ns.DrawRouteDots() end
 end
@@ -605,8 +638,7 @@ local function drawMinimap()
         tex:SetSize(4, 4)
         dots[n] = tex
       end
-      local approx = st.straight or (not st.terrain and ns.TerrainAt(st.cont, wx, wy) ~= nil)
-        or (st.partial and k >= #path - 3)
+      local approx = st.rough and st.rough[k]
       tex:SetColorTexture(approx and 1 or 0.3, approx and 0.6 or 0.9, approx and 0.2 or 1, 0.95)
       tex:ClearAllPoints()
       tex:SetPoint("CENTER", mini, "CENTER", ox, oy)
@@ -638,10 +670,10 @@ function ns.NavMapPoints(mapID)
     local steps = max(1, floor(len / step))
     for s = 0, steps - 1 do
       local mx, my = ns.WorldToMap(mapID, ax + (bx - ax) * s / steps, ay + (by - ay) * s / steps)
-      if mx and mx >= 0 and mx <= 1 and my >= 0 and my <= 1 then out[#out + 1] = { mx, my } end
+      if mx and mx >= 0 and mx <= 1 and my >= 0 and my <= 1 then out[#out + 1] = { mx, my, st.rough and st.rough[k] } end
     end
   end
-  return out, st.straight or (not st.terrain and ns.TerrainAt(st.cont, st.gx, st.gy) ~= nil)
+  return out, not st.terrain
 end
 
 -------------------------------------------------------------------------------
@@ -685,8 +717,6 @@ ns.On("WGF_READY", function()
     if (px - st.gx) ^ 2 + (py - st.gy) ^ 2 < ARRIVED * ARRIVED then return end
     if not st.path then reroute(st, px, py) return end
     if worker then return end
-    -- walked into the goal's zone: switch to a path over its ground
-    if st.waitTerrain and ns.TerrainAt(st.cont, st.gx, st.gy) == ns.TerrainAt(st.cont, px, py) then reroute(st, px, py) return end
     local off = onRoute(st.path, px, py)
     if off > OFF_ROUTE and now - (st.routed or 0) > REROUTE_EVERY then reroute(st, px, py) end
   end)

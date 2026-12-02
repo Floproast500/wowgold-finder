@@ -10,9 +10,11 @@ use a rope bridge between two mesas; it finds the way around on the ground inste
 
 World coordinates: x runs north, y runs west (yards)."""
 import csv
+import gzip
 import io
 import json
 import math
+import os
 import struct
 import time
 import urllib.request
@@ -25,7 +27,26 @@ MAX_SLOPE = 1.1          # rise over run you can still walk up (about 48 degrees
 SWIM_DEPTH = 1.0         # water deeper than this over the ground: swim instead
 MIN_AREA = 150           # walkable patches smaller than this many squares are dropped (ledges)
 MAX_ZONE_YARDS = 11000   # bigger "zones" are continents or world maps: no grid for those
-KEEP_ZONES = 12          # zones sent to the addon (the most recently wanted)
+KEEP_ZONES = 12          # zones read on demand sent to the addon (the most recently wanted)
+BUNDLE_NAME = "terrain_grids.json.gz"  # every zone, prebuilt (tools/build_terrain.py), ships with the app
+# where the prebuilt grids are ("" = none, e.g. in tests)
+BUNDLE_PATH = os.environ.get("WOWGOLD_TERRAIN_BUNDLE", str(os.path.join(os.path.dirname(__file__), BUNDLE_NAME)))
+_bundle = None
+
+
+def bundled():
+    """The prebuilt walk grids that ship with the app: {"q", "build", "made", "zones": {map: zone}}."""
+    global _bundle
+    if _bundle is None or _bundle[0] != BUNDLE_PATH:
+        data = {"zones": {}}
+        if BUNDLE_PATH and os.path.exists(BUNDLE_PATH):
+            try:
+                with gzip.open(BUNDLE_PATH, "rt", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                data = {"zones": {}}
+        _bundle = (BUNDLE_PATH, data)
+    return _bundle[1]
 USER_AGENT = "wowgold-local/1.0"
 
 
@@ -404,6 +425,10 @@ def build_zone(db, ui, bounds, cont, base, version, progress=None):
 def sync(db, wanted, nav_maps, base, product, max_zones=2, progress=None):
     """Walk grids for the wanted zone maps (most wanted first) that aren't built for the
     current client build yet; at most max_zones per run. -> [zone maps built]"""
+    have_built = bundled().get("zones") or {}
+    wanted = [ui for ui in wanted if str(ui) not in have_built]  # shipped with the app already
+    if not wanted:
+        return []
     version = _version(base, product)
     built = []
     for ui in wanted:

@@ -108,6 +108,38 @@ class TerrainTest(unittest.TestCase):
         r = subprocess.run([shutil.which("luac5.1") or "luac", "-p", str(f)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_prebuilt_zones_ship_to_the_addon(self):
+        """Every zone's ground ships with the app: it goes to the addon without downloading, and
+        the download job skips those zones."""
+        import gzip
+        _rows, labels = grid()
+        b = Path(tempfile.mkdtemp(prefix="wowgold-bundle-")) / terrain.BUNDLE_NAME
+        b.write_bytes(gzip.compress(json.dumps({"q": terrain.Q, "build": "1", "made": 5, "zones": {
+            "9001": {"cont": "0", "bounds": list(BOUNDS), "rows": 128, "cols": 128, "data": terrain.encode(labels)}}}).encode()))
+        db = DB(Path(tempfile.mkdtemp(prefix="wowgold-terrain-")) / "t.db")
+        db.kv_set("nav", {"conts": {}, "maps": {}})
+        old_path, old_get = terrain.BUNDLE_PATH, terrain._get
+        terrain.BUNDLE_PATH = str(b)
+
+        def no_downloads(url, timeout=60):
+            raise AssertionError("downloaded " + url)
+        terrain._get = no_downloads
+        wow = Path(tempfile.mkdtemp(prefix="wowgold-wow-")) / "_forever_"
+        (wow / "Interface" / "AddOns" / "WoWGoldFinder").mkdir(parents=True)
+        old = _os.environ.get("WOWGOLD_WOW_DIR")
+        _os.environ["WOWGOLD_WOW_DIR"] = str(wow)
+        try:
+            self.assertEqual(terrain.sync(db, [9001], {"9001": [0, *BOUNDS]}, "http://fake", "wowf"), [])
+            self.assertTrue(addon.write_nav(db))
+            text = (wow / "Interface" / "AddOns" / "WoWGoldFinder" / addon.NAV_FILE).read_text()
+            self.assertIn('["9001"]', text)
+        finally:
+            terrain.BUNDLE_PATH, terrain._get = old_path, old_get
+            if old is None:
+                _os.environ.pop("WOWGOLD_WOW_DIR", None)
+            else:
+                _os.environ["WOWGOLD_WOW_DIR"] = old
+
     def test_addon_finds_the_same_paths(self):
         lua = shutil.which("lua5.1")
         if not lua:
