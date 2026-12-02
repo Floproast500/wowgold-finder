@@ -8,7 +8,7 @@ local tracker
 local wp = {}     -- current waypoint per quest
 local skipped = {} -- stops skipped in a row (unreachable on foot) per quest
 local pinned = {} -- quests whose stop is on Blizzard's map pin (it clears itself when you arrive)
-local ARRIVE_YARDS = 60     -- close enough that the stop's spots are on your minimap
+local ARRIVE_YARDS = 40
 local VISIT_SECONDS = 60    -- after arriving: mined something nearby within this long = the stop had a node
 local NEAR_YARDS = 70       -- "nearby" for that
 local MINED_FRESH = 15 * 60 -- a node you mined comes back after about this long
@@ -114,8 +114,68 @@ local function stopHistory(map, x, y)
 end
 ns.StopHistory = stopHistory
 
+local VISIT_COOLDOWN = 10 * 60  -- a spot you just checked: not again for this long
+local spotScore
+local GATHER_SECONDS = 15       -- mining or picking, once you're there
+
+local function playerAt(map)
+  local m, _, x, y = ns.Where()
+  if m ~= map or not x then return nil end
+  return x * 1000, y * 1000
+end
+
+-- gathering: the spot most worth going to from where you are (its value for the time it takes
+-- to get there), skipping spots you checked lately, just mined, or that are always empty.
+-- -> index, score
+local function bestSpot(q, exclude)
+  local list, map = q.task.waypoints, q.task.map
+  local px, py = playerAt(map)
+  local speed = (UnitLevel("player") or 1) >= 40 and 11 or 7
+  local now = time()
+  q.visited = q.visited or {}
+  for pass = 1, 2 do  -- (second pass: nothing left, so the ones checked lately are fine again)
+    local best, bestScore = nil, -1
+    for k, s in ipairs(list) do
+      if k ~= exclude and (pass == 2 or (q.visited[k] or 0) < now) then
+        local fresh, hits, misses = stopHistory(map, s[1], s[2])
+        if not fresh and not (misses >= 2 and hits == 0) then
+          local d = px and yards(map, px, py, s[1], s[2]) or 0
+          local score = (s[3] or 1) / (d / speed + GATHER_SECONDS)
+          if score > bestScore then best, bestScore = k, score end
+        end
+      end
+    end
+    if best then return best, bestScore end
+  end
+  return exclude and (exclude % #list + 1) or 1, 0
+end
+ns.BestSpot = bestSpot
+function ns.QuestTarget(id) return wp[id] end
+
+-- how worth it one spot is from where you are now (as bestSpot scores them)
+spotScore = function(q, k)
+  local s, map = q.task.waypoints[k], q.task.map
+  if not s then return 0 end
+  local px, py = playerAt(map)
+  local speed = (UnitLevel("player") or 1) >= 40 and 11 or 7
+  local d = px and yards(map, px, py, s[1], s[2]) or 0
+  return (s[3] or 1) / (d / speed + GATHER_SECONDS)
+end
+
+local function distanceTo(q, k)
+  local px, py = playerAt(q.task.map)
+  local s = q.task.waypoints[k]
+  if not px or not s then return nil end
+  return yards(q.task.map, px, py, s[1], s[2])
+end
+
 -- the next stop worth riding to: not one you just mined out, not one that's been empty every time
 local function nextStop(id, q, from)
+  if q.task.dynamic then
+    q.visited = q.visited or {}
+    q.visited[from] = time() + VISIT_COOLDOWN
+    return (bestSpot(q, from))
+  end
   local list, map = q.task.waypoints, q.task.map
   local k = from
   for _ = 1, #list do
@@ -175,12 +235,20 @@ local function arrived(id, q)
   local nxt = list[wp[id]]
   local find = findHint(q.task)
   local off = find and trackingOn(find:match("Find %a+") or find) == false
-  local msg = string.format("Stop %d of %d: mine whatever your minimap shows around here (%s); nothing showing? Just follow the line on to stop %d (%.0f, %.0f).%s",
-    i, #list, here and here[3] and stopText(here) or "nodes", wp[id], nxt[1] / 10, nxt[2] / 10,
-    off and (" |cffff9933" .. find .. " is off: turn it on in your minimap's tracking menu.|r") or "")
+  local msg
+  if q.task.dynamic then
+    local d = distanceTo(q, wp[id])
+    msg = string.format("%s spot checked. Next: the %s spot %s away.", here[4] or "Node", nxt[4] or "next",
+      d and string.format("%d yards", d) or "a little")
+  else
+    msg = string.format("Stop %d of %d: %s spawn around here.%s Next: stop %d (%.0f, %.0f).", i, #list,
+      here and here[3] and stopText(here) or "nodes", find and (" Turn on " .. find .. " to see them on your minimap.") or "",
+      wp[id], nxt[1] / 10, nxt[2] / 10)
+  end
+  if off then msg = msg .. " |cffff9933" .. find .. " is off: turn it on in your minimap's tracking menu.|r" end
   ns.Print(msg)
   if UIErrorsFrame and UIErrorsFrame.AddMessage then
-    UIErrorsFrame:AddMessage(string.format("Stop %d: check your minimap for %s", i, here and here[4] or "nodes"), 0.25, 1, 0.25)
+    UIErrorsFrame:AddMessage(string.format("Stop %d reached: look around for %s", i, here and here[4] or "nodes"), 0.25, 1, 0.25)
   end
   if PlaySound and SOUNDKIT and SOUNDKIT.MAP_PING then pcall(PlaySound, SOUNDKIT.MAP_PING) end
   setWaypoint(q.task, wp[id])
@@ -195,6 +263,15 @@ function ns.SkipUnreachableStop(id)
   skipped[id] = (skipped[id] or 0) + 1
   if skipped[id] >= #list then return false end  -- none reachable from here: stop skipping
   local i = wp[id] or 1
+  if q.task.dynamic then
+    q.visited = q.visited or {}
+    q.visited[i] = time() + 3600
+    wp[id] = (bestSpot(q, i))
+    ns.Print("That spot can't be reached on foot from where you are (it's up a cliff or across a bridge): going to the next best one.")
+    setWaypoint(q.task, wp[id])
+    ns.UpdateTracker()
+    return true
+  end
   wp[id] = i % #list + 1
   ns.Print(string.format("Stop %d can't be reached on foot from where you are (it's up a cliff or across a bridge): going to stop %d instead.", i, wp[id]))
   setWaypoint(q.task, wp[id])
@@ -294,14 +371,21 @@ function ns.Accept(task)
   if ns.db.quests[task.id] then ns.Print("Already on that quest.") return end
   local q = { task = task, accepted = time(), money0 = GetMoney(), counts0 = snapshotCounts(task), done = {} }
   ns.db.quests[task.id] = q
+  -- gathering: every spot worth checking, with its value: the pin leads to the best one from
+  -- where you are each time (not round a fixed loop)
+  if task.kind == "gather" and task.spots and task.spots[1] and task.spots[1][3] then
+    task.waypoints, task.dynamic = task.spots, true
+  end
   if task.waypoints and #task.waypoints > 0 then
-    wp[task.id] = nearestWaypoint(task)
+    wp[task.id] = task.dynamic and (bestSpot(q)) or nearestWaypoint(task)
     setWaypoint(task, wp[task.id])
   end
   ns.Print("Quest accepted: " .. (task.title or "?"))
   if task.waypoints and #task.waypoints > 0 then
     local find = findHint(task)
-    ns.Print("Follow the map pin from stop to stop. Yellow dots on your world map: every spot a node can spawn on this route."
+    ns.Print((task.dynamic and "The map pin always leads to the nearest spot worth checking, and skips spots you've just checked or mined. "
+        or "Follow the map pin from stop to stop. ")
+      .. "Yellow dots on your world map: every spot a node can spawn here."
       .. (find and (" Turn on " .. find .. " (minimap tracking) to see the nodes that are up.") or ""))
   end
   ns.UpdateTracker()
@@ -492,8 +576,13 @@ function ns.UpdateTracker()
       l:ClearAllPoints()
       l:SetPoint("TOPLEFT", 16, y)
       l:SetPoint("TOPRIGHT", -10, y)
-      l.text:SetText(string.format("  Stop %d of %d at %.0f, %.0f%s (click to skip)", i, #q.task.waypoints, w[1] / 10, w[2] / 10,
-        w[3] and (": " .. stopText(w)) or ""))
+      if q.task.dynamic then
+        local d = distanceTo(q, i)
+        l.text:SetText(string.format("  Next: %s spot%s (click to skip)", w[4] or "node", d and string.format(", %d yards", d) or ""))
+      else
+        l.text:SetText(string.format("  Stop %d of %d at %.0f, %.0f%s (click to skip)", i, #q.task.waypoints, w[1] / 10, w[2] / 10,
+          w[3] and (": " .. stopText(w)) or ""))
+      end
       l:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(string.format("Stop %d of %d", i, #q.task.waypoints), 1, 0.82, 0)
@@ -507,7 +596,13 @@ function ns.UpdateTracker()
       end)
       l:SetScript("OnLeave", function() GameTooltip:Hide() end)
       l:SetScript("OnClick", function()
-        wp[id] = (wp[id] or 1) % #q.task.waypoints + 1
+        if q.task.dynamic then
+          q.visited = q.visited or {}
+          q.visited[wp[id] or 1] = time() + VISIT_COOLDOWN
+          wp[id] = (bestSpot(q, wp[id]))
+        else
+          wp[id] = (wp[id] or 1) % #q.task.waypoints + 1
+        end
         setWaypoint(q.task, wp[id])
         ns.UpdateTracker()
       end)
@@ -533,7 +628,22 @@ ns.On("WGF_READY", function()
     for id, q in pairs(ns.db.quests) do
       local list = q.task.waypoints
       if list and #list > 0 and q.task.map == map then
-        if not wp[id] then wp[id] = nearestWaypoint(q.task); setWaypoint(q.task, wp[id]) end
+        if not wp[id] then
+          wp[id] = q.task.dynamic and (bestSpot(q)) or nearestWaypoint(q.task)
+          setWaypoint(q.task, wp[id])
+        end
+        -- gathering: wandered off (mining what your minimap showed)? if a clearly better spot is
+        -- now closer, lead there instead
+        if q.task.dynamic and time() - (q.rechecked or 0) >= 6 then
+          q.rechecked = time()
+          local k, score = bestSpot(q)
+          local now = spotScore(q, wp[id])
+          if k ~= wp[id] and score > 1.4 * now then
+            wp[id] = k
+            setWaypoint(q.task, k)
+            ns.UpdateTracker()
+          end
+        end
         local pos = C_Map.GetPlayerMapPosition(map, "player")
         local w = list[wp[id]]
         if pos and w then

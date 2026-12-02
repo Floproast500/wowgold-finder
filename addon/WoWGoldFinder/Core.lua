@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 ns = ns or {}
 ns.name = ADDON or "WoWGoldFinder"
-ns.version = "1.9.8"
+ns.version = "1.9.9"
 
 local floor, max, min = math.floor, math.max, math.min
 
@@ -142,17 +142,11 @@ function ns.RankZones(skills)
   local out = {}
   for mapID, z in pairs(g.zones) do
     local total, count, nodes, profs = 0, 0, {}, {}
-    -- the best kind you can gather here: grey kinds worth much less aren't worth stopping for
-    local top = 0
-    for fam in pairs(z.nodes or {}) do
-      local f = g.families and g.families[fam]
-      local sk = f and skills[f.prof]
-      if sk and sk >= f.skill then top = math.max(top, f.value or 0) end
-    end
+    -- grey kinds (no more skill points) aren't worth stopping for
     for fam, n in pairs(z.nodes or {}) do
       local f = g.families and g.families[fam]
       local sk = f and skills[f.prof]
-      if sk and sk >= f.skill and not (ns.SkillColor(f.prof, f.skill, sk) == "grey" and (f.value or 0) < 0.7 * top) then
+      if sk and sk >= f.skill and ns.SkillColor(f.prof, f.skill, sk) ~= "grey" then
         total = total + n * (f.value or 0)
         count = count + n
         profs[f.prof] = true

@@ -325,52 +325,50 @@ step("route quest with waypoints", function()
   runTickers(2)
   if waypointsSet == 0 and #q.waypoints > 0 then error("no waypoint set") end
   if #q.waypoints > 1 then
-    if not q.waypoints[1][3] then error("stops should say how many spawn spots they cover") end
-    if not q.spots or #q.spots < #q.waypoints then error("route spots missing") end
-    -- walk to the current stop: the pin moves on and says what to look for
-    local before = #printed
-    local said = ""
-    for _, w in ipairs(q.waypoints) do  -- stand on each stop in turn until the current one is found
-      PX, PY = w[1] / 1000, w[2] / 1000
-      runTickers(1)
-      said = table.concat(printed, "\n", before + 1)
-      if said:find("Stop %d+ of") then break end
+    if not q.dynamic then error("a gathering quest should lead to the best spot each time, not round a fixed loop") end
+    if not q.waypoints[1][3] or not q.waypoints[1][4] then error("spots should carry their value and what's there") end
+    -- the pin goes to the spot most worth the walk from where you are
+    local id = q.id
+    local function target() return q.waypoints[ns.QuestTarget(id)] end
+    local function score(s)
+      local d = math.sqrt((s[1] - PX * 1000) ^ 2 + (s[2] - PY * 1000) ^ 2) * 3
+      return s[3] / (d / 7 + 15)
     end
-    if not said:find("Stop %d+ of %d+: mine whatever your minimap shows around here %(%d+ ") then error("arriving at a stop said nothing: " .. said) end
+    local t = target()
+    for _, s in ipairs(q.waypoints) do
+      if score(s) > score(t) * 1.0001 then error("the pin isn't on the best spot from here") end
+    end
+    -- walk there: it's checked, says what's next and how far, and never sends you straight back
+    local first = ns.QuestTarget(id)
+    local before = #printed
+    PX, PY = t[1] / 1000, t[2] / 1000
+    runTickers(1)
+    local said = table.concat(printed, "\n", before + 1)
+    if not said:find("spot checked%. Next: the .- spot .- away") then error("arriving at a spot said nothing useful: " .. said) end
+    if ns.QuestTarget(id) == first then error("led straight back to the spot just checked") end
     -- Blizzard clears its pin when you get there: that counts as arriving too
-    local cur
-    for _, line in ipairs(printed) do cur = line:match("on to stop (%d+)") or cur end
-    local nxt = q.waypoints[tonumber(cur)]
+    local nxt = target()
     PX, PY, HAS_PIN = nxt[1] / 1000 + 0.03, nxt[2] / 1000, false
     before = #printed
     runTickers(1)
-    if not table.concat(printed, "\n", before + 1):find("Stop") then error("a cleared pin near the stop should count as arriving") end
-    HAS_PIN, PX, PY = true, 0.5, 0.5
+    if not table.concat(printed, "\n", before + 1):find("spot checked") then error("a cleared pin near the spot should count as arriving") end
+    HAS_PIN = true
     -- came by and mined nothing within a minute: an empty visit
     NOW = NOW + 61
     ns.SettleVisits()
     local misses = 0
     for _, v in ipairs(ns.db.visits or {}) do if v[4] == 0 then misses = misses + 1 end end
-    if misses < 1 then error("an empty stop wasn't recorded") end
-    -- a stop that was empty twice is skipped
+    if misses < 1 then error("an empty spot wasn't recorded") end
+    -- a spot that was empty twice is never picked
     if #q.waypoints >= 3 then
-      local cur2
-      for _, line in ipairs(printed) do cur2 = line:match("on to stop (%d+)") or cur2 end
-      cur2 = tonumber(cur2)
-      local after = cur2 % #q.waypoints + 1
-      local wa = q.waypoints[after]
-      table.insert(ns.db.visits, { q.map, wa[1], wa[2], 0, NOW })
-      table.insert(ns.db.visits, { q.map, wa[1], wa[2], 0, NOW })
-      local wc = q.waypoints[cur2]
-      PX, PY = wc[1] / 1000, wc[2] / 1000
-      before = #printed
-      runTickers(1)
-      local went
-      for k = before + 1, #printed do went = printed[k]:match("on to stop (%d+)") or went end
-      if not went then error("arriving didn't say where next") end
-      if tonumber(went) == after then error("a stop that was empty twice should be skipped") end
-      PX, PY = 0.5, 0.5
+      local qq = ns.db.quests[id]
+      local k = ns.BestSpot(qq)
+      local dud = q.waypoints[k]
+      table.insert(ns.db.visits, { q.map, dud[1], dud[2], 0, NOW })
+      table.insert(ns.db.visits, { q.map, dud[1], dud[2], 0, NOW })
+      if ns.BestSpot(qq) == k then error("a spot that was empty twice should be skipped") end
     end
+    PX, PY = 0.5, 0.5
     -- dots on the world map
     WorldMapFrame = CreateFrame("Frame", "WorldMapFrame")
     local canvas = CreateFrame("Frame")

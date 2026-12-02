@@ -11,8 +11,8 @@ import time
 import traceback
 import urllib.parse
 
-from . import (addon, alerts, analysis, auctions, config, farming, foreverdb, gathering, planner, service, staticdata,
-               terrain, trends)
+from . import (addon, alerts, analysis, auctions, config, farming, foreverdb, gathering, localnodes, planner, service,
+               staticdata, terrain, trends)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -194,6 +194,8 @@ class App:
         except Exception:  # noqa: BLE001 - never let this stop price collection
             traceback.print_exc()
         self.sync_terrain()
+        if localnodes.refresh_private():
+            self.job.update(message="Read your node spots", done=0, total=0)
         stamp = json.dumps({f"{r}:{h}": self._snapshot_ts(r, h) for r, hs in tracked.items() for _rs, h in hs})
         if stamp != self.db.kv_get("alerts_stamp"):  # only when new auction data arrived
             self.job.update(message="Checking alerts and patterns", done=0, total=0)
@@ -502,8 +504,14 @@ class App:
         }
 
     def geo(self):
+        """Gathering geography: forever-db's, with your own node spots (data/node_spots.json) where you have them."""
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))
-        return self.cached(("geo", meta), lambda: gathering.load_geo(self.db), keep=16)
+
+        def build():
+            geo = gathering.load_geo(self.db)
+            nav = self.db.kv_get("nav") or {}
+            return localnodes.overlay(geo, localnodes.load(), nav.get("maps") or {})
+        return self.cached(("geo", meta, localnodes.stamp()), build, keep=16)
 
     def wanted_terrain(self, p):
         """Zones whose ground the map lines need, most wanted first: where the addon asked (you

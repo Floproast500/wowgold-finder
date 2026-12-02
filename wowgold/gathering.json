@@ -85,8 +85,8 @@
     "_about": "One spot holds one node at a time, and many spots can hold several kinds (the game picks one when it spawns). Rare kinds (silver, gold, truesilver) take a small share of a mixed spot's spawns; the common kinds split the rest evenly. Estimates: Classic-style pools, Forever's exact odds aren't published.",
     "rare": ["Silver Vein", "Gold Vein", "Truesilver Deposit"],
     "rare_share": 0.1,
-    "skip_grey_below": 0.7,
-    "_skip_about": "Kinds that are grey for you (no more skill points) and worth less than 70% of the best kind you can gather in that zone are left out of routes: you'd ride past them.",
+    "skip_grey": true,
+    "_skip_about": "Kinds that are grey for you (no more skill points: copper for a 160 miner) are left out of routes and zone rankings: you'd ride past them.",
     "seen_bonus": 1.5,
     "_seen_about": "Spots where you really gathered something (recorded by the addon) count 1.5 times as much when routes are planned."
   },

@@ -179,6 +179,7 @@ def order_loop(points, zone, start=None):
 
 
 MAX_ROUTE_SPOTS = 240  # spawn points shown on the in-game map per route
+MAX_ZONE_SPOTS = 500   # spots per zone the addon chooses from (the most valuable)
 
 
 def plan_route(zone, points, value_of, cell=60, max_cells=14, start=None, name_of=None):
@@ -344,16 +345,18 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
         here = {o for o, _x, _y in pts if node_vals.get(o)}
         if not here:
             continue
-        top = max(node_vals[o] for o in here)
 
-        def worth(o, top=top):
+        def grey(o):
+            node = geo["nodes"][o]
+            return skill_color(node["profession"], node["skill"], best_skill.get(node["profession"], 0)) == "grey"
+        # grey kinds (no more skill points) aren't worth stopping for: copper for a 160 miner
+        skip_grey = bool(pool.get("skip_grey"))
+
+        def worth(o, skip_grey=skip_grey):
             """What stopping for this kind is worth to you here (0: ride past it)."""
             v = node_vals.get(o) or 0.0
-            if v and pool.get("skip_grey_below"):
-                node = geo["nodes"][o]
-                grey = skill_color(node["profession"], node["skill"], best_skill.get(node["profession"], 0)) == "grey"
-                if grey and v < pool["skip_grey_below"] * top:
-                    return 0.0
+            if v and skip_grey and grey(o):
+                return 0.0
             return v
         confirmed = (seen or {}).get(mid) or []
         misses = (empty or {}).get(mid) or []
@@ -429,7 +432,11 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
             "value_node": round(gold_h / nodes_h) if nodes_h else 0,
             "skillups_h": {k: round(v, 1) for k, v in skillups.items()},
             "loop_yards": r["loop_yards"], "loop_minutes": round(loop_s / 60, 1),
-            "waypoints": r["waypoints"], "spots": r["spots"],
+            "waypoints": r["waypoints"],
+            # every spot worth checking in the zone, for the addon to lead you to the nearest one
+            # worth the walk: [x, y, value for you (copper per visit), what's likely there]
+            "spots": [[x, y, round(ev), label(k)] for k, (x, y, _s, ev)
+                      in sorted(enumerate(spots), key=lambda e: -e[1][3])[:MAX_ZONE_SPOTS]],
             "mix": sorted(merged.values(), key=lambda x: -x["spawns"]),
             "items": item_rows[:12], "proven_share": round(proven_h / gold_h, 2) if gold_h else 0,
             "here": mid == current_map,
