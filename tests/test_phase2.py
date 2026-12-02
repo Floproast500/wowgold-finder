@@ -77,7 +77,7 @@ class GatheringMathTest(unittest.TestCase):
     def test_finder_routes_unlocks_skinning(self):
         geo = gathering.load_geo(geo_db())
         m = FakeMarket({"2770": 30, "2771": 25, "2775": 90, "2772": 40, "2318": 20})
-        p = profile(professions=[{"id": 186, "skill": 70}, {"id": 393, "skill": 60}], character={"name": "Mort", "level": 25})
+        p = profile(professions=[{"id": 186, "skill": 70}, {"id": 393, "skill": 60}], character={"name": "Brumboldt", "level": 25})
         members = gathering.members_from(p, None, {186: "Mining", 393: "Skinning"})
         out = gathering.finder(m, ITEMS, geo, p, members, 0.05)
         zones = {r["zone"]: r for r in out["routes"]}
@@ -176,7 +176,7 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(len(shop), 1)
         self.assertEqual(shop[0]["qty"], 20)
         c = dict(task(3, 100, 50, kind="craft"), profession="Blacksmithing")
-        members = [{"name": "Mort", "skills": {"Mining": 148}}, {"name": "Tessa", "skills": {"Blacksmithing": 200}}]
+        members = [{"name": "Brumboldt", "skills": {"Mining": 148}}, {"name": "Tessa", "skills": {"Blacksmithing": 200}}]
         planner.assign([c], members)
         self.assertEqual(c["who"], [{"member": "Tessa", "profession": "Blacksmithing"}])
 
@@ -407,7 +407,7 @@ class SpotTest(unittest.TestCase):
                  2775: {"name": "Silver Ore", "sell_price": 75}, 2772: {"name": "Iron Ore", "sell_price": 10},
                  2776: {"name": "Gold Ore", "sell_price": 100}}
         m = FakeMarket({"2770": 20, "2771": 25, "2775": 90, "2772": 60, "2776": 200})
-        p = profile(professions=[{"id": 186, "skill": 164}], character={"name": "Mort", "level": 34})
+        p = profile(professions=[{"id": 186, "skill": 164}], character={"name": "Brumboldt", "level": 34})
         members = gathering.members_from(p, None, {186: "Mining"})
         r = gathering.finder(m, items, geo, p, members, 0.05)["routes"][0]
         kinds = {x["node"] for x in r["mix"]}
