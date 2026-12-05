@@ -163,6 +163,31 @@ class QuestsStartedByItems(unittest.TestCase):
         self.assertIsNone(world.starter_place(6775, src[6775], data, zones))  # no way to tell who takes it back
 
 
+class FirstStart(unittest.TestCase):
+    def test_an_unsaved_profile_uses_the_bundled_houses(self):
+        from unittest import mock
+        from wowgold import config
+        from wowgold.app import App
+        tmp = Path(tempfile.mkdtemp(prefix="wowgold-first-"))
+        with mock.patch.object(config, "DB_PATH", tmp / "db.sqlite"):
+            app = App()
+            self.assertEqual(app.profile("local")["ruleset"], config.PROFILE_DEFAULTS["ruleset"])  # nothing bundled
+            app._unsaved = None
+            # the history that came with the app: PvP houses (Alliance, Horde, Blackwater)
+            app.db.many("INSERT INTO snapshots (region, house_id, ts) VALUES (?,?,?)",
+                        [("us", 110, 1), ("us", 113, 1), ("us", 116, 1)])
+            p = app.profile("local")
+            self.assertEqual((p["region"], p["ruleset"]), ("us", 1))
+            self.assertEqual(config.houses_for(p)["home"], 110)   # the Market shows it from the start
+            self.assertEqual(app.active_profiles()[0]["ruleset"], 1)
+            app.save_profile("local", {"gold": 50})             # saved once: it stays
+            app.db.x("DELETE FROM snapshots")
+            app._unsaved = None
+            self.assertEqual(app.profile("local")["ruleset"], 1)
+            app.save_profile("local", {"ruleset": 2})          # and you choose your own
+            self.assertEqual(app.profile("local")["ruleset"], 2)
+
+
 class FakeClient:
     """get_json / get_many like BlizzardClient, from a dict of answers (404 for the rest)."""
 

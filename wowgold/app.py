@@ -64,6 +64,7 @@ class App:
         self._inflight = {}
         self._clients = {}
         self._clients_lock = threading.Lock()
+        self._unsaved = None  # unsaved_defaults()
         self.last_auto = 0
         self.pending_refresh = False
         self.last_addon_check = 0
@@ -75,7 +76,20 @@ class App:
     # ---- profiles --------------------------------------------------------------------
     def profile(self, user):
         raw = self.db.scalar("SELECT data FROM profiles WHERE user=?", (user,))
-        return config.validate_profile(json.loads(raw) if raw else {})
+        return config.validate_profile(json.loads(raw) if raw else self.unsaved_defaults())
+
+    def unsaved_defaults(self):
+        """A profile nobody has saved yet (a fresh install): the region and ruleset of the price
+        history that came with the app, so the Market and the addon show it from the first start."""
+        if self._unsaved is None:
+            seen = collections.Counter()
+            for region, hid in self.db.q("SELECT DISTINCT region, house_id FROM snapshots"):
+                for rs, m in config.HOUSES.items():
+                    if hid in (m["alliance"], m["horde"]):
+                        seen[(region, rs)] += 1
+            best = seen.most_common(1)[0][0] if seen else None
+            self._unsaved = {"region": best[0], "ruleset": best[1]} if best else {}
+        return dict(self._unsaved)
 
     def save_profile(self, user, changes):
         current = self.profile(user)
@@ -97,7 +111,7 @@ class App:
         else:
             rows = self.db.q("SELECT data FROM profiles")
         profiles = [config.validate_profile(json.loads(r[0])) for r in rows]
-        return profiles or [config.validate_profile({})]
+        return profiles or [config.validate_profile(self.unsaved_defaults())]
 
     def tracked(self):
         """{region: {(ruleset, house_id)}} for every active profile."""
