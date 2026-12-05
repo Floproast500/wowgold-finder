@@ -17,7 +17,7 @@ const state = {
   page: {}, // the first row of each list's page (lists keep their page across tab switches)
   pageSig: {},
   expanded: new Set(),
-  signalFilter: 'all',
+  signalFilter: 'all', // the Patterns tab: the pattern picked
   marketSignal: 'all', // the Market's Patterns: the pattern picked
   marketFilter: 'patterns', // the Market opens on Patterns, as the addon's does
   formFilled: false,
@@ -747,7 +747,6 @@ const SUB_TEXT = {
   gathering: ['#gathering-meta', '#routes-meta'],
   deals: ['#deals-context', '#deals-meta'],
   market: ['#market-meta', '#market-holidays'],
-  patterns: ['#signal-chips'],
 };
 function hideSubCards(tab) {
   (SUB_CARDS[tab] || []).forEach((s) => { const el = $(s); if (el) el.hidden = true; });
@@ -1558,10 +1557,11 @@ async function loadTrends(force) {
   hourProfile($('#hour-profile'), d.profile, '');
   $('#hour-card').hidden = false;
 
+  // the pattern picker, as the Market's: how many items show each pattern
+  const want = SIGNALS[state.signalFilter] ? state.signalFilter : 'all';
   const counts = {};
-  d.rows.forEach((r) => r.signals.forEach((s) => { counts[s.type] = (counts[s.type] || 0) + 1; }));
-  $('#signal-chips').innerHTML = [`<button class="chip ${state.signalFilter === 'all' ? 'on' : ''}" data-sig="all">All patterns<b>${d.rows.length}</b></button>`]
-    .concat(Object.keys(SIGNALS).filter((k) => counts[k]).map((k) => `<button class="chip ${state.signalFilter === k ? 'on' : ''}" data-sig="${k}">${SIGNALS[k][0]}<b>${counts[k]}</b></button>`)).join('');
+  d.rows.forEach((r) => new Set(r.signals.map((s) => s.type)).forEach((t) => { counts[t] = (counts[t] || 0) + 1; }));
+  patternPicker($('#trends-pattern'), 'data-trends-sig', counts, d.rows.length, want);
   const rec = d.track_record || {};
   $('#signal-legend').innerHTML = Object.entries(SIGNALS).map(([k, [l, t]]) => {
     const r = rec[k];
@@ -1570,20 +1570,22 @@ async function loadTrends(force) {
     return `<dt><b>${esc(l)}</b></dt><dd>${esc(t)}${record}</dd>`;
   }).join('') + '<dt></dt><dd class="muted small">"Worked", for a buy pattern: within a day someone actually paid 3%+ more than the price at the time, after the 5% cut. For a sell pattern: the market value fell 3%+ within a day. Patterns are logged automatically, so this fills in over the days the app runs.</dd>';
 
-  const rows = d.rows.filter((r) => state.signalFilter === 'all' || r.signals.some((s) => s.type === state.signalFilter));
+  const rows = d.rows.filter((r) => want === 'all' || r.signals.some((s) => s.type === want));
+  // a pattern picked: a row's tag and profit are that pattern's (as the Market's), and it sorts by them
+  const profitOf = (r) => (want === 'all' ? r.rank || 0 : Math.max(0, ...r.signals.filter((s) => s.type === want).map((s) => s.profit || 0)));
   table('trends', rows, [
     { k: 'name', label: 'Item', fmt: (r) => `${starCell(r)}${itemCell(r, house)}` },
-    { k: 'strength', label: 'Patterns', fmt: (r) => r.signals.map(sigBadge).join(''), title: 'Hover a badge for details. Sorts by pattern strength (0-100, comparable across types).' },
+    { k: 'strength', label: 'Patterns', fmt: (r) => [...r.signals].sort((a, b) => (b.type === want) - (a.type === want)).map(sigBadge).join(''), title: 'Hover a badge for details. Sorts by pattern strength (0-100, comparable across types).' },
     { k: 'price', label: 'Price', minor: true, num: true, fmt: (r) => money(r.price) },
     { k: 'change_24h', label: '24h', minor: true, num: true, fmt: (r) => pct(r.change_24h) },
     { k: 'spark', label: '3 days', minor: true, fmt: (r) => sparkline(r.spark), sortVal: (r) => r.change_72h },
     { k: 'sold_per_day', label: 'Sold / day', num: true, minor: true, fmt: (r) => perDay(r.sold_per_day) },
-    { k: 'opp', label: 'Opportunity', num: true, fmt: signalOpportunity, title: 'Expected profit of the buy patterns, for your gold', sortVal: (r) => (r.rank || 0) + r.strength / 1000 },
+    { k: 'opp', label: 'Opportunity', num: true, fmt: (r) => signalOpportunity(r, want), title: 'Expected profit of the buy patterns, for your gold', sortVal: (r) => profitOf(r) + r.strength / 1000 },
   ], {
     defaultSort: { k: 'opp', asc: false },
     expand: (r) => facts([['7 days', pct(r.change_7d)], [`vs ${d.window_days}-day median`, pct(r.vs_median)], ['RSI', num(r.rsi)], ['Listed', num(r.qty)], ['Sold per day', perDay(r.sold_per_day)]]),
     empty: d.snapshots < 12 ? `Collecting history: ${d.snapshots} of about 12 snapshots needed. Keep the app open (or turn on background collection in Settings); there's one snapshot an hour.`
-      : state.signalFilter !== 'all' ? `No items show ${esc(SIGNALS[state.signalFilter]?.[0] || state.signalFilter)} right now.` : 'No patterns right now.',
+      : want !== 'all' ? `No items show ${esc(SIGNALS[want][0])} right now.` : 'No patterns right now.',
   });
 }
 
@@ -1599,6 +1601,13 @@ const MARKET_NUMBER = { patterns: 'opp', all: 'qty', watch: 'price', gainers: 'c
 function patternOptions(counts, all, value) {
   return [['all', `All patterns (${num(all)})`]]
     .concat(Object.keys(SIGNALS).filter((k) => counts[k] || k === value).map((k) => [k, `${SIGNALS[k][0]} (${num(counts[k] || 0)})`]));
+}
+// the pattern picker (the Market's Patterns and the Patterns tab): shown in el, what the picked
+// pattern means on hover. attr marks its <select> for the tab's change handler
+function patternPicker(el, attr, counts, all, value) {
+  el.hidden = false;
+  el.title = value === 'all' ? 'Pattern' : SIGNALS[value][1];
+  el.innerHTML = selectHtml(`${attr} aria-label="Pattern"`, patternOptions(counts, all, value), value);
 }
 async function loadMarket(force) {
   const house = state.house.market;
@@ -1619,9 +1628,8 @@ async function loadMarket(force) {
   $('#mkt-thin').setAttribute('aria-pressed', String(!!thin));
   // Patterns' pattern picker (as the addon's): what the picked one means on hover
   const pick = $('#mkt-pattern');
-  pick.hidden = chip !== 'patterns';
-  pick.title = want === 'all' ? 'Pattern' : SIGNALS[want][1];
-  pick.innerHTML = chip === 'patterns' ? selectHtml('data-mkt-sig aria-label="Pattern"', patternOptions(d.sig_counts || {}, d.sig_all ?? d.total, want), want) : '';
+  if (chip === 'patterns') patternPicker(pick, 'data-mkt-sig', d.sig_counts || {}, d.sig_all ?? d.total, want);
+  else { pick.hidden = true; pick.innerHTML = ''; }
   $('#market-title').textContent = `${MARKET_CHIPS[chip]} on ${houseName(house)}`;
   $('#market-meta').textContent = `${num(d.total)} ${d.total === 1 ? 'item' : 'items'}${['gainers', 'losers', 'sellers'].includes(chip) ? ' · last 24 hours' : ''}`;
   const listed = (r) => (r.unlisted ? `<span class="muted" title="Not listed right now; last seen ${r.last_seen ? new Date(r.last_seen * 1000).toLocaleDateString() : 'never'}">not listed</span>` : num(r.qty));
@@ -2655,7 +2663,7 @@ function wire() {
     if (!e.target.closest('#date-panel, #date-btn, #date-preset')) $('#date-panel').hidden = true;
     if (!e.target.closest('#alerts-panel, #btn-bell, [popover]')) $('#alerts-panel').hidden = true;
   });
-  $('#signal-chips').onclick = (e) => { const b = e.target.closest('[data-sig]'); if (b) { state.signalFilter = b.dataset.sig; loadTab(); } };
+  $('#trends-pattern').onchange = (e) => { if (e.target.closest('[data-trends-sig]')) { state.signalFilter = e.target.value; loadTab(); } };
   $('#market-chips').onclick = (e) => {
     const b = e.target.closest('[data-mkt]'); if (!b) return;
     state.marketFilter = b.dataset.mkt; state.sort.market = { k: '__server', asc: true }; loadTab();

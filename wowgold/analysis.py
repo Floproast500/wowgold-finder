@@ -438,6 +438,21 @@ COOLDOWN_CAP_HOURS = 3  # recipes with a cooldown at least this long are limited
 GATHERABLE = set()      # item ids gathering professions produce; filled from gathering.json
 
 
+def not_on_forever(r, recipe_meta):
+    """A recipe no one can learn on WoW: Forever (nothing teaches it: learn "missing")."""
+    return ((recipe_meta.get(r["id"]) or {}).get("learn") or {}).get("how") == "missing"
+
+
+def learnable_recipes(recipes, recipe_meta, s):
+    """The recipes without those no one can learn on WoW: Forever that the character doesn't know
+    (known: in an imported profession's known recipes): the rule Crafting, crates and writs
+    (craftable_recipes) and the item index use."""
+    char = s.get("character") or {}
+    known = set(char.get("known_recipes") or [])
+    profs = set(char.get("professions") or [])
+    return [r for r in recipes if (r["id"] in known and r["profession_id"] in profs) or not not_on_forever(r, recipe_meta)]
+
+
 def craftable_recipes(recipes, thresholds, s, recipe_meta=None):
     """Recipes this profile can craft: known ones if a character was imported, otherwise
     everything at or below the (estimated) required skill. A recipe the character knows can
@@ -464,7 +479,7 @@ def craftable_recipes(recipes, thresholds, s, recipe_meta=None):
         elif req is not None and req > skills[pid] and not is_known:
             skipped["skill too low"] += 1
             continue
-        if not is_known and ((recipe_meta.get(r["id"]) or {}).get("learn") or {}).get("how") == "missing":
+        if not is_known and not_on_forever(r, recipe_meta):
             skipped["not on Forever"] += 1
             continue
         out.append((r, req, is_known))
