@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import addon, config, papertrade, remote, service, updater
 from .app import App
-from .blizzard import ApiError, BlizzardClient
+from .blizzard import ApiError, AuthError, BlizzardClient
 from .version import VERSION  # noqa: F401  (also read by tools and the installer)
 
 DEFAULT_PORT = 8650
@@ -53,6 +53,46 @@ def _sanitize(v):
     if isinstance(v, (list, tuple)):
         return [_sanitize(x) for x in v]
     return v
+
+
+# ---- the first-start setup: ruleset, faction, then an optional API key ------------------------
+SHARED_FEED_RULESETS = {1}  # rulesets the shared price feed covers (block E: PvP, where every current user plays)
+SETUP_RULESET = 1           # shown first and picked unless the imported character says otherwise (PvP)
+RULESET_ORDER = (1, 2, 3, 15, 4)
+
+
+def setup_needed(app, user):
+    """A profile that was never set up sees the setup once. An install that already has an API key
+    but never saved a profile (it ran on the defaults) isn't new, so it doesn't."""
+    if app.profile(user)["setup_done"]:
+        return False
+    has_key = all(config.credentials())
+    return not (has_key and not app.db.scalar("SELECT 1 FROM profiles WHERE user=?", (user,)))
+
+
+def setup_prefill(app, user):
+    """What the setup asks, filled in where the app can tell: the faction of the character the addon
+    last saw (else the imported character's), the imported character's ruleset (else PvP)."""
+    p = app.profile(user)
+    char = p.get("character") or {}
+    out = {"ruleset": char.get("ruleset") if char.get("ruleset") in config.HOUSES else SETUP_RULESET,
+           "faction": char.get("faction") if char.get("faction") in config.FACTIONS else None,
+           "character": None}
+    if config.MODE != "server":
+        try:
+            root = addon.wow_dir(app.db)
+            saved = addon.read_saved(root)[0] if root else None
+            _key, c = addon._char_for(saved, p) if isinstance(saved, dict) else (None, None)
+            faction = str(c.get("faction") or "").lower() if isinstance(c, dict) else ""
+            if faction in config.FACTIONS:
+                out["faction"], out["character"] = faction, str(c.get("name") or "")[:40] or None
+        except Exception:  # noqa: BLE001 - no prefill: the player picks
+            traceback.print_exc()
+    live = app.db.kv_get(f"rulesets:{p['region']}") or config.DEFAULT_RULESET_IDS
+    ids = [i for i in RULESET_ORDER if i in set(live) | {SETUP_RULESET, out["ruleset"]}]
+    out["rulesets"] = [[i, config.RULESETS.get(i, f"Ruleset {i}")] for i in ids]
+    out["shared"] = sorted(SHARED_FEED_RULESETS)
+    return out
 
 
 class Server(ThreadingHTTPServer):
@@ -212,7 +252,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"app": APP_ID, "version": VERSION})
             if route == ("GET", "/api/status"):
                 app.touch_profile(user)
-                return self._send(200, {**app.status(user), "remote_session": self._remote()})
+                return self._send(200, {**app.status(user), "remote_session": self._remote(),
+                                        "setup_needed": setup_needed(app, user)})
+            if route == ("GET", "/api/setup"):
+                return self._send(200, setup_prefill(app, user))
             if route == ("POST", "/api/credentials"):
                 if self.server_mode:
                     return self._send(403, {"error": "Credentials are set by the server admin (.env file)."})
@@ -433,8 +476,10 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": False, "error": "Both the client ID and the client secret are required."}
         try:
             BlizzardClient(cid, secret, "us").token(force=True)
-        except ApiError as e:
-            return {"ok": False, "error": f"Blizzard didn't accept these credentials ({e})."}
+        except AuthError:
+            return {"ok": False, "error": "Blizzard didn't accept this Client ID and Client Secret. Copy both again."}
+        except ApiError:
+            return {"ok": False, "error": "Couldn't reach Blizzard to test the key. Check your internet connection."}
         config.save_credentials(cid, secret)
         self.app.request_refresh()
         return {"ok": True}

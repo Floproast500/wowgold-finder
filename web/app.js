@@ -1434,7 +1434,10 @@ function fillProfile(p) {
   renderOwnMaterials();
   const c = p.character;
   $('#known-toggle').hidden = !c;
-  $('#import-info').innerHTML = c ? `Imported <b>${esc(c.name)} ${esc(c.surname)}</b>${c.level ? `, level ${c.level}` : ''}, with ${c.known_recipes.length} known recipes (${ago(c.imported_at)}).` : '';
+  // imported from the Armory (needs a key), or filled in by the in-game addon (no import)
+  $('#import-info').innerHTML = c && c.imported_at ? `Imported <b>${esc(c.name)} ${esc(c.surname)}</b>${c.level ? `, level ${c.level}` : ''}, with ${c.known_recipes.length} known recipes (${ago(c.imported_at)}).`
+    : c && c.name ? `From the in-game addon: <b>${esc(`${c.name} ${c.surname || ''}`.trim())}</b>${c.level ? `, level ${c.level}` : ''}.`
+    : !st.has_credentials ? 'Import needs an API key. Without one, the in-game addon fills in your faction, level, class, race and professions.' : '';
   if (c) { $('#imp-name').value = c.name; $('#imp-surname').value = c.surname; }
   state.formFilled = true;
 }
@@ -1714,6 +1717,118 @@ async function saveCredentials(e) {
   } catch (err) {
     msg.innerHTML = `<span class="error">${esc(err.message)}</span>`;
   }
+}
+
+/* ---------- first-start setup: ruleset, faction, then an optional API key ---------- */
+const RULESET_TIPS = {
+  1: 'Player versus player: in contested zones the other faction can attack you.',
+  2: 'You choose when to fight other players.',
+  3: 'Like Normal, for players who stay in character.',
+  15: 'Roleplay with player versus player.',
+  4: 'One life: a character that dies stays dead.',
+};
+
+async function openSetup() {
+  const st = state.status;
+  let info = {};
+  try { info = await api('setup'); } catch { /* no prefill: the player picks */ }
+  const rulesets = info.rulesets && info.rulesets.length ? info.rulesets : rulesetList(st);
+  state.setup = {
+    step: 1, steps: st.mode !== 'server' && !st.remote_session ? 3 : 2, keyOk: false,
+    ruleset: Number(info.ruleset) || 1, faction: info.faction || null, character: info.character || null,
+    rulesets: rulesets.map(([id, name]) => [Number(id), name]), shared: info.shared || [1],
+  };
+  $('#first-setup').hidden = false;
+  renderSetup();
+}
+
+// "Shared prices cover PvP. Add your key to get prices for Normal." (or nothing on a shared ruleset)
+function setupNote(s) {
+  if (s.shared.includes(s.ruleset)) return '';
+  const name = (s.rulesets.find(([id]) => id === s.ruleset) || [])[1] || 'your ruleset';
+  return `Shared prices cover PvP. Add your key to get prices for ${esc(name)}.`;
+}
+
+function renderSetup() {
+  const s = state.setup;
+  const choice = (v, label, on, tip) => `<button type="button" class="btn toggle" data-v="${esc(String(v))}" aria-pressed="${on}" title="${esc(tip)}">${esc(label)}</button>`;
+  const btn = (act, label, primary = false, disabled = false) => `<button type="button" class="btn${primary ? ' primary' : ''}" data-fs="${act}"${disabled ? ' disabled' : ''}>${label}</button>`;
+  const note = setupNote(s);
+  let title, body, actions;
+  if (s.step === 1) {
+    title = 'Your ruleset';
+    body = `<p class="muted small">The ruleset you play on. Its auction houses give your prices.</p>
+      <div class="choices" data-pick="ruleset">${s.rulesets.map(([id, name]) => choice(id, name, id === s.ruleset, RULESET_TIPS[id] || name)).join('')}</div>
+      ${note ? `<p class="small">${note}</p>` : ''}`;
+    actions = btn('next', 'Next', true);
+  } else if (s.step === 2) {
+    title = 'Your faction';
+    body = `<p class="muted small">You buy and sell at your faction's auction house.</p>
+      <div class="choices" data-pick="faction">${[['alliance', 'Alliance'], ['horde', 'Horde']].map(([v, label]) => choice(v, label, s.faction === v, `Prices from the ${label} auction house.`)).join('')}</div>
+      ${s.character ? `<p class="small muted">${badge('kind', 'From your addon', 'The character the addon saw last in game.')} ${esc(s.character)}</p>` : ''}`;
+    actions = btn('back', 'Back') + btn('next', s.steps === 2 ? 'Done' : 'Next', true, !s.faction);
+  } else if (s.keyOk) {
+    title = 'Blizzard API key';
+    body = `<p class="ok">${icon('done')} Key works. Your own prices start downloading.</p>`;
+    actions = btn('done', 'Done', true);
+  } else {
+    title = 'Blizzard API key (optional)';
+    body = `${($('#key-guide') || {}).innerHTML || ''}
+      ${note ? `<p class="small caution">${note}</p>` : ''}
+      <div class="grid2"><label>Client ID<input id="fs-cid" spellcheck="false" autocomplete="off"></label>
+      <label>Client Secret<input id="fs-secret" type="password" spellcheck="false" autocomplete="off"></label></div>`;
+    actions = btn('back', 'Back') + btn('skip', 'Skip') + btn('save', 'Save &amp; test', true);
+  }
+  $('#fs-title').textContent = title;
+  $('#fs-step').textContent = `${s.step} of ${s.steps}`;
+  $('#fs-body').innerHTML = body;
+  $('#fs-msg').innerHTML = '';
+  $('#fs-actions').innerHTML = actions;
+}
+
+async function setupAction(act) {
+  const s = state.setup;
+  const msg = $('#fs-msg');
+  if (!s) return;
+  try {
+    if (act === 'back') { s.step = Math.max(1, s.step - 1); s.keyOk = false; }
+    else if (act === 'next' && s.step === 1) s.step = 2;
+    else if (act === 'next' && s.step === 2) {
+      if (!s.faction) return;
+      msg.innerHTML = '<span class="spinner"></span> Saving…';
+      await api('settings', { region: 'us', ruleset: s.ruleset, faction: s.faction });
+      if (s.steps === 2) { await finishSetup(); return; }
+      s.step = 3;
+    } else if (act === 'save') { await saveSetupKey(); return; }
+    else if (act === 'skip' || act === 'done') { await finishSetup(); return; }
+    renderSetup();
+  } catch (err) {
+    msg.innerHTML = `<span class="error">${esc(err.message)}</span>`;
+  }
+}
+
+async function saveSetupKey() {
+  const cid = $('#fs-cid').value.trim(), secret = $('#fs-secret').value.trim();
+  const msg = $('#fs-msg');
+  if (!cid || !secret) { msg.innerHTML = '<span class="error">Fill in both boxes, or Skip.</span>'; return; }
+  msg.innerHTML = '<span class="spinner"></span> Testing the key…';
+  const r = await api('credentials', { client_id: cid, client_secret: secret });
+  if (!r.ok) { msg.innerHTML = `<span class="error">${esc(r.error)}</span>`; return; }
+  $('#fs-secret').value = '';
+  state.setup.keyOk = true;
+  renderSetup();
+}
+
+// done or skipped: never shown again; the Plan opens
+async function finishSetup() {
+  await api('settings', { setup_done: true });
+  $('#first-setup').hidden = true;
+  state.setup = null;
+  state.formFilled = false;
+  state.data = {};
+  await loadStatus();
+  showTab('plan');
+  poll(true);
 }
 
 async function toggleStar(key) {
@@ -2224,6 +2339,18 @@ function wire() {
     setDateRange({ preset: 'custom', from: f ? Math.floor(new Date(f) / 1000) : null, to: t ? Math.floor(new Date(t) / 1000) + 59 : null });
   };
   $('#date-cancel').onclick = () => { $('#date-panel').hidden = true; $('#date-custom').hidden = true; };
+  // the first-start setup: a pick re-draws its step, the buttons move between steps
+  $('#first-setup').onclick = (e) => {
+    const pick = e.target.closest('[data-pick] button');
+    if (pick && state.setup) {
+      const k = pick.parentElement.dataset.pick;
+      state.setup[k] = k === 'ruleset' ? Number(pick.dataset.v) : pick.dataset.v;
+      renderSetup();
+      return;
+    }
+    const b = e.target.closest('[data-fs]');
+    if (b && !b.disabled) setupAction(b.dataset.fs);
+  };
 }
 
 async function appAction(action) {
@@ -2274,6 +2401,7 @@ async function init() {
   const [hashTab, hashItem] = decodeURIComponent(location.hash.slice(1)).split('/item:');
   showTab(landingTab(st, hashTab));
   if (hashItem) openItem(hashItem);
+  if (st.setup_needed) openSetup(); // a new profile: ruleset, faction, then the API key
   window.addEventListener('hashchange', () => {
     const [t, item] = decodeURIComponent(location.hash.slice(1)).split('/item:');
     if (t && t !== state.tab && (TABS.includes(t) || OLD_TABS[t])) showTab(t);

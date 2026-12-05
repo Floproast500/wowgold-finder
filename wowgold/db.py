@@ -268,6 +268,16 @@ class DB:
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='price_history'").fetchone()
         if sql and "WITHOUT ROWID" not in sql[0].upper():
             self._compact_price_history()
+        # 1.12: the first-start setup is for new profiles only. Every profile saved before it existed
+        # is set up (a profile saved since always carries the flag, so this touches old ones only).
+        for user, data in conn.execute("SELECT user, data FROM profiles WHERE data NOT LIKE '%\"setup_done\"%'").fetchall():
+            try:
+                p = json.loads(data)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(p, dict):
+                p["setup_done"] = True
+                conn.execute("UPDATE profiles SET data=? WHERE user=?", (json.dumps(p), user))
 
     def _compact_price_history(self):
         """Once (1.11.1): price history in (house, item, time) order, without the separate
