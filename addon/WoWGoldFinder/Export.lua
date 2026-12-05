@@ -1,6 +1,7 @@
 -- WoW Gold Finder: what the app reads back (WoW writes it on /reload or logout):
 -- professions and skill, level, zone and position, gold, materials in bags and bank,
--- who's in your party, and names of items the app doesn't know yet.
+-- who's in your party, names of items the app doesn't know yet, the recipes you know, and what
+-- trainers teach and merchants sell.
 local ADDON, ns = ...
 if not CreateFrame then return end
 
@@ -240,5 +241,117 @@ ns.On("ITEM_DATA_LOAD_RESULT", function(id, ok)
   if ok and pending[id] then
     pending[id] = nil
     learn(id)
+  end
+end)
+
+-------------------------------------------------------------------------------
+-- what the game's windows show: the recipes you know (a profession window), what a trainer
+-- teaches and what a merchant sells. The app reads them back.
+-------------------------------------------------------------------------------
+local function itemOf(link)
+  link = ns.Plain(link)
+  return type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+end
+
+-- the recipes you know: {[profession] = {recipe spell ids}}; Crafting then lists only those
+local recipesQueued = false
+local function scanRecipes()
+  recipesQueued = false
+  local T = C_TradeSkillUI
+  if not ns.db or not ns.FeatureOn("recordRecipes") or not T or not T.GetRecipeInfo then return end
+  for _, f in ipairs({ "IsTradeSkillLinked", "IsTradeSkillGuild", "IsNPCCrafting" }) do
+    if T[f] and ns.Plain(T[f]()) then return end  -- someone else's recipes, not yours
+  end
+  local ok, ids = pcall(T.GetAllRecipeIDs or T.GetFilteredRecipeIDs)
+  if not ok or type(ids) ~= "table" then return end
+  local c = ns.Char()
+  if not c then return end
+  local base = T.GetBaseProfessionInfo and T.GetBaseProfessionInfo()
+  local prof = base and tonumber(ns.Plain(base.professionID)) or 0
+  -- add to what we knew (the window's filter can hide some; recipes are never forgotten)
+  local list, have = c.recipes and c.recipes[prof] or {}, {}
+  for _, id in ipairs(list) do have[id] = true end
+  for _, id in ipairs(ids) do
+    id = tonumber(ns.Plain(id))
+    if id and not have[id] then
+      local info = T.GetRecipeInfo(id)
+      if info and ns.Plain(info.learned) then
+        have[id] = true
+        list[#list + 1] = id
+      end
+    end
+  end
+  if #list > 0 then
+    c.recipes = c.recipes or {}
+    c.recipes[prof] = list
+  end
+end
+local function queueRecipes()
+  if recipesQueued then return end
+  recipesQueued = true
+  if C_Timer then C_Timer.After(1, scanRecipes) else scanRecipes() end  -- once the list has loaded
+end
+ns.On("TRADE_SKILL_SHOW", queueRecipes)
+ns.On("TRADE_SKILL_LIST_UPDATE", queueRecipes)
+
+-- a profession trainer's list: every recipe, its skill, its cost (even ones the window's filter hides)
+local SERVICE_FILTERS = { "available", "unavailable", "used" }
+ns.On("TRAINER_SHOW", function()
+  if not ns.db or not ns.FeatureOn("recordTrainers") or not GetNumTrainerServices or not GetTrainerServiceInfo then return end
+  if IsTradeskillTrainer and not IsTradeskillTrainer() then return end  -- a class trainer: nothing for the app
+  local npc = ns.NpcOf(UnitGUID("npc"))
+  if not npc then return end
+  local hidden = {}
+  if GetTrainerServiceTypeFilter and SetTrainerServiceTypeFilter then
+    for _, f in ipairs(SERVICE_FILTERS) do
+      if not GetTrainerServiceTypeFilter(f) then
+        hidden[#hidden + 1] = f
+        SetTrainerServiceTypeFilter(f, true)
+      end
+    end
+  end
+  local out = {}
+  for i = 1, math.min(ns.Plain(GetNumTrainerServices()) or 0, 400) do
+    local name, kind = GetTrainerServiceInfo(i)
+    name = ns.Plain(name)
+    if type(name) == "string" and name ~= "" and kind ~= "header" then
+      local line, rank = nil, nil
+      if GetTrainerServiceSkillReq then line, rank = GetTrainerServiceSkillReq(i) end
+      if not line and GetTrainerServiceSkillLine then line = GetTrainerServiceSkillLine(i) end
+      local cost = GetTrainerServiceCost and GetTrainerServiceCost(i)
+      local item = GetTrainerServiceItemLink and itemOf(GetTrainerServiceItemLink(i))
+      out[#out + 1] = { name, ns.Plain(line) or "", tonumber(ns.Plain(rank)) or 0, tonumber(ns.Plain(cost)) or 0, item or 0 }
+    end
+  end
+  for _, f in ipairs(hidden) do SetTrainerServiceTypeFilter(f, false) end  -- the window as you left it
+  if #out > 0 then
+    ns.db.trainers = ns.db.trainers or {}
+    ns.db.trainers[npc] = { ts = time(), s = out }
+  end
+end)
+
+-- a merchant's list: what it sells for gold, the price, the stack and how many it has (-1: no limit)
+ns.On("MERCHANT_SHOW", function()
+  if not ns.db or not ns.FeatureOn("recordVendors") or not GetMerchantNumItems or not GetMerchantItemID then return end
+  local npc = ns.NpcOf(UnitGUID("npc"))
+  if not npc then return end
+  local out = {}
+  for i = 1, math.min(ns.Plain(GetMerchantNumItems()) or 0, 200) do
+    local id, price, stack, avail, tokens = tonumber(ns.Plain(GetMerchantItemID(i))), nil, nil, nil, nil
+    if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
+      local info = C_MerchantFrame.GetItemInfo(i)
+      if info then price, stack, avail, tokens = info.price, info.stackCount, info.numAvailable, info.hasExtendedCost end
+    elseif GetMerchantItemInfo then
+      local _
+      _, _, price, stack, avail, _, _, tokens = GetMerchantItemInfo(i)
+    end
+    price = tonumber(ns.Plain(price))
+    if id and price and price > 0 and not ns.Plain(tokens) then  -- (bought with tokens or honor: no gold price)
+      out[#out + 1] = { id, price, tonumber(ns.Plain(stack)) or 1, tonumber(ns.Plain(avail)) or -1 }
+    end
+  end
+  if #out > 0 then
+    ns.db.vendors = ns.db.vendors or {}
+    ns.db.vendors[npc] = { ts = time(), i = out }
   end
 end)

@@ -13,8 +13,8 @@ import traceback
 import urllib.parse
 
 from . import (addon, alerts, analysis, auctions, bestiary, config, containers, farming, feed, foreverdb,
-               gathering, papertrade, planner, questtime, service, snapshot, staticdata, terrain, travel, trends,
-               updater, world)
+               gathering, learned, papertrade, planner, questtime, service, snapshot, staticdata, terrain, travel,
+               trends, updater, world)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -59,6 +59,14 @@ class App:
             except Exception:  # noqa: BLE001 - an empty database still works
                 traceback.print_exc()
         self.db = DB(config.DB_PATH)
+        # what the addon learned in game (loot, trainer and merchant lists, item facts), shipped with the
+        # app: merged when it's newer than the one merged last. Tests only merge one they point to.
+        pack = os.environ.get("WOWGOLD_LEARNED_PACK")
+        if pack or not os.environ.get("WOWGOLD_TESTING"):
+            try:
+                learned.merge_pack(self.db, pack or learned.PACK_PATH)
+            except Exception:  # noqa: BLE001 - the app works without it
+                traceback.print_exc()
         self.job = Job()
         self._cache = collections.OrderedDict()  # small LRU of computed analyses
         self._cache_keep = 0  # the most results any caller asked to keep
@@ -314,6 +322,9 @@ class App:
         # also refresh right away when a newer app version added client tables still empty here
         missing_extras = any(not self.db.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
                              for t in ("recipe_meta", "bonus_names", "no_disenchant", "no_vendor", "client_items"))
+        # (1.12: every item that teaches a recipe, not only the first)
+        missing_extras = missing_extras or bool(self.db.scalar(
+            "SELECT 1 FROM recipe_meta WHERE teach_item IS NOT NULL AND teach_items IS NULL LIMIT 1"))
         stale = meta.get("fetched_at", 0) < time.time() - staticdata.THRESHOLD_REFRESH_DAYS * 86400
         vendor_flags_missing = not self.db.kv_get("no_vendor_checked")  # added in 1.7.2: fetch right away
         client = stale or vendor_flags_missing or (missing_extras and meta.get("extras_checked", 0) < time.time() - 86400)
@@ -750,13 +761,22 @@ class App:
         rows.sort(key=lambda r: r["profit"], reverse=True)
         return rows
 
+    def recipe_data(self):
+        """(skill thresholds, with the exact skill where it's known; recipe meta, with where each recipe
+        is learned), cached until the client tables, forever-db, the recipe list or what the addon read
+        at trainers and merchants change."""
+        key = json.dumps([self.db.kv_get("thresholds_meta"), self.db.kv_get("foreverdb_meta"),
+                          self.db.scalar("SELECT COUNT(*) FROM recipes"), staticdata.learn_stamp(self.db)], default=str)
+        learn = self.cached(("learn", key), lambda: staticdata.learn_info(self.db))
+        thresholds = self.cached(("thresholds", key), lambda: staticdata.load_thresholds(self.db, learn))
+        rmeta = self.cached(("recipe_meta", key), lambda: staticdata.load_recipe_meta(self.db, learn))
+        return thresholds, rmeta
+
     def run_crafting(self, p):
         m = self.market(p, "home")
         prof_ids = [x["id"] for x in p["professions"]]
         recipes = staticdata.load_recipes(self.db, prof_ids)
-        meta_key = json.dumps(self.db.kv_get("thresholds_meta"))
-        thresholds = self.cached(("thresholds", meta_key), lambda: staticdata.load_thresholds(self.db))
-        rmeta = self.cached(("recipe_meta", meta_key), lambda: staticdata.load_recipe_meta(self.db))
+        thresholds, rmeta = self.recipe_data()
         rows, meta = analysis.crafting(m, self.items(), recipes, thresholds, p, self.professions_by_id(), rmeta)
         synced = {r[0] for r in self.db.q("SELECT profession_id FROM profession_sync")}
         meta["professions_pending"] = [pid for pid in prof_ids if pid not in synced]
@@ -809,8 +829,7 @@ class App:
         items = self.items()
         recipes = staticdata.load_recipes(self.db, [x["id"] for x in p["professions"]])
         meta_key = json.dumps(self.db.kv_get("thresholds_meta"))
-        thresholds = self.cached(("thresholds", meta_key), lambda: staticdata.load_thresholds(self.db))
-        rmeta = self.cached(("recipe_meta", meta_key), lambda: staticdata.load_recipe_meta(self.db))
+        thresholds, rmeta = self.recipe_data()
         craftable, _ = analysis.craftable_recipes(recipes, thresholds, p)
         model = analysis.CostModel(m, items, [r for r, _req, _k in craftable], p["faction"], rmeta,
                                    owned=p["own_materials"], own_value=p["own_value"], cut=p["faction_cut"])
@@ -876,7 +895,7 @@ class App:
     def run_farming(self, p, level=None, below=farming.LEVEL_BELOW, above=farming.LEVEL_ABOVE, top=40):
         """The best creatures to farm at your level (or the level given)."""
         m = self.market(p, "home")
-        level = int(level or (p.get("character") or {}).get("level") or 1)
+        level = int(level or self.xp_state(p)["level"])
         skin = next((x["skill"] for x in p["professions"] if x["id"] == 393), 0)
         combat = self.db.kv_get("combat_stats")
         key = ("farming", p["region"], m.ts, level, below, above, top, skin, p["faction"], p["faction_cut"],

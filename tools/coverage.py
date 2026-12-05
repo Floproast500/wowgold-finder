@@ -79,8 +79,8 @@ EXCEPTIONS = {
     "quests: no reward recorded":
         "neither forever-db nor Blizzard's API lists a reward: quests that give only reputation or a follow-up",
     "quests: gives no XP (Blizzard's API agrees)":
-        "turn-ins, festivals, crafting writs, reputation and level-60 quests: the quest list ranks by XP, "
-        "so quests that give none aren't in it",
+        "turn-ins, festivals, crafting writs, reputation and level-60 quests with no money either: the quest "
+        "list ranks by XP or gold, so quests that give neither aren't in it",
     "quests: no XP in forever-db, and Blizzard's API doesn't know the quest":
         "neither source has the quest's rewards (removed or never-implemented quests)",
     "quests: for another race or class than this character":
@@ -120,6 +120,15 @@ EXCEPTIONS = {
         "skinning routes are open-world loops; the creature is in the encyclopedia with its dungeon",
     "professions: recipe item with no known source":
         "the recipe item isn't sold, dropped or rewarded in any source (removed or event recipes)",
+    "professions: learned from a trainer":
+        "no recipe item: trainers teach it (cMaNGOS classic-db, or a trainer list the addon read)",
+    "professions: learned from a quest":
+        "no recipe item: a quest teaches it (cMaNGOS classic-db)",
+    "professions: learned with the profession":
+        "no recipe item: you know it once you learn the profession (the client's SkillLineAbility)",
+    "professions: every recipe item is missing from the Forever client":
+        "only Classic Era or Season of Discovery data has the recipe item: it can't be learned on WoW: Forever "
+        "(the app says \"Not on Forever\")",
 }
 
 CITIES = {1453, 1454, 1455, 1456, 1457, 1458}
@@ -164,6 +173,14 @@ def _ids(conn, sql, params=()):
 
 def _rows(conn, sql, params=()):
     return conn.execute(sql, params).fetchall()
+
+
+def _maybe_ids(conn, sql):
+    """_ids, or nothing when an older database lacks the table."""
+    try:
+        return _ids(conn, sql)
+    except sqlite3.OperationalError:
+        return set()
 
 
 def _gathering_json():
@@ -467,7 +484,7 @@ def audit_quests(conn, zones, exports=None, faction=None):
                 break
         if not xp and not money and qid not in rewarded:
             miss.append("no reward recorded")
-        if not xp:
+        if not xp and not money:  # (money and no XP: a turn-in to repeat, listed by gold)
             a = api.get(qid)
             miss.append("gives no XP (Blizzard's API agrees)" if a and a[0] else
                         "no XP in forever-db, and Blizzard's API doesn't know the quest" if a else
@@ -508,8 +525,8 @@ def _why_not_listed(conn, faction, char, level=None):
         r = reqs.get(q["id"]) or {}
         if not world.race_ok(r.get("races"), faction, race) or not world.class_ok(r.get("classes"), cls):
             return "for another race or class than this character"
-        if not q["name"] or not q["level"] or not q["xp"]:
-            return ""  # counted already ("no name", "no level", the XP reasons): the list ranks by XP
+        if not q["name"] or not q["level"] or not (q["xp"] or q["money"]):
+            return ""  # counted already ("no name", "no level", the XP reasons): the list ranks by XP or gold
         if r and shut(r, max(60, q["min"] or 1), frozenset({q["id"]})):
             return "needs an earlier quest this character can't take"
         if r and level and shut(r, max(level, q["min"] or 1), frozenset({q["id"]})):
@@ -700,6 +717,7 @@ def audit_gathering(conn, zones):
 
 def audit_professions(conn):
     """Every recipe of every profession: reagents, the skill it needs and where it's learned."""
+    from wowgold import staticdata
     c = Cls("professions")
     profs = {r[0]: r[1] for r in _rows(conn, "SELECT id, name FROM professions")}
     listed = {r[0]: r[1] for r in _rows(conn, "SELECT profession_id, recipe_count FROM profession_sync")}
@@ -719,13 +737,23 @@ def audit_professions(conn):
         else:
             c.check(f"profession {name}", [])
     thresholds = {r[0]: r for r in _rows(conn, "SELECT recipe_id, min_rank, yellow FROM skill_thresholds")}
-    teach = {r[0]: r[1] for r in _rows(conn, "SELECT recipe_id, teach_item FROM recipe_meta WHERE teach_item IS NOT NULL")}
     sourced = (_ids(conn, "SELECT item_id FROM vendor_items") | _ids(conn, "SELECT item_id FROM creature_drops")
                | _ids(conn, "SELECT item_id FROM quest_rewards") | _ids(conn, "SELECT item_id FROM container_loot")
                | _ids(conn, "SELECT DISTINCT CAST(item_key AS INTEGER) FROM price_history")
-               | _ids(conn, "SELECT item_id FROM world_drops"))  # drops anywhere around its level
+               | _ids(conn, "SELECT item_id FROM world_drops")      # drops anywhere around its level
+               | _maybe_ids(conn, "SELECT item_id FROM recipe_sources")  # rare drops and chests
+               | _maybe_ids(conn, "SELECT item_id FROM vendor_seen"))    # merchants the addon read
     for (its,) in _rows(conn, "SELECT items FROM quest_api WHERE items IS NOT NULL"):
         sourced |= {x[0] for x in json.loads(its)}
+    # where each recipe is learned: a trainer, a quest, with the profession, an item (any of the ones that
+    # teach it), or nowhere on Forever (wowgold/recipe_learn.json and the client's item table)
+    try:
+        learn = staticdata.learn_info(_DBShim(conn))
+    except sqlite3.OperationalError:  # an older database: the first teach item only
+        learn = {r[0]: {"how": "item", "items": [r[1]]} for r in _rows(
+            conn, "SELECT recipe_id, teach_item FROM recipe_meta WHERE teach_item IS NOT NULL")}
+    ways = {"trainer": "learned from a trainer", "quest": "learned from a quest",
+            "auto": "learned with the profession", "missing": "every recipe item is missing from the Forever client"}
     for rid, pid, name, crafted, reagents in _rows(
             conn, "SELECT id, profession_id, name, crafted_item, reagents FROM recipes ORDER BY id"):
         miss = []
@@ -733,8 +761,10 @@ def audit_professions(conn):
             miss.append("no reagents")
         if rid not in thresholds:
             miss.append("no skill level")
-        t = teach.get(rid)
-        if t and t not in sourced:
+        how = (learn.get(rid) or {}).get("how")
+        if how in ways:
+            miss.append(ways[how])  # named exceptions: nothing to find
+        elif how == "item" and not set(learn[rid].get("items") or ()) & sourced:
             miss.append("recipe item with no known source")
         c.check(f"recipe {name} ({rid})", miss)
     return c
@@ -761,6 +791,7 @@ def collect_exports(app, p):
     web = set()
     for level in range(1, 61):
         web |= {r["id"] for r in app.run_quests(p, level)["rows"]}
+        web |= {r["id"] for r in app.run_quests(p, level, sort="gold")["rows"] if r.get("repeat")}  # money, no XP
     out["web_quests"] = web
     out["nav"] = app.db.kv_get("nav")
     char = p.get("character") or {}

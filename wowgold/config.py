@@ -105,6 +105,9 @@ PROFILE_DEFAULTS = {
     # gathering estimate: share of nodes other players get to first, and mobs you kill an hour
     "node_competition": 0.5,
     "kill_rate": 40,
+    # the first-start setup (ruleset, faction, API key) was done or skipped: a new profile sees it
+    # once (profiles saved before it existed are marked done by db.py's migration)
+    "setup_done": False,
 }
 
 LIVE_SECONDS = 2 * 3600  # newest snapshot older than this: the data is shown as not live
@@ -222,6 +225,7 @@ def validate_profile(p):
                    "ts": int(t.get("ts") or 0)}
                   if isinstance(t, dict) and t.get("kind") == "creature" and str(t.get("id", "")).isdigit() else None)
     s["use_known_recipes"] = bool(s.get("use_known_recipes"))
+    s["setup_done"] = s.get("setup_done") is True
     s["track_other_faction"] = bool(s.get("track_other_faction", True))
     alerts = []
     for a in (s.get("alerts") or [])[:200]:

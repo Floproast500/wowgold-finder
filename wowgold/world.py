@@ -299,7 +299,8 @@ def _npc_at(ref, data, zone_names, faction):
 
 
 def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None, more=None, sort="xp", every=False):
-    """Quests at your level by XP (sort="gold": by money plus reward items): what each gives you now,
+    """Quests at your level by XP (sort="gold": by money plus reward items, with the repeatable ones that
+    pay money and no XP): what each gives you now,
     its money and items, who gives it and where, who you hand it in to, what it asks, and how long
     it took players (forever-db's measured runs) where known. Quests you can't take are left out:
     another faction's, race's or class's (race and class when known), and those whose earlier
@@ -313,7 +314,10 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None,
     shut = prereq_check({q["id"]: q for q in qs}, reqs, faction, cls, race)
     rows = []
     for q in qs:
-        if not q["xp"] or not q["level"] or not q["name"]:
+        # turn-ins that pay money and no XP, to repeat (Alterac Valley supplies, the Argent Dawn, the
+        # fishing contest...): only in the list by gold (and for the addon, which sorts it itself)
+        repeat = not q["xp"] and (q["money"] or 0) > 0
+        if (not q["xp"] and not (repeat and (sort == "gold" or every))) or not q["level"] or not q["name"]:
             continue
         need = q["min"] or 1
         if not every and (need > level + QUEST_ABOVE or q["level"] < level - QUEST_BELOW
@@ -362,7 +366,7 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None,
                      "gold_h": int(gold * 60 / minutes) if minutes and gold else None,
                      "ender": ender, "objective": text_of(qi.get("objective")),
                      "runs": q["runs"] or 0, "xp_h": int(xp * 60 / minutes) if minutes else None,
-                     "later": need > level, "giver": giver,
+                     "later": need > level, "giver": giver, "repeat": repeat,
                      # for the addon, which knows your race, class and the quests you've done
                      "races": own_races(r.get("races"), faction), "classes": r.get("classes") or 0,
                      "pre": r.get("single") or [], "pre_all": r.get("group") or [],

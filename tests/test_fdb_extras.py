@@ -154,6 +154,18 @@ class Rewards(unittest.TestCase):
         self.assertEqual({r["id"] for r in xp}, {r["id"] for r in rows})
         plain = next(r for r in xp if r["id"] == 3000)
         self.assertEqual((plain["gold"], plain["items_value"], plain["ender"]), (600, 0, None))
+        # I6: a turn-in that pays money and no XP (Alterac Valley supplies...) is listed by gold only
+        supplies = dict(next(q for q in qs if q["id"] == 3000), id=3999, name="Supplies to Repeat", xp=0, money=9000)
+        by_gold = world.quests(qs + [supplies], data, ZONES, "alliance", 10, world.load_quest_reqs(db), sort="gold")
+        self.assertEqual((by_gold[0]["id"], by_gold[0]["repeat"], by_gold[0]["xp"]), (3999, True, 0))
+        self.assertFalse(any(r["repeat"] for r in by_gold[1:]))
+        by_xp = world.quests(qs + [supplies], data, ZONES, "alliance", 10, world.load_quest_reqs(db))
+        self.assertNotIn(3999, {r["id"] for r in by_xp})
+        every = world.quests(qs + [supplies], data, ZONES, "alliance", 10, world.load_quest_reqs(db), every=True)
+        self.assertIn(3999, {r["id"] for r in every})  # the addon gets it and lists it by gold
+        nothing = dict(supplies, id=3998, money=0)      # no XP and no money: never listed
+        self.assertNotIn(3998, {r["id"] for r in world.quests(qs + [nothing], data, ZONES, "alliance", 10, sort="gold",
+                                                                every=True)})
 
 
 class Containers(unittest.TestCase):

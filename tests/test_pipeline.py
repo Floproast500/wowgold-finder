@@ -507,6 +507,23 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.app.db.kv_get("combat_stats")["kills"], 13)  # measured kill speed reached the app
             self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (1, 2))  # your class and race in game
             self.assertEqual(self.app.db.scalar("SELECT object_id FROM node_seen"), 1732)  # a node you mined
+            # I5: the recipes you know (a profession window), a trainer's and a merchant's lists
+            self.assertEqual(summary["recipes"], 2)
+            self.assertTrue({3324, 1848} <= set(p["character"]["known_recipes"]))  # Smelt Copper and Tin
+            self.assertNotIn(1599, p["character"]["known_recipes"])                # Smelt Silver: not learned
+            self.assertEqual(tuple(self.app.db.one("SELECT profession_id, skill, cost, item_id FROM trainer_services "
+                                                   "WHERE npc_id=2008 AND name='Smelt Silver'")), (186, 100, 500, 2842))
+            from wowgold import staticdata
+            learn = staticdata.learn_info(self.app.db)[1599]
+            self.assertEqual((learn["how"], learn["skill"], learn["src"]), ("trainer", 100, "game"))
+            self.assertEqual(sorted(tuple(r) for r in self.app.db.q("SELECT item_id, price, limited FROM vendor_seen "
+                                                                    "WHERE npc_id=2007")),
+                             [(159, 25, 0), (2320, 10, 1)])
+            # I7: what Young Wolves dropped (forever-db has no loot for them): 2 cloth and 1 ore in 3 corpses
+            self.assertEqual(sorted(tuple(r) for r in self.app.db.q("SELECT item_id, chance, src, n, kills FROM creature_drops "
+                                                                    "WHERE npc_id=1000")),
+                             [(2589, 0.66667, "own", 2, 3), (2770, 0.33333, "own", 1, 3)])
+            self.assertEqual(self.app.db.scalar("SELECT kills FROM mobs WHERE id=1000"), 3)  # the Farming tab lists it
             # the flight paths you know, read from your flight map
             self.assertEqual(self.app.db.kv_get("flights"), {"Sentinel Hill, Westfall": True, "Stormwind, Elwynn": False,
                                                              "Lakeshire, Redridge": True, "Darkshire, Duskwood": False})

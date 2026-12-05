@@ -180,7 +180,11 @@ def referenced_item_ids(db):
     the items quests start from, loot, container contents, vendor goods and gathering yields (their
     names, vendor prices and binding come from the API like auction items)."""
     ids = set()
+    for (items,) in db.rows("SELECT teach_items FROM recipe_meta WHERE teach_items IS NOT NULL "
+                            "AND recipe_id IN (SELECT id FROM recipes)"):  # every item that teaches a recipe
+        ids |= {i for i in json.loads(items) if isinstance(i, int) and i > 0}
     for sql in ("SELECT teach_item FROM recipe_meta WHERE recipe_id IN (SELECT id FROM recipes)",
+                "SELECT item_id FROM vendor_seen",
                 "SELECT item_id FROM quest_rewards", "SELECT item_id FROM quest_starters",
                 "SELECT item_id FROM creature_drops", "SELECT item_id FROM mob_drops",
                 "SELECT container_id FROM container_loot", "SELECT item_id FROM container_loot",
@@ -480,7 +484,8 @@ def sync_skill_thresholds(db, force=False):
         db.many("INSERT INTO skill_thresholds VALUES (?,?,?,?,?,?)", rows)
         if meta:
             db.x("DELETE FROM recipe_meta")
-            db.many("INSERT INTO recipe_meta VALUES (?,?,?,?,?)", meta)
+            db.many("INSERT INTO recipe_meta (recipe_id, cooldown_h, cooldown_group, station, teach_item, teach_items) "
+                    "VALUES (?,?,?,?,?,?)", meta)
         if suffixes:
             db.x("DELETE FROM bonus_names")
             db.many("INSERT OR REPLACE INTO bonus_names VALUES (?,?)", suffixes)
@@ -510,17 +515,19 @@ def _recipe_meta(version, spell_of):
             station[sid] = focus_name.get(f) or f"station #{f}"
     learn_effect = {r["ID"]: _int(r.get("SpellID")) for r in _wago_csv("ItemEffect", version)
                     if r.get("TriggerType") == "6" and _int(r.get("SpellID")) in spells}
-    teach = {}
+    teach = {}  # every item that teaches the recipe (a recipe can have a dropped and a sold one)
     for r in _wago_csv("ItemXItemEffect", version):
-        sid = learn_effect.get(r.get("ItemEffectID"))
-        if sid and sid not in teach:
-            teach[sid] = _int(r.get("ItemID"))
+        sid, item = learn_effect.get(r.get("ItemEffectID")), _int(r.get("ItemID"))
+        if sid and item and item not in teach.setdefault(sid, []):
+            teach[sid].append(item)
     out = []
     for rid, sid in spell_of.items():
         cd = cooldown.get(sid)
         group = cat_name.get(category.get(sid)) if cd and category.get(sid) else None
-        if cd or sid in station or sid in teach:
-            out.append((rid, cd, group, station.get(sid), teach.get(sid)))
+        items = teach.get(sid) or []
+        if cd or sid in station or items:
+            out.append((rid, cd, group, station.get(sid), items[0] if items else None,
+                        json.dumps(items) if items else None))
     return out
 
 
@@ -532,23 +539,185 @@ def load_bonus_names(db):
     return {r[0]: r[1] for r in db.q("SELECT bonus_id, suffix FROM bonus_names")}
 
 
-def load_recipe_meta(db):
-    return {r[0]: {"cooldown_h": r[1], "cooldown_group": r[2], "station": r[3], "teach_item": r[4]}
-            for r in db.q("SELECT recipe_id, cooldown_h, cooldown_group, station, teach_item FROM recipe_meta")}
+def load_recipe_meta(db, learn=None):
+    """{recipe id: cooldown, station, the items that teach it (teach_item: the first) and, with
+    learn (learn_info), where it's learned}."""
+    out = {}
+    for rid, cd, group, station, teach, items in db.q(
+            "SELECT recipe_id, cooldown_h, cooldown_group, station, teach_item, teach_items FROM recipe_meta"):
+        out[rid] = {"cooldown_h": cd, "cooldown_group": group, "station": station, "teach_item": teach,
+                    "teach_items": json.loads(items) if items else ([teach] if teach else [])}
+    for rid, info in (learn or {}).items():
+        out.setdefault(rid, {"cooldown_h": None, "cooldown_group": None, "station": None, "teach_item": None,
+                             "teach_items": []})["learn"] = info
+    return out
 
 
-def load_thresholds(db):
-    return {r["recipe_id"]: (r["min_rank"], r["yellow"], r["gray"], r["skill_line"])
-            for r in db.q("SELECT recipe_id, min_rank, yellow, gray, skill_line FROM skill_thresholds")}
+def load_thresholds(db, learn=None):
+    """{recipe id: (min rank, yellow, grey, skill line[, the exact skill it's learned at])}: the exact
+    skill when learn (learn_info) knows it (a trainer, a quest or learned with the profession)."""
+    out = {r["recipe_id"]: (r["min_rank"], r["yellow"], r["gray"], r["skill_line"])
+           for r in db.q("SELECT recipe_id, min_rank, yellow, gray, skill_line FROM skill_thresholds")}
+    for rid, info in (learn or {}).items():
+        if rid in out and info.get("skill") is not None:
+            out[rid] = out[rid] + (info["skill"],)
+    return out
+
+
+# ---- where recipes are learned ------------------------------------------------------------
+# recipe_learn.json (tools/build_recipe_learn.py, from cMaNGOS classic-db, GPL-3.0, and the WoW: Forever
+# client's SkillLineAbility table via forever-db): the recipe spells trainers teach with the skill they
+# need, the ones quests teach and the ones learned with the profession itself. Shipped prebuilt.
+RECIPE_LEARN_PATH = config.ROOT / "wowgold" / "recipe_learn.json"
+_LEARN = None
+LEARN_WORDS = {"trainer": "From a trainer", "quest": "From a quest", "auto": "Learned with the profession",
+               "missing": "Not on Forever"}
+
+
+def learn_text(info):
+    """A recipe's learn source in a few words ("From a trainer at 125"), or None for an item or unknown."""
+    words = LEARN_WORDS.get((info or {}).get("how"))
+    if words and info["how"] in ("trainer", "quest") and (info.get("skill") or 0) > 1:
+        words += f" at {info['skill']}"
+    return words
+
+
+def recipe_learn_table():
+    global _LEARN
+    if _LEARN is None:
+        try:
+            _LEARN = json.loads(RECIPE_LEARN_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _LEARN = {}
+    return _LEARN
+
+
+def learn_stamp(db):
+    """Changes when what the app knows about learning recipes changes (the shipped table, and the
+    trainer and merchant lists the addon read in game): part of the recipe caches' keys."""
+    return [recipe_learn_table().get("made"),
+            list(db.one("SELECT COUNT(*), MAX(ts) FROM trainer_services") or ()),
+            list(db.one("SELECT COUNT(*), MAX(ts) FROM vendor_seen") or ())]
+
+
+def _pct(ch):
+    return f"{ch * 100:.1f}%" if ch >= 0.001 else "under 0.1%"
+
+
+def item_sources(db, ids):
+    """{item: where to get it, in a few words} for the items in ids, best first: sold by a merchant
+    (forever-db's lists or one the addon saw in game), a quest reward, the likeliest creature drop
+    (however rare), a chest or other object, a container, a world drop. Items with none are left out."""
+    ids = {i for i in ids if isinstance(i, int)}
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    params = tuple(sorted(ids))
+
+    def rows(sql, times=1):
+        try:
+            return db.q(sql.replace("{ids}", marks), params * times)
+        except Exception:  # noqa: BLE001 - a table an older download didn't fill
+            return []
+
+    names = {}
+    for sql in ("SELECT id, name FROM creatures", "SELECT id, name FROM npcs"):
+        for i, n in rows(sql, 0):
+            names.setdefault(i, n)
+    out = {}
+    for iid, npc in rows("SELECT item_id, npc_id FROM vendor_seen WHERE item_id IN ({ids}) UNION ALL "
+                         "SELECT item_id, npc_id FROM vendor_items WHERE item_id IN ({ids})", 2):
+        if iid not in out and names.get(npc):
+            out[iid] = f"Sold by {names[npc]}"
+    for iid in {r[0] for r in rows("SELECT item_id FROM vendor_items WHERE item_id IN ({ids})")} - set(out):
+        out[iid] = "Sold by a merchant"
+    quests = dict(rows("SELECT id, name FROM quests", 0))
+    for iid, qid in rows("SELECT item_id, quest_id FROM quest_rewards WHERE item_id IN ({ids})"):
+        out.setdefault(iid, f"Quest reward: {quests[qid]}" if quests.get(qid) else "Quest reward")
+    for qid, items in rows("SELECT quest_id, items FROM quest_api WHERE items IS NOT NULL", 0):
+        for x in json.loads(items or "[]"):
+            if x and x[0] in ids:
+                out.setdefault(x[0], f"Quest reward: {quests[qid]}" if quests.get(qid) else "Quest reward")
+    best = {}
+    for iid, npc, ch in rows("SELECT item_id, npc_id, chance FROM creature_drops WHERE item_id IN ({ids}) UNION ALL "
+                             "SELECT item_id, source_id, chance FROM recipe_sources WHERE kind='c' "
+                             "AND item_id IN ({ids})", 2):
+        if names.get(npc) and (ch or 0) > best.get(iid, (-1, None))[0]:
+            best[iid] = (ch or 0, npc)
+    for iid, (ch, npc) in best.items():
+        out.setdefault(iid, f"Drops from {names[npc]} ({_pct(ch)})" if ch else f"Drops from {names[npc]}")
+    objects = dict(rows("SELECT id, name FROM objects", 0))
+    for iid, oid in rows("SELECT item_id, source_id FROM recipe_sources WHERE kind='o' AND item_id IN ({ids}) "
+                         "ORDER BY chance DESC"):
+        out.setdefault(iid, f"In a {objects[oid]}" if objects.get(oid) else "In a chest")
+    items = dict(rows("SELECT id, name FROM items", 0))
+    for iid, box in rows("SELECT item_id, container_id FROM container_loot WHERE item_id IN ({ids})"):
+        out.setdefault(iid, f"In {items[box]}" if items.get(box) else "In a container")
+    for (iid,) in rows("SELECT item_id FROM world_drops WHERE item_id IN ({ids})"):
+        out.setdefault(iid, "World drop")
+    return out
+
+
+def learn_info(db):
+    """{recipe id: {"how": "trainer" | "quest" | "auto" | "item" | "missing" | None, "skill": the skill it
+    needs when known exactly, "src": "game" (a trainer's list the addon read), "cmangos" or "client",
+    "item": the recipe item to get, "where": where that item comes from}} for every recipe.
+
+    "missing": every item that teaches it is absent from the WoW: Forever client (Classic Era or
+    Season of Discovery leftovers in Blizzard's API), so it can't be learned on Forever."""
+    t = recipe_learn_table()
+    trainer, quest = t.get("trainer") or {}, t.get("quest") or {}
+    auto = {str(s) for s in t.get("auto") or ()}
+    spell = dict(db.q("SELECT recipe_id, spell_id FROM skill_thresholds"))
+    recipes = db.q("SELECT id, profession_id, name FROM recipes")
+    by_name = {(pid, (name or "").lower()): rid for rid, pid, name in recipes}
+    seen = {}  # what trainers teach in game (WoW: Forever's own lists): the skill each recipe needs
+    for pid, name, skill in db.q("SELECT profession_id, name, MIN(skill) FROM trainer_services "
+                                 "WHERE profession_id IS NOT NULL GROUP BY profession_id, name"):
+        rid = by_name.get((pid, (name or "").lower()))
+        if rid:
+            seen[rid] = skill
+    teach = {}
+    for rid, first, items in db.q("SELECT recipe_id, teach_item, teach_items FROM recipe_meta"):
+        teach[rid] = [i for i in (json.loads(items) if items else [first] if first else []) if isinstance(i, int)]
+    on_forever = {r[0] for r in db.q("SELECT id FROM client_items")}
+    if on_forever:  # ...and WoW: Forever's own items the client table lacks: in Forever's API, or seen in game
+        on_forever |= {r[0] for r in db.q("SELECT id FROM items WHERE source IN ('forever', 'addon') UNION "
+                                          "SELECT item_id FROM vendor_seen")}
+    where = item_sources(db, {i for rid, _p, _n in recipes for i in teach.get(rid, ())})
+    out = {}
+    for rid, _pid, _name in recipes:
+        s = str(spell.get(rid) or "")
+        items = teach.get(rid) or []
+        here = [i for i in items if not on_forever or i in on_forever]  # (no client table yet: every one counts)
+        got = next((i for i in here if i in where), here[0] if here else None)
+        info = {"how": None, "skill": None, "src": None, "item": got, "items": here, "where": where.get(got)}
+        if rid in seen:
+            info.update(how="trainer", skill=max(1, seen[rid] or 0), src="game")  # (0: no skill needed)
+        elif s in trainer:
+            info.update(how="trainer", skill=trainer[s], src="cmangos")
+        elif s in quest:
+            info.update(how="quest", skill=quest[s] or None, src="cmangos")
+        elif s in auto:
+            info.update(how="auto", skill=1, src="client")
+        elif here:
+            info["how"] = "item"
+        elif items:
+            info["how"] = "missing"
+        out[rid] = info
+    return out
 
 
 def estimated_required_skill(threshold):
     """The client stores the yellow and grey skill-up thresholds, but the trainer's
     'learn at' level is usually just 1. In Classic, recipes are learned roughly
-    25 points before they turn yellow, so that is the estimate."""
+    25 points before they turn yellow, so that is the estimate. A recipe whose skill is known
+    exactly (a trainer, a quest, learned with the profession: the threshold's 5th value) needs that."""
     if not threshold:
         return None
-    min_rank, yellow, gray, skill_line = (tuple(threshold) + (None,))[:4]
+    min_rank, yellow, gray, skill_line, exact = (tuple(threshold) + (None, None))[:5]
+    if exact is not None:
+        return exact
     if min_rank and min_rank > 1:
         return min_rank
     if not yellow or yellow <= 0:

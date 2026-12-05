@@ -384,6 +384,20 @@ ol.steps li { margin: 3px 0; }
 .login { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 16px; }
 .login .card { width: min(360px, 100%); }
 .login input { width: 100%; margin: 8px 0; }
+
+/* ---- first-start setup ---- */
+.first-setup { position: fixed; inset: 0; z-index: 55; background: var(--bg); overflow-y: auto; display: flex; justify-content: center; align-items: flex-start; padding: 8vh 16px 24px; }
+.first-setup > .card { width: min(560px, 100%); margin: 0; }
+.first-setup .section-meta { margin-left: auto; }
+.first-setup .choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+.first-setup .choices .btn { height: 40px; padding: 0 16px; font-size: var(--fs-base); }
+.first-setup .choices .btn[data-v="alliance"][aria-pressed="true"] { border-color: var(--alliance); color: var(--alliance); background: none; }
+.first-setup .choices .btn[data-v="horde"][aria-pressed="true"] { border-color: var(--horde); color: var(--horde); background: none; }
+.first-setup ol { padding-left: 20px; margin: 6px 0 10px; }
+.first-setup ol li { margin: 4px 0; }
+.first-setup label input { width: 100%; }
+.first-setup .grid2 { margin-top: 6px; }
+.first-setup .caution { color: var(--caution); }
 #remote-steps li { margin: 4px 0; }
 #remote-steps li.done { color: var(--muted); }
 .remote-url { display: flex; gap: 16px; align-items: center; margin: 10px 0; flex-wrap: wrap; }

@@ -27,7 +27,8 @@ WoW Gold Finder (WoW: Forever)
 3. In the app: My Character -> type your character's name and surname -> Import.
 
 4. Optional: Setup -> turn on "Collect prices in the background" so prices are
-   saved every hour whenever your PC is on (no window needed).
+   saved every hour whenever your PC is on (no window needed). The installer
+   turns it on for a new install.
 
 5. Optional: Setup -> In-game addon -> Install addon, then restart WoW.
    In game: /wgf (quests, gathering, farming, enemies, party), prices in tooltips,
@@ -48,7 +49,7 @@ swaps it in and restarts; your data/ folder (API key, settings, history) is kept
 
 Node locations and other community data: forever-db (GPL-3.0),
 https://github.com/Woulve/forever-db
-Vendor stock and creature models: cMaNGOS classic-db (GPL-3.0),
+Vendor stock, creature models and where recipes are learned: cMaNGOS classic-db (GPL-3.0),
 https://github.com/cmangos/classic-db
 
 Everything else, including troubleshooting: README.md

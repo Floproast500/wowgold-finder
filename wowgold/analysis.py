@@ -690,10 +690,20 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
                 best_filtered.update(recipe=r["name"], total_profit=round(total), roi=roi)
             continue
 
-        teach = meta.get("teach_item")
+        # where it's learned: a trainer, a quest, with the profession, or an item (of every item that
+        # teaches it, the cheapest listed one, else the one with a known source)
+        learn = meta.get("learn") or {}
         teach_info = None
-        if teach and not is_known:
-            teach_info = {**item_ref(teach), "price": m.min_price(str(teach))}
+        if not is_known and learn.get("how") in (None, "item"):
+            choices = learn.get("items") or ([learn["item"]] if learn.get("item") else [])
+            if not learn:
+                choices = [meta["teach_item"]] if meta.get("teach_item") else []
+            priced = [(m.min_price(str(i)), i) for i in choices]
+            priced = sorted((p, i) for p, i in priced if p)
+            teach = priced[0][1] if priced else (learn.get("item") or (choices[0] if choices else None))
+            if teach:
+                teach_info = {**item_ref(teach), "price": m.min_price(str(teach)),
+                              "where": learn.get("where") if teach == learn.get("item") else None}
         # what to get for this many crafts, step by step (merged per item and kind)
         materials, used = [], {}
         for rid, qty in r["reagents"]:
@@ -725,7 +735,9 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
             **(_demand_fields(m, key, value / out_qty, ahead) if sell_to == "AH" else {}),
             "uses_own": any(rg["source"] == "Own" for rg in reagents),
             "cooldown_h": cd or None, "cooldown_group": meta.get("cooldown_group"),
-            "station": meta.get("station"), "teach_item": teach_info, "materials": materials,
+            "station": meta.get("station"), "teach_item": teach_info,
+            "learn": None if is_known else staticdata.learn_text(learn),
+            "materials": materials,
             "verified": sell_to == "Vendor" or evidence == "sold",
             **(_evidence_fields(m, key) if sell_to == "AH" else {}),
         })

@@ -1126,7 +1126,7 @@ async function loadFarming(force) {
     table('farming', d.rows, [
       { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? badge('later', `${icon('time')}at level ${r.min_level}`) : ''}<span class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${mapPos(r.giver.x, r.giver.y)})${zoneFlag(r.giver.flag)}` : 'started from an object or item'}</span>${r.ender && r.ender.npc && (!r.giver || r.ender.npc !== r.giver.npc) ? `<span class="sub">turn in: ${esc(r.ender.name)} · ${esc(r.ender.zone || '')}</span>` : ''}${questStopsText(r) ? `<span class="sub">${esc(questStopsText(r))}</span>` : ''}` },
       { k: 'level', label: 'Level', minor: true, num: true, fmt: (r) => `${r.level}<span class="sub">from ${r.min_level}</span>` },
-      { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b class="xp">${num(r.xp)}</b>${r.xp < r.xp_full ? `<span class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</span>` : ''}` },
+      { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b class="xp">${num(r.xp)}</b>${r.repeat ? '<span class="sub" title="Pays money and no XP: a turn-in you can repeat">repeatable</span>' : r.xp < r.xp_full ? `<span class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</span>` : ''}` },
       { k: 'gold', label: 'Gold', num: true, hideEmpty: true, title: 'Money plus reward items, estimated: vendor price, or what buyers pay on the auction house for items you can sell there; with a choice of items, the best one', fmt: (r) => r.gold ? `${money(r.gold)}${r.items_value ? `<span class="sub">${r.money ? `${money(r.money)} + ` : ''}items ${money(r.items_value)} (estimate)</span>` : ''}` : '—' },
       { k: 'minutes', label: 'Time', minor: true, num: true, hideEmpty: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? (r.est ? `~${r.minutes} min<span class="sub" title="${esc(questStopsText(r))}">estimate${r.travel_min >= 1 ? `, ${r.travel_min} min of it getting around` : ''}</span>` : `${r.minutes} min<span class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</span>`) : '<span class="muted">no estimate</span>' },
       { k: 'xp_h', label: 'XP / hour', minor: true, num: true, hideEmpty: true, fmt: (r) => r.xp_h ? `${r.est ? '~' : ''}${num(r.xp_h)}` : '—' },
@@ -1194,7 +1194,7 @@ async function loadBestiary(force) {
     empty: d.has_data === false ? 'No creature data yet (forever-db downloads on the next refresh).' : 'No creature matches these filters.',
   });
 }
-const SRC_LABEL = { rec: ['recorded', 'WoW: Forever kill recordings (20+ kills)'], few: ['few kills', 'WoW: Forever recordings of fewer than 20 kills'], db: ['classic', '1.12 server databases (no Forever recordings yet)'] };
+const SRC_LABEL = { rec: ['recorded', 'WoW: Forever kill recordings (20+ kills)'], few: ['few kills', 'WoW: Forever recordings of fewer than 20 kills'], db: ['classic', '1.12 server databases (no Forever recordings yet)'], own: ['addon', 'Looted in WoW: Forever, recorded by the Gold Finder addon'] };
 /* ---------- arbitrage ---------- */
 async function loadArbitrage(force) {
   const d = await cached('arbitrage', 'arbitrage', force);
@@ -1438,7 +1438,10 @@ function fillProfile(p) {
   renderOwnMaterials();
   const c = p.character;
   $('#known-toggle').hidden = !c;
-  $('#import-info').innerHTML = c ? `Imported <b>${esc(c.name)} ${esc(c.surname)}</b>${c.level ? `, level ${c.level}` : ''}, with ${c.known_recipes.length} known recipes (${ago(c.imported_at)}).` : '';
+  // imported from the Armory (needs a key), or filled in by the in-game addon (no import)
+  $('#import-info').innerHTML = c && c.imported_at ? `Imported <b>${esc(c.name)} ${esc(c.surname)}</b>${c.level ? `, level ${c.level}` : ''}, with ${c.known_recipes.length} known recipes (${ago(c.imported_at)}).`
+    : c && c.name ? `From the in-game addon: <b>${esc(`${c.name} ${c.surname || ''}`.trim())}</b>${c.level ? `, level ${c.level}` : ''}.`
+    : !st.has_credentials ? 'Import needs an API key. Without one, the in-game addon fills in your faction, level, class, race and professions.' : '';
   if (c) { $('#imp-name').value = c.name; $('#imp-surname').value = c.surname; }
   state.formFilled = true;
 }
@@ -1755,6 +1758,118 @@ async function saveCredentials(e) {
   } catch (err) {
     msg.innerHTML = `<span class="error">${esc(err.message)}</span>`;
   }
+}
+
+/* ---------- first-start setup: ruleset, faction, then an optional API key ---------- */
+const RULESET_TIPS = {
+  1: 'Player versus player: in contested zones the other faction can attack you.',
+  2: 'You choose when to fight other players.',
+  3: 'Like Normal, for players who stay in character.',
+  15: 'Roleplay with player versus player.',
+  4: 'One life: a character that dies stays dead.',
+};
+
+async function openSetup() {
+  const st = state.status;
+  let info = {};
+  try { info = await api('setup'); } catch { /* no prefill: the player picks */ }
+  const rulesets = info.rulesets && info.rulesets.length ? info.rulesets : rulesetList(st);
+  state.setup = {
+    step: 1, steps: st.mode !== 'server' && !st.remote_session ? 3 : 2, keyOk: false,
+    ruleset: Number(info.ruleset) || 1, faction: info.faction || null, character: info.character || null,
+    rulesets: rulesets.map(([id, name]) => [Number(id), name]), shared: info.shared || [1],
+  };
+  $('#first-setup').hidden = false;
+  renderSetup();
+}
+
+// "Shared prices cover PvP. Add your key to get prices for Normal." (or nothing on a shared ruleset)
+function setupNote(s) {
+  if (s.shared.includes(s.ruleset)) return '';
+  const name = (s.rulesets.find(([id]) => id === s.ruleset) || [])[1] || 'your ruleset';
+  return `Shared prices cover PvP. Add your key to get prices for ${esc(name)}.`;
+}
+
+function renderSetup() {
+  const s = state.setup;
+  const choice = (v, label, on, tip) => `<button type="button" class="btn toggle" data-v="${esc(String(v))}" aria-pressed="${on}" title="${esc(tip)}">${esc(label)}</button>`;
+  const btn = (act, label, primary = false, disabled = false) => `<button type="button" class="btn${primary ? ' primary' : ''}" data-fs="${act}"${disabled ? ' disabled' : ''}>${label}</button>`;
+  const note = setupNote(s);
+  let title, body, actions;
+  if (s.step === 1) {
+    title = 'Your ruleset';
+    body = `<p class="muted small">The ruleset you play on. Its auction houses give your prices.</p>
+      <div class="choices" data-pick="ruleset">${s.rulesets.map(([id, name]) => choice(id, name, id === s.ruleset, RULESET_TIPS[id] || name)).join('')}</div>
+      ${note ? `<p class="small">${note}</p>` : ''}`;
+    actions = btn('next', 'Next', true);
+  } else if (s.step === 2) {
+    title = 'Your faction';
+    body = `<p class="muted small">You buy and sell at your faction's auction house.</p>
+      <div class="choices" data-pick="faction">${[['alliance', 'Alliance'], ['horde', 'Horde']].map(([v, label]) => choice(v, label, s.faction === v, `Prices from the ${label} auction house.`)).join('')}</div>
+      ${s.character ? `<p class="small muted">${badge('kind', 'From your addon', 'The character the addon saw last in game.')} ${esc(s.character)}</p>` : ''}`;
+    actions = btn('back', 'Back') + btn('next', s.steps === 2 ? 'Done' : 'Next', true, !s.faction);
+  } else if (s.keyOk) {
+    title = 'Blizzard API key';
+    body = `<p class="ok">${icon('done')} Key works. Your own prices start downloading.</p>`;
+    actions = btn('done', 'Done', true);
+  } else {
+    title = 'Blizzard API key (optional)';
+    body = `${($('#key-guide') || {}).innerHTML || ''}
+      ${note ? `<p class="small caution">${note}</p>` : ''}
+      <div class="grid2"><label>Client ID<input id="fs-cid" spellcheck="false" autocomplete="off"></label>
+      <label>Client Secret<input id="fs-secret" type="password" spellcheck="false" autocomplete="off"></label></div>`;
+    actions = btn('back', 'Back') + btn('skip', 'Skip') + btn('save', 'Save &amp; test', true);
+  }
+  $('#fs-title').textContent = title;
+  $('#fs-step').textContent = `${s.step} of ${s.steps}`;
+  $('#fs-body').innerHTML = body;
+  $('#fs-msg').innerHTML = '';
+  $('#fs-actions').innerHTML = actions;
+}
+
+async function setupAction(act) {
+  const s = state.setup;
+  const msg = $('#fs-msg');
+  if (!s) return;
+  try {
+    if (act === 'back') { s.step = Math.max(1, s.step - 1); s.keyOk = false; }
+    else if (act === 'next' && s.step === 1) s.step = 2;
+    else if (act === 'next' && s.step === 2) {
+      if (!s.faction) return;
+      msg.innerHTML = '<span class="spinner"></span> Saving…';
+      await api('settings', { region: 'us', ruleset: s.ruleset, faction: s.faction });
+      if (s.steps === 2) { await finishSetup(); return; }
+      s.step = 3;
+    } else if (act === 'save') { await saveSetupKey(); return; }
+    else if (act === 'skip' || act === 'done') { await finishSetup(); return; }
+    renderSetup();
+  } catch (err) {
+    msg.innerHTML = `<span class="error">${esc(err.message)}</span>`;
+  }
+}
+
+async function saveSetupKey() {
+  const cid = $('#fs-cid').value.trim(), secret = $('#fs-secret').value.trim();
+  const msg = $('#fs-msg');
+  if (!cid || !secret) { msg.innerHTML = '<span class="error">Fill in both boxes, or Skip.</span>'; return; }
+  msg.innerHTML = '<span class="spinner"></span> Testing the key…';
+  const r = await api('credentials', { client_id: cid, client_secret: secret });
+  if (!r.ok) { msg.innerHTML = `<span class="error">${esc(r.error)}</span>`; return; }
+  $('#fs-secret').value = '';
+  state.setup.keyOk = true;
+  renderSetup();
+}
+
+// done or skipped: never shown again; the Plan opens
+async function finishSetup() {
+  await api('settings', { setup_done: true });
+  $('#first-setup').hidden = true;
+  state.setup = null;
+  state.formFilled = false;
+  state.data = {};
+  await loadStatus();
+  showTab('plan');
+  poll(true);
 }
 
 async function toggleStar(key) {
@@ -2266,6 +2381,18 @@ function wire() {
     setDateRange({ preset: 'custom', from: f ? Math.floor(new Date(f) / 1000) : null, to: t ? Math.floor(new Date(t) / 1000) + 59 : null });
   };
   $('#date-cancel').onclick = () => { $('#date-panel').hidden = true; $('#date-custom').hidden = true; };
+  // the first-start setup: a pick re-draws its step, the buttons move between steps
+  $('#first-setup').onclick = (e) => {
+    const pick = e.target.closest('[data-pick] button');
+    if (pick && state.setup) {
+      const k = pick.parentElement.dataset.pick;
+      state.setup[k] = k === 'ruleset' ? Number(pick.dataset.v) : pick.dataset.v;
+      renderSetup();
+      return;
+    }
+    const b = e.target.closest('[data-fs]');
+    if (b && !b.disabled) setupAction(b.dataset.fs);
+  };
 }
 
 async function appAction(action) {
@@ -2316,6 +2443,7 @@ async function init() {
   const [hashTab, hashItem] = decodeURIComponent(location.hash.slice(1)).split('/item:');
   showTab(landingTab(st, hashTab));
   if (hashItem) openItem(hashItem);
+  if (st.setup_needed) openSetup(); // a new profile: ruleset, faction, then the API key
   window.addEventListener('hashchange', () => {
     const [t, item] = decodeURIComponent(location.hash.slice(1)).split('/item:');
     if (t && t !== state.tab && (TABS.includes(t) || OLD_TABS[t])) showTab(t);
@@ -2643,7 +2771,8 @@ function craftReagents(r) {
 function craftExpand(r) {
   const notes = [
     r.raw_value ? `<div class="note-line">${icon('gold')}<span>Selling these materials raw would net about ${money(r.raw_value)} per craft; crafting turns them into ${money(r.value)} (${r.vs_raw >= 0 ? `<span class="up">${money(r.vs_raw)} more</span>` : `<span class="down">${money(-r.vs_raw)} less</span>`}).</span></div>` : '',
-    r.teach_item ? `<div class="note-line">${icon('learn')}<span>Learned from <span class="item q-${esc(r.teach_item.quality)}" data-item="${esc(String(r.teach_item.item_id))}">${esc(r.teach_item.name)}</span>${r.teach_item.price ? ` (on the auction house from ${money(r.teach_item.price)})` : ''}. Check you know this recipe before buying reagents.</span></div>` : '',
+    r.teach_item ? `<div class="note-line">${icon('learn')}<span>Learned from <span class="item q-${esc(r.teach_item.quality)}" data-item="${esc(String(r.teach_item.item_id))}">${esc(r.teach_item.name)}</span>${r.teach_item.price ? ` (on the auction house from ${money(r.teach_item.price)})` : ''}.${r.teach_item.where ? ` ${esc(r.teach_item.where)}.` : ''} Check you know this recipe before buying reagents.</span></div>`
+      : r.learn ? `<div class="note-line">${icon('learn')}<span>${esc(r.learn)}.${r.learn === 'Not on Forever' ? ' No trainer or recipe teaches it on WoW: Forever.' : ''}</span></div>` : '',
     r.station ? `<div class="note-line">${icon('craft')}<span>Needs a <b>${esc(r.station)}</b> nearby.</span></div>` : '',
     r.cooldown_h ? `<div class="note-line">${icon('time')}<span>${r.cooldown_h}h cooldown${r.cooldown_group ? `, shared with other ${esc(r.cooldown_group)} recipes` : ''}: one craft per cooldown.</span></div>` : '',
   ].join('');
