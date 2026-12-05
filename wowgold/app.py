@@ -760,10 +760,12 @@ class App:
                json.dumps(self.db.kv_get("foreverdb_meta")))
 
         def compute():
-            rows = bestiary.xp_farm(self.bestiary_data(), self._valuer(p), self.geo(), p, level, combat,
-                                    xs["ratio"], xs["rested"])
+            data = self.bestiary_data()
+            rows = bestiary.xp_farm(data, self._valuer(p), self.geo(), p, level, combat, xs["ratio"], xs["rested"])
             to_level = (xs["xp_max"] - xs["xp"]) if xs.get("xp_max") and xs.get("xp") is not None else None
-            return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level}
+            # no rows can mean "no creature data" or "nothing around this level": the page tells them apart
+            return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level,
+                    "has_data": bool(data["creatures"])}
         return self.cached(key, compute)
 
     def world_data(self):
