@@ -18,6 +18,7 @@ It reads the auction houses through Blizzard's official API, keeps its own price
 - [How the numbers work](#how-the-numbers-work)
 - [Troubleshooting](#troubleshooting)
 - [Privacy and uninstalling](#privacy-and-uninstalling)
+- [Data sources and licences](#data-sources-and-licences)
 - [For developers](#for-developers)
 
 ---
@@ -163,7 +164,7 @@ Phones stay signed in for 30 days (**Sign out all phones** in Setup ends that; a
 
 ## Sharing it with friends
 
-Send them the [Releases page](https://github.com/Floproast500/wowgold-finder/releases/latest) (or the original download), **not your own folder**. Your folder's `data/` contains your API key, profile and price history.
+Send them the [Releases page](https://github.com/Floproast500/wowgold-finder-releases/releases/latest) (or the original download), **not your own folder**. Your folder's `data/` contains your API key, profile and price history.
 
 Each person creates their own free API key (step 2 above). It takes two minutes and keeps everyone's key private.
 
@@ -171,6 +172,12 @@ Each person creates their own free API key (step 2 above). It takes two minutes 
 
 ## Updating
 
+- **From the app (easiest):** when a new version is out, an **Update 1.x.y** button appears at the top of the app, and the addon says so in chat. Click it (or **Setup → Updates → Update now**, or in game **/wgf → Settings → Update app + addon**). Either one updates both the app and the addon:
+  1. downloads the new version and checks it isn't damaged,
+  2. starts it on the side to make sure it works, and stops if it doesn't (nothing is changed),
+  3. swaps it in, installs the new addon into WoW and restarts.
+
+  Your API key, settings and price history (the `data` folder) are never touched. The version you had is kept in `data/updates/previous` until the next update. Afterwards, `/reload` in game, or restart WoW if the app says the addon has new files. A copy that runs from a git checkout updates with git instead: the same buttons fetch, try the remote's version on the side and fast-forward to it. They refuse while you have uncommitted changes or commits the remote doesn't have.
 - **Installed:** run the new version's installer. It updates the app (and the addon) in place and keeps your API key, settings and price history. If the app was running, it's restarted.
 - **Running from a folder:** unzip the new version into a **new** folder and copy the **`data`** folder from your old folder into it. If background collection is on, start the new version once (it points the startup entry at the new folder), then delete the old folder.
 
@@ -231,7 +238,7 @@ WoW: Forever's API isn't officially documented yet. Which auction house ID belon
 
 ## Privacy and uninstalling
 
-- Everything stays on your PC. The app only talks to Blizzard's API, and once a week to wago.tools (game-client data like recipe skill levels) and GitHub (forever-db community data: item names, gathering nodes and zones).
+- Everything stays on your PC. The app only talks to Blizzard's API, once a week to wago.tools (game-client data like recipe skill levels) and GitHub (forever-db community data: item names, gathering nodes and zones), and once a day to GitHub to see whether a new version of the app is out. Nothing about you or your characters is sent.
 - The addon only exchanges files with the app on your PC. Phone access goes through your own Tailscale network and needs your password.
 - Your API key is stored in `data/config.json` inside the app folder. Don't share that file.
 - **To uninstall:** Windows Settings → Apps → WoW Gold Finder, or `wowgold-finder-uninstall` on Linux. It turns off background collection, removes the shortcuts and the app, and offers to remove the addon. Your settings and price history stay in the `data` folder until you delete it (add `--purge` to remove them too). Turn off **Phone access** in Setup first if you used it. Running from a folder instead? Turn off background collection and phone access in Setup, click **Remove addon**, quit the app and delete the folder.
@@ -250,6 +257,8 @@ wowgold/                   the app, Python standard library only
   trends.py, alerts.py     indicators/patterns, alerts and the pattern track record
   staticdata.py            items, professions, recipes, client data from wago.tools
   app.py, server.py        jobs/caching and the local web server
+  version.py               the version number (the app, the addon and the update check)
+  updater.py               updates from GitHub: check, download, verify, try, swap, roll back
   service.py               the background-collection switch (systemd / Windows startup)
   planner.py               the Plan: tasks, conflicts, budget, the three rankings, calibration
   gathering.py             gathering finder: node values, routes, skinning, fishing, unlocks
@@ -269,13 +278,22 @@ data/                      created on first run: wowgold.db, config.json, wowgol
 ```
 
 ```sh
-python3 -m unittest discover -s tests   # 93 tests: simulated market + fake API, the addon under
+python3 -m unittest discover -s tests   # 193 tests: simulated market + fake API, the addon under
                                         # Lua 5.1 with a stubbed WoW API (needs lua5.1/luac5.1)
 python3 tools/demo.py                   # the UI with 3 days of simulated data (no API key needed)
 python3 tools/build_portable.py         # build the Windows installer zip, the Linux .run installer,
                                         # the portable Linux tar.gz and the source zip into dist/
 ```
 
-Environment variables: `WOWGOLD_PORT` (default 8650), `WOWGOLD_DATA_DIR`, `WOWGOLD_REFRESH_MINUTES` (default 10, 0 = off), `BLIZZARD_CLIENT_ID` / `BLIZZARD_CLIENT_SECRET` (instead of the Setup page), `WOWGOLD_WOW_DIR` (the `_forever_` folder, if it isn't found), `WOWGOLD_FOREVERDB_URL` (empty = don't download community data).
+Releases: `tools/build_portable.py` also builds `WoWGold-Finder-<version>-update.zip` (the app and the addon only) and `SHA256SUMS.txt`. Attach both to a release on `Floproast500/wowgold-finder-releases` tagged `v<version>`; installed copies find it within a day.
+
+Environment variables: `WOWGOLD_PORT` (default 8650), `WOWGOLD_DATA_DIR`, `WOWGOLD_REFRESH_MINUTES` (default 10, 0 = off), `BLIZZARD_CLIENT_ID` / `BLIZZARD_CLIENT_SECRET` (instead of the Setup page), `WOWGOLD_WOW_DIR` (the `_forever_` folder, if it isn't found), `WOWGOLD_FOREVERDB_URL` (empty = don't download community data), `WOWGOLD_UPDATE_REPO` / `WOWGOLD_UPDATE_API` (where updates come from).
+
+## Data sources and licences
+
+- **forever-db** ([github.com/Woulve/forever-db](https://github.com/Woulve/forever-db), GPL-3.0): community-recorded WoW: Forever data: item names, gathering nodes and their spawn points, zones, creatures and their drops, quests, and the passes between zones (from Shortest Path Forever). The app downloads it once a week; the bundled `snapshot/` and `wowgold/terrain_grids.json.gz` contain tables decoded from it. All node locations come from forever-db. Its source and licence are at the link above.
+- **wago.tools**: game-client tables (recipes, skill levels, terrain heights) from the WoW: Forever client.
+- **Blizzard's API**: auction house snapshots, items, professions and recipes, under your own API key.
+- **Web UI libraries**: TradingView Lightweight Charts 4.2.3 (Apache 2.0) and qrcode-generator 1.4.4 (MIT).
 
 Not affiliated with Blizzard Entertainment. World of Warcraft is a trademark of Blizzard Entertainment.

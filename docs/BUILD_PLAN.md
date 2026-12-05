@@ -86,12 +86,14 @@ parity, then release. Every step ships with tests, and those tests never touch `
 | 17 | Fixes from the quality audit, with tests (trend targets capped by what was paid, median track record, quest calibration, watched hours, daily candle recount, vendor buys limited to everyday goods). The rest are proposals in §4. | R3 | ☑ |
 | 18 | Release: version bump, full tests, installers with the snapshot, private release; commit the snapshot to the repo (split into <95 MB parts, since GitHub refuses files over 100 MB). | R2 | ☑ 1.10.0, 5 Dec (snapshot 2–5 Dec, 36 MB; the background service still needs a restart to run it) |
 | 19 | User stories (`docs/USER_STORIES.md`), one set per persona:<br>• solo gold-maker who flips at the AH;<br>• gatherer / farmer levelling a profession;<br>• crafter;<br>• leveller chasing XP;<br>• party leader and party members (who may not have the addon);<br>• player who only uses the addon in game;<br>• player on a phone away from home;<br>• first-time installer (Windows / Linux);<br>• someone who downloads an old copy (stale data);<br>• you as maintainer (releases, health checks, data quality). | R16 | ☑ |
-| 20 | UX review (separate document): walk every story through the app and addon, list where the next action isn't obvious, clutter, unclear labels, mixed contexts; a fix list ranked by impact. | R17 R19 | ◐ |
-| 21 | UI review (separate document): audit every screen against a kit; list inconsistent buttons, colours, spacing, icons; map each action to one icon. | R17 | ☐ |
+| 20 | UX review (separate document): walk every story through the app and addon, list where the next action isn't obvious, clutter, unclear labels, mixed contexts; a fix list ranked by impact. | R17 R19 | ☑ `docs/UX_REVIEW.md` (fixes wait for your OK) |
+| 21 | UI review (separate document): audit every screen against a kit; list inconsistent buttons, colours, spacing, icons; map each action to one icon. | R17 | ☑ `docs/UI_REVIEW.md` (fixes wait for your OK) |
 | 22 | UI kit: shared components for the web app (CSS + JS) and the addon (`UI.lua`): icon set per action (buy, sell, track, farm, chart, watch, share, refresh, settings…), buttons, badges, section headers, info popups, lists, chart frame, state panels. | R17 | ☐ |
-| 23 | State catalogue: every view × every state (no data, loading, empty, error, stale, filtered, partial, first run, addon missing, AH open/closed), each with a designed look and wording. | R18 | ☐ |
+| 23 | State catalogue: every view × every state (no data, loading, empty, error, stale, filtered, partial, first run, addon missing, AH open/closed), each with a designed look and wording. | R18 | ☑ `docs/STATES.md` (fixes wait for your OK) |
 | 24 | Rebuild the views on the kit: sections like the Gathering tab, helper text in popups, one context per view (item views show only that item), the specific icons. App first, then the addon. Screenshot checks. | R17 R18 R19 | ☐ |
 | 25 | Re-review with the user stories; fix what's left; release. | R16–R19 | ☐ |
+| 26 | In-app updates (asked 5 Dec): the app and the addon see a new GitHub release; one click downloads it, checks the checksum, tries it on the side, swaps it in (old copy kept in `data/updates/previous`, rolled back on failure), installs the addon and restarts. Git checkouts are never overwritten. The button in the addon and the one in the app do the same: both update the app and the addon. Whenever the app starts at a new version (however it was updated), it puts the matching addon into WoW (never an older one over a newer one) and rewrites the addon's data. | — | ◐ built and tested as 1.11.0; needs the public releases repo and a first release |
+| 27 | Node locations from forever-db only (asked 5 Dec). | — | ☑ |
 
 ## 3. forever-db features (R13)
 
@@ -102,7 +104,8 @@ The tables already in the weekly download, and what they can power (☑ built, �
 - ☑ **Rare-spawn hunting** (`rare`, rank 4 npcs, their drops, spawn points, respawn). Rares worth checking, with value per kill. *Built: Encyclopedia → Rare / Rare elite, sorted by value.*
 - ☑ **Vendor → auction house flips** (`vend`, `vendx` prices, limited stock, `vp`). Items a vendor sells for less than
   they sell for on the auction house (limited-supply recipes, reagents), with the path to the vendor. *Built: Deals → From
-  vendor (everyday goods only: 3+ vendors stock them; herbs and recipes come a few at a time).*
+  vendor (everyday goods only: 3+ vendors stock them; herbs and recipes come a few at a time). `vendx`/`vp` aren't decoded,
+  and forever-db drops the stock limit, so the 3+ vendors rule stands in for it.*
 - ☑ **Cheaper reagents from vendors** in crafting costs and shopping lists, with where to buy them.
 - ☐ **Travel times** (`taxi`, `fcost`, `spf` flight paths, boats, portals). Farther quest stops get realistic
   travel time; "fly to X" steps.
@@ -110,7 +113,8 @@ The tables already in the weekly download, and what they can power (☑ built, �
   and the nearest food/water vendor on farming routes. *Built: Gathering → Coming up → Where to train (app and addon:
   "train now" once you're skilled enough for the next rank, click to pin the trainer).*
 - ☑ **Dungeon creatures** (`ind`, `dng`). The encyclopedia says "inside Deadmines" and paths to the entrance.
-- ☑ **World drops by level** (`world`). Which valuable BoE world drops your farming level can produce.
+- ◐ **World drops by level** (`world`). Which valuable BoE world drops your farming level can produce. *Stored but not
+  read yet (5 Dec gap review): farming tells world drops apart by class and quality instead.*
 - ☑ **Holiday calendar** (`hol`). Upcoming events that move prices (holiday reagents, costumes). *Built: a "coming up" line on
   the Market tab (app and addon), from the game's own calendar data.*
 - ☐ **Exploration XP** (`area` exploration levels, `explore`). Undiscovered areas worth XP on the way.
@@ -141,9 +145,53 @@ From the data quality audit (not shipped: each changes what the app recommends):
 - Score buy signals against real sales (did someone pay the target, after the cut, within a day?) instead of the
   asking price drifting back; drop or rescore "supply drop", which has no predictive value so far.
 
+## 5. Approved 5 Dec ("go" to every recommendation)
+
+Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress, ☑ done.
+
+**A. Release 1.11.0**
+- ☐ A1 A git checkout updates from the same buttons: fetch, check the remote has the new version and is a fast-forward,
+  try it on the side, then `git merge --ff-only` (refused while tracked files have uncommitted changes).
+- ☐ A2 Commit and push to the private dev repo.
+- ☐ A3 Rebuild the snapshot from today's data; build every package.
+- ☐ A4 Public repo `Floproast500/wowgold-finder-releases` (README, licences) and release v1.11.0 with all packages,
+  the update zip and SHA256SUMS.txt. Nothing personal.
+- ☐ A5 Restart the background service.
+
+**B. 1.11.1: numbers you can trust**
+- ☐ B1 Crash guard: never relist above today's market value.
+- ☐ B2 Gear and Blackwater sales rates × 0.6 (the Blackwater haircut).
+- ☐ B3 Lift the Plan's 12-task cap.
+- ☐ B4 Trend buy signals out of the Plan (sell signals stay).
+- ☐ B5 Hourly Plan paper-trading log, scored a day later.
+- ☐ B6 Audit items: "sales ✓" with no sale in 24 h capped at market value and unmarked; bait-listing cap (3× cheapest)
+  and Gainers need sales; positions sized to the 48-hour horizon; buy signals scored on real sales, "supply drop"
+  dropped; smaller database.
+- ☐ B7 forever-db fixes: quests you can't take (#1), world-drop rates from `world` (#2), Demonsage/Marefoil (#4), node
+  chances from `odrop` and the Pristine double count (#5), limited-stock vendor items (#6), quest items as drops (#10).
+- ☐ B8 Review bugs: STATES D2–D10, UI D2–D5.
+- ☐ B9 Your own auction-house buys don't count as demand; "if it all sells" next to expected profit everywhere.
+
+**C. 1.12: easier to use**
+- ☐ C1 UX top 10 (bundled history shown before a key; likely-gone rows sorted lower).
+- ☐ C2 UX open questions as recommended (same default plan mode; Train now and Coming up crafts in the app; right-click
+  to forget; the chart window is the addon's item view; ease and moves in the enemy tooltip; the AH panel stops
+  auto-switching; the Farming XP kill-time bug; party chat stays short).
+- ☐ C3 UI decisions B1–B8 (names: Plan, Enemies, Patterns).
+- ☐ C4 Session tracker; undercut watch.
+- ☐ C5 forever-db #7, 9, 11, 12, 13, 15, 18, 23.
+
+**D. 1.13: bigger pieces**
+- ☐ D1 UI kit and the views rebuilt on it (steps 22, 24), app then addon.
+- ☐ D2 Quest times for unmeasured quests (#3); fishing pools (#8); travel times (#19).
+
+**Later:** AH price notices, mailbox helper, level-up planner, food and drink vendors, class trainers, reputation items,
+`vend` replacing vendor_items.json, names in your language. **No:** exploration XP.
+
 ## Standing rules
 - Python stdlib only; tests import `_isolate` first and never touch `data/`.
 - Never ship or commit the API key or `config.json`.
+- Node locations come from forever-db only (it matched the nodes you mined best, 5 Dec).
 - PvP ruleset: no cross-faction alt trading suggestions (Alliance prices are shown for context only).
 - Prebuilt data ships with the app; no "download later" flows.
 - No behaviour changes that weren't asked for; propose them in §4 instead.

@@ -8,7 +8,7 @@ import unittest  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import fdb_fixture  # noqa: E402
-from wowgold import config, farming, foreverdb, gathering, localnodes, navigation, planner  # noqa: E402
+from wowgold import config, farming, foreverdb, gathering, navigation, planner  # noqa: E402
 from wowgold.db import DB  # noqa: E402
 
 
@@ -444,25 +444,3 @@ class SpotTest(unittest.TestCase):
         self.assertIn("Copper Vein", {x["node"] for x in r2["mix"]})
 
 
-class LocalSpotsTest(unittest.TestCase):
-    """Your own node spots (data/node_spots.json) replace the community ones for the zones and
-    professions they cover; everything else stays."""
-
-    def test_overlay(self):
-        geo = {"nodes": {1731: {"id": 1731, "name": "Copper Vein", "profession": "Mining", "skill": 1},
-                         1735: {"id": 1735, "name": "Iron Deposit", "profession": "Mining", "skill": 125},
-                         1618: {"id": 1618, "name": "Peacebloom", "profession": "Herbalism", "skill": 1}},
-               "spawns": {1436: [(1731, 100, 100), (1618, 500, 500)], 1429: [(1731, 300, 300)]},
-               "zones": {}, "zone_by_name": {"Westfall": 1436, "Elwynn Forest": 1429}}
-        maps = {"1436": [0, -1000.0, -2000.0, 0.0, 0.0]}  # Westfall: x -1000..0, y -2000..0
-        data = {"items": [{"profession": "Mining", "item": 2772, "spots": [[0, -250.0, -500.0, "Westfall"],
-                                                                         [1, -250.0, -500.0, "Westfall"]]}]}
-        out = localnodes.overlay(geo, data, maps)
-        west = sorted(out["spawns"][1436])
-        self.assertEqual(west, [(1618, 500, 500), (1735, 250, 250)])  # copper replaced by your iron; herbs kept
-        self.assertEqual(out["spawns"][1429], [(1731, 300, 300)])      # another zone: untouched
-        self.assertEqual(geo["spawns"][1436], [(1731, 100, 100), (1618, 500, 500)])  # the original isn't changed
-        self.assertIs(localnodes.overlay(geo, None, maps), geo)
-
-    def test_no_private_fetch_in_tests(self):
-        self.assertFalse(localnodes.refresh_private())

@@ -885,6 +885,56 @@ step("settings tab", function()
   if ns.AppSettings().date_range ~= "7d" then error("date range not back to 7d") end
 end)
 
+step("update the app from the Settings tab", function()
+  local page = ns.main.pages.settings
+  if not d.update or not d.update.have then error("the app didn't send its version") end
+  local keep = d.update
+  ns.ShowTab("settings")
+  if page.updateBtn.shown then error("update button shown with nothing newer out") end
+  if not ns.VersionNewer("1.11.0", "1.9.9") or ns.VersionNewer("1.9.9", "1.11.0") or ns.VersionNewer("x", "1.0.0") then
+    error("version compare")
+  end
+  -- data from before an update, read by the updated addon: it already is the "new" version
+  d.update = { have = "1.0.0", can = true, latest = ns.version }
+  ns.RefreshOpen()
+  if page.updateBtn.shown or (ns.UpdateText() or ""):find("is out") then error("offered the version this addon already is") end
+  d.update = { have = "1.0.0", can = true, latest = "99.1.0", notes = "New things." }
+  ns.db.updateSaid, ns.db.updateOps = nil, nil
+  local before = #printed
+  ns.Fire("WGF_READY")
+  ns.Fire("WGF_READY")
+  local said = table.concat(printed, "\n", before + 1)
+  if not said:find("99.1.0 is out") then error("an update wasn't announced in chat") end
+  if select(2, said:gsub("is out", "")) ~= 1 then error("the update was announced more than once") end
+  ns.RefreshOpen()
+  if not page.updateBtn.shown then error("no update button when a newer version is out") end
+  if not page.about:GetText():find("99.1.0") then error("Settings doesn't say which version is out") end
+  page.updateBtn.scripts.OnEnter(page.updateBtn)
+  local r0 = reloads
+  page.updateBtn.scripts.OnClick(page.updateBtn)
+  if not ns.db.updateOps or ns.db.updateOps.action ~= "install" then error("the click left no note for the app") end
+  if reloads ~= r0 + 1 then error("the click didn't reload (the app only hears about it at a reload)") end
+  ns.RefreshOpen()
+  if page.updateBtn.shown then error("update button still shown after asking") end
+  if not page.about:GetText():find("Update asked for") then error("doesn't say the update was asked for") end
+  local asked = ns.db.updateOps
+  -- a developer copy can't update itself: no button, and it says to use git
+  ns.db.updateOps = nil
+  d.update = { have = "1.0.0", can = false, latest = "99.1.0" }
+  ns.RefreshOpen()
+  if page.updateBtn.shown or not page.about:GetText():find("git") then error("developer copy offered an update") end
+  -- after the update: a new addon file needs a WoW restart, and chat says so once
+  d.update = { have = "1.1.0", can = true, done = { from = "1.0.0", to = "1.1.0", addon = "restart" } }
+  before = #printed
+  ns.Fire("WGF_READY")
+  ns.Fire("WGF_READY")
+  said = table.concat(printed, "\n", before + 1)
+  if not said:find("Restart WoW") or select(2, said:gsub("Updated to", "")) ~= 1 then error("finished update not announced once") end
+  d.update, ns.db.updateSaid = keep, nil
+  ns.db.updateOps = asked  -- left in the saved file: the app must pick it up (test_pipeline)
+  ns.RefreshOpen()
+end)
+
 step("farming tab and kill speed", function()
   local f = d.farming
   if not f or not f.rows or #f.rows == 0 then error("no farming rows from the app") end

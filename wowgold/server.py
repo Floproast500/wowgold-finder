@@ -21,14 +21,14 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import addon, config, remote, service
+from . import addon, config, remote, service, updater
 from .app import App
 from .blizzard import ApiError, BlizzardClient
+from .version import VERSION  # noqa: F401  (also read by tools and the installer)
 
 DEFAULT_PORT = 8650
 BG_WAIT_SECONDS = int(os.environ.get("WOWGOLD_BG_WAIT", "60"))  # background copy re-checks this often
 APP_ID = "wowgold"
-VERSION = "1.10.0"
 USER_RE = re.compile(r"[^A-Za-z0-9_.@+-]")
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 MIME = {
@@ -234,6 +234,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True, "action": action})
                 threading.Timer(0.5, _restart if action == "restart" else _quit).start()
                 return None
+            if route == ("GET", "/api/update"):
+                if self.server_mode:
+                    return self._send(403, {"error": "Only available in the desktop version."})
+                if qs.get("check"):
+                    app.check_update(force=True)
+                return self._send(200, updater.status(app.db))
+            if route == ("POST", "/api/update"):
+                if self.server_mode:
+                    return self._send(403, {"error": "Only available in the desktop version."})
+                if body.get("action") == "check":
+                    app.check_update(force=True)
+                    return self._send(200, updater.status(app.db))
+                if body.get("action") != "install":
+                    return self._send(400, {"error": "unsupported"})
+                return self._start("Updating the app", app.install_update)
             if route == ("POST", "/api/refresh"):
                 app.request_refresh()
                 return self._send(200, {"started": True})
@@ -512,6 +527,7 @@ def main(argv=None):
         if not service.status()["enabled"]:
             return
     Handler.app = App()
+    Handler.app.restart_hook = _restart
     httpd = None
     ports = [args.port] if server_mode else range(args.port, args.port + 20)
     for port in ports:

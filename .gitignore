@@ -1,5 +1,4 @@
 data/*
-!data/node_spots.json
 dist/
 __pycache__/
 *.pyc
@@ -7,3 +6,4 @@ __pycache__/
 config.json
 wow_dir.txt
 .claude/
+private/

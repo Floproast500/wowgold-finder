@@ -1,6 +1,6 @@
 'use strict';
 /* WoW Gold Finder UI - vanilla JS, talks to the local Python server at /api/*. */
-const UI_VERSION = '1.10.0'; // keep in step with wowgold/server.py VERSION
+const UI_VERSION = '1.11.0'; // keep in step with wowgold/version.py VERSION
 const TZ = new Date().getTimezoneOffset(); // minutes; sent so time-of-day stats use your local time
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -347,6 +347,7 @@ function renderStatus() {
   $('#cred-saved').hidden = !st.has_credentials;
   renderBackground(st.background);
   renderAddon(st.addon);
+  renderUpdate(st.update);
   document.body.classList.toggle('remote', !!st.remote_session);
   $('#remote-note').hidden = !st.remote_session;
   if (!st.remote_session && state.tab === 'setup' && !state.remoteLoaded) { state.remoteLoaded = true; loadRemote(); }
@@ -805,7 +806,12 @@ function reactionText(r) {
 }
 
 function dropsText(r, n = 3) {
-  return (r.drops || []).slice(0, n).map((x) => `<span class="q-${esc(x.quality || 'COMMON')}">${esc(x.name)}</span> <span class="muted small">${(x.chance * 100).toFixed(x.chance < 0.01 ? 1 : 0)}%</span>`).join(', ');
+  // the encyclopedia sends a drop's chance as `chance`, Farming as `rate`
+  return (r.drops || []).slice(0, n).map((x) => {
+    const ch = x.chance ?? x.rate;
+    const pct = typeof ch === 'number' ? ` <span class="muted small">${(ch * 100).toFixed(ch < 0.01 ? 1 : 0)}%</span>` : '';
+    return `<span class="q-${esc(x.quality || 'COMMON')}">${esc(x.name)}</span>${pct}`;
+  }).join(', ');
 }
 async function loadFarming(force) {
   const mode = state.opts.farmMode;
@@ -1244,6 +1250,61 @@ function renderBackground(bg, note) {
   }
   if (bg.error) msg += ` <span class="error">${esc(bg.error)}</span>`;
   $('#bg-msg').innerHTML = (note ? note + ' ' : '') + msg;
+}
+
+function renderUpdate(u) {
+  $('#update-card').hidden = !u;
+  $('#update-pill').hidden = !(u && u.available);
+  if (!u) return;
+  if (u.available) $('#update-pill').textContent = `Update ${u.latest}`;
+  const parts = [`You have version <b>${esc(u.current)}</b>.`];
+  if (u.available) parts.push(`<span class="ok">Version ${esc(u.latest)} is out.</span>`);
+  else if (u.latest && !u.error) parts.push("That's the newest.");
+  if (u.checked_at) parts.push(`<span class="muted">Checked ${ago(u.checked_at)}.</span>`);
+  if (u.error) parts.push(`<span class="muted">${esc(u.error)}</span>`);
+  if (u.git_checkout) parts.push('<span class="muted">This copy runs from git: updating fetches and fast-forwards it (commit your own changes first).</span>');
+  const r = u.result;
+  if (r && r.to && Date.now() / 1000 - r.ts < 7 * 86400) {
+    const ingame = r.addon === 'restart' ? ' Restart WoW once so it loads the addon\'s new files (a /reload isn\'t enough).'
+      : r.addon === 'reload' ? ' Type /reload in game to load the new addon.' : '';
+    parts.push(`Updated from ${esc(r.from)} to ${esc(r.to)} ${ago(r.ts)}.${ingame}`);
+  }
+  $('#update-status').innerHTML = parts.join(' ');
+  const btn = $('#btn-update-install');
+  btn.hidden = !u.available;
+  if (u.available) btn.textContent = state.status?.addon?.installed ? `Update app + addon to ${u.latest}` : `Update to ${u.latest}`;
+  const notes = $('#update-notes');
+  notes.hidden = !(u.available && u.notes);
+  if (u.available && u.notes) notes.querySelector('pre').textContent = u.notes;
+}
+
+async function checkUpdate() {
+  const msg = $('#update-msg');
+  msg.innerHTML = '<span class="spinner"></span> Checking…';
+  try {
+    const u = await api('update', { action: 'check' });
+    state.status.update = u;
+    renderUpdate(u);
+    msg.textContent = '';
+  } catch (e) { msg.textContent = e.message; }
+}
+
+async function installUpdate() {
+  const msg = $('#update-msg');
+  const before = state.status.version;
+  msg.innerHTML = '<span class="spinner"></span> Updating…';
+  try { await api('update', { action: 'install' }); } catch (e) { msg.innerHTML = `<span class="error">${esc(e.message)}</span>`; return; }
+  // the update runs in the app; when it's done the app restarts into the new version
+  for (let i = 0; i < 300; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    let s = null;
+    try { const r = await fetch('/api/status', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch { /* restarting */ }
+    if (!s) { msg.innerHTML = '<span class="spinner"></span> Restarting…'; continue; }
+    if (s.version !== before) { location.reload(); return; }
+    if (s.job.running) msg.innerHTML = `<span class="spinner"></span> ${esc(s.job.message || 'Updating…')}`;
+    else if (s.job.error) { msg.innerHTML = `<span class="error">${esc(s.job.error)}</span>`; return; }
+  }
+  msg.textContent = 'The update is taking a while: check back in a minute.';
 }
 
 function renderAddon(a) {
@@ -1729,6 +1790,9 @@ function wire() {
     $('#d-alert-value').placeholder = $('#d-alert-kind').value === 'supply_below' ? 'units' : 'gold';
   };
   $('#btn-refresh2').onclick = refreshNow;
+  $('#btn-update-check').onclick = checkUpdate;
+  $('#btn-update-install').onclick = installUpdate;
+  $('#update-pill').onclick = () => { showTab('setup'); $('#update-card').scrollIntoView({ block: 'center' }); };
   $('#btn-resync').onclick = async () => { try { await api('resync', {}); poll(true); } catch (e) { alertMsg(e); } };
   $('#profile-form').onsubmit = saveProfile;
   $('#btn-add-prof').onclick = () => addProfRow(state.status.professions[0]?.id, 1);

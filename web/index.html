@@ -23,6 +23,7 @@
     <span class="spinner"></span><span id="job-msg"></span>
     <div class="bar"><div id="job-bar"></div></div>
   </div>
+  <button id="update-pill" class="btn ghost update-pill pc-only" title="A newer version is out: update it in Setup" hidden></button>
   <div class="data-age" id="data-age"></div>
   <button id="btn-bell" class="btn ghost bell" title="Alerts">🔔<span id="bell-count" hidden></span></button>
   <button id="btn-refresh" class="btn" title="Check Blizzard for a new auction snapshot">Refresh</button>
@@ -428,6 +429,17 @@
         <label class="switch" title="Collect prices in the background"><input type="checkbox" id="f-bg"><span></span></label>
       </div>
       <div id="bg-msg" class="small"></div>
+    </div>
+    <div class="card pc-only" id="update-card" hidden>
+      <h3>Updates <small class="muted">the app and the in-game addon, from GitHub</small></h3>
+      <p class="muted small">The app checks once a day. Updating downloads the new version, checks it isn't damaged, tries it on the side, then swaps it in, installs the new addon into WoW and restarts. Your settings, API key and price history are never touched.</p>
+      <div id="update-status" class="small"></div>
+      <details id="update-notes" hidden><summary class="small">What's new</summary><pre class="small notes"></pre></details>
+      <div class="actions">
+        <button type="button" class="btn" id="btn-update-check">Check now</button>
+        <button type="button" class="btn primary" id="btn-update-install" hidden>Update now</button>
+        <span id="update-msg" class="small"></span>
+      </div>
     </div>
     <div class="card">
       <h3>Battle.net account</h3>

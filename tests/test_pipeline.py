@@ -390,8 +390,11 @@ class Pipeline(unittest.TestCase):
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("HARNESS OK", r.stdout)
+            asked = []
+            self.app.request_update = lambda: asked.append(1)  # the real one would download and restart
             summary = addon.import_saved(self.app, user)
             self.assertEqual(summary["character"], "Brumboldt-Doomlet")
+            self.assertEqual((summary["update"], asked), ("requested", [1]))  # "Update the app" pressed in game
             p = self.app.profile(user)
             profs = {x["id"]: x["skill"] for x in p["professions"]}
             self.assertEqual((profs[186], profs[164]), (150, 110))
@@ -429,7 +432,9 @@ class Pipeline(unittest.TestCase):
             self.app.save_profile(user, {"min_profit_gold": 7})
             addon.import_saved(self.app, user, force=True)
             self.assertEqual(self.app.profile(user)["min_profit_gold"], 7)
+            self.assertEqual(asked, [1])  # the same press never updates twice
             st = addon.status(self.app.db)
+            self.assertEqual(self.app.db.kv_get("addon")["data_app_version"], addon.updater.VERSION)  # see follow_version
             self.assertTrue(st["installed"])
             self.assertFalse(st["outdated"])
             self.assertEqual(st["characters"], ["Brumboldt-Doomlet"])
@@ -440,6 +445,7 @@ class Pipeline(unittest.TestCase):
                 os.environ["WOWGOLD_WOW_DIR"] = old
             self.app.db.kv_set("addon", None)
             self.app.db.x("DELETE FROM profiles WHERE user=?", (user,))
+            self.app.__dict__.pop("request_update", None)
 
     def test_blank_snapshot_keeps_gold_and_materials(self):
         """A snapshot the game left blank (no professions, no bags, no money: a reload on a lift)

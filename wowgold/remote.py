@@ -28,7 +28,8 @@ MAX_TRIES = 5
 WINDOW = 60
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 PC_ONLY = {("POST", "/api/credentials"), ("POST", "/api/background"), ("POST", "/api/app"),
-           ("POST", "/api/remote"), ("POST", "/api/addon"), ("POST", "/api/resync")}
+           ("POST", "/api/remote"), ("POST", "/api/addon"), ("POST", "/api/resync"),
+           ("POST", "/api/update")}
 
 _lock = threading.Lock()
 _tries = {}  # client -> [timestamps of failed logins], lockout until

@@ -21,6 +21,12 @@ if not os.environ.get("WOWGOLD_TESTING"):
     os.environ["WOWGOLD_FOREVERDB_URL"] = ""  # never download community data in tests
     os.environ["WOWGOLD_TERRAIN_BUNDLE"] = ""  # tests bring their own terrain
     os.environ["WOWGOLD_WOW_DIR"] = os.path.join(TMP, "no-wow-here")  # never touch your real WoW folder
+    # never touch your real "collect in the background" entry (systemd unit, autostart file,
+    # Windows Run key): a test service name, a systemctl that doesn't exist, a scratch config
+    # folder. Apps the tests start inherit all of this.
+    os.environ["WOWGOLD_SERVICE_NAME"] = "wowgold-finder-test"
+    os.environ["WOWGOLD_SYSTEMCTL"] = os.path.join(TMP, "no-systemctl")
+    os.environ["XDG_CONFIG_HOME"] = os.path.join(TMP, "xdg-config")
 
 if "wowgold.config" in sys.modules:  # imported before us: re-point it
     cfg = sys.modules["wowgold.config"]

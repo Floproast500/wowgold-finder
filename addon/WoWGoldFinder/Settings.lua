@@ -41,6 +41,74 @@ local function setApp(key, value)
   ns.RefreshOpen()
 end
 
+-- updates: the app updates itself and this addon. The button leaves a note for the app and
+-- reloads (that's how the app hears about it); the app installs, restarts and writes new data.
+local function versionParts(v)
+  local a, b, c = tostring(v or ""):match("^v?(%d+)%.(%d+)%.(%d+)$")
+  if a then return tonumber(a), tonumber(b), tonumber(c) end
+end
+
+-- true when version x is newer than version y ("1.11.0" is newer than "1.9.9")
+function ns.VersionNewer(x, y)
+  local a1, b1, c1 = versionParts(x)
+  local a2, b2, c2 = versionParts(y)
+  if not a1 or not a2 then return false end
+  if a1 ~= a2 then return a1 > a2 end
+  if b1 ~= b2 then return b1 > b2 end
+  return c1 > c2
+end
+
+function ns.UpdateInfo()
+  local d = ns.Data() or {}
+  local u = d.update or {}
+  if u.latest and not ns.VersionNewer(u.latest, ns.version) then
+    -- this addon already is that version: the app updated both, and this data is from before
+    u = { have = ns.version, can = u.can, done = u.done }
+  end
+  local op = ns.db and ns.db.updateOps
+  return u, (op and op.ts and op.ts > (d.generated or 0)) and true or false
+end
+
+function ns.RequestUpdate()
+  ns.db.updateOps = { ts = time(), action = "install" }
+  ReloadUI()
+end
+
+function ns.UpdateText()
+  local u, asked = ns.UpdateInfo()
+  if asked then
+    return "|cffffd700Update asked for: the app updates itself and this addon within a minute or two. Then /reload.|r"
+  end
+  if u.latest then
+    if u.can == false then
+      return string.format("|cffffd700Version %s is out (you have %s). This app is a developer copy: update it with git.|r",
+        u.latest, u.have or "?")
+    end
+    return string.format("|cff40ff40Version %s is out|r (you have %s): \"Update app + addon\" updates both.",
+      u.latest, u.have or "?")
+  end
+  if u.done and u.done.to then
+    if u.done.addon == "restart" then
+      return string.format("|cffffd700Updated to %s. Restart WoW once to load the addon's new files (a /reload isn't enough).|r", u.done.to)
+    end
+    return string.format("Updated to %s.", u.done.to)
+  end
+  return nil
+end
+
+-- once per version: tell the player in chat that an update is out, or that one was installed
+ns.On("WGF_READY", function()
+  local u = ns.UpdateInfo()
+  local db = ns.db
+  if u.done and u.done.to and db.updateSaid ~= "done " .. u.done.to then
+    db.updateSaid = "done " .. u.done.to
+    ns.Print(ns.UpdateText())
+  elseif u.latest and db.updateSaid ~= "out " .. u.latest then
+    db.updateSaid = "out " .. u.latest
+    ns.Print(string.format("version %s is out. Settings -> \"Update app + addon\" updates both.", u.latest))
+  end
+end)
+
 local function numberBox(page, label, x, y, width, get, set, tip)
   local fs = ns.Text(page, "GameFontHighlight")
   fs:SetPoint("TOPLEFT", x, y)
@@ -234,6 +302,17 @@ local function build(page)
   page.status:SetPoint("TOPRIGHT", -2, -238)
   page.reload = ns.Button(page, "Send to the app (reload)", 180, function() ReloadUI() end)
   page.reload:SetPoint("TOPLEFT", 14, -268)
+  page.updateBtn = ns.Button(page, "Update app + addon", 150, function() ns.RequestUpdate() end)
+  page.updateBtn:SetPoint("TOPLEFT", 204, -268)
+  page.updateBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText("Update the app and this addon", 1, 0.82, 0, 1, true)
+    GameTooltip:AddLine("Reloads your interface so the app sees the request. Within a minute or two it downloads the "
+      .. "new version, checks it, installs it (your settings and price history stay), installs the new addon and restarts.", 1, 1, 1, true)
+    GameTooltip:AddLine("Then /reload (or restart WoW if it says so).", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  page.updateBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
   heading(page, "In game", -302)
   add(ns.Choice(page, "Price lines in tooltips:", {
@@ -283,7 +362,7 @@ local function build(page)
   page.about:SetPoint("TOPLEFT", 14, -404)
   page.about:SetPoint("TOPRIGHT", -2, -404)
   -- the general page's widgets are reached through the tab's page (as before)
-  for _, k in ipairs({ "fixed", "budgetNow", "status", "reload", "about" }) do outer[k] = page[k] end
+  for _, k in ipairs({ "fixed", "budgetNow", "status", "reload", "updateBtn", "about" }) do outer[k] = page[k] end
   buildAdvanced(outer, add)
 end
 
@@ -305,8 +384,10 @@ local function refresh(page)
     page.status:SetText("|cffaaaaaaThese match the app. Change one, then click \"Send to the app\".|r")
   end
   local d = ns.Data() or {}
-  page.about:SetText(string.format("Addon %s.  App data for %s, %s.", ns.version or "?", d.character or "your character",
-    d.generated and ("written " .. ns.Hours((time() - d.generated) / 3600) .. " ago") or "not written yet"))
+  local u, asked = ns.UpdateInfo()
+  page.updateBtn:SetShown(u.latest ~= nil and u.can ~= false and not asked)
+  page.about:SetText(ns.UpdateText() or string.format("Addon %s.  App data for %s, %s.", ns.version or "?",
+    d.character or "your character", d.generated and ("written " .. ns.Hours((time() - d.generated) / 3600) .. " ago") or "not written yet"))
 end
 
 ns.AddTab("settings", "Settings", build, refresh, 9)

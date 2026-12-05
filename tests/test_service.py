@@ -204,5 +204,71 @@ class BackgroundProcess(unittest.TestCase):
         self.assertTrue(wait_for(lambda: back2.poll() is not None, timeout=20))
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "systemd")
+class TestCopiesNeverTouchYourStartupEntry(unittest.TestCase):
+    """A test or scratch copy of the app (WOWGOLD_TESTING) runs with its own data folder and
+    port. Its start-up 'repair' once rewrote the real systemd unit with those settings, so the
+    next login would have started the app on a test folder. Here systemctl is found on PATH
+    (as on a real system), the service has its real name and the unit says something else."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="wowgold-handsoff-"))
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "systemctl"
+        fake.write_text(FAKE_SYSTEMCTL.format(log=self.tmp / "calls.log", state=self.tmp / "enabled", tmp=self.tmp))
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        (self.tmp / "enabled").write_text("")
+        self.unit = self.tmp / "xdg" / "systemd" / "user" / "wowgold-finder.service"
+        self.unit.parent.mkdir(parents=True)
+        self.original = "[Service]\nExecStart=/your/real/app/run.py --background\n"
+        self.unit.write_text(self.original)
+        self.env = {k: v for k, v in os.environ.items() if k not in ("WOWGOLD_SERVICE_NAME", "WOWGOLD_SYSTEMCTL")}
+        self.env.update({"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                         "XDG_CONFIG_HOME": str(self.tmp / "xdg"), "WOWGOLD_TESTING": "1"})
+
+    def test_repair_enable_disable_refuse(self):
+        import importlib
+        from wowgold import service
+        try:
+            with mock.patch.dict(os.environ, self.env, clear=True):
+                svc = importlib.reload(service)
+                self.assertEqual(svc.SERVICE, "wowgold-finder")
+                self.assertEqual(svc.method(), "systemd")
+                self.assertTrue(svc.hands_off())
+                svc.repair()
+                self.assertEqual(self.unit.read_text(), self.original)
+                self.assertRaises(RuntimeError, svc.enable)
+                self.assertRaises(RuntimeError, svc.disable)
+                self.assertEqual(self.unit.read_text(), self.original)
+                # the real app (no WOWGOLD_TESTING) still repairs a moved folder
+                del os.environ["WOWGOLD_TESTING"]
+                self.assertFalse(svc.hands_off())
+        finally:
+            importlib.reload(service)
+
+    def test_a_test_copy_started_in_the_background_leaves_it_alone(self):
+        port = free_port()
+        env = dict(self.env, WOWGOLD_DATA_DIR=str(self.tmp / "data"), WOWGOLD_PORT=str(port),
+                   WOWGOLD_REFRESH_MINUTES="0")
+        p = subprocess.Popen([sys.executable, str(ROOT / "run.py"), "--background"], env=env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(wait_for(lambda: ping(port)), "app should start")
+            self.assertEqual(self.unit.read_text(), self.original)
+            calls = self.tmp / "calls.log"
+            self.assertNotIn("daemon-reload", calls.read_text() if calls.exists() else "")
+        finally:
+            p.kill()
+            p.wait()
+
+
+class TestsAreIsolated(unittest.TestCase):
+    def test_tests_never_reach_the_real_startup_entry(self):
+        self.assertEqual(os.environ["WOWGOLD_SERVICE_NAME"], "wowgold-finder-test")
+        self.assertFalse(Path(os.environ["WOWGOLD_SYSTEMCTL"]).exists())
+        self.assertNotEqual(Path(os.environ["XDG_CONFIG_HOME"]), Path.home() / ".config")
+
+
 if __name__ == "__main__":
     unittest.main()

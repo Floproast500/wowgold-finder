@@ -18,11 +18,23 @@ from pathlib import Path
 
 from . import config
 
-SERVICE = os.environ.get("WOWGOLD_SERVICE_NAME", "wowgold-finder")  # overridable for tests
+REAL_SERVICE = "wowgold-finder"
+SERVICE = os.environ.get("WOWGOLD_SERVICE_NAME", REAL_SERVICE)  # overridable for tests
 WIN_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 WIN_VALUE = "WoW Gold Finder" if SERVICE == "wowgold-finder" else SERVICE
 PASS_ENV = ("WOWGOLD_DATA_DIR", "WOWGOLD_PORT", "WOWGOLD_REFRESH_MINUTES", "WOWGOLD_CONFIG",
             "WOWGOLD_API_BASE", "WOWGOLD_OAUTH_URL", "WOWGOLD_WAGO_BASE")
+
+
+def hands_off():
+    """True for a test or scratch copy of the app (WOWGOLD_TESTING) that would otherwise reach
+    your real startup entry: it must never rewrite, enable or disable it. Tests use a test
+    service name, or a fake systemctl plus their own config folder, instead."""
+    if not os.environ.get("WOWGOLD_TESTING") or SERVICE != REAL_SERVICE:
+        return False
+    if os.name == "nt":
+        return True  # the Run key's value name is the service name
+    return not (os.environ.get("WOWGOLD_SYSTEMCTL") and os.environ.get("XDG_CONFIG_HOME"))
 
 
 def _config_home():
@@ -206,6 +218,8 @@ def status():
 
 
 def enable():
+    if hands_off():
+        raise RuntimeError("This is a test copy of the app: it won't change your real background switch.")
     m = method()
     if m == "systemd":
         _systemd_enable()
@@ -225,6 +239,8 @@ def enable():
 
 
 def disable():
+    if hands_off():
+        raise RuntimeError("This is a test copy of the app: it won't change your real background switch.")
     m = method()
     if m == "systemd":
         _systemd_disable()
@@ -237,7 +253,10 @@ def disable():
 
 def repair():
     """The app folder is portable: if it moved since the switch was turned on, point the
-    startup entry at the new location."""
+    startup entry at the new location. A test or scratch copy never does: its settings
+    (data folder, port) would replace yours."""
+    if hands_off():
+        return
     try:
         st = status()
         if st["enabled"] and not st["path_ok"]:

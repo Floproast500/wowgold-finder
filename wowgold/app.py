@@ -12,9 +12,8 @@ import time
 import traceback
 import urllib.parse
 
-from . import (addon, alerts, analysis, auctions, bestiary, config, farming, foreverdb, gathering, localnodes, planner, service,
-               snapshot,
-               staticdata, terrain, trends, world)
+from . import (addon, alerts, analysis, auctions, bestiary, config, farming, foreverdb, gathering, planner, service,
+               snapshot, staticdata, terrain, trends, updater, world)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -64,6 +63,8 @@ class App:
         self.last_auto = 0
         self.pending_refresh = False
         self.last_addon_check = 0
+        self.pending_update = False
+        self.restart_hook = None  # set by the server: restarts the app into new code
         self._stop = threading.Event()
 
     # ---- profiles --------------------------------------------------------------------
@@ -130,6 +131,31 @@ class App:
         threading.Thread(target=self._run, args=(name, fn, args), daemon=True).start()
         return True
 
+    # ---- updates ---------------------------------------------------------------------------
+    def request_update(self):
+        """Install the newest release now, or right after the running job finishes."""
+        if not self.start("Updating the app", self.install_update):
+            self.pending_update = True
+
+    def install_update(self):
+        """Download, check, try and install the newest release (the app and the addon), then
+        restart into it. Your data/ folder is never touched."""
+        st = addon.status(self.db) if config.MODE != "server" else {}
+        wow = st.get("path") if st.get("installed") else None
+        result = updater.install(self.db, progress=lambda msg: self.job.update(message=msg, done=0, total=0),
+                                 wow_root=wow)
+        self.job.update(message=f"Updated to {result['to']}: restarting")
+        if self.restart_hook:
+            threading.Timer(1.0, self.restart_hook).start()
+        return result
+
+    def check_update(self, force=False):
+        try:
+            return updater.check(self.db, force=force)
+        except Exception:  # noqa: BLE001 - never let an update check break anything
+            traceback.print_exc()
+            return None
+
     def request_refresh(self):
         """Start a refresh now, or right after the running job finishes."""
         if not self.start("Refreshing auction data", self.refresh):
@@ -149,7 +175,10 @@ class App:
         finally:
             # no cache clearing needed: cached results are keyed on the snapshot they came from
             self.job.update(running=False, finished_at=int(time.time()))
-            if self.pending_refresh:
+            if self.pending_update:
+                self.pending_update = False
+                self.request_update()
+            elif self.pending_refresh:
                 self.pending_refresh = False
                 self.start("Refreshing auction data", self.refresh)
 
@@ -203,8 +232,6 @@ class App:
         except Exception:  # noqa: BLE001 - never let this stop price collection
             traceback.print_exc()
         self.sync_terrain()
-        if localnodes.refresh_private():
-            self.job.update(message="Read your node spots", done=0, total=0)
         stamp = json.dumps({f"{r}:{h}": self._snapshot_ts(r, h) for r, hs in tracked.items() for _rs, h in hs})
         if stamp != self.db.kv_get("alerts_stamp"):  # only when new auction data arrived
             self.job.update(message="Checking alerts and patterns", done=0, total=0)
@@ -398,10 +425,29 @@ class App:
             return min(regular, self.last_auto + OVERDUE_RETRY)
         return regular
 
+    def follow_version(self):
+        """Right after the app starts: if it was updated (any way), put the matching addon
+        into WoW and rewrite the addon's data, so the addon never runs a different version
+        from the app or reads data written by the old one."""
+        if config.MODE == "server":
+            return None
+        try:
+            res = addon.follow_app(self.db)
+            st = self.db.kv_get("addon") or {}
+            if res or (st.get("data_written_at") and st.get("data_app_version") != updater.VERSION):
+                self.sync_addon()
+            return res
+        except Exception:  # noqa: BLE001 - the addon is optional; never stop the app starting
+            traceback.print_exc()
+            return None
+
     def _scheduler(self):
+        self.follow_version()
         delay = 3  # first check right after startup
         while not self._stop.wait(delay):
             delay = min(15, max(1, config.REFRESH_MINUTES * 60))
+            if config.MODE != "server" and updater.auto_check_allowed():
+                self.check_update()  # at most once a day
             cid, secret = config.credentials()
             if not config.REFRESH_MINUTES or not cid or not secret:
                 continue
@@ -584,14 +630,9 @@ class App:
         }
 
     def geo(self):
-        """Gathering geography: forever-db's, with your own node spots (data/node_spots.json) where you have them."""
+        """Gathering geography: forever-db's zones, node kinds and spawn points."""
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))
-
-        def build():
-            geo = gathering.load_geo(self.db)
-            nav = self.db.kv_get("nav") or {}
-            return localnodes.overlay(geo, localnodes.load(), nav.get("maps") or {})
-        return self.cached(("geo", meta, localnodes.stamp()), build, keep=16)
+        return self.cached(("geo", meta), lambda: gathering.load_geo(self.db), keep=16)
 
     def wanted_terrain(self, p):
         """Zones whose ground the map lines need, most wanted first: where the addon asked (you
@@ -1116,6 +1157,7 @@ class App:
             "rulesets": [[i, config.RULESETS.get(i, f"Ruleset {i}")] for i in ruleset_ids],
             "own_material_names": self._names([int(k) for k in p["own_materials"]]),
             "addon": addon.status(self.db) if config.MODE != "server" else None,
+            "update": updater.status(self.db) if config.MODE != "server" else None,
             "foreverdb": self.db.kv_get("foreverdb_meta"),
             "regions": config.REGIONS,
             "now": int(time.time()),

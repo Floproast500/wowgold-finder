@@ -9,6 +9,9 @@ Produces in dist/:
   WoWGold-Finder-<ver>-linux-installer.run    self-extracting installer (the tar.gz below)
   WoWGold-Finder-<ver>-linux-x64.tar.gz       python-build-standalone + WoWGold.sh (portable)
   WoWGold-Finder-<ver>-source.zip             no Python inside; needs Python 3.9+ installed
+  WoWGold-Finder-<ver>-update.zip             what the in-app updater installs: the app and the addon
+                                              (no Python, no bundled price history)
+  SHA256SUMS.txt                              checksums of all of the above (the updater checks them)
 
 Can be run on Linux or Windows; nothing is compiled. Downloads are cached in dist/.cache.
 The user's data/ folder (API key, price history) is never included.
@@ -33,9 +36,7 @@ PBS_BASE = f"https://github.com/astral-sh/python-build-standalone/releases/downl
 LINUX_ASSET = f"cpython-{PY_VERSION}+{PBS_TAG}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
 
 APP_FILES = ["run.py", "README.md", "START HERE.txt", "WoWGold.bat", "WoWGold.sh", "Install.bat"]
-APP_DIRS = ["wowgold", "web", "addon", "installer", "private", "snapshot"]  # snapshot: dated price history
-# files from data/ that ship as a starting copy (never your settings, key or price history)
-DATA_FILES = ["node_spots.json"]
+APP_DIRS = ["wowgold", "web", "addon", "installer", "snapshot"]  # snapshot: dated price history
 TOP = "WoWGold-Finder"
 # Parts of the Linux runtime the app never uses: the test suite, Tk GUI toolkit, IDLE,
 # pip bootstrap, C headers and static libs for building extensions, man pages.
@@ -83,9 +84,6 @@ def app_files():
         for p in sorted((ROOT / d).rglob("*")):
             if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".pyc", ".tmp"):
                 out.append((p, p.relative_to(ROOT).as_posix()))
-    for f in DATA_FILES:
-        if (ROOT / "data" / f).exists():
-            out.append((ROOT / "data" / f, "data/" + f))
     return out
 
 
@@ -163,6 +161,34 @@ def build_linux(dist, cache):
     print(f"  -> {run.name} ({run.stat().st_size / 1e6:.1f} MB)")
 
 
+UPDATE_SKIP = ("snapshot",)  # an update never brings price history: you have your own
+
+
+def build_update(dist):
+    """The package the app's updater downloads (wowgold/updater.py): the same top folder as
+    the others, without Python and without the bundled price history."""
+    print("Update package (for the in-app updater)")
+    out = dist / f"WoWGold-Finder-{VERSION}-update.zip"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for src, rel in app_files():
+            if rel.split("/", 1)[0] in UPDATE_SKIP:
+                continue
+            info = zipfile.ZipInfo.from_file(src, f"{TOP}/{rel}")
+            info.compress_type = zipfile.ZIP_DEFLATED
+            if rel in ("WoWGold.sh", "run.py"):
+                info.external_attr = (0o100755 & 0xFFFF) << 16
+            z.writestr(info, src.read_bytes())
+    print(f"  -> {out.name} ({out.stat().st_size / 1e6:.2f} MB)")
+    return out
+
+
+def write_sums(dist):
+    """SHA256SUMS.txt for this version's packages (sha256sum format)."""
+    lines = [f"{sha256(f)}  {f.name}" for f in sorted(dist.glob(f"WoWGold-Finder-{VERSION}-*")) if f.is_file()]
+    (dist / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n")
+    print(f"  -> SHA256SUMS.txt ({len(lines)} packages)")
+
+
 def build_source(dist):
     print("Source (needs Python 3.9+)")
     out = dist / f"WoWGold-Finder-{VERSION}-source.zip"
@@ -178,10 +204,10 @@ def build_source(dist):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["windows", "linux", "source"], action="append")
+    ap.add_argument("--only", choices=["windows", "linux", "source", "update"], action="append")
     ap.add_argument("--dist", default=str(ROOT / "dist"))
     args = ap.parse_args()
-    targets = args.only or ["windows", "linux", "source"]
+    targets = args.only or ["windows", "linux", "source", "update"]
     dist = Path(args.dist)
     dist.mkdir(parents=True, exist_ok=True)
     cache = dist / ".cache"
@@ -192,6 +218,9 @@ def main():
         build_linux(dist, cache)
     if "source" in targets:
         build_source(dist)
+    if "update" in targets:
+        build_update(dist)
+    write_sums(dist)
 
 
 if __name__ == "__main__":

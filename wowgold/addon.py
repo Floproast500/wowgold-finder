@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import analysis, config, farming, gathering, luaparse, planner, staticdata, trends
+from . import analysis, config, farming, gathering, luaparse, planner, staticdata, trends, updater
 
 NAME = "WoWGoldFinder"
 SOURCE = config.ROOT / "addon" / NAME
@@ -233,6 +233,29 @@ def install_files(root, source=SOURCE):
     if not (dest / DATA_FILE).exists():
         shutil.copy2(Path(source) / DATA_FILE, dest / DATA_FILE)
     return first
+
+
+def follow_app(db, now=None):
+    """Keep the addon in WoW at this app's version, however the app was updated (the in-app
+    updater, the installer, git pull, a new folder): when the addon in WoW is older, install
+    the one that came with the app. Never puts an older addon over a newer one, and never one
+    that doesn't match the running app (new files on disk under an app that hasn't restarted).
+    -> the update result (also kept in kv 'update_result'), or None if nothing was needed."""
+    root = wow_dir(db)
+    have = installed_version(root) if root else None
+    ours = bundled_version()
+    if not have or ours != updater.VERSION or not updater.newer(ours, have):
+        return None
+    added = sorted(updater.addon_files(SOURCE.parent) - updater.addon_files(addon_dir(root).parent))
+    install_files(root)
+    prev = db.kv_get("update_result") or {}
+    same = prev.get("to") == ours  # the updater got this far already (its addon copy failed)
+    res = {"from": prev.get("from") if same else have, "to": ours,
+           "ts": prev.get("ts") if same else int(now or time.time()),
+           "addon": "restart" if added else "reload", "addon_new_files": added,
+           "notes": prev.get("notes") if same else None}
+    db.kv_set("update_result", res)
+    return res
 
 
 def looks_like_wow(path):
@@ -716,6 +739,23 @@ def charts_tab(app, p, names, keys_first=()):
     return {"items": out, "labels": names_h, "step": CHART_STEP, "listings_ts": home.listings_ts}
 
 
+UPDATE_DONE_DAYS = 7  # "updated to x.y.z" stays in game this long
+
+
+def update_export(db, now=None):
+    """The app's version, a newer release if there is one (with the start of its notes), whether
+    the app can update itself (always: a git copy updates with git), and the last update it made."""
+    st = updater.status(db)
+    out = {"have": st["current"], "can": True}  # a git copy updates with git (see updater)
+    if st["available"]:
+        out["latest"] = st["latest"]
+        out["notes"] = (st["notes"] or "").strip()[:400]
+    res = st.get("result") or {}
+    if res.get("to") and (now or time.time()) - (res.get("ts") or 0) < UPDATE_DONE_DAYS * 86400:
+        out["done"] = {"from": res.get("from"), "to": res["to"], "ts": res.get("ts"), "addon": res.get("addon")}
+    return out
+
+
 def build_data(app, p, user="local"):
     """Everything the addon shows, as plain Python (written as Lua by write_data)."""
     home = app.market(p, "home")
@@ -832,6 +872,7 @@ def build_data(app, p, user="local"):
         "track": p.get("track"),
         "charts": charts,
         "version": DATA_VERSION, "generated": int(time.time()), "snapshot": home.ts or 0,
+        "update": update_export(app.db),
         "faction": p["faction"], "ruleset": config.RULESETS.get(p["ruleset"]),
         "home": index.get(houses["home"]) or "your faction's auction house",
         "character": char.get("name"), "budget": int(p["gold"] * analysis.COPPER_PER_GOLD),
@@ -982,7 +1023,7 @@ def write_data(app, user="local"):
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(dest)
     st = app.db.kv_get("addon") or {}
-    st.update(data_written_at=int(time.time()), data_bytes=len(text.encode()), error=None)
+    st.update(data_written_at=int(time.time()), data_bytes=len(text.encode()), data_app_version=updater.VERSION, error=None)
     app.db.kv_set("addon", st)
     try:
         write_nav(app.db)
@@ -1336,6 +1377,12 @@ def import_saved(app, user="local", force=False):
             st["party_ts"] = fresh[-1]["ts"]
             summary["party_ops"] = len(fresh)
             summary["party_failed"] = failed
+    up = saved.get("updateOps")  # "update the app" pressed in game
+    if isinstance(up, dict) and isinstance(up.get("ts"), int) and up["ts"] > st.get("update_ts", 0):
+        st["update_ts"] = up["ts"]
+        if up.get("action") == "install" and hasattr(app, "request_update"):
+            app.request_update()
+            summary["update"] = "requested"
     seen_ts = saved.get("alertSeenTs")
     if isinstance(seen_ts, int) and seen_ts > st.get("alert_seen_ts", 0):
         app.db.x("UPDATE alert_events SET seen=1 WHERE user=? AND ts<=?", (user, seen_ts))
@@ -1349,7 +1396,7 @@ def import_saved(app, user="local", force=False):
         summary["results"] = len(new)
     chars = saved.get("chars") or {}
     st = dict(app.db.kv_get("addon") or {}, **{k: st.get(k, 0) for k in ("settings_ts", "watch_ts", "alert_ts",
-                                                                          "alert_seen_ts", "party_ts")})
+                                                                          "alert_seen_ts", "party_ts", "update_ts")})
     st.update(saved_at=mtime, imported_at=int(time.time()), last_import=summary,
               characters=sorted(chars) if isinstance(chars, dict) else [])
     app.db.kv_set("addon", st)
