@@ -3329,6 +3329,59 @@ step("guards (H4): an empty realm keeps your character's key; saved data too big
   end
 end)
 
+step("party (H5): a half-received quest is dropped after a minute; an empty realm keeps a member's surname", function()
+  -- a quest whose parts stopped coming is dropped after 60 seconds: a part that comes later doesn't
+  -- finish it
+  local q = { id = "route:half", title = "Half loop", map = 1436, waypoints = {} }
+  for i = 1, 120 do q.waypoints[i] = { 300 + i, 400 + i } end
+  local parts = ns.Chunk(ns.EncodeQuest(q), 240)
+  if #parts < 3 then error("the probe route should take 3 parts or more: " .. #parts) end
+  local function send(i) fire("CHAT_MSG_ADDON", "WGF", parts[i], "PARTY", "Tessa-Ironbrook") end
+  ns.incoming[q.id] = nil
+  NOW = NOW + 120
+  for i = 1, #parts - 1 do send(i) end
+  NOW = NOW + 61
+  send(#parts)
+  if ns.incoming[q.id] then error("a quest's last part finished parts that came more than a minute before it") end
+  -- sent again whole, it arrives
+  NOW = NOW + 61
+  for i = 1, #parts do send(i) end
+  local got = ns.incoming[q.id]
+  if not got or #got.waypoints ~= 120 then error("a quest sent again whole should arrive") end
+  ns.incoming[q.id] = nil
+  -- parts that keep coming (under a minute apart) make the quest, however long it takes in all
+  for i = 1, #parts do
+    send(i)
+    NOW = NOW + 40
+  end
+  if not ns.incoming[q.id] then error("a quest whose parts came under a minute apart was dropped") end
+  ns.incoming[q.id] = nil
+
+  -- party surnames: an empty or missing realm from the game keeps the surname saved for them (as
+  -- your character's key does); someone never saved gets none, never ""
+  local keepFull = UnitFullName
+  local function surnameOf(name)
+    for _, m in ipairs(ns.Char().party or {}) do if m.name == name then return m.surname, true end end
+    return nil, false
+  end
+  if ns.KnownMember("Tessa") then error("the probe member should be one the app doesn't know") end
+  fire("GROUP_ROSTER_UPDATE")
+  if surnameOf("Tessa") ~= "Ironbrook" then error("Tessa's surname should be saved: " .. tostring(surnameOf("Tessa"))) end
+  for _, realm in ipairs({ { "" }, {} }) do
+    UnitFullName = function(u) if u == "party1" then return "Tessa", realm[1] end return keepFull(u) end
+    fire("GROUP_ROSTER_UPDATE")
+    local s, there = surnameOf("Tessa")
+    if not there or s ~= "Ironbrook" then error(string.format("realm %q should keep Tessa's saved surname, got %q", tostring(realm[1]), tostring(s))) end
+  end
+  UnitFullName = function(u) if u == "party1" then return "Quill", "" end return keepFull(u) end
+  fire("GROUP_ROSTER_UPDATE")
+  local s, there = surnameOf("Quill")
+  if not there or s ~= nil then error(string.format("someone never saved, with no realm, should have no surname, not %q", tostring(s))) end
+  UnitFullName = keepFull
+  fire("GROUP_ROSTER_UPDATE")
+  if surnameOf("Tessa") ~= "Ironbrook" or select(2, surnameOf("Quill")) then error("the roster didn't come back") end
+end)
+
 step("party sync: the button says it reloads; step 2 of 2 counts down (UX 5.2)", function()
   ns.ShowTab("party")
   local page = ns.main.pages.party
