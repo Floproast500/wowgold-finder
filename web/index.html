@@ -86,7 +86,7 @@
     <span class="spinner"></span><span id="job-msg"></span>
     <div class="bar"><div id="job-bar"></div></div>
   </div>
-  <button type="button" id="update-pill" class="update-pill pc-only" title="A newer version is out: update it in Setup" hidden></button>
+  <button type="button" id="update-pill" class="update-pill pc-only" title="A newer version is out: update it in Settings" hidden></button>
   <button type="button" id="btn-bell" class="icon-btn bell" title="Alerts" aria-label="Alerts"><svg class="i lg" aria-hidden="true"><use href="#i-alert"/></svg><span class="count" id="bell-count" hidden></span></button>
   <button type="button" id="btn-refresh" class="btn" data-icon="refresh" title="Check Blizzard for a new auction snapshot">Refresh</button>
 </header>
@@ -105,7 +105,7 @@
   <button data-tab="patterns">Patterns</button>
   <span class="tab-sep"></span>
   <button data-tab="character">My Character</button>
-  <button data-tab="setup" data-icon="settings">Setup</button>
+  <button data-tab="setup" data-icon="settings">Settings</button>
   <button type="button" class="tab-more" id="tab-more" aria-haspopup="true"><span id="tab-more-label">More</span></button>
 </nav>
 <div class="more-menu" id="more-menu" hidden></div>
@@ -160,6 +160,10 @@
       <div class="toolbar-group"><span class="seg-label">Plan for</span><div class="seg" data-opt="party"><button data-v="0" class="on">Just me</button><button data-v="1">My party</button></div></div>
       <div class="toolbar-group"><button type="button" class="btn toggle" data-unproven aria-pressed="false">Include unproven</button><button class="info" popovertarget="pop-unproven" aria-label="About: Include unproven"></button></div>
     </div>
+    <div class="toolbar">
+      <div class="toolbar-group" title="The gold the plan may spend (the addon can keep it at your character's gold: Settings, In-game addon)"><span class="seg-label">Spend</span><span class="gold-input"><input type="number" id="f-gold" min="0" step="any" class="num-input" data-spend aria-label="Gold the plan may spend"> g</span></div>
+      <span class="tab-settings" data-settings="plan_min_profit plan_min_roi"></span>
+    </div>
     <div id="plan-summary" class="plan-summary" hidden></div>
     <p class="footnote" id="plan-foot" hidden></p>
     <section class="section">
@@ -189,6 +193,7 @@
       <div class="toolbar-group" id="deals-house-group"><span class="seg-label">Auction house</span><div class="seg" data-house="deals"><button data-v="home" data-hl="home" class="on">Horde AH</button><button data-v="blackwater">Blackwater</button></div></div>
       <input class="filter" id="deals-filter" data-filter="flips" placeholder="Filter…">
       <div class="toolbar-group" id="deals-unproven-group"><button type="button" class="btn toggle" data-unproven aria-pressed="false">Include unproven</button><button class="info" popovertarget="pop-unproven" aria-label="About: Include unproven"></button></div>
+      <span class="tab-settings" data-settings="deals_min_profit deals_min_roi"></span>
     </div>
     <section class="section">
       <div class="section-head"><svg class="i lg" id="deals-icon" aria-hidden="true"><use href="#i-buy"/></svg><h3 id="deals-title">Flips</h3><button class="info" id="deals-info" popovertarget="pop-deal-flips" aria-label="About this kind of deal"></button><span class="section-meta" id="deals-meta"></span></div>
@@ -208,7 +213,7 @@
     </section>
     <div popover id="pop-deal-flips" class="info-pop"><h4>Flips</h4><p>Items with listings priced well under the rest of the market. Buy the cheap ones (up to "Buy up to"), then relist just under the next price. "Relist at" is what buyers have actually paid when it says "sales".</p><p>Rows marked "likely gone" are listed last: listings that cheap usually sell within the hour, so they may be gone by the time you look.</p></div>
     <div popover id="pop-deal-cross" class="info-pop"><h4>Cross-AH</h4><p>Price gaps between your faction's auction house and the neutral Blackwater auction house (Booty Bay, Gadgetzan, Everlook). Buy on one, carry it over, sell on the other. Profit is after the selling house's cut; Blackwater's deposits are 5 times the faction rate.</p></div>
-    <div popover id="pop-deal-vendor" class="info-pop"><h4>Sell to vendor</h4><p>Listings cheaper than what a vendor pays for the item. Buy, then sell to any vendor: no risk, no auction house cut. These get bought fast, so check often.</p></div>
+    <div popover id="pop-deal-vendor" class="info-pop"><h4>Sell to vendor</h4><p>Listings cheaper than what a vendor pays for the item. Buy, then sell to any vendor: no risk, no auction house cut. These get bought fast.</p></div>
     <div popover id="pop-deal-vendorbuy" class="info-pop"><h4>Buy from vendor</h4><p>Goods an NPC vendor sells that buyers on this auction house have paid more for. Buy from the vendor, post at what buyers paid.</p><p>Only everyday goods: 3 or more vendors stock them without a limit (no herbs, recipes or goods sold a few at a time), proven sales only, about two days of demand.</p></div>
     <div popover id="pop-deal-disenchant" class="info-pop"><h4>Disenchant</h4><p>Green, blue and purple gear listed for less than the enchanting materials it disenchants into, priced at what buyers pay for those materials (after the auction house cut). Needs the Enchanting profession (any skill level in Forever, according to player guides).</p><p>Uses the Classic disenchant tables, which players report are unchanged in Forever. Results are random, so profit is an average over many items. Items the game won't disenchant (enchanter-made wands and similar) are left out.</p></div>
     <div popover id="pop-deal-crates" class="info-pop"><h4>Crates for Merchant's Favor</h4><p>Fill a Waylaid Crate with one bundle and hand it in at your faction's trade representative (Horde: Dokimi, west of the Crossroads; Alliance: Marcy Baker, Three Corners, Redridge) for Merchant's Favor and some silver. Favor buys about 316 recipes, the Pack Kodo mount and more, and can't be bought any other way.</p><p>This list shows the cheapest Favor: buying (or crafting) the bundle, plus the crate itself, minus the silver you get back. Crafted crates pay twice the Favor of gathered ones.</p></div>
@@ -223,6 +228,9 @@
       <div class="seg" data-opt="craftView"><button data-v="now" class="on">Craft now</button><button data-v="soon">Coming up</button></div>
       <input class="filter" data-filter="crafting" placeholder="Filter…">
       <div class="toolbar-group"><button type="button" class="btn toggle" data-unproven aria-pressed="false">Include unproven</button><button class="info" popovertarget="pop-unproven" aria-label="About: Include unproven"></button></div>
+    </div>
+    <div class="toolbar">
+      <span class="tab-settings" data-settings="crafting_min_profit crafting_min_roi max_crafts own_value use_known_recipes"></span>
     </div>
     <div id="crafting-notes" class="banners"></div>
     <section class="section">
@@ -243,6 +251,7 @@
     <div popover id="pop-gathering" class="info-pop"><h4>Gathering</h4><p>Where your Mining, Herbalism, Skinning and Fishing make the most gold at your skill, valued at what buyers pay on your auction house, with a loop through each zone's best spots.</p><div id="gathering-notes"></div></div>
     <div class="toolbar">
       <div class="toolbar-group"><span class="seg-label">Plan for</span><div class="seg" data-opt="party"><button data-v="0" class="on">Just me</button><button data-v="1">My party</button></div></div>
+      <span class="tab-settings" data-settings="gathering_competition"></span>
     </div>
     <section class="section">
       <div class="section-head"><svg class="i lg" aria-hidden="true"><use href="#i-gather"/></svg><h3>Best routes for gold</h3><button class="info" popovertarget="pop-routes" aria-label="About: Best routes for gold"></button><span class="section-meta" id="routes-meta"></span></div>
@@ -257,7 +266,7 @@
       <div class="section-head"><svg class="i lg" aria-hidden="true"><use href="#i-learn"/></svg><h3>Where to train</h3><button class="info" popovertarget="pop-ranks" aria-label="About: training ranks"></button></div>
       <div id="trainers"></div>
     </section>
-    <section class="section" id="skin-card" hidden><div class="section-head"><h3>Skinning</h3></div><div class="table-wrap" id="skinning-table"></div></section>
+    <section class="section" id="skin-card" hidden><div class="section-head"><h3>Skinning</h3><span class="section-actions tab-settings" data-settings="kill_rate"></span></div><div class="table-wrap" id="skinning-table"></div></section>
     <section class="section" id="fish-card" hidden><div class="section-head"><h3>Fishing</h3></div><div class="table-wrap" id="fishing-table"></div>
       <div class="section-head" id="pools-head" hidden><h4>Fishing pools (schools, wreckage): loops</h4><button class="info" popovertarget="pop-pools" aria-label="About: fishing pools"></button></div><div class="table-wrap" id="pools-table"></div>
       <div popover id="pop-pools" class="info-pop"><h4>Fishing pools</h4><p id="pools-note"></p></div>
@@ -267,11 +276,12 @@
   <!-- FARMING -->
   <section class="panel" id="tab-farming" hidden>
     <div class="panel-head"><h2>Farming</h2><button class="info" popovertarget="pop-farming" aria-label="About: Farming"></button></div>
-    <div popover id="pop-farming" class="info-pop"><h4>Farming</h4><p>The creatures around your level worth the most gold or XP an hour: what a kill drops (WoW: Forever kill recordings, else the 1.12 databases), how long a kill takes (measured by the addon once you've fought 10), and a loop through their densest spawns.</p><p><b>XP quests</b> lists the quests worth the most XP at your level.</p><p>The track button sends a creature or quest giver to the addon, which shows the way after its next sync (<code>/reload</code>).</p></div>
+    <div popover id="pop-farming" class="info-pop"><h4>Farming</h4><p>The creatures around your level worth the most gold or XP an hour: what a kill drops (WoW: Forever kill recordings, else the 1.12 databases), how long a kill takes (measured by the addon once you've fought 10), and a loop through their densest spawns.</p><p><b>XP quests</b> lists the quests worth the most XP at your level.</p><p>The track button sends a creature or quest giver to the addon, which shows you the way in game.</p></div>
     <div class="toolbar">
       <div class="seg" data-opt="farmMode"><button data-v="gold" class="on">Gold / hour</button><button data-v="xp">XP / hour</button><button data-v="quests">XP quests</button></div>
       <div class="seg" data-opt="questSort" id="quest-sort" hidden title="Gold: money plus the reward items (an estimate)"><button data-v="xp" class="on">Most XP</button><button data-v="gold">Most gold</button></div>
       <div class="toolbar-group"><span class="seg-label">At level</span><input id="farm-level" type="number" min="1" max="80" class="num-input"></div>
+      <span class="tab-settings" data-settings="farming_competition"></span>
     </div>
     <div class="context-line"><span id="farming-meta"></span><span id="farming-meta-info"></span></div>
     <div class="table-wrap" id="farming-table"></div>
@@ -294,6 +304,7 @@
         <select id="bsort" aria-label="Sort"><option value="ease:gold_h">Easiest, then gold / hour</option><option value="ease:xp_h">Easiest, then XP / hour</option><option value="gold_h:gold_h">Gold / hour</option><option value="xp_h:xp_h">XP / hour</option><option value="value_kill:gold_h">Value per kill</option><option value="level:gold_h">Level</option><option value="name:gold_h">Name</option></select>
         <span class="seg-label">At level</span><input id="blevel" type="number" min="1" max="80" class="num-input">
       </div>
+      <span class="tab-settings" data-settings="enemies_competition"></span>
     </div>
     <div class="context-line" id="bestiary-meta"></div>
     <div class="table-wrap" id="bestiary-table"></div>
@@ -302,7 +313,7 @@
   <!-- MARKET -->
   <section class="panel" id="tab-market" hidden>
     <div class="panel-head"><h2>Market</h2><button class="info" popovertarget="pop-market" aria-label="About: Market"></button></div>
-    <div popover id="pop-market" class="info-pop"><h4>Market</h4><p>Every item on your auction house. Watch items to build a watchlist; click any item for its chart. Gainers, Losers and Fastest selling look at the last 24 hours.</p></div>
+    <div popover id="pop-market" class="info-pop"><h4>Market</h4><p>Every item on your auction house. Patterns lists the items showing a price pattern, best profit first; the Patterns tab has the time of day and what each pattern means. Watch items to build a watchlist; click any item for its chart. Gainers, Losers and Fastest selling look at the last 24 hours.</p></div>
     <div class="toolbar">
       <div class="chips" id="market-chips"></div>
     </div>
@@ -314,7 +325,7 @@
     </div>
     <div popover id="pop-thin" class="info-pop"><h4>Thin items</h4><p>Gear with a single listing: its "price" is one seller's ask, so changes there aren't market moves. Hidden unless this is on.</p></div>
     <section class="section">
-      <div class="section-head"><h3 id="market-title">Most listed</h3><span class="section-meta" id="market-meta"></span></div>
+      <div class="section-head"><h3 id="market-title">Patterns</h3><span class="section-meta" id="market-meta"></span></div>
       <div class="table-wrap" id="market-table"></div>
     </section>
   </section>
@@ -356,10 +367,9 @@
           <div class="end"><button type="button" class="btn" id="btn-import" data-icon="import">Import</button></div>
         </div>
         <div id="import-info" class="small"></div>
-        <div class="grid3">
+        <div class="grid2">
           <label>Ruleset<select name="ruleset" id="f-ruleset"></select></label>
           <label>Faction<select name="faction" id="f-faction"><option value="alliance">Alliance</option><option value="horde">Horde</option></select></label>
-          <label class="gold-input">Gold you can spend<span><input type="number" name="gold" id="f-gold" min="0" step="any"> g</span></label>
         </div>
       </section>
 
@@ -368,20 +378,13 @@
         <div popover id="pop-profs" class="info-pop"><h4>Professions</h4><p id="prof-hint"></p></div>
         <div id="prof-rows"></div>
         <button type="button" class="btn" id="btn-add-prof" data-icon="add">Add profession</button>
-        <label class="check" id="known-toggle" hidden><input type="checkbox" name="use_known_recipes" id="f-known"> Only show recipes my imported character knows</label>
       </section>
 
       <section class="card">
         <div class="section-head"><h3>Materials you have</h3><button class="info" popovertarget="pop-own" aria-label="About: Materials you have"></button></div>
-        <div popover id="pop-own" class="info-pop"><h4>Materials you have</h4><p>Ore, herbs, leather… you gathered or bought earlier. The in-game addon fills this in from your bags and bank. Crafting uses your own materials first.</p><p>"What selling them raw would net you" is their real cost: a craft only shows a profit if it beats selling the materials as they are.</p></div>
+        <div popover id="pop-own" class="info-pop"><h4>Materials you have</h4><p>Ore, herbs, leather… you gathered or bought earlier. The in-game addon fills this in from your bags and bank. Crafting uses your own materials first; Own materials on the Crafting tab says what they count as.</p></div>
         <div id="own-rows"></div>
         <div class="own-add"><input id="own-search" placeholder="Add an item: type its name"><div id="own-results"></div></div>
-        <label>Crafting values them at
-          <select id="f-own-value">
-            <option value="market">what selling them raw would net you (recommended)</option>
-            <option value="free">nothing (they cost you only time)</option>
-          </select>
-        </label>
       </section>
 
       <section class="card" data-instant>
@@ -397,29 +400,21 @@
       </section>
 
       <details class="card fold" id="adv">
-        <summary class="section-head" title="Auction house cuts, deposits, minimums, price memory, gathering and kill rates"><svg class="i turn-open" aria-hidden="true"><use href="#i-expand"/></svg><h3>Assumptions</h3></summary>
+        <summary class="section-head" title="Auction house cuts, deposits, auction length and price memory"><svg class="i turn-open" aria-hidden="true"><use href="#i-expand"/></svg><h3>Assumptions</h3></summary>
         <div class="grid3">
           <label><span>Faction AH cut % <button type="button" class="info" popovertarget="pop-cuts" aria-label="About: cuts"></button></span><input type="number" step="0.5" min="0" max="90" id="f-faction-cut"></label>
           <label>Blackwater AH cut %<input type="number" step="0.5" min="0" max="90" id="f-bw-cut"></label>
-          <label><span>Minimum profit (g) <button type="button" class="info" popovertarget="pop-mins" aria-label="About: minimums"></button></span><input type="number" step="0.1" min="0" id="f-min-profit"></label>
-          <label>Minimum return %<input type="number" step="1" min="0" id="f-min-roi"></label>
-          <label>Max crafts per recipe<input type="number" step="1" min="1" id="f-max-crafts"></label>
           <label><span>Price memory (days) <button type="button" class="info" popovertarget="pop-memory" aria-label="About: Price memory"></button></span><input type="number" step="1" min="1" max="14" id="f-hist-days"></label>
           <label>Auction length you post
             <select id="f-post-hours"><option value="2">2 hours</option><option value="8">8 hours</option><option value="24">24 hours</option></select>
           </label>
           <label><span>Faction deposit % (24h) <button type="button" class="info" popovertarget="pop-deposits" aria-label="About: deposits"></button></span><input type="number" step="1" min="0" id="f-dep-faction"></label>
           <label>Blackwater deposit % (24h)<input type="number" step="1" min="0" id="f-dep-bw"></label>
-          <label><span>Nodes taken by others % <button type="button" class="info" popovertarget="pop-competition" aria-label="About: nodes taken by others"></button></span><input type="number" step="5" min="0" max="95" id="f-competition"></label>
-          <label><span>Kills per hour <button type="button" class="info" popovertarget="pop-killrate" aria-label="About: kills per hour"></button></span><input type="number" step="5" min="1" max="400" id="f-kill-rate"></label>
         </div>
         <label class="check"><input type="checkbox" id="f-other"> Also collect the other faction's auction house (better Blackwater prices: Blackwater buyers are mostly the other faction)</label>
         <div popover id="pop-cuts" class="info-pop"><h4>Auction house cuts</h4><p>The share of the sale price the auction house keeps. Profits are always after the cut.</p></div>
-        <div popover id="pop-mins" class="info-pop"><h4>Minimums</h4><p>Trades and crafts below your minimum profit (per trade, in gold) or minimum return (profit ÷ money spent) are left out of every list. Lower them to see more.</p></div>
         <div popover id="pop-memory" class="info-pop"><h4>Price memory</h4><p>How many days of snapshots the reference price (the median) looks back over. The Date range in the bar at the top picks which snapshots exist for every view; price memory works inside it.</p></div>
         <div popover id="pop-deposits" class="info-pop"><h4>Deposits</h4><p>A share of the item's vendor price, refunded when it sells and lost when it expires or you cancel. Forever's measured rates for a 24h auction: 60% at faction houses, 300% at Blackwater (shorter auctions cost proportionally less). Profits already subtract the deposits you can expect to lose.</p></div>
-        <div popover id="pop-competition" class="info-pop"><h4>Nodes taken by others</h4><p>Share of gathering nodes other players get to before you. More players around = higher.</p></div>
-        <div popover id="pop-killrate" class="info-pop"><h4>Kills per hour</h4><p>Creatures you kill an hour while skinning (solo). Farming measures your real kill speed with the addon instead.</p></div>
       </details>
 
       <div class="save-bar" id="save-bar" hidden><span id="save-msg">Unsaved changes</span><button type="submit" class="btn primary" id="btn-save">Save</button></div>
@@ -428,7 +423,7 @@
 
   <!-- SETUP -->
   <section class="panel narrow" id="tab-setup" hidden>
-    <div class="panel-head"><h2>Setup</h2><button class="info" popovertarget="pop-help" aria-label="Help: how it works"></button><span class="panel-meta">Help: how it works</span></div>
+    <div class="panel-head"><h2>Settings</h2><button class="info" popovertarget="pop-help" aria-label="Help: how it works"></button><span class="panel-meta">Help: how it works</span></div>
     <div popover id="pop-help" class="info-pop wide"><h4>How it works</h4>
       <ul>
         <li><b>Prices:</b> Blizzard publishes a full auction house snapshot once an hour. While the app runs it checks every few minutes and downloads each new one. The longer it runs, the more history the charts and patterns have.</li>
@@ -473,8 +468,8 @@
       <div popover id="pop-addon" class="info-pop wide"><h4>How the addon works</h4>
         <ul>
           <li>Install once, then <b>restart WoW</b> (new addons only load when the game starts). Make sure "WoW Gold Finder" is ticked under AddOns on the character screen.</li>
-          <li>The app sends fresh prices, your plan and gathering routes after every new auction snapshot. Type <code>/reload</code> in game to load them (WoW only reads addon files at login and reload).</li>
-          <li>The addon sends back your skills, zone, gold, XP, materials in your bags and bank, your party and how your quests went whenever you <code>/reload</code> or log out. <code>/wgf sync</code> does that in one step.</li>
+          <li>The app sends fresh prices, your plan and gathering routes after every new auction snapshot. The addon loads them by itself when you're away (Reload by itself when away, in its Settings), or at your next login.</li>
+          <li>The addon sends back your skills, zone, gold, XP, materials in your bags and bank, your party and how your quests went whenever it reloads or you log out. <code>/wgf sync</code> does that in one step.</li>
           <li>In game: <code>/wgf</code> opens it; the coin button on the minimap does too. The panel next to the auction house shows your shopping list, what to sell and deals as you search. Buying and posting stay your own clicks.</li>
         </ul></div>
       <div id="addon-status" class="small"></div>
@@ -567,14 +562,16 @@
 <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
 <aside class="drawer" id="drawer" hidden aria-label="Item details">
   <div class="drawer-head">
+    <button type="button" class="icon-btn back" id="d-close" title="Back" aria-label="Back"><svg class="i lg" aria-hidden="true"><use href="#i-back"/></svg></button>
     <div class="d-title">
       <div id="d-name" class="d-name"></div>
       <div id="d-sub" class="small"></div>
       <div id="d-range" class="small"></div>
     </div>
-    <button type="button" class="icon-btn" id="d-star" title="Watch" aria-label="Watch" aria-pressed="false"><svg class="i lg" aria-hidden="true"><use href="#i-watch"/></svg></button>
-    <button type="button" class="icon-btn" id="d-alert-jump" title="Alerts for this item" aria-label="Alerts for this item"><svg class="i lg" aria-hidden="true"><use href="#i-alert"/></svg></button>
-    <button type="button" class="icon-btn" id="d-close" title="Close" aria-label="Close"><svg class="i lg" aria-hidden="true"><use href="#i-close"/></svg></button>
+    <span class="d-actions">
+      <button type="button" class="icon-btn" id="d-star" title="Watch" aria-label="Watch" aria-pressed="false"><svg class="i lg" aria-hidden="true"><use href="#i-watch"/></svg></button>
+      <button type="button" class="icon-btn" id="d-alert-jump" title="Alerts for this item" aria-label="Alerts for this item"><svg class="i lg" aria-hidden="true"><use href="#i-alert"/></svg></button>
+    </span>
   </div>
   <div class="d-quote">
     <div class="d-price" id="d-price"></div>
@@ -636,12 +633,12 @@
 <!-- CREATURE DRAWER -->
 <aside class="drawer creature" id="cdrawer" hidden aria-label="Creature details">
   <div class="drawer-head">
+    <button type="button" class="icon-btn back" id="c-close" title="Back" aria-label="Back"><svg class="i lg" aria-hidden="true"><use href="#i-back"/></svg></button>
     <div class="d-title">
       <div id="c-name" class="d-name"></div>
       <div id="c-sub" class="muted small"></div>
     </div>
-    <span id="c-actions"></span>
-    <button type="button" class="icon-btn" id="c-close" title="Close" aria-label="Close"><svg class="i lg" aria-hidden="true"><use href="#i-close"/></svg></button>
+    <span id="c-actions" class="d-actions"></span>
   </div>
   <div id="c-body"></div>
 </aside>

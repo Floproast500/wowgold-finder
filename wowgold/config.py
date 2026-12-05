@@ -78,8 +78,14 @@ PROFILE_DEFAULTS = {
     "deposit_faction": 0.60,
     "deposit_blackwater": 3.00,
     "post_hours": 24,
-    "min_profit_gold": 1.0,
-    "min_roi": 0.15,
+    # each tab's own minimums: leaves out what makes less than min profit (gold) in all, or
+    # less than min return (profit / what you spend)
+    "crafting_min_profit": 1.0,
+    "crafting_min_roi": 0.15,
+    "deals_min_profit": 1.0,
+    "deals_min_roi": 0.15,
+    "plan_min_profit": 1.0,
+    "plan_min_roi": 0.15,
     "max_crafts": 20,
     "history_days": 3,
     # date filter for every view: "all" (the usual windows up to the newest snapshot), the last
@@ -103,13 +109,25 @@ PROFILE_DEFAULTS = {
     "party": [],
     # where your character is (from the in-game addon): {"map_id","x","y","zone","ts"}
     "location": None,
-    # gathering estimate: share of nodes other players get to first, and mobs you kill an hour
-    "node_competition": 0.5,
-    "kill_rate": 40,
+    # each tab's competition: the share of nodes (and respawning creatures) other players get to first
+    "gathering_competition": 0.5,
+    "farming_competition": 0.5,
+    "enemies_competition": 0.5,
+    # creatures you kill an hour, for skinning: 0 = measured from your fights (KILL_RATE until
+    # the addon has timed enough of them)
+    "kill_rate": 0,
     # the first-start setup (ruleset, faction, API key) was done or skipped: a new profile sees it
     # once (profiles saved before it existed are marked done by db.py's migration)
     "setup_done": False,
 }
+
+KILL_RATE = 40  # kills an hour, for skinning, until your own are measured
+MIN_TABS = ("crafting", "deals", "plan")                  # tabs with their own Min profit and Min return
+COMPETITION_TABS = ("gathering", "farming", "enemies")    # tabs with their own Competition
+# the shared settings the tabs used to read (profiles saved before each tab had its own)
+LEGACY_SHARED = {"min_profit_gold": [f"{t}_min_profit" for t in MIN_TABS],
+                 "min_roi": [f"{t}_min_roi" for t in MIN_TABS],
+                 "node_competition": [f"{t}_competition" for t in COMPETITION_TABS]}
 
 LIVE_SECONDS = 2 * 3600  # newest snapshot older than this: the data is shown as not live
 DATE_PRESETS = {"all": None, "24h": 1, "3d": 3, "7d": 7, "custom": None}  # days before the newest snapshot
@@ -157,9 +175,53 @@ def save_credentials(client_id, client_secret):
         tmp.replace(CONFIG_PATH)
 
 
+def migrate_profile(p):
+    """A profile saved before each tab had its own minimums and competition: every tab starts
+    from the old shared value. Once: the shared keys aren't saved again."""
+    p = dict(p or {})
+    old_style = any(old in p for old in LEGACY_SHARED) and not any(
+        k in p for new in LEGACY_SHARED.values() for k in new)
+    for old, new in LEGACY_SHARED.items():
+        if old in p:
+            for k in new:
+                p.setdefault(k, p[old])
+    if old_style and p.get("kill_rate") == KILL_RATE:
+        p["kill_rate"] = 0  # the old fixed default: measure yours instead
+    return p
+
+
+def for_tab(p, tab):
+    """The profile as one tab sees it: that tab's minimums and competition under the names the
+    maths reads (min_profit_gold, min_roi, node_competition). Tabs without their own take the
+    Plan's minimums and Gathering's competition."""
+    m = tab if tab in MIN_TABS else "plan"
+    c = tab if tab in COMPETITION_TABS else "gathering"
+    return dict(p, min_profit_gold=p[f"{m}_min_profit"], min_roi=p[f"{m}_min_roi"],
+                node_competition=p[f"{c}_competition"])
+
+
+def stored(p):
+    """What's saved of a profile: its own keys (not the per-tab views for_tab adds)."""
+    return {k: v for k, v in p.items() if k in PROFILE_DEFAULTS}
+
+
+def kill_rate(p, combat=None, level=None):
+    """Creatures you kill an hour, for skinning: your setting, or measured from your fights
+    (the addon times them: fight length and the time between kills) once it has timed ten."""
+    if p.get("kill_rate"):
+        return p["kill_rate"]
+    if combat and (combat.get("kills") or 0) >= 10 and level:
+        from . import farming
+        fight = farming.fight_seconds(level, level, combat.get("ratio") or 1.0)
+        per = farming.kill_seconds(fight, farming.LOOT_SECONDS + farming.SKIN_SECONDS, farming.MEASURED_WALK_S, combat)
+        if per > 0:
+            return max(1, min(400, round(3600 / per)))
+    return KILL_RATE
+
+
 def validate_profile(p):
     s = copy.deepcopy(PROFILE_DEFAULTS)
-    s.update({k: v for k, v in (p or {}).items() if k in PROFILE_DEFAULTS})
+    s.update({k: v for k, v in migrate_profile(p).items() if k in PROFILE_DEFAULTS})
     s["region"] = s["region"] if s.get("region") in REGIONS else "us"
     try:
         s["ruleset"] = int(s.get("ruleset"))
@@ -181,8 +243,9 @@ def validate_profile(p):
     num("deposit_faction", 0, 10)
     num("deposit_blackwater", 0, 10)
     num("post_hours", 1, 48, int)
-    num("min_profit_gold", 0, 1_000_000)
-    num("min_roi", 0, 100)
+    for t in MIN_TABS:
+        num(f"{t}_min_profit", 0, 1_000_000)
+        num(f"{t}_min_roi", 0, 100)
     num("max_crafts", 1, 10_000, int)
     num("history_days", 1, 14, int)
     dr = s.get("date_range") if isinstance(s.get("date_range"), dict) else {}
@@ -251,8 +314,9 @@ def validate_profile(p):
                 owned[str(iid)] = min(qty, 10_000_000)
     s["own_materials"] = owned
     s["own_value"] = "free" if s.get("own_value") == "free" else "market"
-    num("node_competition", 0, 0.95)
-    num("kill_rate", 1, 400)
+    for t in COMPETITION_TABS:
+        num(f"{t}_competition", 0, 0.95)
+    num("kill_rate", 0, 400, int)
     party = []
     for m in (s.get("party") or [])[:PARTY_MAX]:
         if not isinstance(m, dict) or not str(m.get("name") or "").strip():
@@ -277,7 +341,8 @@ def validate_profile(p):
                          "ts": loc.get("ts") if isinstance(loc.get("ts"), int) else None}
     else:
         s["location"] = None
-    return s
+    # what the maths reads when no tab is named: the Plan's minimums and Gathering's competition
+    return for_tab(s, "plan")
 
 
 ALERT_KINDS = ("below", "above", "buy_signal", "supply_below")

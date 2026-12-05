@@ -80,7 +80,7 @@ function ns.RangeText(now)
   if not r or not r.to then
     local age = ns.DataAgeHours(now)
     if not age then return nil end
-    if age > 3 then return string.format("|cffff9933prices %s old: /reload for newer|r", ns.Hours(age)) end
+    if ns.PricesOld(now) then return string.format("|cffff9933prices %s old|r", ns.Hours(age)) end
     return string.format("prices from %s ago", age < 1 and "under an hour" or (ns.Hours(age):gsub("~", "")))
   end
   local age = now - (r.newest or r.to)
@@ -97,7 +97,10 @@ function ns.RangeLines(now)
   now = now or time()
   local d = WoWGoldFinderData or {}
   local r = d.range
-  if not r or not r.to then return { "Prices", "From the app's data, written " .. ns.Hours(((now - (d.generated or now)) / 3600)) .. " ago." } end
+  if not r or not r.to then
+    return { "Prices", "From the app's data, written " .. ns.Hours(((now - (d.generated or now)) / 3600)) .. " ago.",
+      ns.PricesOld(now) and "|cffff9933Old prices.|r Click to load the app's newest." or nil }
+  end
   local labels = (d.charts and d.charts.labels) or { home = "Your faction's AH", other = "The other faction's AH", blackwater = "Blackwater AH" }
   local lines = { "Where these prices come from" }
   lines[#lines + 1] = string.format("%s: hourly snapshots from %s to %s.", r.source or "Blizzard auction house API",
@@ -107,10 +110,10 @@ function ns.RangeLines(now)
     if r.snaps and r.snaps[h] then lines[#lines + 1] = string.format("%s: %d snapshots", labels[h] or h, r.snaps[h]) end
   end
   if PRESET_TEXT[r.preset or "all"] then
-    lines[#lines + 1] = string.format("History limited to %s (Settings -> Prices from).", PRESET_TEXT[r.preset])
+    lines[#lines + 1] = string.format("History limited to %s (Prices from, in Settings).", PRESET_TEXT[r.preset])
   end
   if (now - (r.newest or r.to)) > LIVE_SECONDS then
-    lines[#lines + 1] = string.format("|cffff9933Not live: the newest snapshot is %s old.|r While the app runs it gets a new one every hour; type /reload to load it.",
+    lines[#lines + 1] = string.format("|cffff9933Not live: the newest snapshot is %s old.|r Click to load the app's newest.",
       (ns.Hours((now - (r.newest or r.to)) / 3600):gsub("~", "")))
   end
   lines[#lines + 1] = "What's listed right now always comes from the newest snapshot (or your last scan at an auction house)."
@@ -121,6 +124,25 @@ function ns.DataAgeHours(now)
   local d = WoWGoldFinderData
   if not d or not d.snapshot or d.snapshot == 0 then return nil end
   return ((now or time()) - d.snapshot) / 3600
+end
+
+-- are the app's prices old? One rule everywhere (the header, the tooltips, creature values):
+-- older than LIVE_SECONDS (2 hours, the app's config.LIVE_SECONDS). -> their age in hours, or nil
+function ns.PricesOld(now)
+  local age = ns.DataAgeHours(now)
+  if age and age * 3600 > LIVE_SECONDS then return age end
+  return nil
+end
+
+-- seconds a kill takes (the app's farming.kill_seconds): the fight, then looting (and skinning) and
+-- the walk to the next creature, plus rest. measured: your fights as the addon timed them
+-- ({downtime = seconds between kills}); a measured_walk of that downtime is taken as the walk, and
+-- each creature adds its own walk instead. Without it, rest takes `rest` of your time.
+function ns.KillSeconds(fight, handling, walk, measured, rest, measuredWalk)
+  if measured then
+    return fight + max(handling, (measured.downtime or 0) - (measuredWalk or 6)) + walk
+  end
+  return (fight + handling + walk) / (1 - (rest or 0.25))
 end
 
 -- "typical cheapest price" of a sorted {{price, qty}} ladder: the average of the cheapest
@@ -246,6 +268,7 @@ function ns.RankZones(skills)
       for p in pairs(profs) do keys[#keys + 1] = p end
       table.sort(keys)
       local route = z.routes and z.routes[table.concat(keys, "+")]
+      if route and ns.RouteAt then route = ns.RouteAt(route) end  -- (at your Competition)
       out[#out + 1] = { map = mapID, name = z.name, total = total, count = count, avg = total / count,
                         nodes = nodes, route = route, profs = keys }
     end
@@ -497,6 +520,7 @@ end
 -- quests: progress of one accepted task
 -------------------------------------------------------------------------------
 -- counts(itemID) -> how many you have now; q = {task, counts0 = {[item] = n}, done = {[i] = true}}
+local AUTO_WORD = { post = "posted", craft = "crafted", vendor = "sold" }
 function ns.StepProgress(q, i, counts)
   local st = q.task.steps[i]
   if q.done and q.done[i] then return 1, "done" end
@@ -517,6 +541,9 @@ function ns.StepProgress(q, i, counts)
     local mins = st.minutes or 60
     local elapsed = ((q.now or time()) - (q.accepted or time())) / 60
     return min(1, elapsed / mins), string.format("%d gathered, %d/%d min", got, min(floor(elapsed), mins), mins)
+  elseif AUTO_WORD[st["do"]] and q.auto and q.auto[i] then  -- posted, crafted or sold so far (Steps tick themselves)
+    local qty = st.qty or 1
+    return min(1, q.auto[i] / qty), string.format("%d/%d %s", min(q.auto[i], qty), qty, AUTO_WORD[st["do"]])
   elseif st["do"] == "farm" then
     local mins = st.minutes or 60
     local elapsed = ((q.now or time()) - (q.accepted or time())) / 60
@@ -718,7 +745,7 @@ function ns.PinMailbox(mb)
   local map, x, y, yards
   if mb then map, x, y, yards = mb[1], mb[2], mb[3], mb[4] else map, x, y, yards = ns.NearestMailbox() end
   if not map or not ns.PinPlace then
-    ns.Print("No mailbox known near here (the app sends them with its data: /reload after it updates).")
+    ns.Print("No mailbox known near here.")
     return false
   end
   ns.PinPlace(map, x, y, "Mailbox")

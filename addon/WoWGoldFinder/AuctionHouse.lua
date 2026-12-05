@@ -45,7 +45,8 @@ local function buyRows()
   local d, rows = ns.Data(), {}
   local bw = atBlackwater()
   local house = bw and "blackwater" or "home"  -- (used for live prices too)
-  if not ns.FeatureOn("ahBuy") then return { { left = "The shopping list is off (Settings -> Advanced)." } } end
+  if not ns.FeatureOn("ahBuy") then return { { left = "The shopping list is off.", right = "|cff40ff40Turn on|r", tip = { "Shopping list (Buy)", "Click: turn it on (a switch in Settings)." },
+    onClick = function() ns.SetFeature("ahBuy", true) ns.UpdateAHPanel() end } } end
   local seen = {}
   for qid, q in pairs(ns.db.quests or {}) do
     for i, st in ipairs(q.task.steps or {}) do
@@ -54,7 +55,7 @@ local function buyRows()
         local _, prog = ns.StepProgress(q, i, ns.Count)
         -- where the row comes from (H10): a quest you accepted, or the app's plan
         local live = liveText(st.item, house)
-        rows[#rows + 1] = { icon = "buy", left = ns.ItemName(st.item), right = ns.Money(st.max),
+        rows[#rows + 1] = { icon = "buy", left = ns.ItemName(st.item), right = ns.Money(st.max), badge = ns.Badge("kind", "quest"),
                             sub = string.format("at most %s each  -  your quest: %s bought", ns.Money(st.max), prog or "0") .. (live and ("  -  " .. live) or ""),
                             tip = ns.TipFooter({ ns.ItemName(st.item), string.format("Buy %d for %s or less each.", st.qty or 0, ns.Money(st.max)),
                                     "For your quest: " .. (q.task.title or "") }, { click = "search for it", item = true }),
@@ -71,7 +72,7 @@ local function buyRows()
       if ns.PlanMode and ns.PlanMode() ~= "gold" then
         tip[#tip + 1] = ns.Tone("caution", "Your quest board ranks differently, so it may not pick this task.")
       end
-      rows[#rows + 1] = { icon = "buy", left = ns.ItemName(s.item), right = ns.Money(s.max),
+      rows[#rows + 1] = { icon = "buy", left = ns.ItemName(s.item), right = ns.Money(s.max), badge = ns.Badge("kind", "plan"),
                           sub = string.format("at most %s each  -  app plan (return on gold): buy %d", ns.Money(s.max), s.qty) .. (live and ("  -  " .. live) or ""),
                           tip = ns.TipFooter(tip, { click = "search for it", item = true }),
                           item = s.item, onClick = function() search(s.item) end,
@@ -79,13 +80,16 @@ local function buyRows()
     end
   end
   if #rows == 0 then
-    rows[1] = { left = "Nothing to buy here.", sub = bw and "Your plan buys at your faction's auction house." or "Start a quest from /wgf to fill this list." }
+    rows[1] = bw and { left = "Your plan buys at your faction's auction house." }
+      or { left = "No buys in your plan.", right = "|cff40ff40Open Plan|r", tip = { "No buys in your plan", "Click: open the Plan." },
+           onClick = function() ns.ShowTab("quests") end }
   end
   return rows
 end
 
 local function sellRows()
-  if not ns.FeatureOn("ahSell") then return { { left = "Sell suggestions are off (Settings -> Advanced)." } } end
+  if not ns.FeatureOn("ahSell") then return { { left = "Sell suggestions are off.", right = "|cff40ff40Turn on|r", tip = { "Sell suggestions (Sell)", "Click: turn them on (a switch in Settings)." },
+    onClick = function() ns.SetFeature("ahSell", true) ns.UpdateAHPanel() end } } end
   local rows = {}
   local counts = {}
   if C_Container then
@@ -116,13 +120,13 @@ local function sellRows()
       if value >= 100 then
         rows[#rows + 1] = {
           icon = better and "post" or "vendor", item = id,
-          left = string.format("%s x%d", ns.ItemName(id), n),
+          left = ns.ItemName(id),
           right = better and ns.Money(ah) or ns.Money(vendor),
           badge = not better and ns.Badge("kind", "vendor it") or nil,
-          sub = better and string.format("post each at %s  -  about %s after the cut%s%s", ns.Money(ah), ns.Money(value),
+          sub = string.format("%d in your bags  -  ", n) .. (better and string.format("post each at %s  -  about %s after the cut%s%s", ns.Money(ah), ns.Money(value),
             p and p.spd and p.spd > 0 and string.format(", ~%.0f sell a day", p.spd) or "",
             p and not p.proven and " (asking price, unproven)" or "")
-            or string.format("a vendor pays more than the auction house nets (%s)", ns.Money(net)),
+            or string.format("a vendor pays more than the auction house nets (%s)", ns.Money(net))),
           tip = ns.TipFooter({ ns.ItemName(id) .. " x" .. n,
                   better and string.format("Post at %s each; about %s for all after the auction house cut.", ns.Money(ah), ns.Money(value))
                     or string.format("A vendor pays %s each, more than the auction house would net you.", ns.Money(vendor)),
@@ -144,7 +148,12 @@ local function dealRows()
   local rows = {}
   for _, dl in pairs(deals) do rows[#rows + 1] = dl end
   table.sort(rows, function(a, b) return (a.saving or 0) > (b.saving or 0) end)
-  if #rows == 0 then rows[1] = { left = "Search for something.", sub = "Listings under your plan's price, or 20%+ under market value, show up here." } end
+  if #rows == 0 then
+    rows[1] = not ns.FeatureOn("ahDeals")
+      and { left = "Deal highlighting is off.", right = "|cff40ff40Turn on|r", tip = { "Highlight deals", "Click: turn it on (a switch in Settings)." },
+            onClick = function() ns.SetFeature("ahDeals", true) ns.UpdateAHPanel() end }
+      or { left = "Search for an item to find deals.", tip = { "Deals", "Listings under your plan's price, or 20%+ under market value." } }
+  end
   return rows
 end
 
@@ -177,7 +186,7 @@ function ns.UpdateAHPanel()
   panel:SetShown(open and ns.db.settings.ahPanel and true or false)
   if not panel:IsShown() then return end
   if not ns.HasData() then
-    panel.list:Set({ { left = "No data from the app yet.", sub = "In the app: Setup -> In-game addon -> Install / Update, then /reload." } })
+    panel.list:Set({ { left = "No data from the app." } })
     return
   end
   local rows
@@ -314,9 +323,11 @@ local function recordDeal(id, units, cheapest, limit, why)
   local pl = why ~= "market" and planFor(id) or nil
   deals[id] = {
     trade = pl and { kind = "buy", item = id, qty = pl.qty, max = pl.max, house = pl.house, quest = pl.quest, step = pl.step } or nil,
-    left = string.format("%s: %d under %s", ns.ItemName(id), units, ns.Money(limit)),
+    left = ns.ItemName(id),
     right = ns.Money(cheapest),
-    sub = "cheapest " .. ns.Money(cheapest) .. "  -  " .. (why == "market" and "20%+ under market value" or ("within your " .. why .. "'s limit")),
+    badge = ns.Badge("kind", why == "market" and "-20%" or "under limit"),
+    sub = string.format("%d listed under %s  -  cheapest %s  -  ", units, ns.Money(limit), ns.Money(cheapest))
+      .. (why == "market" and "20%+ under market value" or ("within your " .. why .. "'s limit")),
     saving = units * (limit - cheapest), color = { 0.4, 1, 0.4 },
     tip = ns.TipFooter({ ns.ItemName(id), string.format("%d listed at or under %s (cheapest %s).", units, ns.Money(limit), ns.Money(cheapest)),
             why == "market" and "That's 20%+ under market value." or ("Within your " .. why .. "'s price limit."),

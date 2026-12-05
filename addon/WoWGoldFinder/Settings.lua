@@ -1,13 +1,15 @@
--- WoW Gold Finder: settings, on three pages: General (what you spend, used right here, and the app's
--- own settings: minimum profit, how many crafts, ...; those go to the app at your next /reload, and
--- its new lists come back with the reload after that), In game (a switch for every common feature)
--- and Advanced (the app's other settings, and the rest of the switches).
+-- WoW Gold Finder: settings for everything, on three pages: General (which days prices come from,
+-- sending changes to the app, updates), In game (a switch for every common feature) and Advanced
+-- (auction house costs, price memory, the other faction, your own dates, the rest of the switches).
+-- What only one tab uses is on that tab (ns.TabSetting): the minimums on Crafting and Deals, what
+-- the plan may spend on Plan, competition and kills an hour on Gathering, Farming and Enemies.
 local ADDON, ns = ...
 if not CreateFrame then return end
 
 local COPPER = 10000
 
--- how much the quest board may spend: all your gold, all but a quarter, or a fixed amount
+-- how much the quest board may spend: all your gold, all but a quarter, or a fixed amount (the
+-- Plan tab's "Spend:")
 function ns.Budget()
   local money = GetMoney()
   local mode = ns.db and ns.db.settings.budget or "all"
@@ -40,6 +42,107 @@ local function setApp(key, value)
   s.ts = time()
   ns.db.appSettings = s
   ns.RefreshOpen()
+end
+ns.SetAppSetting = setApp
+
+-------------------------------------------------------------------------------
+-- the app's settings that belong to one tab, on that tab: "Min profit: 1g" at a glance, what it
+-- does on hover, a click steps to the next value (right-click: back). Every tab applies its own
+-- at once, from the numbers the app sent; the app saves them for its own lists too.
+-------------------------------------------------------------------------------
+-- the app's defaults (config.PROFILE_DEFAULTS), for before the app has sent anything
+local APP_DEFAULTS = { crafting_min_profit = 1, crafting_min_roi = 0.15, deals_min_profit = 1, deals_min_roi = 0.15,
+                       plan_min_profit = 1, plan_min_roi = 0.15, max_crafts = 20, own_value = "market",
+                       use_known_recipes = true, gathering_competition = 0.5, farming_competition = 0.5,
+                       enemies_competition = 0.5, kill_rate = 0 }
+function ns.AppSetting(key)
+  local v = appSettings()[key]
+  if v == nil then v = APP_DEFAULTS[key] end
+  return v
+end
+
+-- "1g", "50s", "2g 50s" (gold as a number); 0 is "none"
+function ns.GoldText(v)
+  local c = math.floor((v or 0) * COPPER + 0.5)
+  if c <= 0 then return "none" end
+  local g, s = math.floor(c / COPPER), math.floor((c % COPPER) / 100)
+  if g > 0 and s > 0 then return string.format("%dg %ds", g, s) end
+  if g > 0 then return g .. "g" end
+  if s > 0 then return s .. "s" end
+  return (c % 100) .. "c"
+end
+local function pctText(v) return string.format("%d%%", math.floor((v or 0) * 100 + 0.5)) end
+ns.PctText = pctText
+
+-- a tab's minimums: {gold = copper, roi = share} (Crafting, Deals and the Plan each have their own)
+function ns.Minimums(tab)
+  return { gold = (ns.AppSetting(tab .. "_min_profit") or 0) * COPPER, roi = ns.AppSetting(tab .. "_min_roi") or 0 }
+end
+
+-- is a row under a tab's minimums? profit: its total profit (copper); cost: what it spends
+function ns.UnderMinimums(tab, profit, cost, roi)
+  local m = ns.Minimums(tab)
+  if roi == nil and (cost or 0) > 0 then roi = (profit or 0) / cost end
+  return (profit or 0) < m.gold or (roi ~= nil and roi < m.roi)
+end
+
+-- kind -> caption, the values a click steps through (the one you have is added), its label, the hover
+local SPECS = {
+  min_profit = { "Min profit:", { 0, 0.1, 0.25, 0.5, 1, 2, 5, 10, 25 }, ns.GoldText,
+    "Hides what makes less than this in all." },
+  min_roi = { "Min return:", { 0, 0.05, 0.1, 0.15, 0.25, 0.5, 1 }, pctText,
+    "Profit as a share of what you spend: at 15%, spending 1g must make 15s." },
+  max_crafts = { "Max crafts:", { 1, 3, 5, 10, 20, 50, 100 }, tostring,
+    "The most crafts of one recipe (it also stops at what sells)." },
+  own_value = { "Own materials:", { "market", "free" }, function(v) return v == "free" and "Free" or "Market price" end,
+    "Materials in your bags and bank. Market price: what selling them would make (their real cost). Free: they cost nothing, so more crafts look profitable." },
+  competition = { "Competition:", { 0, 0.25, 0.5, 0.75, 0.9 }, pctText,
+    "How much other players get to first." },
+  kill_rate = { "Kills an hour:", { 0, 20, 30, 40, 60, 80, 120 },
+    function(v) return (v or 0) > 0 and tostring(v) or string.format("%d (yours)", ns.MeasuredKillRate and ns.MeasuredKillRate() or 40) end,
+    "Creatures you kill an hour, for skinning. Yours: timed from your fights (40 until ten are timed)." },
+}
+local function specOf(key)
+  return SPECS[key] or SPECS[key:match("_(min_profit)$") or key:match("_(min_roi)$") or key:match("_(competition)$") or ""]
+end
+
+-- a cycle for one tab setting (key: the app's setting, e.g. "deals_min_profit"); o.tip: more to say
+function ns.TabSetting(parent, key, o)
+  o = o or {}
+  local spec = specOf(key)
+  local c = ns.Cycle(parent, spec[1], {}, function() return ns.AppSetting(key) end, function(v) setApp(key, v) end)
+  c.key = key
+  c.tipLines = function()
+    local out = { spec[4] }
+    if o.tip then out[#out + 1] = type(o.tip) == "function" and o.tip() or o.tip end
+    return out
+  end
+  -- the values to step through: the usual ones, plus the one you have (set in the app, say)
+  local update = c.Update
+  function c:Update()
+    local cur, opts, have = ns.AppSetting(key), {}, false
+    for _, v in ipairs(spec[2]) do
+      if v == cur then have = true end
+      opts[#opts + 1] = v
+    end
+    if not have and cur ~= nil then
+      opts[#opts + 1] = cur
+      if type(cur) == "number" then table.sort(opts) end
+    end
+    local labels = {}
+    for i, v in ipairs(opts) do labels[i] = spec[3](v) end
+    local sig = table.concat(labels, ",")
+    if sig ~= self.sig then
+      self.sig = sig
+      local list = {}
+      for i, v in ipairs(opts) do list[#list + 1] = { value = v, label = labels[i] } end
+      self:SetOptions(list)  -- (sizes the button for the widest value; it calls Update again)
+      return
+    end
+    update(self)
+  end
+  c:Update()
+  return c
 end
 
 -- updates: the app updates itself and this addon. The button leaves a note for the app and
@@ -78,7 +181,7 @@ end
 function ns.UpdateText()
   local u, asked = ns.UpdateInfo()
   if asked then
-    return "|cffffd700Update asked for: the app updates itself and this addon within a minute or two. Then /reload.|r"
+    return "|cffffd700Update asked for: the app updates itself and this addon within a minute or two.|r"
   end
   if u.latest then
     if u.can == false then
@@ -90,7 +193,7 @@ function ns.UpdateText()
   end
   if u.done and u.done.to then
     if u.done.addon == "restart" then
-      return string.format("|cffffd700Updated to %s. Restart WoW once to load the addon's new files (a /reload isn't enough).|r", u.done.to)
+      return string.format("|cffffd700Updated to %s. Restart WoW once to load the addon's new files.|r", u.done.to)
     end
     return string.format("Updated to %s.", u.done.to)
   end
@@ -106,19 +209,58 @@ function ns.SayUpdates()
     ns.Say("chatUpdates", ns.UpdateText())
   elseif u.latest and db.updateSaid ~= "out " .. u.latest then
     db.updateSaid = "out " .. u.latest
-    ns.Say("chatUpdates", string.format("version %s is out. Settings -> \"Update app + addon\" updates both.", u.latest))
+    ns.Say("chatUpdates", string.format("version %s is out: \"Update app + addon\" in Settings updates both.", u.latest))
   end
 end
 ns.On("WGF_READY", function() ns.SayUpdates() end)
 
+-------------------------------------------------------------------------------
+-- reloading by itself (Settings: Reload by itself when away). The app reads what you change in
+-- game, and its newer prices load, only across a reload: when you're away (AFK), out of combat,
+-- outside instances and not typing, the addon reloads once to send your changes or load newer
+-- prices. Party sync's second step uses the same safe reload, without waiting for you to be away.
+-------------------------------------------------------------------------------
+local AUTO_GAP = 30 * 60  -- at most once in this long
+
+-- is it safe to reload now? (away: only when you're away from the keyboard too)
+function ns.CanReload(away)
+  if InCombatLockdown and InCombatLockdown() then return false end
+  if IsInInstance and IsInInstance() then return false end
+  if GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus() then return false end
+  if away and not (UnitIsAFK and UnitIsAFK("player")) then return false end
+  return true
+end
+
+function ns.SafeReload()
+  local ok = pcall(ReloadUI)
+  return ok
+end
+
+-- why a reload would help now: "send" (changes the app hasn't seen), "prices" (the app's are
+-- old: it has likely written newer ones), or nil
+function ns.ReloadReason()
+  if not ns.HasData() then return nil end
+  if pending() or next(ns.PartyPending and ns.PartyPending() or {}) then return "send" end
+  if ns.PricesOld and ns.PricesOld() then return "prices" end
+  return nil
+end
+
+function ns.AutoReloadCheck()
+  if not ns.db or not ns.FeatureOn("autoReload") then return false end
+  if time() - (ns.db.autoReloadAt or 0) < AUTO_GAP then return false end
+  if not ns.ReloadReason() or not ns.CanReload(true) then return false end
+  ns.db.autoReloadAt = time()
+  return ns.SafeReload()
+end
+ns.On("PLAYER_FLAGS_CHANGED", function() ns.AutoReloadCheck() end)
+ns.On("WGF_READY", function()
+  if C_Timer and C_Timer.NewTicker then C_Timer.NewTicker(60, function() ns.AutoReloadCheck() end) end
+end)
+
 local function numberBox(page, label, x, y, width, get, set, tip)
-  local fs = ns.Text(page, "GameFontHighlight")
+  local box = ns.TextBox(page, label, width or 60, tip and { label, tip } or nil)
+  local fs = box.label
   fs:SetPoint("TOPLEFT", x, y)
-  fs:SetText(label)
-  local box = CreateFrame("EditBox", nil, page, "InputBoxTemplate")
-  box:SetSize(width or 60, 20)
-  box:SetPoint("LEFT", fs, "RIGHT", 10, 0)
-  box:SetAutoFocus(false)
   local function commit(self)
     local v = tonumber(self:GetText())
     if v then set(v) end
@@ -128,17 +270,7 @@ local function numberBox(page, label, x, y, width, get, set, tip)
   box:SetScript("OnEnterPressed", commit)
   box:SetScript("OnEditFocusLost", commit)
   box:SetScript("OnEscapePressed", function(self) self:SetText(tostring(get() or "")) self:ClearFocus() end)
-  if tip then
-    box:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:SetText(label, 1, 0.82, 0)
-      GameTooltip:AddLine(tip, 1, 1, 1, true)
-      GameTooltip:Show()
-    end)
-    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  end
   box.Update = function(self) if not self:HasFocus() then self:SetText(tostring(get() or "")) end end
-  box.label = fs
   box.isSearch = true  -- (a toolbar places it by its label)
   return box, fs
 end
@@ -204,6 +336,7 @@ local INGAME_SWITCHES = {
   } },
   { "Quests and the map", {
     feature("tracker", "Quest tracker", "Your Gold Finder quests and their steps on screen.", function() ns.UpdateTracker() end),
+    feature("autoSteps", "Steps tick themselves", "Posting, crafting and selling to a vendor tick their quest steps off."),
     feature("autoAdvance", "Next stop by itself", "Arriving at a stop moves the pin on to the next one."),
     feature("pins", "Map pins", "Quests, Track and the Pin buttons put a pin on your map."),
     own("routeLine", "Line to follow", "A dotted line on your minimap and world map to the next stop.", true,
@@ -222,6 +355,7 @@ local INGAME_SWITCHES = {
     feature("alerts", "Price alerts", "Says in chat when one of your price alerts goes off."),
     feature("session", "Session tracker", "This session's gold and gold an hour in the title bar.",
       function(v) if ns.SessionSwitch then ns.SessionSwitch(v) end end),
+    feature("autoReload", "Reload by itself when away", "When you're away and it's safe, reloads to send your changes and load newer prices."),
     { "hideMinimap", "Minimap button", "The Gold Finder button on your minimap (/wgf opens the window too).",
       function() return not ns.db.settings.hideMinimap end,
       function(v) ns.db.settings.hideMinimap = not v if ns.minimap then ns.minimap:SetShown(v) end end },
@@ -238,7 +372,7 @@ local ADVANCED_SWITCHES = {
     feature("tipCraft", "Crafting profit", "What crafting it costs and makes, when you can craft it."),
     feature("tipPlan", "Your plan's buy limit", "Your plan: buy so many at or under a price."),
     feature("tipBox", "What's inside", "Clams, trunks and lockboxes: what's inside, and open or sell."),
-    feature("tipAge", "How old the prices are", "Says when the app's prices are over 3 hours old."),
+    feature("tipAge", "How old the prices are", "Says when the app's prices are over 2 hours old."),
     feature("tipChart", "Price chart key", "The line saying which click opens the price chart."),
     feature("tipReward", "Quest reward value", "XP quests: what the money and the reward items are worth."),
   } },
@@ -263,7 +397,8 @@ local ADVANCED_SWITCHES = {
     own("recordMoves", "Record enemy moves", "Remembers the moves enemies use (for their tooltips).", true),
     feature("recordCreatures", "Record enemy levels", "Remembers each enemy's level and elite or rare mark, for the ones the app has no data on."),
     feature("recordModels", "Record creature models", "Notes the 3D model of creatures you target or hover, for the Enemies tab."),
-    feature("recordNodes", "Record nodes you gather", "Remembers where you gathered, so routes skip empty spots."),
+    feature("recordNodes", "Record nodes you gather", "Remembers where you gathered and the stops you found empty, so routes skip empty spots."),
+    feature("recordXP", "Measure XP a kill", "Compares the XP your kills give with the formula, for the XP estimates."),
     feature("recordLoot", "Record what enemies drop", "Counts what enemies drop, for the ones the app has no loot data on."),
     feature("recordRecipes", "Read the recipes you know", "Reads them when a profession window opens, so Crafting lists only those."),
     feature("recordTrainers", "Record trainer lists", "Remembers what profession trainers teach, at what skill and cost."),
@@ -317,7 +452,8 @@ local function layoutGroups(frame, groups, y, w)
   return y
 end
 
--- the Advanced page: the rest of the app's "My Character -> Advanced"
+-- the Advanced page: the app's settings for every tab (auction house costs, price memory, the other
+-- faction's AH, your own dates) and the rest of the switches
 local function buildAdvanced(page, add)
   local box = CreateFrame("Frame", nil, page)
   box:SetAllPoints()
@@ -331,7 +467,7 @@ local function buildAdvanced(page, add)
   a:SetSize(560, 300)
   box.scroll:SetScrollChild(a)
   box.content = a
-  heading(a, "Auction house costs (sent to the app at your next /reload)", -4)
+  heading(a, "Auction house costs", -4)
   add(numberBox(a, "Your faction's AH cut (%):", 14, -26, 50,
     function() local r = appSettings().faction_cut return r and math.floor(r * 1000 + 0.5) / 10 end,
     function(v) setApp("faction_cut", math.min(90, math.max(0, v)) / 100) end, "What your faction's auction house keeps of each sale (Forever: 5%)."))
@@ -352,30 +488,13 @@ local function buildAdvanced(page, add)
   add(numberBox(a, "Price memory (days):", 14, -160, 40,
     function() return appSettings().history_days end, function(v) setApp("history_days", math.min(14, math.max(1, math.floor(v)))) end,
     "How many days of history count as an item's usual price (for flips and trend targets)."))
-  add(numberBox(a, "Kills an hour:", 300, -160, 50,
-    function() return appSettings().kill_rate end, function(v) setApp("kill_rate", math.min(400, math.max(1, v))) end,
-    "For skinning and farming estimates until the addon has measured your own kill speed."))
   add(ns.Switch(a, "Collect the other faction's AH:", function() return appSettings().track_other_faction ~= false end,
     function(v) setApp("track_other_faction", v) end,
     "The app also reads the other faction's auction house (for price comparisons).")):SetPoint("TOPLEFT", 14, -186)
   heading(a, "Your own dates (for \"Prices from\")", -220)
   local function dateBox(label, x, key)
-    local fs = ns.Text(a, "GameFontHighlight")
-    fs:SetPoint("TOPLEFT", x, -242)
-    fs:SetText(label)
-    local box = CreateFrame("EditBox", nil, a, "InputBoxTemplate")
-    box:SetSize(110, 20)
-    box:SetPoint("LEFT", fs, "RIGHT", 10, 0)
-    box:SetAutoFocus(false)
-    box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-    box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-    box:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:SetText(label, 1, 0.82, 0)
-      GameTooltip:AddLine("A day like 3 Dec or 03/12, optionally with a time: 3 Dec 18:00. Leave empty for no limit.", 1, 1, 1, true)
-      GameTooltip:Show()
-    end)
-    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    local box = ns.TextBox(a, label, 110, { label, "A day like 3 Dec or 03/12, optionally with a time: 3 Dec 18:00. Leave empty for no limit." })
+    box.label:SetPoint("TOPLEFT", x, -242)
     box.Update = function(self)
       if self:HasFocus() then return end
       local v = appSettings()[key]
@@ -401,7 +520,7 @@ local function buildAdvanced(page, add)
   a.note = ns.Text(a, "GameFontDisableSmall")
   a.note:SetPoint("TOPLEFT", 14, -274)
   a.note:SetPoint("TOPRIGHT", -2, -274)
-  a.note:SetText("All of these go to the app with \"Send to the app\" on the General page (it reloads your interface).")
+  a.note:SetText("Sent to the app by itself: the addon reloads to send them when you're away.")
   box.from, box.to, box.useDates, box.note = a.from, a.to, a.useDates, a.note
   -- the rest of the in-game switches (the common ones are on the In game page)
   a.switchHead = heading(a, "More switches (saved right away)", -NOTE_END)
@@ -420,9 +539,9 @@ local function build(page)
   local function add(c) controls[#controls + 1] = c return c end
   -- row 1: which page (no caption); each page starts under it
   page.pageChoice = ns.Choice(page, nil, {
-    { value = "general", label = "General", tip = "What you spend, the app's main settings, sending them to the app, updates." },
+    { value = "general", label = "General", tip = "Which days prices come from, sending changes to the app, updates." },
     { value = "ingame", label = "In game", tip = "A switch for every feature: tooltips, the auction house, quests and the map, chat." },
-    { value = "advanced", label = "Advanced", tip = "Auction house cuts and deposits, auction length, estimates, your own dates, more switches." },
+    { value = "advanced", label = "Advanced", tip = "Auction house cuts and deposits, auction length, price memory, the other faction's AH, your own dates, more switches." },
   }, function() return tab.sub or "general" end, function(v) tab.sub = v ns.RefreshOpen() end)
   page.toolbar = ns.Toolbar(page, 0)
   page.toolbar:Add(page.pageChoice)
@@ -433,65 +552,8 @@ local function build(page)
   page.ingame:Hide()
   local outer = page
   page = page.general
-  local spending = heading(page, "Spending (used by your plan right away)", -30)
-  add(ns.Choice(page, "Spend up to:", {
-    { value = "all", label = "All my gold", tip = "Plan with all the gold in your bags." },
-    { value = "keep", label = "Keep 25% back", tip = "Plan with three quarters of your gold; the rest stays untouched." },
-    { value = "fixed", label = "A fixed amount", tip = "Plan with at most the amount you type (never more than you have)." },
-  }, function() return ns.db.settings.budget or "all" end,
-     function(v) ns.db.settings.budget = v ns.RefreshOpen() end)):SetPoint("TOPLEFT", 14, -48)
-  page.fixed = add(numberBox(page, "Fixed amount (gold):", 14, -78, 70,
-    function() return ns.db.settings.budgetGold or 100 end,
-    function(v) ns.db.settings.budgetGold = math.max(0, math.floor(v)) ns.RefreshOpen() end,
-    "The most the plan spends when \"A fixed amount\" is picked."))
-  page.budgetNow = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
-  page.budgetNow:SetPoint("TOPLEFT", 260, -82)
-  page.budgetNow:SetPoint("TOPRIGHT", -2, -82)
-
-  local appHead = heading(page, "The app's settings (sent to the app with \"Send to the app\")", -106)
-  add(numberBox(page, "Smallest profit worth it (gold):", 14, -128, 60,
-    function() return appSettings().min_profit_gold end, function(v) setApp("min_profit_gold", math.max(0, v)) end,
-    "Deals, crafts and quests making less than this are left out."))
-  add(numberBox(page, "Smallest return (%):", 300, -128, 50,
-    function() local r = appSettings().min_roi return r and math.floor(r * 100 + 0.5) end,
-    function(v) setApp("min_roi", math.max(0, v) / 100) end,
-    "Profit as a share of what you spend. 15% means spending 1 gold must make at least 15 silver."))
-  add(numberBox(page, "Most crafts of one recipe:", 14, -154, 60,
-    function() return appSettings().max_crafts end, function(v) setApp("max_crafts", math.max(1, math.floor(v))) end,
-    "The most of any one recipe the app plans (it also stops at what sells)."))
-  add(numberBox(page, "Nodes others take first (%):", 300, -154, 50,
-    function() local r = appSettings().node_competition return r and math.floor(r * 100 + 0.5) end,
-    function(v) setApp("node_competition", math.min(95, math.max(0, v)) / 100) end,
-    "How many gathering nodes other players get to before you, for the gold-per-hour estimates."))
-  add(ns.Choice(page, "Your own materials:", {
-    { value = "market", label = "Worth market price", tip = "Materials you already have count at what selling them would make (the real cost of using them)." },
-    { value = "free", label = "Free", tip = "Materials you already have count as free (more crafts look profitable)." },
-  }, function() return appSettings().own_value or "market" end, function(v) setApp("own_value", v) end)):SetPoint("TOPLEFT", 14, -182)
-  add(ns.Choice(page, "Recipes:", {
-    { value = true, label = "Ones I know", tip = "The app's Crafting tab only shows recipes your character knows." },
-    { value = false, label = "All I could learn", tip = "Also recipes you could learn (from a trainer or a recipe on the auction house)." },
-  }, function() return appSettings().use_known_recipes ~= false end, function(v) setApp("use_known_recipes", v) end)):SetPoint("TOPLEFT", 14, -208)
-  page.status = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
-  local status = page.status
-  status.hover = ns.HoverTip(status, function()
-    if not status.more then return nil end
-    local out = { "Your settings", status:GetText() or "" }
-    for _, l in ipairs(status.more) do out[#out + 1] = l end
-    return out
-  end)
-  page.reload = ns.Button(page, "Send to the app (reloads)", nil, function() ReloadUI() end, { kind = "primary", tip = {
-    "Send to the app (reloads)", "Reloads your interface so the app reads your changes. About a minute later, Reload prices "
-    .. "loads its lists with the new settings." } })
-
-  page.updateBtn = ns.Button(page, "Update app + addon (reloads)", nil, function() ns.RequestUpdate() end, { tip = {
-    "Update the app and this addon", "Reloads your interface so the app sees the request. Within a minute or two it downloads the "
-    .. "new version, checks it, installs it (your settings and price history stay), installs the new addon and restarts.",
-    "Then /reload (or restart WoW if it says so)." } })
-  page.updateBtn:SetPoint("LEFT", page.reload, "RIGHT", 10, 0)
-
-  -- the In game page: the price chart key, then a switch for every common feature (saved right
-  -- away; they scroll in a small window)
-  local g = outer.ingame
+  -- General: which days prices come from (every tab's numbers), then the status, the buttons and
+  -- the about line. (A setting only one tab uses is on that tab.)
   local pricesFrom = add(ns.Choice(page, "Prices from:", {
     { value = "all", label = "All history", tip = "Every snapshot the app has (charts and averages over all of it)." },
     { value = "24h", label = "Last 24h", tip = "Only the last 24 hours of history, counted back from the newest snapshot." },
@@ -509,7 +571,27 @@ local function build(page)
     end
     setApp("date_range", v)
   end))
-  pricesFrom:SetPoint("TOPLEFT", 14, -234)
+  page.status = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
+  local status = page.status
+  status.hover = ns.HoverTip(status, function()
+    if not status.more then return nil end
+    local out = { "Your settings", status:GetText() or "" }
+    for _, l in ipairs(status.more) do out[#out + 1] = l end
+    return out
+  end)
+  page.reload = ns.Button(page, "Send to the app now", nil, function() ReloadUI() end, { kind = "primary", tip = {
+    "Send to the app now", "Reloads your interface so the app reads your changes at once (when you're away, the addon does this by itself): it "
+    .. "reloads your interface, and the app's new lists come in about a minute." } })
+
+  page.updateBtn = ns.Button(page, "Update app + addon (reloads)", nil, function() ns.RequestUpdate() end, { tip = {
+    "Update the app and this addon", "Reloads your interface so the app sees the request. Within a minute or two it downloads the "
+    .. "new version, checks it, installs it (your settings and price history stay), installs the new addon and restarts.",
+    "When it's done, the addon reloads by itself when you're away." } })
+  page.updateBtn:SetPoint("LEFT", page.reload, "RIGHT", 10, 0)
+
+  -- the In game page: the price chart key, then a switch for every common feature (saved right
+  -- away; they scroll in a small window)
+  local g = outer.ingame
   local chart = add(ns.Choice(g, "Price chart:", {
     { value = "alt", label = "Alt-click", tip = "Alt-click any item (bags, chat links, lists) for its price chart." },
     { value = "ctrlalt", label = "Ctrl-Alt-click", tip = "Ctrl and Alt held while clicking an item: its price chart." },
@@ -524,23 +606,11 @@ local function build(page)
   g.content:SetSize(560, 300)
   g.scroll:SetScrollChild(g.content)
   g.groups = switchGroups(g.content, INGAME_SWITCHES, add)
-  -- in a narrow window the choices' buttons get narrower so they stop at the edge
   page.about = ns.Wrap(ns.Text(page, "GameFontDisableSmall"), 2)
-  -- the General page flows like a toolbar (a pair goes on one line when it fits, else on two), then
-  -- the status, the buttons and the about line, each under the one before
+  -- the General page flows like a toolbar (in a narrow window a choice's buttons get narrower so
+  -- they stop at the edge), then the status, the buttons and the about line, each under the one before
   local general = page
   local flow = ns.Toolbar(general, -26)
-  flow:Add(spending, { text = true, newLine = true })
-  flow:Add(controls[1], { newLine = true })
-  flow:Add(controls[2], { newLine = true })
-  flow:Add(general.budgetNow, { text = true, at = 260 })
-  flow:Add(appHead, { text = true, newLine = true })
-  flow:Add(controls[3], { newLine = true })
-  flow:Add(controls[4], { at = 300 })
-  flow:Add(controls[5], { newLine = true })
-  flow:Add(controls[6], { at = 300 })
-  flow:Add(controls[7], { newLine = true })
-  flow:Add(controls[8], { newLine = true })
   flow:Add(pricesFrom, { newLine = true })
   function outer:Layout(w)
     w = w or 600
@@ -558,7 +628,7 @@ local function build(page)
     self.advanced:Layout(w)
   end
   -- the general page's widgets are reached through the tab's page (as before)
-  for _, k in ipairs({ "fixed", "budgetNow", "status", "reload", "updateBtn", "about" }) do outer[k] = page[k] end
+  for _, k in ipairs({ "status", "reload", "updateBtn", "about" }) do outer[k] = page[k] end
   buildAdvanced(outer, add)
   outer:Layout(ns.PageWidth(outer))
 end
@@ -570,25 +640,21 @@ local function refresh(page)
   page.ingame:SetShown(sub == "ingame")
   page.advanced:SetShown(sub == "advanced")
   for _, c in ipairs(page.controls) do if c.Update then c:Update() end end
-  local fixed = (ns.db.settings.budget or "all") == "fixed"
-  page.fixed:SetShown(fixed)
-  page.fixed.label:SetShown(fixed)
-  page.budgetNow:SetText(string.format("Plans with %s of your %s.", ns.Money(ns.Budget()), ns.Money(GetMoney())))
   page:Layout(ns.PageWidth(page))
   page.status.more = nil
   if not ns.HasData() then
-    page.status:SetText(ns.Tone("caution", "No data from the app yet: these settings reach the app once it's connected (Setup -> In-game addon)."))
+    page.status:SetText(ns.Tone("caution", "No data from the app: your settings reach it once it's connected."))
   elseif pending() then
-    page.status:SetText(ns.Tone("accent", "Changed here: click \"Send to the app\"."))
-    page.status.more = { "It reloads your interface. About a minute later, Reload prices gets the app's lists with the new settings." }
+    page.status:SetText(ns.Tone("accent", "Changed here: sent to the app by itself."))
+    page.status.more = { "When you're away, the addon reloads to send it. \"Send to the app now\" does it at once." }
   else
-    page.status:SetText(ns.Tone("neutral", "These match the app. Change one, then click \"Send to the app\"."))
+    page.status:SetText(ns.Tone("neutral", "These match the app."))
   end
   local d = ns.Data() or {}
   local u, asked = ns.UpdateInfo()
   page.updateBtn:SetShown(u.latest ~= nil and u.can ~= false and not asked)
   page.about:SetText(ns.UpdateText() or string.format("Addon %s.  App data for %s, %s.%s", ns.version or "?",
-    d.character or "your character", d.generated and ("written " .. ns.Hours((time() - d.generated) / 3600) .. " ago") or "not written yet",
+    d.character or "your character", d.generated and ("written " .. ns.Hours((time() - d.generated) / 3600) .. " ago") or "not written",
     (d.fdb and d.fdb.build) and ("  forever-db build " .. d.fdb.build .. ".") or ""))
 end
 

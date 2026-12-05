@@ -248,26 +248,25 @@ ns.EASE_COLOR = { Easy = "40ff40", Fair = "ffff40", Hard = "ff9933", ["Very hard
 -------------------------------------------------------------------------------
 -- a creature at your level: kills an hour, gold an hour, XP an hour
 -------------------------------------------------------------------------------
-function ns.MobRate(m, level)
+function ns.MobRate(m, level, comp)
   local model = (ns.Bestiary() or {}).model or {}
   local c = ns.Combat and ns.Combat()
   local lv = m.max or m.min or level
   local fight = (ns.FightSeconds and ns.FightSeconds(lv, level, c and c.ratio or 1) or 15)
     * (ELITE[m.rank] and (model.elite_hp or 3) or 1)
-  local between = (model.loot_s or 3) + (m.walk or 5)
-  local perKill
-  if c then perKill = fight + math.max(c.downtime or 0, between)
-  else perKill = (fight + between) / (1 - (model.rest or 0.25)) end
+  -- (the app's kill time: looting, then this creature's own walk to the next one)
+  local perKill = ns.KillSeconds(fight, model.loot_s or 3, m.walk or 5, c, model.rest, model.measured_walk)
   local bySpeed = 3600 / perKill
   -- only ever inside a dungeon (no spawn point outside): not something to farm
   if m.dungeon and (m.spawns or 0) == 0 and (m.raw.zones or "") == "" then return 0, fight, perKill, "dungeon" end
-  local cap = (m.cap and m.cap > 0) and m.cap or nil
+  -- (respawns at your Competition: the Enemies and Farming tabs change it)
+  local cap = (m.cap and m.cap > 0) and ns.SpawnCap(m.cap, (ns.Bestiary() or {}).comp, comp or "enemies_competition") or nil
   local kills = cap and math.min(bySpeed, cap) or bySpeed
   return kills, fight, perKill, (cap and cap < bySpeed) and "respawns" or "kill speed"
 end
 
-function ns.MobRow(m, level, rested)
-  local kills, fight, perKill, limit = ns.MobRate(m, level)
+function ns.MobRow(m, level, rested, comp)
+  local kills, fight, perKill, limit = ns.MobRate(m, level, comp)
   local lv = m.max or m.min or level
   local xp = math.floor(ns.KillXP(lv, level, m.rank) * ns.XPRatio() + 0.5)
   local score, label = ns.Ease(lv, level, m.rank, fight)
@@ -308,7 +307,7 @@ function ns.MobRows(level, f)
         ok = hay:find(q, 1, true) ~= nil
       end
       if ok then
-        local r = ns.MobRow(m, level, rested)
+        local r = ns.MobRow(m, level, rested, f.comp)
         if not f.xp or r.xp > 0 then out[#out + 1] = r end
       end
     end
@@ -414,7 +413,7 @@ end
 function ns.TrackCreature(npc, quiet)
   local m = ns.Mob(npc)
   if not m then
-    if not quiet then ns.Print("That creature isn't in the app's encyclopedia yet (/reload after the app's next update).") end
+    if not quiet then ns.Print("That creature isn't in the app's encyclopedia.") end
     return false
   end
   local map, spots = ns.MobSpots(m)
@@ -467,7 +466,7 @@ local function unitLines(tt, guid)
     for i = 1, math.min(4, #moves) do names[i] = moves[i][1] end
     tt:AddLine("Moves seen: " .. table.concat(names, ", ") .. (#moves > 4 and string.format(" (+%d more)", #moves - 4) or ""), 0.85, 0.85, 0.85, true)
   else
-    tt:AddLine("Moves seen: none yet", 0.6, 0.6, 0.6)
+    tt:AddLine("Moves seen: none", 0.6, 0.6, 0.6)
   end
   tt:AddDoubleLine("Each kill", ns.Money(m.value) .. (m.moneyEst and " (est.)" or ""), 0.85, 0.75, 0.45, 1, 1, 1)
   local drops = ns.MobDrops(m)
@@ -489,8 +488,8 @@ local function unitLines(tt, guid)
   else
     tt:AddLine("No XP at your level", 0.5, 0.5, 0.5)
   end
-  local age = ns.DataAgeHours and ns.DataAgeHours()
-  if age and age > 24 then tt:AddLine(string.format("values from prices %s old", ns.Hours(age)), 0.6, 0.6, 0.6) end
+  local age = ns.PricesOld and ns.PricesOld()
+  if age then tt:AddLine(string.format("values from prices %s old", ns.Hours(age)), 0.6, 0.6, 0.6) end
   tt:Show()
 end
 ns.UnitTooltipLines = unitLines
@@ -856,7 +855,7 @@ local function ewma(old, new, w) if not old then return new end return old * (1 
 -- XP gained just now from the creature you have targeted (dead): compare with the formula.
 -- Not in a group (XP is shared there).
 function ns.CalibrateXP(gained, mobLevel, rank, level, restedBefore)
-  if not gained or gained <= 0 or not mobLevel or mobLevel <= 0 then return end
+  if not ns.FeatureOn("recordXP") or not gained or gained <= 0 or not mobLevel or mobLevel <= 0 then return end
   local expect = ns.KillXP(mobLevel, level, rank)
   if expect <= 0 then return end
   if (restedBefore or 0) > 0 then expect = expect + math.min(restedBefore, expect) end

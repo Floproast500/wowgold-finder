@@ -208,7 +208,7 @@ end
 
 function ns.ShareQuest(t)
   if not ns.FeatureOn("shareSend") then
-    ns.Print("Posting quests to party chat is off (Settings -> In game).")
+    ns.Print("Posting quests to party chat is off.")
     return
   end
   if not IsInGroup() then
@@ -282,6 +282,15 @@ local syncTicker
 local function syncTick()
   local left = ns.PartySyncLeft()
   if ns.main and ns.main.pages and ns.main.pages.party and ns.main.pages.party.syncShow then ns.main.pages.party:syncShow() end
+  -- step 2 by itself: the same safe reload as when you're away (out of combat, not typing);
+  -- in combat it tries again each second
+  if left == 0 and ns.FeatureOn("autoReload") then
+    if ns.CanReload and ns.CanReload(false) then
+      if syncTicker then syncTicker:Cancel() syncTicker = nil end
+      ns.SafeReload()
+    end
+    return
+  end
   if (not left or left == 0) and syncTicker then
     syncTicker:Cancel()
     syncTicker = nil
@@ -297,8 +306,8 @@ ns.On("WGF_READY", function()
   if not s then return end
   local left = ns.PartySyncLeft()
   if left then
-    ns.Say("chatParty", left > 0 and string.format("Party sync, step 2 of 2: the app is looking up your party. /reload in about %d seconds "
-      .. "(or click Reload now in the Party tab).", left) or "Party sync, step 2 of 2: /reload now to load your party's professions.")
+    ns.Say("chatParty", left > 0 and string.format("Party sync, step 2 of 2: the app is looking up your party. Loading it by itself in about %d seconds.", left)
+      or "Party sync, step 2 of 2: loading your party's professions.")
     startSyncTicker()
   else
     if ((ns.Data() or {}).generated or 0) >= (s.ts or 0) then ns.Say("chatParty", "Party synced: your party's professions are loaded.") end
@@ -349,16 +358,16 @@ local function build(page)
       return
     end
     ns.db.partySync = { ts = time() }
-    ns.Print("Party sync, step 1 of 2: saving who's with you for the app and reloading. About 30 seconds later, "
-      .. "reload once more (step 2) to load their professions.")
+    ns.Print("Party sync, step 1 of 2: saving who's with you for the app and reloading. In about 30 seconds "
+      .. "the addon loads their professions by itself (step 2).")
     ReloadUI()
   end, { tip = function()
     if ns.PartySyncLeft() then
-      return { "Reload now (step 2 of 2)", "Loads the professions the app looked up for your party. If the app hasn't "
-        .. "finished yet, the countdown starts again after the reload." }
+      return { "Load now (step 2 of 2)", "Loads the professions the app looked up for your party (it happens by itself "
+        .. "when the countdown ends). If the app hasn't finished, the countdown starts again." }
     end
     return { "Sync with app (reloads)", "Step 1 of 2: saves who's in your party for the app and reloads your interface. "
-      .. "The app looks up their professions; about 30 seconds later, reload once more (step 2) to load them." }
+      .. "The app looks up their professions and the addon loads them by itself in about 30 seconds." }
   end })
   page.toolbar:Add(page.sync, { right = true })
   page.info = ns.Wrap(ns.Text(page, "GameFontHighlight"))
@@ -367,7 +376,7 @@ local function build(page)
   local function addTyped()
     local name, surname = page.addName:GetText() or "", page.addSurname:GetText() or ""
     if ns.PartyOp("add", name, surname) then
-      ns.Print(string.format("%s %s will be looked up by the app at your next sync (Sync with app).", name, surname))
+      ns.Print(string.format("%s %s: the app looks them up at your next sync.", name, surname))
       page.addName:SetText("")
       page.addSurname:SetText("")
       page.addName:ClearFocus()
@@ -406,9 +415,9 @@ local function build(page)
   function page:syncShow()
     local left = ns.PartySyncLeft()
     if left then
-      self.sync:SetLabel(left > 0 and string.format("Reload in %ds (step 2)", left) or "Reload now (step 2)")
-      self.info:SetText(left > 0 and ns.Tone("caution", string.format("Step 2 of 2: the app is looking up your party. Reload in about %d seconds.", left))
-        or ns.Tone("pos", "Step 2 of 2: the app has had time. Reload now to load your party's professions."))
+      self.sync:SetLabel(left > 0 and string.format("Loading in %ds", left) or "Load now")
+      self.info:SetText(left > 0 and ns.Tone("caution", string.format("Step 2 of 2: the app is looking up your party. Loading in about %d seconds.", left))
+        or ns.Tone("pos", "Step 2 of 2: loading your party's professions."))
     else
       self.sync:SetLabel("Sync with app (reloads)")
       self.info:SetText(self.infoText or "")
@@ -448,16 +457,16 @@ local function peopleRows(members)
     local at = m.known and not m.me and ((ns.Data() or {}).party or {})[m.name]
     at = at and at.at
     local tip = m.known and { m.me and "You" or m.name, #skills > 0 and table.concat(skills, ", ") or "No professions" }
-      or { m.name, "The app doesn't know this character's professions yet.",
-           "Click Sync with app; about 30 seconds after it reloads, reload once more. (Characters appear in Blizzard's data from level 10, after they log out once.)" }
+      or { m.name, "The app doesn't know this character's professions.",
+           "Sync with app looks them up; the addon loads them by itself in about 30 seconds. (Characters appear in Blizzard's data from level 10, after they log out once.)" }
     if at then tip[#tip + 1] = ns.Tone("neutral", "Professions as of their last logout, read " .. ns.Ago(at) .. ".") end
     if not m.me then forgetFooter(tip, m) end
     rows[#rows + 1] = {
       icon = "party",
-      left = (m.me and "You" or m.name) .. (m.level and ("  " .. ns.Tone("neutral", "level " .. m.level)) or ""),
-      right = where and where.name or "",
-      sub = m.known and ((#skills > 0 and table.concat(skills, ", ") or "no professions") .. (at and ("  -  read " .. ns.Ago(at)) or ""))
-        or ns.Tone("caution", "professions not known yet: Sync with app"),
+      left = m.me and "You" or m.name,
+      right = m.level and ("level " .. m.level) or "",
+      sub = (where and where.name and (where.name .. "  -  ") or "") .. (m.known and ((#skills > 0 and table.concat(skills, ", ") or "no professions") .. (at and ("  -  read " .. ns.Ago(at)) or ""))
+        or ns.Tone("caution", "professions not looked up")),
       badges = not m.known and { ns.Badge("warn", "not looked up") } or nil,
       color = m.known and { 1, 1, 1 } or { 1, 0.6, 0.3 },
       tip = tip,
@@ -477,8 +486,8 @@ local function peopleRows(members)
     local m = { name = r.name, surname = r.x.surname }
     rows[#rows + 1] = {
       icon = "party",
-      left = ns.Tone("neutral", r.name .. " " .. (r.x.surname or "")) .. (r.x.level and ("  " .. ns.Tone("neutral", "level " .. r.x.level)) or ""),
-      right = ns.Tone("neutral", "not with you"),
+      left = ns.Tone("neutral", r.name .. " " .. (r.x.surname or "")),
+      right = r.x.level and ns.Tone("neutral", "level " .. r.x.level) or "", badge = ns.Badge("kind", "remembered"),
       sub = (#skills > 0 and table.concat(skills, ", ") or "no professions") .. (r.x.at and ("  -  read " .. ns.Ago(r.x.at)) or ""),
       tip = forgetFooter({ r.name .. " " .. (r.x.surname or ""), "Remembered by the app; party plans count them even when they're offline.",
                            #skills > 0 and table.concat(skills, ", ") or "No professions" }, m),
@@ -492,7 +501,7 @@ local function peopleRows(members)
   for name, o in pairs(pending) do
     if o.op == "add" then
       waiting[#waiting + 1] = { icon = "time", left = ns.Tone("accent", name .. " " .. o.surname), badge = ns.Badge("later", "waiting"),
-                                sub = "Looked up by the app at your next sync (Sync with app), then reload once more.",
+                                sub = "Looked up by the app at your next sync (Sync with app).",
                                 tip = { name .. " " .. o.surname, "Added here. The app reads their professions from Blizzard at your next sync." } }
     end
   end
@@ -501,7 +510,7 @@ local function peopleRows(members)
     if o.op == "add" and failed[full] and not ((ns.Data() or {}).party or {})[o.name] and not pending[o.name] then
       failed[full] = nil
       waiting[#waiting + 1] = { icon = "error", left = ns.Tone("neg", o.name .. " " .. o.surname), right = ns.Tone("neg", "not found"),
-                                sub = "Blizzard's data doesn't have this character: check the spelling, or they're under level 10 or haven't logged out yet.",
+                                sub = "Blizzard's data doesn't have this character: check the spelling, or they're under level 10 or haven't logged out since.",
                                 tip = { o.name .. " " .. o.surname, "Not found in Blizzard's character data.",
                                         "Check the spelling. Characters appear there from level 10, after they log out once." } }
     end
@@ -548,14 +557,14 @@ local function refresh(page)
   local raid = IsInRaid and IsInRaid()
   if #members > 1 then
     page.infoText = string.format("%d in your %s%s", #members, raid and "raid" or "party",
-      unknown > 0 and ("  " .. ns.Tone("caution", string.format("%d not known to the app yet", unknown))) or "")
+      unknown > 0 and ("  " .. ns.Tone("caution", string.format("%d not known to the app", unknown))) or "")
   else
     page.infoText = "You're not in a party."
   end
   page.infoLines = { "Your party", ns.db.settings.party and "Plan for: My party is on: quests and routes use everyone's professions, "
     .. "remembered people included." or "Plan for: Just me: quests and routes use only your professions.",
     "Only you need the app and this addon. The app looks up everyone's professions from Blizzard when you sync.",
-    "Syncing takes two reloads: Sync with app saves who's here and reloads; about 30 seconds later, reload once more." }
+    "Sync with app saves who's here and reloads; in about 30 seconds the addon loads their professions by itself." }
   if view() == "shared" then
     page.list:Set(sharedRows(), { title = "No shared quests", body = "When someone in your party shares a quest (Shift-click a task), it shows here." })
   else

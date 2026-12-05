@@ -115,6 +115,59 @@ class AddonFilesTest(unittest.TestCase):
         self.assertEqual(addon.bundled_version(), server.VERSION)  # addon and app ship together
 
 
+class KillTimeParityTest(unittest.TestCase):
+    """J8: the addon's kill time is the app's (farming.kill_seconds): the fight, then the larger of
+    looting and your measured time between kills less the app's walk, plus each creature's own walk."""
+
+    def test_lua_kill_seconds_matches_python(self):
+        from wowgold import farming
+        lua = shutil.which("lua5.1")
+        if not lua:
+            self.skipTest("lua5.1 not installed")
+        src = (ADDON / "Core.lua").read_text()
+        a = src.index("function ns.KillSeconds(")
+        body = src[a:src.index("\nend\n", a) + 5]
+        cases = [(20.0, 3, 5, None), (20.0, 5, 12, None), (14.5, 3, 4, {"downtime": 30}),
+                 (14.5, 5, 9, {"downtime": 7}), (30.0, 3, 0, {"downtime": 0}), (9.0, 5, 20, {"downtime": 15.5})]
+        calls = []
+        for fight, handling, walk, m in cases:
+            measured = "nil" if m is None else "{downtime = %r}" % m["downtime"]
+            calls.append(f"print(string.format('%.6f', ns.KillSeconds({fight}, {handling}, {walk}, {measured}, "
+                         f"{farming.REST_SHARE}, {farming.MEASURED_WALK_S})))")
+        prog = "local ns = {}\nlocal floor, max, min = math.floor, math.max, math.min\n" + body + "\n".join(calls)
+        out = subprocess.run([lua, "-"], input=prog, capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        got = [float(x) for x in out.stdout.split()]
+        want = [farming.kill_seconds(f, h, w, m) for f, h, w, m in cases]
+        self.assertEqual(len(got), len(want))
+        for g, w in zip(got, want):
+            self.assertAlmostEqual(g, w, places=4)
+
+
+class PlainTextTest(unittest.TestCase):
+    """F4: what a player reads never asks for a manual step or a wait: no "/reload", "Setup ->",
+    "Settings ->", "check back", "restart WoW", "later" or "yet" in the addon's strings (the harness
+    lints what it shows too). Chart.lua is the chart builder's (block G)."""
+    BAD = re.compile(r"/reload|setup ->|settings ->|check back|restart wow|\blater\b|\byet\b", re.I)
+    ALLOW = ("Restart WoW once to load the addon's new files", "/reload after the app updates", "a day later",
+             "nothing bought yet", "nothing posted yet", "No answer from the auction house yet",
+             "The game hasn't loaded this item yet", "/wgf reload")
+    STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+
+    def test_no_manual_steps_or_waits_in_addon_text(self):
+        bad = []
+        for f in sorted(ADDON.glob("*.lua")):
+            if f.name in ("Chart.lua", "Data.lua", "Bestiary.lua", "Nav.lua"):
+                continue
+            for i, line in enumerate(f.read_text().splitlines(), 1):
+                if line.strip().startswith("--"):
+                    continue
+                for s in self.STRING.findall(line):
+                    if self.BAD.search(s) and not any(a in s for a in self.ALLOW) and s != "later":  # ("later": a tag colour)
+                        bad.append(f"{f.name}:{i}: {s}")
+        self.assertEqual(bad, [])
+
+
 class FolderDetectionTest(unittest.TestCase):
     def test_tests_never_see_the_real_wow_folder(self):
         self.assertTrue(os.environ.get("WOWGOLD_TESTING"))

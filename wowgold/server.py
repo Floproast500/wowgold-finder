@@ -45,6 +45,45 @@ def _int(v, default, lo, hi):
         return default
 
 
+# rows a page of the Enemies, Market and Farming lists (the addon's pages are the same size)
+PAGE_LIMITS = {"bestiary": 80, "market": 60, "farming": 40}
+# Farming's creatures from the app: its best this many around your level (the addon gets as many)
+FARMING_TOP = 160
+# the orders the Farming list takes from the page: a row's value (rows without one go last)
+FARMING_SORTS = {
+    "gold_h": lambda r: r.get("gold_h"),
+    "value_kill": lambda r: r.get("value_kill"),
+    "kills_h": lambda r: r.get("kills_h"),
+    "max_level": lambda r: r.get("max_level"),
+    "name": lambda r: (r.get("name") or "").lower(),
+    "trip": lambda r: (r.get("trip") or {}).get("min"),
+}
+
+
+def _page(rows, qs, kind, total=None):
+    """One page of a list: `offset` (the first row, from 0) and `limit` (rows a page) from the
+    query, with the list's `total`."""
+    limit = _int(qs.get("limit"), PAGE_LIMITS[kind], 1, 500)
+    total = len(rows) if total is None else total
+    offset = _int(qs.get("offset"), 0, 0, max(0, total - 1))
+    return {"rows": rows[offset:offset + limit], "total": total, "offset": offset, "limit": limit}
+
+
+def _sorted(rows, qs, sorts):
+    """The rows in the order the query asks (`sort`, a key of `sorts`, highest first; `asc=1`
+    lowest first), rows without a value last; as they came for any other order."""
+    val = sorts.get(qs.get("sort"))
+    if not val:
+        return rows
+    have = [r for r in rows if val(r) is not None]
+    return sorted(have, key=val, reverse=qs.get("asc") != "1") + [r for r in rows if val(r) is None]
+
+
+def _pattern_profit(r):
+    """The best profit among an item's patterns (0 when none says)."""
+    return max([s.get("profit") or 0 for s in r.get("signals") or []] or [0])
+
+
 def _sanitize(v):
     if isinstance(v, float):
         return v if math.isfinite(v) else None
@@ -405,29 +444,35 @@ class Handler(BaseHTTPRequestHandler):
 
             if route == ("GET", "/api/crafting"):
                 if qs.get("view") == "soon":  # "Coming up": what your next skill points unlock
-                    rows, meta = app.run_crafting_soon(p)
+                    rows, meta = app.run_crafting_soon(config.for_tab(p, "crafting"))
                 else:
-                    rows, meta = app.run_crafting(p)
+                    rows, meta = app.run_crafting(config.for_tab(p, "crafting"))
                 return data({"rows": rows, "meta": meta, "view": "soon" if qs.get("view") == "soon" else "now",
                              "trainers": {str(k): v for k, v in app.run_trainers(p).items()},
                              "training": {str(k): v for k, v in app.training(p).items()}})
             if route == ("GET", "/api/flips"):
-                return data({"rows": app.run_flips(p, self._house(qs))})
+                return data({"rows": app.run_flips(config.for_tab(p, "deals"), self._house(qs))})
             if route == ("GET", "/api/vendor"):
                 if qs.get("dir") == "buy":  # buy from an NPC vendor, sell on the auction house
-                    return data({"rows": app.run_vendor_buy(p, self._house(qs)), "dir": "buy"})
-                return data({"rows": app.run_vendor(p, self._house(qs))})
+                    return data({"rows": app.run_vendor_buy(config.for_tab(p, "deals"), self._house(qs)), "dir": "buy"})
+                return data({"rows": app.run_vendor(config.for_tab(p, "deals"), self._house(qs))})
             if route == ("GET", "/api/forever"):
-                return data(app.run_forever(p))
+                return data(app.run_forever(config.for_tab(p, "deals")))
             if route == ("GET", "/api/arbitrage"):
-                return data({"rows": app.run_arbitrage(p)})
+                return data({"rows": app.run_arbitrage(config.for_tab(p, "deals"))})
             tz = _int(qs.get("tz"), 0, -900, 900)
             if route == ("GET", "/api/trends"):
                 d = app.run_trends(p, self._house(qs), tz)
                 return data({**d, "rows": [r for r in d["rows"] if r["signals"]]})
             if route == ("GET", "/api/market"):
-                out = dict(app.run_market(p, self._house(qs), tz, qs.get("chip", "all"),
-                                          qs.get("q", "")[:60], qs.get("thin") == "1"))
+                chip = qs.get("chip", "all")
+                out = dict(app.run_market(p, self._house(qs), tz, "all" if chip == "patterns" else chip,
+                                          qs.get("q", "")[:60], qs.get("thin") == "1", limit=None))
+                if chip == "patterns":  # items showing a pattern: best profit first, then the strongest
+                    out["rows"] = sorted((r for r in out["rows"] if r.get("signals")),
+                                         key=lambda r: (-_pattern_profit(r), -(r.get("strength") or 0)))
+                    out["total"] = len(out["rows"])
+                out.update(_page(out["rows"], qs, "market", out.get("total")))
                 out["holidays"] = app.run_holidays()
                 return data(out)
             if route == ("GET", "/api/item"):
@@ -441,30 +486,36 @@ class Handler(BaseHTTPRequestHandler):
                 house = qs.get("house") if qs.get("house") in ("home", "other", "blackwater") else "home"
                 return data(app.chart_data(p, qs["key"][:64], house, qs.get("tf", "auto")[:4]))
             if route == ("GET", "/api/farming"):
-                return data(app.run_farming(p, _int(qs.get("level"), 0, 0, 80) or None))
+                out = dict(app.run_farming(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None,
+                                           top=FARMING_TOP))
+                out.update(_page(_sorted(out["rows"], qs, FARMING_SORTS), qs, "farming"))
+                out["top"] = FARMING_TOP
+                return data(out)
             if route == ("GET", "/api/bestiary"):
                 rank = qs.get("rank")
-                return data(app.run_bestiary(
-                    p, qs.get("q", "")[:60], _int(qs.get("lo"), None, 0, 80), _int(qs.get("hi"), None, 0, 80),
+                out = dict(app.run_bestiary(
+                    config.for_tab(p, "enemies"), qs.get("q", "")[:60], _int(qs.get("lo"), None, 0, 80), _int(qs.get("hi"), None, 0, 80),
                     int(rank) if rank and rank.isdigit() else None, _int(qs.get("zone"), None, 0, 100000),
                     qs.get("type", "")[:30] or None, qs.get("sort", "ease"), qs.get("then", "gold_h"),
                     _int(qs.get("level"), 0, 0, 80) or None, qs.get("drops") == "1"))
+                out.update(_page(out["rows"], qs, "bestiary", out.get("total")))
+                return data(out)
             if route == ("GET", "/api/creature"):
-                c = app.creature_detail(p, _int(qs.get("id"), 0, 0, 10 ** 7), _int(qs.get("level"), 0, 0, 80) or None)
+                c = app.creature_detail(config.for_tab(p, "enemies"), _int(qs.get("id"), 0, 0, 10 ** 7), _int(qs.get("level"), 0, 0, 80) or None)
                 return data(c) if c else self._send(404, {"error": "unknown creature"})
             if route == ("GET", "/api/xp"):
-                return data(app.run_xp(p, _int(qs.get("level"), 0, 0, 80) or None))
+                return data(app.run_xp(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None))
             if route == ("GET", "/api/quests"):
-                return data(app.run_quests(p, _int(qs.get("level"), 0, 0, 80) or None, qs.get("sort", "xp")))
+                return data(app.run_quests(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None, qs.get("sort", "xp")))
             if route == ("GET", "/api/containers"):
                 return data({"rows": app.run_containers(p)["rows"]})
             if route == ("GET", "/api/gathering"):
-                out = dict(app.run_gathering(p, party=qs.get("party") == "1"))
+                out = dict(app.run_gathering(config.for_tab(p, "gathering"), party=qs.get("party") == "1"))
                 out["trainers"] = {str(k): v for k, v in app.run_trainers(p).items()}
                 out["training"] = {str(k): v for k, v in app.training(p).items()}
                 return data(out)
             if route == ("GET", "/api/plan"):
-                out = app.run_plan(p, qs.get("mode", "gold"), party=qs.get("party") == "1",
+                out = app.run_plan(config.for_tab(p, "plan"), qs.get("mode", "gold"), party=qs.get("party") == "1",
                                    include_unproven=qs.get("unproven") == "1")
                 return data(dict(out, paper=papertrade.summary(app.db, user), sessions=tracker.recent(app.db, user)))
             if route == ("GET", "/api/search"):

@@ -5,6 +5,23 @@ local ADDON_DIR, DATA_FILE, OUT_FILE = arg[1], arg[2], arg[3]
 local errors = {}
 local function fail(msg) errors[#errors + 1] = msg end
 
+-- every text a player reads (labels, lines, tooltips, chat) that the addon set: the text lint at
+-- the end fails "/reload", "Setup ->", "Settings ->", "check back", "restart WoW", "later" and "yet"
+-- (F4). Texts set with Chart.lua on the way are the chart builder's (block G) and not linted here.
+local readTexts = {}
+local function read(t)
+  if type(t) ~= "string" or t == "" or readTexts[t] ~= nil then return end
+  local first = debug.getinfo(3, "S")
+  if first and first.source:find("addon_harness%.lua$") then return end  -- (the harness's own)
+  local lint = true
+  for lvl = 3, 14 do
+    local info = debug.getinfo(lvl, "S")
+    if not info then break end
+    if info.source:find("Chart%.lua$") then lint = false break end
+  end
+  readTexts[t] = lint
+end
+
 -------------------------------------------------------------------------------
 -- a tiny fake WoW
 -------------------------------------------------------------------------------
@@ -18,6 +35,7 @@ function print(...)
   for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
   local line = table.concat(parts, " ")
   printed[#printed + 1] = line
+  read(line)
   if line:find("ff6060") then fail("addon error: " .. line) end
 end
 
@@ -130,6 +148,7 @@ local function addKid(parent, r)
 end
 function Frame:SetText(t)
   self.text = t
+  read(t)
   local fs = rawget(self, "_fs")
   if fs then fs.text = t end
 end
@@ -160,8 +179,8 @@ function Frame:GetParent() return self.parent end
 function Frame:IsEnabled() return self.enabled ~= false end
 function Frame:SetEnabled(v) self.enabled = v end
 function Frame:GetItem() return nil, nil end
-function Frame:AddDoubleLine(l, r) self.lines = self.lines or {}; self.lines[#self.lines + 1] = tostring(l) .. " = " .. tostring(r) end
-function Frame:AddLine(l) self.lines = self.lines or {}; self.lines[#self.lines + 1] = tostring(l) end
+function Frame:AddDoubleLine(l, r) read(l) read(r) self.lines = self.lines or {}; self.lines[#self.lines + 1] = tostring(l) .. " = " .. tostring(r) end
+function Frame:AddLine(l) read(l) self.lines = self.lines or {}; self.lines[#self.lines + 1] = tostring(l) end
 function Frame:StartMoving() end
 function Frame:StopMovingOrSizing() end
 -- model frames: what was asked of them (modelCalls), and whether they draw: a display ID with a file
@@ -344,6 +363,12 @@ local COMMODITY = { { unitPrice = 1, quantity = 50 }, { unitPrice = 999999, quan
 local searched, reloads = {}, 0
 local REPL, replicated = {}, 0
 function ReloadUI() reloads = reloads + 1 end
+-- when the addon may reload by itself: away, in combat, in an instance, typing
+local AFK, INCOMBAT, INSTANCE, FOCUS = false, false, false, nil
+function UnitIsAFK() return AFK end
+function InCombatLockdown() return INCOMBAT end
+function IsInInstance() return INSTANCE, INSTANCE and "party" or "none" end
+function GetCurrentKeyBoardFocus() return FOCUS end
 C_AuctionHouse = {
   MakeItemKey = function(id) return { itemID = id } end,
   SendSearchQuery = function(key) searched[#searched + 1] = key.itemID end,
@@ -579,6 +604,33 @@ step("crafting tab", function()
   if not ns.db.quests[now[1].task.id] then error("craft quest not accepted") end
   ns.Finish(now[1].task.id, true)
   ns.RefreshOpen()
+end)
+
+step("crafting: Max crafts over the app's uses its numbers for up to 100 crafts", function()
+  -- worked out by the app at 20 crafts, and for up to 50 (where they stop selling): each makes less
+  local r = { crafts = 20, each = 100, total = 1999, roi = 0.5, cost = 4000, profit = 2000, ev = 1500, ev24 = 1000, dep = 40,
+              limit = "max crafts setting", steps = { { ["do"] = "buy", qty = 60 }, { ["do"] = "craft", qty = 20 } },
+              up = { crafts = 50, each = 80, total = 3990, roi = 0.4, cost = 10000, profit = 4000, ev = 3000, ev24 = 2000, dep = 100, limit = "sells" } }
+  local keepApp = ns.db.appSettings
+  local function at(n)
+    ns.db.appSettings = { max_crafts = n, own_value = "market", ts = time() + 1 }
+    ns.CraftAdjust(r)
+    return string.format("%d %d %d %.2f %d %d %d %s", r.crafts, r.each, r.total, r.roi, r.profit, r.steps[1].qty, r.steps[2].qty, r.limit)
+  end
+  local want = {
+    { 20, "20 100 1999 0.50 2000 60 20 max crafts setting" },  -- the app's own numbers (and total)
+    { 10, "10 100 1000 0.50 1000 30 10 max crafts setting" },  -- fewer: the same numbers a craft
+    { 100, "50 80 3990 0.40 4000 150 50 sells" },              -- more: the app's numbers for up to 100
+    { 30, "30 80 2400 0.40 2400 90 30 max crafts setting" },
+    { 20, "20 100 1999 0.50 2000 60 20 max crafts setting" },  -- and back
+  }
+  for _, w in ipairs(want) do
+    local got = at(w[1])
+    if got ~= w[2] then ns.db.appSettings = keepApp error("Max crafts " .. w[1] .. ": " .. got .. ", want " .. w[2]) end
+  end
+  r.up = nil  -- the app found no more would sell: Max crafts over 20 stays at 20
+  if at(100) ~= "20 100 1999 0.50 2000 60 20 max crafts setting" then ns.db.appSettings = keepApp error("no up: " .. at(100)) end
+  ns.db.appSettings = keepApp
 end)
 
 step("resizable window", function()
@@ -1099,17 +1151,6 @@ step("settings tab", function()
   if page.general:IsShown() or not page.advanced:IsShown() then error("Advanced didn't switch the settings page") end
   press("general")
   if not page.general:IsShown() or page.advanced:IsShown() then error("General didn't switch back") end
-  ns.db.settings.budget = "all"
-  if ns.Budget() ~= MONEY then error("budget all") end
-  ns.db.settings.budget = "keep"
-  if ns.Budget() ~= math.floor(MONEY * 0.75) then error("budget keep") end
-  ns.db.settings.budget, ns.db.settings.budgetGold = "fixed", 5
-  if ns.Budget() ~= 50000 then error("budget fixed") end
-  ns.RefreshOpen()
-  ns.ShowTab("quests")
-  ns.db.settings.budget = "all"
-  ns.ShowTab("settings")
-  -- the app's settings: typed here, sent at the next reload
   local function control(label)
     for _, c in ipairs(page.controls) do
       local t = (c.caption and c.caption.text) or (c.label and c.label.text)
@@ -1117,21 +1158,69 @@ step("settings tab", function()
     end
     error("no setting called " .. label)
   end
-  local minProfit, minRoi = control("Smallest profit worth it (gold):"), control("Smallest return (%):")
-  minProfit:SetText("3")
-  minProfit.scripts.OnEnterPressed(minProfit)
-  minRoi:SetText("25")
-  minRoi.scripts.OnEnterPressed(minRoi)
-  local own = control("Your own materials:")
-  own.buttons[2].scripts.OnClick(own.buttons[2])
+  -- what only one tab uses moved to that tab (F4): none of it is left in Settings
+  for _, gone in ipairs({ "Spend up to:", "Fixed amount (gold):", "Smallest profit worth it (gold):", "Smallest return (%):",
+                          "Most crafts of one recipe:", "Nodes others take first (%):", "Your own materials:", "Recipes:",
+                          "Kills an hour:" }) do
+    if pcall(control, gone) then error("Settings still has " .. gone .. " (it belongs on its tab)") end
+  end
+  -- a tab's cycle, clicked until it shows v
+  local function cycleTo(c, read, v)
+    for _ = 1, 15 do
+      if read() == v then return end
+      c.button.scripts.OnClick(c.button, "LeftButton")
+    end
+    error("couldn't set " .. tostring(c.key or (c.caption and c.caption.text)) .. " to " .. tostring(v))
+  end
+  -- what the plan may spend: Spend on the Plan tab (Set amount shows a Gold box)
+  ns.ShowTab("quests")
+  local q = ns.main.pages.quests
+  if not q.spend then error("no Spend on the Plan tab") end
+  local budget = function() return ns.db.settings.budget or "all" end
+  cycleTo(q.spend, budget, "all")
+  if ns.Budget() ~= MONEY then error("budget all") end
+  if q.gold:IsShown() then error("the Gold box shows without Set amount") end
+  cycleTo(q.spend, budget, "keep")
+  if ns.Budget() ~= math.floor(MONEY * 0.75) then error("budget keep") end
+  cycleTo(q.spend, budget, "fixed")
+  if not q.gold:IsShown() then error("Set amount didn't show the Gold box") end
+  q.gold:SetText("5")
+  q.gold.scripts.OnTextChanged(q.gold, true)
+  if ns.Budget() ~= 50000 then error("budget fixed: " .. tostring(ns.Budget())) end
+  cycleTo(q.spend, budget, "all")
+  -- each tab's own minimums and competition: set on the tab, kept for the app, the others untouched
+  local before = ns.AppSettings()
+  local function tabSet(tab, field, key, v)
+    ns.ShowTab(tab)
+    local c = ns.main.pages[tab][field]
+    if not c or c.key ~= key then error(tab .. " has no " .. key .. " control") end
+    if not c:IsShown() then error(tab .. ": " .. key .. " is hidden") end
+    cycleTo(c, function() return ns.AppSetting(key) end, v)
+  end
+  tabSet("crafting", "minProfit", "crafting_min_profit", 5)
+  tabSet("crafting", "minRoi", "crafting_min_roi", 0.25)
+  tabSet("crafting", "own", "own_value", "free")
+  tabSet("deals", "minRoi", "deals_min_roi", 0.5)
   local s = ns.AppSettings()
-  if s.min_profit_gold ~= 3 or math.abs(s.min_roi - 0.25) > 1e-9 or s.own_value ~= "free" then error("settings not changed") end
+  if s.crafting_min_profit ~= 5 or math.abs(s.crafting_min_roi - 0.25) > 1e-9 or s.own_value ~= "free" then error("crafting settings not changed") end
+  if s.deals_min_roi ~= 0.5 or s.deals_min_profit ~= before.deals_min_profit then error("deals settings") end
+  if s.plan_min_profit ~= before.plan_min_profit or s.plan_min_roi ~= before.plan_min_roi then error("the Plan's minimums changed with Crafting's") end
   if not ns.db.appSettings.ts then error("settings change has no time") end
+  -- back as they were (the later steps use them); Gathering's two stay changed for the app's check
+  tabSet("crafting", "minProfit", "crafting_min_profit", before.crafting_min_profit)
+  tabSet("crafting", "minRoi", "crafting_min_roi", before.crafting_min_roi)
+  tabSet("crafting", "own", "own_value", before.own_value or "market")
+  tabSet("deals", "minRoi", "deals_min_roi", before.deals_min_roi)
+  ns.db.settings.gatherView = "routes"
+  tabSet("gathering", "competition", "gathering_competition", 0.25)
+  ns.db.settings.gatherView = "skinning"
+  tabSet("gathering", "kills", "kill_rate", 60)
+  ns.db.settings.gatherView = "routes"
+  ns.ShowTab("settings")
   ns.RefreshOpen()
   for _, c in ipairs(page.controls) do
     if c.buttons then for _, b in ipairs(c.buttons) do b.scripts.OnClick(b) end end
   end
-  own.buttons[2].scripts.OnClick(own.buttons[2])
   ns.db.settings.tooltip, ns.db.settings.ahPanel, ns.db.settings.hideMinimap = true, true, nil
   ns.db.settings.chartKey, ns.db.settings.mobTooltip = nil, nil
   if ns.AppSettings().date_range ~= "7d" then error("date range choice not kept for the app") end
@@ -1175,7 +1264,7 @@ step("settings tab", function()
   pageButton("general").scripts.OnClick(pageButton("general"))
   local from = control("Prices from:")
   from.buttons[4].scripts.OnClick(from.buttons[4])  -- back to the last 7 days
-  if not (page.reload.text or ""):find("reloads") then error("Send to the app should say it reloads: " .. tostring(page.reload.text)) end
+  if (page.reload.text or "") ~= "Send to the app now" then error("Send to the app now: " .. tostring(page.reload.text)) end
   if ns.AppSettings().date_range ~= "7d" then error("date range not back to 7d") end
 end)
 
@@ -1385,7 +1474,7 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   page.hi:SetText("9") page.hi.scripts.OnTextChanged(page.hi, true)
   for i = 1, shownRows(page.list) do
     local lt = page.list.rows[i].left.text or ""
-    if not lt:find("%[9") then error("level range let through " .. lt) end
+    if not (page.list.rows[i].data.sub or ""):find("level 9") then error("level range let through " .. lt) end
   end
   page.lo.scripts.OnEscapePressed(page.lo)
   page.hi.scripts.OnEscapePressed(page.hi)
@@ -1399,7 +1488,7 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   local tip = table.concat(GameTooltip.lines, "\n")
   if not tip:find("Gold an hour") or not tip:find("XP") or not tip:find("/h") then error("enemy tooltip incomplete:\n" .. tip) end
   if not tip:find("For you = ") or not (tip:find("Easy") or tip:find("Fair") or tip:find("Hard")) then error("enemy tooltip has no ease (M12):\n" .. tip) end
-  if not tip:find("Moves seen: none yet") then error("enemy tooltip should say no moves seen yet:\n" .. tip) end
+  if not tip:find("Moves seen: none") then error("enemy tooltip should say no moves seen:\n" .. tip) end
   GameTooltip.lines = {}
   unitCallback(GameTooltip, { guid = "Player-1-00000002" })
   if #GameTooltip.lines > 0 then error("players got creature lines") end
@@ -2027,10 +2116,17 @@ step("quest stops, fishing pools, flight paths (D2)", function()
   -- fishing pool loops at your live skill
   d.gather.pools = { { map = 1436, zone = "Westfall", skill = 75, t = 300, f = 600, v = 50000, per = 400, pools_h = 10,
                        names = { "Oily Blackmouth" }, waypoints = { { 100, 900, 2 }, { 300, 900, 2 } }, spots = { { 100, 900 } }, items = { 6358 } } }
+  local comp, was = ns.AppSetting("gathering_competition"), d.settings.gathering_competition or 0.5
+  ns.SetAppSetting("gathering_competition", was)
   local hi, lo = ns.PoolRows(300), ns.PoolRows(1)
   if #hi ~= 1 or math.abs(hi[1].gold_h - 200000) > 1 then error("pool loop gold an hour") end
   if #lo ~= 1 or lo[1].gold_h >= hi[1].gold_h then error("pool loops not by live skill") end
   if #ns.PoolRows(nil) ~= 0 then error("no Fishing: no pool loops") end
+  -- Competition on the Gathering tab, at once: less of it leaves more pools a loop (more fishing, more gold)
+  ns.SetAppSetting("gathering_competition", 0.25)
+  local k = 0.75 / (1 - was)
+  if math.abs(ns.PoolRows(300)[1].gold_h - 50000 * k * 3600 / (300 + 600 * k)) > 1 then error("pool gold an hour at your Competition") end
+  ns.SetAppSetting("gathering_competition", comp)
   ns.db.settings.gatherView = "fishing"
   ns.ShowTab("gathering")
   local gp = ns.main.pages.gathering
@@ -2578,7 +2674,7 @@ local function leaves(r, out)
   for _, k in ipairs(rawget(r, "_kids") or {}) do
     if k.shown ~= false and not isHover(k) then
       -- (a list, or a scrolling text, is one area: what's in it scrolls)
-      if BUTTON[k.kind] or k.kind == "EditBox" or MODEL[k.kind] or isList(k) or k.scrolls or k.kind == "fs" then
+      if BUTTON[k.kind] or k.kind == "EditBox" or MODEL[k.kind] or isList(k) or k.scrolls or k.kind == "fs" or k.isPortrait then
         out[#out + 1] = k
       else
         leaves(k, out)
@@ -2703,6 +2799,7 @@ end
 
 -- the main window: the header and tabs stay in the window, a page's things stay in the page
 local scrollsChecked = 0
+local detailsChecked = 0  -- (detail views checked for the shared layout)
 local function checkMain(where)
   local f = ns.main
   local W, H = f:GetWidth(), f:GetHeight()
@@ -2952,6 +3049,143 @@ local function sweepTab(key, where)
   return n
 end
 
+step("quest steps tick themselves: crafting, posting, selling to a vendor (F6)", function()
+  local ITEM, MADE = 990101, 990102
+  local task = { id = "t:autosteps", kind = "craft", title = "Auto steps", profit = 100, cost = 0, play = 10, verified = true,
+    steps = { { ["do"] = "craft", item = MADE, qty = 3, recipe = "Made Thing" },
+              { ["do"] = "post", item = MADE, qty = 3, price = 500, house = "home" },
+              { ["do"] = "vendor", item = ITEM, qty = 4 } } }
+  ns.SetFeature("autoFinish", false)  -- (so it stays to look at; finishing would record a result)
+  BAGS[3] = { { itemID = ITEM, stackCount = 4 } }
+  ns.Accept(task)
+  local q = ns.db.quests[task.id]
+  -- crafting: the made items reach your bags
+  table.insert(BAGS[3], { itemID = MADE, stackCount = 2 })
+  fire("BAG_UPDATE_DELAYED")
+  if (q.auto or {})[1] ~= 2 or q.done[1] then error("2 of 3 crafted: " .. tostring((q.auto or {})[1])) end
+  local _, prog = ns.StepProgress(q, 1, ns.Count)
+  if prog ~= "2/3 crafted" then error("the craft step's progress: " .. tostring(prog)) end
+  BAGS[3][2].stackCount = 3
+  fire("BAG_UPDATE_DELAYED")
+  if not q.done[1] then error("crafting 3 should tick the craft step") end
+  -- posting: at the auction house the made items leave your bags as auctions are made
+  fire("AUCTION_HOUSE_SHOW")
+  BAGS[3][2].stackCount = 1
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 1)
+  if (q.auto or {})[2] ~= 2 or q.done[2] then error("2 of 3 posted: " .. tostring((q.auto or {})[2])) end
+  table.remove(BAGS[3], 2)
+  fire("BAG_UPDATE_DELAYED")
+  if not q.done[2] then error("posting 3 should tick the post step") end
+  if not q.done[1] then error("posting the made items un-ticked the craft step") end
+  fire("AUCTION_HOUSE_CLOSED")
+  -- selling to a vendor: at a merchant the item leaves your bags and your money goes up
+  fire("MERCHANT_SHOW")
+  BAGS[3][1].stackCount = 1
+  fire("BAG_UPDATE_DELAYED")
+  if (q.auto or {})[3] then error("counted as sold before the money came") end
+  MONEY = MONEY + 300
+  fire("PLAYER_MONEY")
+  if (q.auto or {})[3] ~= 3 or q.done[3] then error("3 of 4 sold: " .. tostring((q.auto or {})[3])) end
+  fire("MERCHANT_CLOSED")
+  -- away from a merchant, items leaving your bags aren't sales
+  BAGS[3][1].stackCount = 0
+  MONEY = MONEY + 100
+  fire("PLAYER_MONEY")
+  fire("BAG_UPDATE_DELAYED")
+  if q.done[3] then error("away from a merchant it counted a sale") end
+  -- the tracker's hover says it ticks itself
+  ns.UpdateTracker()
+  ns.Finish(task.id, true)
+  BAGS[3] = nil
+  MONEY = MONEY - 400
+  ns.SetFeature("autoFinish", true)
+end)
+
+-- 200 more creatures in the encyclopedia (copies of the Defias Thug, "Pager Rat 1".."Pager Rat 200"),
+-- for the pages; fn runs with them, then the encyclopedia is as it was
+local function withManyCreatures(fn)
+  local B = WoWGoldFinderBestiary
+  local keep, keepS = B.mobs, deepCopy(ns.db.settings)
+  local mobs = {}
+  for npc, s in pairs(keep) do mobs[npc] = s end
+  for i = 1, 200 do mobs[90000 + i] = keep[2000]:gsub("^[^|]*", "Pager Rat " .. i) end
+  B.mobs = mobs
+  local s = ns.db.settings
+  s.mobShow, s.mobRank, s.mobQuery, s.mobType, s.mobDrops, s.mobLo, s.mobHi, s.mobSort = "all", "all", "pager rat", nil, nil, nil, nil, "ease"
+  local ok, err = pcall(fn)
+  B.mobs = keep
+  ns.db.settings = keepS
+  ns.RefreshOpen()
+  if not ok then error(err, 0) end
+end
+
+step("pages: 200 creatures, 80 a page; a filter goes back to page 1, a tab switch keeps the page (F8)", function()
+  ns.ShowTab("bestiary")
+  local page = ns.main.pages.bestiary
+  withManyCreatures(function()
+    ns.db.settings.pages = nil
+    ns.RefreshOpen()
+    local pager = page.pager
+    if not pager.shown then error("no pager for 200 creatures") end
+    if plainText(pager.text.text) ~= "1–80 of 200" then error("page 1 says " .. tostring(pager.text.text)) end
+    if shownRows(page.list) ~= 80 then error("page 1 shows " .. shownRows(page.list) .. " rows") end
+    if not (page.detail.text or ""):find("^200 creatures at level %d+") then error("the status line: " .. tostring(page.detail.text)) end
+    local names = {}
+    local function collect()
+      for _, r in ipairs(page.list.rows) do
+        if r.shown ~= false and r.data then
+          local n = plainText(r.data.left)
+          if names[n] then error(n .. " on two pages") end
+          names[n] = true
+        end
+      end
+    end
+    collect()
+    if pager.prev.enabled ~= false then error("< should be off on page 1") end
+    pager.next.scripts.OnClick(pager.next, "LeftButton")
+    if plainText(pager.text.text) ~= "81–160 of 200" then error("page 2 says " .. tostring(pager.text.text)) end
+    if shownRows(page.list) ~= 80 then error("page 2 shows " .. shownRows(page.list) .. " rows") end
+    collect()
+    -- its hover: the page number
+    local tip = pager.hover.getLines()
+    if not table.concat(tip, "\n"):find("Page 2 of 3") then error("the pager's hover: " .. table.concat(tip, " / ")) end
+    -- another tab and back: still page 2
+    ns.ShowTab("deals")
+    ns.ShowTab("bestiary")
+    if plainText(pager.text.text) ~= "81–160 of 200" then error("a tab switch lost the page: " .. tostring(pager.text.text)) end
+    pager.next.scripts.OnClick(pager.next, "LeftButton")
+    if plainText(pager.text.text) ~= "161–200 of 200" or shownRows(page.list) ~= 40 then error("page 3: " .. tostring(pager.text.text)) end
+    if pager.next.enabled ~= false then error("> should be off on the last page") end
+    collect()
+    local n = 0
+    for _ in pairs(names) do n = n + 1 end
+    if n ~= 200 then error("the three pages show " .. n .. " creatures, not 200") end
+    -- a filter change: back to page 1
+    ns.db.settings.mobRank = "normal"
+    ns.RefreshOpen()
+    if plainText(pager.text.text) ~= "1–80 of 200" then error("a filter change should go back to page 1: " .. tostring(pager.text.text)) end
+    -- a search with one page: no pager
+    ns.db.settings.mobQuery = "pager rat 17"
+    ns.RefreshOpen()
+    if pager.shown then error("the pager shows for one page (" .. shownRows(page.list) .. " rows)") end
+  end)
+end)
+
+-- one detail layout (F9, F10): the shared header (the arrow back left of the title, no text Back),
+-- the portrait (an item's icon, a creature's model, an icon) shown, the facts beside it
+local function detailCheck(where, d, want)
+  local h = d.header
+  if not (h and h.isDetailHeader) then fail(where .. ": not built with the shared detail header") return end
+  if d.back ~= h.back or not h.back.isBack or h.back.action ~= "back" or h.back.shown == false then
+    fail(where .. ": the arrow back should be the header's")
+  end
+  local p = d.portrait
+  if not (p and p.isPortrait) or p.shown == false or not p.what then fail(where .. ": no portrait") return end
+  if want and p.what ~= want then fail(where .. ": the portrait should be a " .. want .. ", not " .. tostring(p.what)) end
+  if p.tex and p.tex.shown == false then fail(where .. ": the portrait has no picture") end
+  detailsChecked = detailsChecked + 1
+end
+
 local SIZES = { { 620, 480 }, { 800, 600 }, { 1000, 700 }, { 1400, 1100 }, { 1920, 1080, full = true }, { 2560, 1440, full = true } }
 
 -- sets the main window to a size (or fullscreen on a screen that size) and lays it out
@@ -3023,7 +3257,7 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
           local d = rawget(list.parent, "details")
           if d and d.shown ~= false then
             if page.shown ~= false then fail(tab.key .. ": the details should replace the list") end
-            if d.toolbar.items[1].widget ~= d.back then fail(tab.key .. ": Back should come first in the details") end
+            detailCheck(tab.key .. " details", d)
             checkMain(where .. " " .. tab.key .. " (details of " .. plainText(row.left.text):sub(1, 30) .. ")")
             states = states + 1
             d.back.scripts.OnClick(d.back)
@@ -3039,6 +3273,7 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
       bp.list.rows[1].scripts.OnClick(bp.list.rows[1], "LeftButton")
       if not bp.detailFrame.shown then error("creature view didn't open") end
       if bp.listView.shown ~= false then fail("the creature view should hide the list's controls") end
+      detailCheck("creature view", bp.detailFrame, "model")
       checkMain(where .. " bestiary creature view")
       states = states + 1
       -- the model box while it loads (the spinner), with no model (the note) and drawn: all in the box
@@ -3064,6 +3299,14 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
       modelBox("shown")
       bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
     end
+    -- the pager under a list with pages (page 2 of 3: both arrows on)
+    withManyCreatures(function()
+      ns.RefreshOpen()
+      if bp.pager.shown and plainText(bp.pager.text.text):find("^1") then bp.pager.next.scripts.OnClick(bp.pager.next, "LeftButton") end
+      if not bp.pager.shown then fail(where .. ": no pager to check") end
+      checkMain(where .. " bestiary (page 2 of 3)")
+      states = states + 1
+    end)
     -- the Party tab while a sync waits for step 2 (the button and the line count down)
     ns.ShowTab("party")
     ns.db.partySync = { ts = time() }
@@ -3177,6 +3420,7 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
         else
           if panel.body.shown ~= false then fail(where .. ": the details should replace the list") end
           states = states + 1
+          detailCheck(where .. " details", d)
           layoutCheck(where .. " (details)", panel, panel:GetWidth(), panel:GetHeight())
           d.back.scripts.OnClick(d.back)
           if panel.body.shown == false then fail(where .. ": Back should bring the list back") end
@@ -4068,12 +4312,18 @@ step("names (UX 1.1, 6.1, H6): Plan, Enemies, Rank by, Include unproven, Pattern
   f:Hide()
 end)
 
-step("default ranking: Return on gold; a choice you made still wins (UX 1.3)", function()
+step("default ranking: Return on gold for new installs; upgraders keep Profit per hour (UX 1.3, J4)", function()
   local s = ns.db.settings
   local keepMode, keepChosen = s.mode, s.modeChosen
+  -- a new install: no settings saved yet
+  WoWGoldFinderDB.settings = nil
+  fire("ADDON_LOADED", "WoWGoldFinder")
+  if ns.db.settings.mode ~= "gold" then error("a new install should start on Return on gold, got " .. tostring(ns.db.settings.mode)) end
+  WoWGoldFinderDB.settings = s
+  -- an upgrade from before 1.12: the old default (per hour) stays
   s.mode, s.modeChosen = "hour", nil
   fire("ADDON_LOADED", "WoWGoldFinder")
-  if ns.db.settings.mode ~= "gold" then error("the old default (per hour) should become Return on gold, got " .. tostring(ns.db.settings.mode)) end
+  if ns.db.settings ~= s or ns.db.settings.mode ~= "hour" then error("an upgrader's Profit per hour should stay, got " .. tostring(ns.db.settings.mode)) end
   ns.db.settings.mode, ns.db.settings.modeChosen = "hour", true
   fire("ADDON_LOADED", "WoWGoldFinder")
   if ns.db.settings.mode ~= "hour" then error("a ranking you picked yourself must stay") end
@@ -4371,6 +4621,25 @@ step("guards (H4): an empty realm keeps your character's key; saved data too big
   end
 end)
 
+step("old prices: the header note says Update and one click loads the newest", function()
+  local f = _G.WoWGoldFinderMain
+  local keepSnap, keepShown = d.snapshot, AuctionHouseFrame.shown
+  AuctionHouseFrame.shown = false
+  d.snapshot = NOW - 6 * 3600
+  ns.ShowTab("market")
+  if not tostring(f.age.text):find("Update") then error("old prices but no Update in the note: " .. tostring(f.age.text)) end
+  local r0 = reloads
+  f.ageHover.scripts.OnMouseUp(f.ageHover)
+  if reloads ~= r0 + 1 then error("clicking the old-prices note didn't load the newest") end
+  d.snapshot = NOW - 600
+  ns.ShowTab("market")
+  if tostring(f.age.text):find("Update") then error("fresh prices still say Update") end
+  f.ageHover.scripts.OnMouseUp(f.ageHover)
+  if reloads ~= r0 + 1 then error("clicking a fresh note reloaded") end
+  d.snapshot, AuctionHouseFrame.shown = keepSnap, keepShown
+  ns.ShowTab("market")
+end)
+
 step("party (H5): a half-received quest is dropped after a minute; an empty realm keeps a member's surname", function()
   -- a quest whose parts stopped coming is dropped after 60 seconds: a part that comes later doesn't
   -- finish it
@@ -4440,14 +4709,27 @@ step("party sync: the button says it reloads; step 2 of 2 counts down (UX 5.2)",
   if not table.concat(printed, "\n", before + 1):find("step 2 of 2") then error("no step-2 note in chat") end
   ns.RefreshOpen()
   if not tostring(page.info.text):find("Step 2 of 2") or not tostring(page.info.text):find("30 seconds") then error("countdown line: " .. tostring(page.info.text)) end
-  if not tostring(page.sync.text):find("step 2") then error("the button during step 2: " .. tostring(page.sync.text)) end
+  if not tostring(page.sync.text):find("^Loading in %d+s$") then error("the button during step 2: " .. tostring(page.sync.text)) end
+  -- in combat when the wait ends: no reload (it waits for a safe moment)
   NOW = NOW + 31
+  INCOMBAT = true
   runTickers(1)
-  if page.sync.text ~= "Reload now (step 2)" or not tostring(page.info.text):find("Reload now") then
+  INCOMBAT = false
+  if reloads ~= r0 + 1 then error("step 2 reloaded in combat") end
+  if page.sync.text ~= "Load now" or not tostring(page.info.text):find("loading your party") then
     error("after the wait: " .. tostring(page.sync.text) .. " / " .. tostring(page.info.text))
   end
+  -- out of combat: step 2 by itself (the same safe reload as when you're away)
+  runTickers(1)
+  if reloads ~= r0 + 2 then error("step 2 didn't load by itself") end
+  -- Reload by itself off: it waits for the click
+  ns.SetFeature("autoReload", false)
+  ns.Fire("WGF_READY")
+  runTickers(1)
+  if reloads ~= r0 + 2 then error("step 2 loaded by itself with Reload by itself off") end
   page.sync.scripts.OnClick(page.sync)
-  if reloads ~= r0 + 2 then error("step 2 didn't reload") end
+  if reloads ~= r0 + 3 then error("Load now didn't reload") end
+  ns.SetFeature("autoReload", true)
   -- the app answered: done, said once
   WoWGoldFinderData.generated = NOW
   before = #printed
@@ -4894,6 +5176,47 @@ step("every switch in Settings turns its feature off and on again", function()
       while ns.db.mined and #ns.db.mined > n do table.remove(ns.db.mined) end
       return recorded
     end,
+    recordXP = function()
+      local keep = ns.db.xpCal
+      ns.db.xpCal = nil
+      ns.CalibrateXP(100, 10, 0, 10, 0)
+      local recorded = ns.db.xpCal ~= nil
+      ns.db.xpCal = keep  -- leave the record as it was (the app checks it later)
+      return recorded
+    end,
+    -- a craft step ticks itself when the made item reaches your bags
+    autoSteps = function()
+      local task = { id = "t:probe-auto", kind = "craft", title = "Probe", steps = { { ["do"] = "craft", item = 990103, qty = 1 } } }
+      local finish = ns.FeatureOn("autoFinish")
+      ns.SetFeature("autoFinish", false)
+      ns.Accept(task)
+      local q = ns.db.quests[task.id]
+      BAGS[3] = { { itemID = 990103, stackCount = 1 } }
+      fire("BAG_UPDATE_DELAYED")
+      local ticked = q.done[1] == true
+      BAGS[3] = nil
+      ns.Finish(task.id, true)
+      ns.SetFeature("autoFinish", finish)
+      return ticked
+    end,
+    -- away, with a change the app hasn't seen: one safe reload (never in combat)
+    autoReload = function()
+      local r0, keepAt, keepOps = reloads, ns.db.autoReloadAt, ns.db.appSettings
+      ns.db.autoReloadAt = nil
+      ns.db.appSettings = { ts = NOW + 1000, date_range = ns.AppSettings().date_range }
+      AFK, INCOMBAT = true, true
+      fire("PLAYER_FLAGS_CHANGED", "player")
+      if reloads ~= r0 then error("reloaded by itself in combat") end
+      INCOMBAT, FOCUS = false, {}
+      fire("PLAYER_FLAGS_CHANGED", "player")
+      if reloads ~= r0 then error("reloaded by itself while typing") end
+      FOCUS = nil
+      fire("PLAYER_FLAGS_CHANGED", "player")
+      local did = reloads > r0
+      AFK = false
+      ns.db.autoReloadAt, ns.db.appSettings = keepAt, keepOps
+      return did
+    end,
   }
   -- every switch has a check, every check a switch
   local seen = {}
@@ -4963,6 +5286,67 @@ local function ser(v, ind)
   parts[#parts + 1] = string.rep("\t", ind) .. "}"
   return table.concat(parts)
 end
+step("one look per element: shared buttons, text boxes and detail headers; no text Back (F9)", function()
+  -- every button and text box in the main window and the auction house panel comes from a shared
+  -- helper (ns.Button, ns.IconButton, a choice, a tab, a list row, ns.TextBox)
+  local roots = { [_G.WoWGoldFinderMain or false] = "main window", [_G.WoWGoldFinderAH or false] = "auction house panel" }
+  local function rootOf(r)
+    local x = r
+    while x do
+      if roots[x] then return roots[x] end
+      x = x.parent
+    end
+  end
+  local own, checked = {}, 0
+  for _, fr in ipairs(frames) do
+    if BUTTON[fr.kind] or fr.kind == "EditBox" then
+      local where = rootOf(fr)
+      if where then
+        checked = checked + 1
+        if not fr.kit then own[#own + 1] = string.format("%s in the %s", name(fr), where) end
+        if BUTTON[fr.kind] and plainText(fr.text or (rawget(fr, "_fs") and fr._fs.text) or "") == "Back" then
+          own[#own + 1] = "a text Back button in the " .. where .. " (the arrow back is the header's)"
+        end
+      end
+    end
+  end
+  if checked < 100 then error("only " .. checked .. " buttons and text boxes checked") end
+  if #own > 0 then error(#own .. " made outside the shared helpers:\n  " .. table.concat(own, "\n  ")) end
+  -- every detail view that opened was checked for the shared header and portrait
+  if detailsChecked < 8 then error("only " .. detailsChecked .. " detail views checked for the shared layout") end
+  for key, page in pairs(ns.main.pages) do
+    local d = rawget(page, "details")
+    if d and not (d.header and d.header.isDetailHeader) then error(key .. "'s details don't use the shared header") end
+  end
+  if not ns.main.pages.bestiary.detailFrame.header.isDetailHeader then error("the creature view doesn't use the shared header") end
+end)
+
+step("text lint: no /reload, Setup ->, Settings ->, check back, restart WoW, later or yet (F4)", function()
+  local BAD = { "/reload", "setup %->", "settings %->", "check back", "restart wow", "%f[%a]later%f[%A]", "%f[%a]yet%f[%A]" }
+  -- allowed: the install note (new addon files need a restart), the tooltip's price-age line (block
+  -- G's), the auction house's answers to Buy and Post (block H's), and "a day later" (what a price
+  -- did the day after)
+  local ALLOW = { "Restart WoW once to load the addon's new files", "/reload after the app updates", "a day later",
+                  "nothing bought yet", "nothing posted yet", "No answer from the auction house yet",
+                  "The game hasn't loaded this item yet", "Much Later" }  -- (the last: a quest name in the test data)
+  local bad, n = {}, 0
+  for t, lint in pairs(readTexts) do
+    n = n + 1
+    if lint then
+      local p = t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+      local allowed = false
+      for _, a in ipairs(ALLOW) do if p:find(a, 1, true) then allowed = true end end
+      if not allowed then
+        local low = p:lower()
+        for _, b in ipairs(BAD) do if low:find(b) then bad[#bad + 1] = p break end end
+      end
+    end
+  end
+  if n < 500 then error("only " .. n .. " texts recorded") end
+  table.sort(bad)
+  if #bad > 0 then error(#bad .. " texts a player reads break the rule:\n  " .. table.concat(bad, "\n  ")) end
+end)
+
 WoWGoldFinderDB.debug = nil
 local f = io.open(OUT_FILE, "w")
 f:write("\nWoWGoldFinderDB = " .. ser(WoWGoldFinderDB, 0) .. "\n")

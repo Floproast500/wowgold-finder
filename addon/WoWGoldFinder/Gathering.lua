@@ -47,7 +47,9 @@ function ns.SkinningRows(skill)
     end
     if #mobs > 0 and n > 0 then
       local per = value / n  -- only the creatures your skill can skin
-      out[#out + 1] = { zone = z.zone, map = z.map, per = per, gold_h = per * (z.kills_h or 0), kills_h = z.kills_h, mobs = mobs }
+      -- (at your kills an hour: timed from your fights, or Kills an hour on this tab)
+      local kills = ns.KillRate and ns.KillRate() or z.kills_h or 0
+      out[#out + 1] = { zone = z.zone, map = z.map, per = per, gold_h = per * kills, kills_h = kills, mobs = mobs }
     end
   end
   table.sort(out, function(a, b) return (a.gold_h or 0) > (b.gold_h or 0) end)
@@ -76,12 +78,15 @@ function ns.PoolRows(skill)
   local g = (ns.Data() or {}).gather or {}
   local out = {}
   if not skill then return out end
+  -- (at your Competition: fewer pools left for you means less fishing and less gold a loop)
+  local k = ns.CompetitionScale("gathering_competition")
   for _, z in ipairs(g.pools or {}) do
     local land = math.min(1, math.max(0, (skill - z.skill + 100) / 100))
     if land > 0.25 then
-      local loop = (z.t or 0) + (z.f or 0) / land
+      local loop = (z.t or 0) + (z.f or 0) * k / land
       out[#out + 1] = { zone = z.zone, map = z.map, skill = z.skill, land = land, per = z.per, names = z.names or {},
-                        gold_h = loop > 0 and (z.v or 0) * 3600 / loop or 0, pools_h = z.pools_h, pool = z }
+                        gold_h = loop > 0 and (z.v or 0) * k * 3600 / loop or 0,
+                        pools_h = loop > 0 and (z.pools_h or 0) * ((z.t or 0) + (z.f or 0)) * k / loop or z.pools_h, pool = z }
     end
   end
   table.sort(out, function(a, b) return a.gold_h > b.gold_h end)
@@ -116,9 +121,15 @@ local function build(page)
     { value = true, label = "My party", tip = "Zones for everyone's gathering professions together." },
   }, function() return ns.db.settings.party and true or false end,
      function(v) ns.db.settings.party = v ns.RefreshOpen() end)
+  -- this tab's own: how much other players get to first (routes and pools), and kills an hour
+  -- (skinning); both change the list at once
+  page.competition = ns.TabSetting(page, "gathering_competition")
+  page.kills = ns.TabSetting(page, "kill_rate")
   page.toolbar = ns.Toolbar(page, 0)
   page.toolbar:Add(page.view)
   page.toolbar:Add(page.who, { right = true })
+  page.toolbar:Add(page.competition, { newLine = true })
+  page.toolbar:Add(page.kills)
   page.skills = ns.Wrap(ns.Text(page, "GameFontHighlight"))
   page.here = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
   page.next = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
@@ -134,8 +145,9 @@ local function build(page)
     if not a then return out end
     return { out[1], " ", "Estimates, best used to compare zones:",
       string.format("%d%% of nodes taken by other players, travelling at %s yards a second, %ss a node, %d kills an hour, %d casts an hour.",
-        math.floor((a.taken or 0) * 100 + 0.5), tostring(a.speed or "?"), tostring(a.per_node or "?"), a.kills_h or 0, a.casts_h or 0),
-      "Change them in the app (My Character -> Advanced) or in Settings here.",
+        math.floor((ns.AppSetting("gathering_competition") or 0) * 100 + 0.5), tostring(a.speed or "?"), tostring(a.per_node or "?"),
+        ns.KillRate and ns.KillRate() or 40, a.casts_h or 0),
+      "Competition and Kills an hour are on this tab.",
       "Node locations: forever-db community data. Yields: Classic loot tables and community reports." }
   end)
   page.assume = page.hint.hover
@@ -301,7 +313,7 @@ local function otherViewRows(view, skills)
           local m = z.mobs[1]
           local mob = m and m.npc and ns.Mob and ns.Mob(m.npc)
           if mob and ns.MobQuest then ns.Accept(ns.MobQuest(mob, z.gold_h))
-          else ns.Print("The encyclopedia doesn't know " .. (m and m.name or "that creature") .. " yet: type /reload once the app has written it.") end
+          else ns.Print("The encyclopedia has no entry for " .. (m and m.name or "that creature") .. ".") end
         end,
       }
     end
@@ -335,12 +347,17 @@ end
 local function refresh(page)
   page.who:Update()
   page.view:Update()
+  local view = ns.db.settings.gatherView or "routes"
+  page.competition:SetShown(view == "routes" or view == "fishing")
+  page.kills:SetShown(view == "skinning")
+  page.competition:Update()
+  page.kills:Update()
   page:Layout(ns.PageWidth(page))
   if not ns.HasData() or not ns.Data().gather then
-    page.skills:SetText("No gathering data from the app yet.")
-    page.here:SetText("In the app: Setup -> In-game addon -> Install addon, then type /reload here.")
+    page.skills:SetText("")
+    page.here:SetText("")
     page.next:SetText("")
-    page.list:Set({}, "Once the app has sent its data, the best gathering zones for your skill appear here.")
+    page.list:Set({}, { title = "No gathering data from the app.", body = "The best zones for your skills show here." })
     return
   end
   local skills = skillsNow()
@@ -365,7 +382,6 @@ local function refresh(page)
   local unlock = ns.NextUnlocks(skills, 1)[1]
   page.next:SetText(unlock and string.format("Next unlock: %s at %s %d (%d more points), about %s per node%s",
     unlock.name, unlock.prof, unlock.skill, unlock.away, ns.Money(unlock.value), unlock.best and (", most in " .. unlock.best) or "") or "")
-  local view = ns.db.settings.gatherView or "routes"
   if view ~= "routes" then
     local rows, empty = otherViewRows(view, skills)
     page.list:Set(rows, empty)
@@ -393,7 +409,7 @@ local function refresh(page)
       end,
     }
   end
-  page.list:Set(rows, "No zones for your gathering skills yet.")
+  page.list:Set(rows, "No zones for your gathering skills.")
 end
 
 -- nodes you really gathered (where, and which kind): the app trusts those spots more

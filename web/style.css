@@ -263,6 +263,14 @@ tr.dim td { opacity: .7; }
 tr.expand td { background: var(--bg); white-space: normal; padding: 12px 16px 14px; cursor: default; }
 td.actions-cell { width: 1%; text-align: right; }
 .more { padding: 10px; text-align: center; }
+/* the pager under a list that shows part of its rows, and a list's Sort */
+.pager { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 8px; border-top: 1px solid var(--line); }
+.pager-text { font-variant-numeric: tabular-nums; color: var(--muted); }
+.table-tools { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+/* each tab's own settings sit in its toolbar like the rest */
+.tab-settings { display: contents; }
+.section-head .tab-settings { display: inline-flex; gap: 8px; margin-left: auto; }
+.badge.ease { background: var(--neutral-bg); }
 .item { cursor: pointer; font-weight: 600; }
 .item:hover { text-decoration: underline; }
 .q-POOR { color: var(--q-poor); } .q-COMMON { color: var(--q-common); } .q-UNCOMMON { color: var(--q-uncommon); }
@@ -276,7 +284,6 @@ td[title] { text-decoration: underline dotted color-mix(in srgb, var(--muted) 45
 .kind-icon { color: var(--muted); margin-right: 6px; }
 .facts.drill { margin-bottom: 12px; }
 .facts.drill dd .sub { margin-top: 2px; }
-.facts .minor-fact { display: none; }
 .drill-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
 .money { white-space: nowrap; }
 .money i { font-style: normal; font-size: .85em; margin: 0 2px 0 1px; }
@@ -332,6 +339,21 @@ ol.steps li { margin: 3px 0; }
 .drawer.creature { width: min(760px, 100vw); }
 .drawer-head { display: flex; align-items: flex-start; gap: 6px; }
 .d-title { flex: 1; min-width: 0; }
+/* one header for every drawer: the arrow back, the title, the actions on the right */
+.drawer-head .back { flex: none; margin-left: -6px; }
+.d-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+/* one detail layout (the addon's Enemies detail): portrait, short fact lines, then name / number lists */
+.detail-top { display: flex; gap: 14px; align-items: flex-start; margin: 10px 0; }
+.portrait { flex: none; width: 64px; height: 64px; border-radius: 8px; border: 2px solid var(--line); background: var(--bg2); display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.portrait .i { width: 36px; height: 36px; }
+.portrait.q-border-UNCOMMON { border-color: var(--q-uncommon); } .portrait.q-border-RARE { border-color: var(--q-rare); }
+.portrait.q-border-EPIC { border-color: var(--q-epic); } .portrait.q-border-POOR { border-color: var(--q-poor); }
+.detail-facts { min-width: 0; }
+.detail-facts p { margin: 2px 0; }
+.detail-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg2); }
+.detail-list li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 10px; border-top: 1px solid var(--line); }
+.detail-list li:first-child { border-top: 0; }
+.dl-num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .d-name { font-size: var(--fs-xl); font-weight: 700; }
 .d-quote { display: flex; align-items: baseline; gap: 14px; margin: 8px 0 6px; flex-wrap: wrap; }
 .d-price { font-size: var(--fs-stat); font-weight: 700; }
@@ -446,9 +468,8 @@ body.remote [data-app], body.remote #btn-resync { display: none !important; }
   .toolbar-group { flex-wrap: wrap; }
   .seg { flex-wrap: wrap; }
   th.minor, td.minor { display: none; }
-  .facts .minor-fact { display: flex; }
   .clip { max-width: 20ch; }
-  td:not(.num) { white-space: normal; overflow-wrap: anywhere; }
+  td:not(.num) { white-space: normal; overflow-wrap: break-word; }
   th, td { padding: 6px 7px; }
   .plan-summary { grid-template-columns: 1fr 1fr; }
   .stat > b { font-size: 20px; }

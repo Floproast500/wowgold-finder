@@ -72,7 +72,8 @@ KIT = ("icon", "function iconButton", "function badge", "infoSeq", "function inf
 FORMAT = ("function money", "function moneyText", "function pct", "function num", "function perDay", "function days",
           "function ago", "fmtWhen", "fmtDay", "fmtTime", "function houseName", "function houseSwatch")
 TABLE = ("function matchesFilter", "GLANCE_LONG", "function plainText", "function closeTag", "function topLines", "function glance",
-         "function drillFacts", "isPhone", "function table")
+         "function drillFacts", "isPhone", "function firstTag", "function selectHtml", "PAGE_SIZE", "function pager", "function table",
+         "function goldText", "pctText", "function minsText")
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -426,7 +427,7 @@ class WebHelpers(unittest.TestCase):
         code = (FAKE_DOM + js_function("farmEmpty")
                 + "\nconsole.log(JSON.stringify([farmEmpty({ has_data: false, level: 80 }), farmEmpty({ has_data: true, level: 80 })]));")
         none, empty = json.loads(self.run_js(code))
-        self.assertIn("No creature data yet", none)
+        self.assertIn("No creature data", none)
         self.assertNotIn("No creature data", empty)
         self.assertIn("level 80", empty)
 
@@ -641,9 +642,11 @@ class WebHelpers(unittest.TestCase):
         out = self.js(names, body, pre=pre)
         rows = re.findall(r'data-row="(\w)"', out["solo"]["table"])
         self.assertEqual(rows, ["a", "b", "c"])  # plan order, not by profit (b first)
-        self.assertIn(">Order<", out["solo"]["table"])
-        self.assertNotIn(">Who<", out["solo"]["table"])
-        self.assertIn(">Who<", out["party"])
+        self.assertNotIn(">Order<", out["solo"]["table"])  # the plan's own order, each with its expected profit
+        self.assertIn(">Profit<", out["solo"]["table"])
+        self.assertNotIn("data-sort-by", out["solo"]["table"])  # no Sort: the order is the plan
+        self.assertNotIn("Who: ", out["solo"]["table"])
+        self.assertIn("Who: Me", out["party"])              # on the row's hover in party mode
         self.assertIn('data-item="2770"', out["solo"]["table"])  # Copper Ore is a link
         self.assertNotIn('data-item="z"', out["solo"]["table"])  # a zone isn't an item
         self.assertIn("if it all sells", out["solo"]["summary"])
@@ -721,16 +724,16 @@ class WebHelpers(unittest.TestCase):
         self.assertNotIn("Train now", out["gather"])  # level 10 isn't enough yet: "at level"
 
     def test_crafting_empty_text_follows_the_state(self):
-        """M13: an empty Crafting list says why and offers the fix: lower your minimums (opens
-        My Character → Assumptions), include unproven, or that prices aren't live."""
-        out = self.js(KIT + FORMAT + ("function craftEmpty",),
+        """M13/F4: an empty Crafting list says why in a few words and offers the fix: Show them
+        (the Crafting minimums to none), include unproven, or that prices aren't live."""
+        out = self.js(KIT + FORMAT + ("function goldText", "pctText", "function minsText", "function craftEmpty"),
                       "out.below = craftEmpty({ meta: { skipped: { 'below your minimums': 3 } } }, { hidden: 0 });"
                       "\nout.unproven = craftEmpty({ meta: { skipped: {} } }, { hidden: 4 });"
                       "\nstate.dataRange = { newest: 1700000000, live: false }; out.stale = craftEmpty({ meta: {} }, { hidden: 0 });"
                       "\nstate.dataRange = { newest: 1700000000, live: true }; out.live = craftEmpty({ meta: {} }, { hidden: 0 });",
-                      pre="const state = {};")
-        self.assertIn('data-act="advanced"', out["below"])
-        self.assertIn("3 crafts are profitable", out["below"])
+                      pre="const state = { status: { profile: { crafting_min_profit: 1, crafting_min_roi: 0.15 } } };")
+        self.assertIn('data-act="minimums-none" data-arg="crafting"', out["below"])  # one click: Show them
+        self.assertIn("3 crafts under your 1g / 15% minimums.", out["below"])
         self.assertIn('data-act="unproven"', out["unproven"])
         self.assertIn("in the snapshot from", out["stale"])
         self.assertNotIn("check back after the next snapshot", out["stale"].lower())
@@ -757,7 +760,7 @@ class WebHelpers(unittest.TestCase):
                           "const cached = async (k, path) => DATA[path.split('?')[0]];\n"
                           "const state = { opts: {}, filters: {}, sort: {}, limit: {}, expanded: { has: () => true }, status: { profile: {} } };")
         self.assertIn("log in with it once", out["never"])
-        self.assertIn("hasn't sent your XP yet", out["heard"])
+        self.assertIn("hasn't sent your XP", out["heard"])
         self.assertNotIn("To level", out["xp"])
         self.assertIn("XP / hour", out["xp"])
         self.assertNotIn(">Money<", out["quests"])
@@ -784,50 +787,109 @@ class WebHelpers(unittest.TestCase):
                     self.assertLessEqual(len(visible_text(inner)), 48, (where, inner))
 
     def test_table_cells_glance_hover_and_click(self):
-        """The user's layering: a cell shows its value; its grey lines, small notes, extra tags,
-        the rest of a list and over-long text go to its hover text; the row's drill-down shows
-        all of it, and the columns a phone hides; a row with nothing more opens its item."""
-        rows = [{"key": "1", "name": "Copper Ore",
+        """The user's layering (F5): a row shows its name, one number (the one it's sorted by) and
+        one tag; a cell's grey lines and small notes go to its hover text; the other columns go to
+        the row's hover and its drill-down, in full; Sort picks the number; a row with nothing
+        more opens its item."""
+        rows = [{"key": "1", "name": "Copper Ore", "profit": 500,
                  "note": "<b>5g</b> <span class=\"muted small\" title=\"Chance it's still listed\">62%</span><span class=\"sub\">+9g if it all sells</span>",
                  "tags": "<b>Ore</b><span class=\"badge warn\" title=\"Scaled to your gold\">partial</span><span class=\"badge unproven\">unproven</span>",
-                 "list": "Copper Vein<br>Tin Vein<br>Silver Vein", "why": "x" * 80, "small": "3"},
-                {"key": "2", "name": "Tin Ore", "note": "<b>1g</b>", "tags": "<b>Ore</b>", "list": "Tin Vein", "why": "short", "small": "4"}]
+                 "list": "Copper Vein<br>Tin Vein<br>Silver Vein", "why": "x" * 80, "small": 3},
+                {"key": "2", "name": "Tin Ore", "profit": 100, "note": "<b>1g</b>", "tags": "<b>Ore</b>", "list": "Tin Vein", "why": "short", "small": 4}]
         cols = ("[{ k: 'name', label: 'Item', fmt: (r) => `<span class=\"item\" data-item=\"${r.key}\" data-house=\"home\">${r.name}</span>` },"
-                " { k: 'note', label: 'Profit', fmt: (r) => r.note }, { k: 'tags', label: 'Kind', fmt: (r) => r.tags },"
-                " { k: 'list', label: 'Nodes', fmt: (r) => r.list }, { k: 'why', label: 'Why' }, { k: 'small', label: 'Small', minor: true }]")
+                " { k: 'profit', label: 'Profit', num: true, fmt: (r) => r.note }, { k: 'tags', label: 'Kind', fmt: (r) => r.tags },"
+                " { k: 'list', label: 'Nodes', fmt: (r) => r.list }, { k: 'why', label: 'Why' }, { k: 'small', label: 'Small', num: true, minor: true }]")
         out = self.js(KIT + TABLE,
                       f"const rows = {json.dumps(rows)}; const cols = {cols};"
-                      "\ntable('t', rows, cols); out.glance = $('#t-table').innerHTML;"
-                      "\nstate.expanded.add('t:1'); table('t', rows, cols); out.open = $('#t-table').innerHTML;"
-                      "\nphone = true; table('t', rows, cols); out.phone = $('#t-table').innerHTML;",
-                      pre="const state = { filters: {}, sort: {}, limit: {}, expanded: new Set() };\n"
+                      "\ntable('t', rows, cols, { defaultSort: { k: 'profit', asc: false } }); out.glance = $('#t-table').innerHTML;"
+                      "\nstate.expanded.add('t:1'); table('t', rows, cols, { defaultSort: { k: 'profit', asc: false } }); out.open = $('#t-table').innerHTML;"
+                      "\nstate.sort.t = { k: 'small', asc: false }; table('t', rows, cols, { defaultSort: { k: 'profit', asc: false } }); out.bySmall = $('#t-table').innerHTML;"
+                      "\nphone = true; table('t', rows, cols, { defaultSort: { k: 'profit', asc: false } }); out.phone = $('#t-table').innerHTML;"
+                      "\ntable('two', rows, [{ k: 'name', label: 'Item', fmt: (r) => `<span class=\"item\" data-item=\"${r.key}\">${r.name}</span>` }, { k: 'small', label: 'Small', num: true }]);"
+                      "\nout.two = $('#two-table').innerHTML;",
+                      pre="const state = { filters: {}, sort: {}, expanded: new Set() };\n"
                           "let phone = false; globalThis.matchMedia = () => ({ matches: phone });")
         (a1, c1), (a2, c2) = table_rows(out["glance"])
-        # cells: the drill-down's chevron, Item, Profit, Kind, Nodes, Why, Small
+        # cells: the drill-down's chevron, Item, Profit: nothing else at a glance
+        self.assertEqual(len(c1), 3)
+        self.assertIn(">Item<", out["glance"])
+        self.assertIn(">Profit<", out["glance"])
+        for gone in (">Kind<", ">Nodes<", ">Why<", ">Small<"):
+            self.assertNotIn(gone, out["glance"].split("<tbody>")[0].split("</select>")[-1])
         self.assertEqual(visible_text(c1[2][2]), "5g")
         self.assertIn("62% (Chance it", c1[2][1])
         self.assertIn("+9g if it all sells", c1[2][1])
-        self.assertIn("partial", c1[3][2])
-        self.assertIn("unproven", c1[3][1])                       # the second tag: on hover, "+1" in the cell
-        self.assertIn('<span class="more-n">+1</span>', c1[3][2])
-        self.assertIn("Copper Vein · Tin Vein · Silver Vein", c1[4][1])  # the whole list on hover
-        self.assertIn('<span class="more-n">+2</span>', c1[4][2])
-        self.assertTrue(c1[5][2].startswith('<span class="clip">') and "x" * 80 in c1[5][1])
+        self.assertIn("partial", c1[1][2])                         # the row's one tag, from a column it doesn't show
+        self.assertNotIn("unproven", c1[1][2])
+        self.assertIn("Kind: Ore partial unproven", a1)            # the other columns on the row's hover
+        self.assertIn("Nodes: Copper Vein, Tin Vein, Silver Vein", a1)
+        self.assertIn("x" * 80, a1)
         self.assert_glance(out["glance"], "table")
         self.assertIn('class="chev"', out["glance"])
-        # a row that hides nothing opens its item's chart instead of an empty drill-down
-        self.assertIn('data-open-item="2"', a2)
-        self.assertNotIn("<svg", c2[0][2])
+        self.assertIn('data-sort-by="t"', out["glance"])          # Sort: every column it could show
         # the drill-down: everything in full
         drill = out["open"].split('<tr class="expand">')[1]
-        for text in ("+9g if it all sells", "unproven", "Silver Vein", "x" * 80, "Chart and details"):
+        for text in ("+9g if it all sells", "unproven", "Silver Vein", "x" * 80, ">Small<", "Chart and details"):
             self.assertIn(text, drill)
-        self.assertIn('class="minor-fact"', drill)  # the phone's hidden columns, shown there only
-        # on a phone the hidden columns make every row a drill-down
-        self.assertNotIn("data-open-item", out["phone"])
+        # sorted by Small, the row shows Small
+        head = out["bySmall"].split("<tbody>")[0].split("</select>")[-1]
+        self.assertIn(">Small<", head)
+        self.assertNotIn(">Profit<", head)
+        self.assertEqual(len(table_rows(out["phone"])[0][1]), 3)  # phones: the same three columns
+        # a row that hides nothing opens its item's chart instead of an empty drill-down
+        self.assertIn('data-open-item="1"', out["two"])
+        self.assertNotIn('class="chev"', out["two"])
         # a line break inside a hint isn't a list
         two = self.js(KIT + TABLE, "out.g = glance('<b>+5g</b><span class=\"sub\">Buy 3<br>Sell 4</span>');")["g"]
         self.assertEqual((two["html"], two["tips"]), ("<b>+5g</b>", ["Buy 3, Sell 4"]))
+
+    def test_long_lists_come_in_pages(self):
+        """F8: a list longer than a page shows a pager under it ("◀ 101–200 of 250 ▶", the page
+        number on hover), keeps its page when drawn again, and goes back to page 1 when the filter
+        or the sort changes; a list the server pages says the server's numbers."""
+        rows = [{"key": str(i), "name": f"Item {i:03d}", "n": i} for i in range(250)]
+        out = self.js(KIT + FORMAT + TABLE,
+                      f"const rows = {json.dumps(rows)}; const cols = [{{ k: 'name', label: 'Item' }}, {{ k: 'n', label: 'N', num: true }}];"
+                      "\nconst o = { defaultSort: { k: 'n', asc: true } };"
+                      "\nconst ids = () => [...$('#t-table').innerHTML.matchAll(/data-row=\"(\\d+)\"/g)].map((m) => Number(m[1]));"
+                      "\ntable('t', rows, cols, o); out.first = ids(); out.html1 = $('#t-table').innerHTML;"
+                      "\nstate.page.t = 100; table('t', rows, cols, o); out.second = ids(); out.html2 = $('#t-table').innerHTML;"
+                      "\ntable('t', rows, cols, o); out.kept = ids()[0];"
+                      "\nstate.filters.t = 'item 1'; table('t', rows, cols, o); out.filtered = ids()[0]; out.filteredHtml = $('#t-table').innerHTML;"
+                      "\nstate.filters.t = ''; table('t', rows, cols, o); state.page.t = 200; table('t', rows, cols, o); out.third = ids().length;"
+                      "\nstate.sort.t = { k: 'n', asc: false }; table('t', rows, cols, o); out.resorted = ids()[0];"
+                      "\ntable('b', rows.slice(80, 160), cols, { serverFiltered: true, sorts: false, page: { total: 6011, offset: 80, limit: 80, go: (x) => { out.went = x; } } });"
+                      "\nout.server = $('#b-table').innerHTML;"
+                      "\ntable('c', rows.slice(0, 5), cols, o); out.short = $('#c-table').innerHTML;"
+                      # a list the server sorts too (Farming): its page as it came, Sort asks for page 1
+                      "\nconst cols3 = cols.concat([{ k: 'm', label: 'M', num: true }]);"
+                      "\nconst fo = { defaultSort: { k: 'n', asc: false }, page: { total: 160, offset: 40, limit: 40, sorts: true,"
+                      " note: 'The app keeps its best 160 creatures around your level; Enemies lists every one.', go: (x) => { out.fwent = x; } } };"
+                      "\nconst fids = () => [...$('#f-table').innerHTML.matchAll(/data-row=\"(\\d+)\"/g)].map((m) => Number(m[1]));"
+                      "\ntable('f', rows.slice(40, 80), cols3, fo); out.fOrder = fids().slice(0, 2); out.fHtml = $('#f-table').innerHTML;"
+                      "\n$('#f-table').onchange({ target: { closest: () => ({ value: 'm' }) } }); out.fSort = state.sort.f;"
+                      "\ntable('b', rows.slice(80, 160), cols3, { page: { total: 6011, offset: 80, limit: 80, go: () => {} } }); out.unsorted = $('#b-table').innerHTML;",
+                      pre="const state = { filters: {}, sort: {}, expanded: new Set(), page: {}, pageSig: {} };")
+        self.assertEqual((out["first"][0], len(out["first"])), (0, 100))
+        self.assertIn("1–100 of 250", out["html1"])
+        self.assertIn('title="Page 1 of 3"', out["html1"])
+        self.assertIn('data-page="0" aria-label="Previous page" disabled', out["html1"])
+        self.assertEqual((out["second"][0], len(out["second"])), (100, 100))
+        self.assertIn("101–200 of 250", out["html2"])
+        self.assertIn('title="Page 2 of 3"', out["html2"])
+        self.assertEqual(out["kept"], 100)                          # drawn again: the same page
+        self.assertEqual(out["filtered"], 100)                      # a new filter: page 1 ("Item 100" first)
+        self.assertNotIn('class="pager"', out["filteredHtml"])     # Item 100-199: one page
+        self.assertEqual(out["third"], 50)
+        self.assertEqual(out["resorted"], 249)                      # a new sort: page 1
+        self.assertIn("81–160 of 6,011", out["server"])
+        self.assertIn('title="Page 2 of 76"', out["server"])
+        self.assertNotIn('class="pager"', out["short"])            # one page: no pager
+        self.assertEqual(out["fOrder"], [40, 41])                   # the server's order, not this page re-sorted
+        self.assertIn('data-sort-by="f"', out["fHtml"])
+        self.assertIn('title="Page 2 of 4&#10;The app keeps its best 160 creatures around your level; Enemies lists every one."', out["fHtml"])
+        self.assertEqual((out["fwent"], out["fSort"]), (0, {"k": "m", "asc": False}))  # a new order: page 1 from the server
+        self.assertNotIn("data-sort-by", out["unsorted"])           # pages the server doesn't sort: no Sort
 
     def test_every_view_glances(self):
         """The rule on real views: Flips, Plan, Crafting (now and coming up), Farming (gold, XP,
@@ -900,6 +962,32 @@ class WebHelpers(unittest.TestCase):
         self.assertIn("likely gone", out["flips"])
         self.assertIn("big share", out["flips"])                    # the second tag, on hover
 
+    def test_tab_settings_save_only_their_own_key(self):
+        """F5: each tab's own settings show like the addon's ("Min profit 1g", "Kills an hour
+        Yours") and a change saves only that key at once (never the old shared min_profit_gold,
+        min_roi or node_competition, which the app spreads over every tab) and redoes the list."""
+        names = KIT + FORMAT + ("function goldText", "pctText", "TAB_SETTING_KINDS", "settingKind", "function selectHtml",
+                                "function toggleHtml", "function tabSetting", "function saveTabSetting")
+        out = self.js(names,
+                      "out.profit = tabSetting('crafting_min_profit', 1); out.odd = tabSetting('deals_min_profit', 3);"
+                      "\nout.kills = tabSetting('kill_rate', 0); out.own = tabSetting('own_value', 'free');"
+                      "\nout.comp = tabSetting('enemies_competition', 0.5); out.known = tabSetting('use_known_recipes', true);"
+                      "\nawait saveTabSetting({ crafting_min_profit: 0 }); out.posted = posted; out.reloaded = reloaded; out.data = state.data;",
+                      pre="let posted = []; let reloaded = null; const state = { data: { crafting: 1 }, status: { profile: {} } };\n"
+                          "const api = async (path, body) => { posted.push([path, body]); return { profile: { crafting_min_profit: 0 } }; };\n"
+                          "const loadTab = (force) => { reloaded = force; }; const alertMsg = () => {};\n"
+                          "const renderTabSettings = () => {};")
+        self.assertIn('data-setting="crafting_min_profit"', out["profit"])
+        self.assertIn(">Min profit<", out["profit"])
+        self.assertIn('<option value="1" selected>1g</option>', out["profit"])
+        self.assertIn('<option value="3" selected>3g</option>', out["odd"])   # a value set elsewhere is kept
+        self.assertIn('<option value="0" selected>Yours</option>', out["kills"])
+        self.assertIn('<option value="free" selected>Free</option>', out["own"])
+        self.assertIn(">Competition<", out["comp"])
+        self.assertIn('data-setting-toggle="use_known_recipes" aria-pressed="true"', out["known"])
+        self.assertEqual(out["posted"], [["settings", {"crafting_min_profit": 0}]])
+        self.assertEqual((out["reloaded"], out["data"]), (True, {}))
+
     def test_time_of_day_plural(self):
         """L2: "Based on 1 item that sells regularly", not "1 items"."""
         out = self.js(FORMAT + ("function hourProfile",),
@@ -938,3 +1026,182 @@ class PageMarkup(unittest.TestCase):
         self.assertIn("novalidate", form)
         gold = re.search(r'<input[^>]*id="f-gold"[^>]*>', html).group(0)
         self.assertIn('step="any"', gold)
+
+    def tab_html(self, tab):
+        html = (APP_JS.parent / "index.html").read_text()
+        start = html.index(f'id="tab-{tab}"')
+        end = html.find('<section class="panel', start + 10)
+        return html[start:end if end > 0 else html.index("</main>")]
+
+    def test_web_layout_sweep(self):
+        """The web's layout rules, checked on the page itself:
+        - each tab's own settings sit in its toolbar (F5), and none is left in My Character;
+        - Settings, not Setup, in everything you read;
+        - every drawer opens with the arrow back left of its title, the actions on the right,
+          and no text "Back" button anywhere (F9);
+        - the creature drawer is built from the shared detail layout (F10);
+        - lists that show part of their rows have the pager (F8);
+        - the page never posts the old shared settings;
+        - no "check back", "check often" or "/reload" in what you read (install messages and the
+          item chart, block G, aside)."""
+        html = (APP_JS.parent / "index.html").read_text()
+        js = APP_JS.read_text()
+        css = (APP_JS.parent / "style.css").read_text()
+        want = {"plan": ["plan_min_profit plan_min_roi"], "deals": ["deals_min_profit deals_min_roi"],
+                "crafting": ["crafting_min_profit crafting_min_roi max_crafts own_value use_known_recipes"],
+                "gathering": ["gathering_competition", "kill_rate"], "farming": ["farming_competition"],
+                "enemies": ["enemies_competition"]}
+        for tab, sets in want.items():
+            for keys in sets:
+                self.assertIn(f'data-settings="{keys}"', self.tab_html(tab), tab)
+        self.assertIn('id="f-gold"', self.tab_html("plan"))                       # Spend, on the Plan
+        mine = self.tab_html("character")
+        for gone in ("f-gold", "f-min-profit", "f-min-roi", "f-max-crafts", "f-competition", "f-kill-rate", "f-own-value", "f-known"):
+            self.assertFalse(f'id="{gone}"' in mine, gone)
+            if gone != "f-gold":  # (Spend, on the Plan)
+                self.assertFalse(f"'#{gone}'" in js, gone)
+        self.assertFalse("Assumptions" in js, "a link to fields that moved")
+        # Settings, not Setup
+        visible = re.sub(r"<[^>]*>", " ", re.sub(r"<(script|style)[^>]*>.*?</\1>", "", html, flags=re.S))
+        self.assertNotIn("Setup", visible)
+        self.assertNotIn("Setup", " ".join(re.findall(r'(?:title|aria-label)="([^"]*)"', html)))
+        code = "\n".join(line for line in js.splitlines() if not line.strip().startswith("//"))
+        # (in the code's strings, what a page can show; not its names, such as the first start's openSetup)
+        shown = [s for s in re.findall(r"'[^'\n]*'|\"[^\"\n]*\"|`[^`]*`", code) if re.search(r"\bSetup\b", s)]
+        self.assertFalse(shown, shown[:3])
+        # one drawer header: the arrow back, the title, the actions
+        heads = re.findall(r'<div class="drawer-head">(.*?)\n  </div>', html, re.S)
+        self.assertEqual(len(heads), 2)
+        for head in heads:
+            parts = re.findall(r'class="(icon-btn back|d-title|d-actions)"', head)
+            self.assertEqual(parts, ["icon-btn back", "d-title", "d-actions"], head)
+            self.assertIn('href="#i-back"', head.split('class="d-title"')[0])
+            self.assertNotIn("#i-close", head)
+        self.assertFalse(">Back<" in html + js, "a text Back button")
+        creature = js_function("renderCreature")
+        for part in ("detailTop(portrait(", "detailSection('Drops'"):
+            self.assertIn(part, creature)
+        # pages
+        self.assertIn('class="pager"', js_function("pager"))
+        self.assertIn(".pager {", css)
+        for loader in ("loadBestiary", "loadMarket"):
+            src = js_function(loader)
+            self.assertIn("offset=${off}", src, loader)
+            self.assertIn("page: { total: d.total", src, loader)
+        farm = js_function("loadFarming")
+        for part in ("params.set('offset'", "page: {", "sorts: true", "Enemies lists every one"):
+            self.assertIn(part, farm)
+        # the Market opens on Patterns, its first section (as the addon's)
+        self.assertIn("marketFilter: 'patterns'", js)
+        self.assertTrue(js_const("MARKET_CHIPS").split("{", 1)[1].strip().startswith("patterns: 'Patterns'"))
+        self.assertIn('<h3 id="market-title">Patterns</h3>', html)
+        # the old shared settings are never sent
+        for legacy in ("min_profit_gold", "min_roi:", "node_competition:", "kill_rate:"):
+            self.assertNotIn(legacy, js_function("saveProfile"), legacy)
+        self.assertFalse("min_profit_gold" in js, "the old shared Min profit")
+        # plain text: nothing to do by hand, no "check back"
+        allowed = ("Restart WoW once", "Type /reload in game to load the new addon.", "Click Update addon, then /reload in game.",
+                   "Updated. Type /reload in game.", "so check back in a few hours")
+        for phrase in ("check back", "check often", "/reload"):
+            for line in (html + "\n" + js).splitlines():
+                if phrase in line and not line.strip().startswith("//") and not any(a in line for a in allowed):
+                    self.fail(f"{phrase!r} in: {line.strip()[:160]}")
+
+
+class ServerPages(unittest.TestCase):
+    """F8: the Enemies, Market and Farming lists come from the app a page at a time: `offset` and
+    `limit` in, the page and the list's `total` out."""
+
+    def setUp(self):
+        import threading
+        from http.server import ThreadingHTTPServer
+        from wowgold import config, server
+
+        class StubApp:
+            def __init__(self):
+                self.p = config.validate_profile({})
+                self.market_limits, self.market_chips, self.farming_tops = [], [], []
+
+            def profile(self, user):
+                return self.p
+
+            def provenance(self, p):
+                return {}
+
+            def run_bestiary(self, p, *args, **kw):
+                return {"rows": [{"npc_id": i} for i in range(200)], "total": 200, "level": 10}
+
+            def run_market(self, p, house, tz, chip, q, thin, limit=300):
+                self.market_limits.append(limit)
+                self.market_chips.append(chip)
+                rows = [{"key": str(i), "strength": i, "signals": [{"profit": i % 7}] if i % 3 == 0 else []} for i in range(130)]
+                return {"rows": rows[:limit], "total": len(rows), "liquid": 1, "snapshots": 1}
+
+            def run_farming(self, p, level=None, top=40):
+                self.farming_tops.append(top)
+                rows = [{"npc_id": i, "name": f"Mob {i}", "gold_h": 1000 - i, "kills_h": i % 50,
+                         "trip": {"min": i} if i % 2 else None} for i in range(top)]
+                return {"rows": rows, "level": 10, "has_data": True}
+
+            def run_holidays(self):
+                return []
+
+        self.server = server
+        self.kept = server.Handler.app
+        server.Handler.app = self.stub = StubApp()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.server.Handler.app = self.kept
+
+    def get(self, path):
+        import urllib.request
+        with urllib.request.urlopen(self.base + path) as r:
+            return json.loads(r.read())
+
+    def test_offset_limit_and_total(self):
+        first = self.get("/api/bestiary")
+        self.assertEqual((first["total"], first["offset"], first["limit"], len(first["rows"])), (200, 0, 80, 80))
+        second = self.get("/api/bestiary?offset=80")
+        self.assertEqual((second["rows"][0]["npc_id"], len(second["rows"])), (80, 80))
+        last = self.get("/api/bestiary?offset=160")
+        self.assertEqual(len(last["rows"]), 40)
+        self.assertEqual(self.get("/api/bestiary?offset=9999")["offset"], 199)  # past the end: the last row
+        self.assertEqual(len(self.get("/api/bestiary?limit=10&offset=5")["rows"]), 10)
+        m = self.get("/api/market?offset=60")
+        self.assertEqual((m["total"], m["offset"], m["limit"], m["rows"][0]["key"], len(m["rows"])), (130, 60, 60, "60", 60))
+        self.assertEqual(self.stub.market_limits[-1], None)  # the whole list, then the page
+        self.assertEqual(len(self.get("/api/market?offset=120")["rows"]), 10)
+
+    def test_market_patterns(self):
+        """The Market's Patterns: the items showing a pattern, best profit first, then the strongest."""
+        d = self.get("/api/market?chip=patterns")
+        self.assertEqual(self.stub.market_chips[-1], "all")
+        self.assertEqual(d["total"], 44)                                       # every third of 130
+        self.assertTrue(all(r["signals"] for r in d["rows"]))
+        profits = [r["signals"][0]["profit"] for r in d["rows"]]
+        self.assertEqual(profits, sorted(profits, reverse=True))
+        self.assertEqual([r["key"] for r in d["rows"][:2]], ["111", "90"])     # profit 6: strength 111 before 90
+        self.assertEqual(self.get("/api/market?chip=patterns&offset=40")["rows"][-1]["signals"][0]["profit"], 0)
+
+    def test_farming_pages(self):
+        """Farming: the app's best 160 creatures, 40 a page, in the order the page asks."""
+        first = self.get("/api/farming")
+        self.assertEqual(self.stub.farming_tops[-1], 160)
+        self.assertEqual((first["total"], first["offset"], first["limit"], len(first["rows"]), first["top"]), (160, 0, 40, 40, 160))
+        self.assertEqual(first["rows"][0]["npc_id"], 0)                        # the app's order: gold an hour
+        page3 = self.get("/api/farming?offset=80")
+        self.assertEqual((page3["rows"][0]["npc_id"], len(page3["rows"])), (80, 40))
+        self.assertEqual(self.get("/api/farming?offset=9999")["offset"], 159)
+        self.assertEqual(len(self.get("/api/farming?limit=10&offset=5")["rows"]), 10)
+        kills = self.get("/api/farming?sort=kills_h")["rows"]
+        self.assertEqual([r["kills_h"] for r in kills[:4]], [49, 49, 49, 48])  # highest first
+        trip = self.get("/api/farming?sort=trip&asc=1")
+        self.assertEqual([r["npc_id"] for r in trip["rows"][:2]], [1, 3])      # nearest first
+        last = self.get("/api/farming?sort=trip&asc=1&offset=120")["rows"]
+        self.assertTrue(all(r["trip"] is None for r in last))                  # no way known: last
+        self.assertEqual(self.get("/api/farming?sort=bogus")["rows"][0]["npc_id"], 0)

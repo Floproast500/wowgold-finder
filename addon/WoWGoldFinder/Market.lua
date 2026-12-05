@@ -101,7 +101,7 @@ local function profileLines()
   if not lo then return nil end
   local lines = { "When is the auction house cheapest? (your local time)" }
   lines[#lines + 1] = pr.meaningful and string.format("Cheapest around %02d:00 (%+.1f%%), dearest around %02d:00 (%+.1f%%).", lo, lov / 10, hi, hiv / 10)
-    or "No meaningful time-of-day pattern yet: the differences are within normal noise."
+    or "No meaningful time-of-day pattern: the differences are within normal noise."
   for h = 1, 24 do
     local v = pr.hours[h]
     if v then lines[#lines + 1] = string.format("%02d:00  %+.1f%%", h - 1, v / 10) end
@@ -126,7 +126,7 @@ function ns.ToggleWatch(key)
   local on = not ns.Watched(key)
   table.insert(ns.db.watchOps, { key = key, on = on, ts = time() })
   while #ns.db.watchOps > 200 do table.remove(ns.db.watchOps, 1) end
-  ns.Print(on and (ns.ItemName(tonumber(key:match("^%d+"))) .. " added to your watchlist (the app gets it at your next /reload).")
+  ns.Print(on and (ns.ItemName(tonumber(key:match("^%d+"))) .. " added to your watchlist.")
     or (ns.ItemName(tonumber(key:match("^%d+"))) .. " removed from your watchlist."))
   ns.RefreshOpen()
 end
@@ -155,7 +155,7 @@ local function searchRows(q)
   local d = ns.Data() or {}
   local out, seen = {}, {}
   local function add(id, name)
-    if #out < MAX_ROWS and not seen[id] and name and name:lower():find(q, 1, true) then
+    if not seen[id] and name and name:lower():find(q, 1, true) then
       seen[id] = true
       out[#out + 1] = { item = id, key = tostring(id), name = name }
     end
@@ -163,13 +163,22 @@ local function searchRows(q)
   for _, r in ipairs(marketRows()) do add(r.item, r.name) end
   for id, name in pairs(d.names or {}) do add(id, name) end
   for id in pairs(d.prices or {}) do
-    if type(id) == "number" and #out < MAX_ROWS and not seen[id] then
+    if type(id) == "number" and not seen[id] then
       local name = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
       if name then add(id, name) end
     end
   end
   table.sort(out, function(a, b) return a.name < b.name end)
   return out
+end
+
+-- the best profit among an item's patterns (of the kind picked under Patterns), 0 when none says
+function ns.PatternProfit(r)
+  local want, best = ns.db.settings.signalType or "all", 0
+  for _, sg in ipairs(r.signals or {}) do
+    if (want == "all" or sg.type == want) and (sg.profit or 0) > best then best = sg.profit end
+  end
+  return best
 end
 
 local function chipRows(chip)
@@ -194,7 +203,12 @@ local function chipRows(chip)
       for _, sg in ipairs(r.signals) do if sg.type == want then return true end end
       return false
     end
-    order = function(a, b) return (a.signals[1].strength or 0) > (b.signals[1].strength or 0) end
+    -- best profit first (the row's number), then the strongest pattern
+    order = function(a, b)
+      local pa, pb = ns.PatternProfit(a), ns.PatternProfit(b)
+      if pa ~= pb then return pa > pb end
+      return (a.signals[1].strength or 0) > (b.signals[1].strength or 0)
+    end
   end
   local out = {}
   for _, r in ipairs(rows) do if keep(r) then out[#out + 1] = r end end
@@ -246,7 +260,7 @@ end
 function ns.AddAlert(key, name, kind, value, house)
   if not ALERT_TEXT[kind] then return false end
   alertOp({ op = "add", key = key, name = name, kind = kind, value = value or 0, house = house == "blackwater" and "blackwater" or "home" })
-  ns.Print(string.format("Alert set: %s when %s at %s. The app checks it every hour from your next /reload.", name or key,
+  ns.Print(string.format("Alert set: %s when %s at %s. The app checks it every hour.", name or key,
     string.format(ALERT_TEXT[kind], kind == "supply_below" and tostring(math.floor(value or 0)) or ns.Money(value or 0)),
     HOUSE_TEXT[house] or HOUSE_TEXT.home))
   ns.RefreshOpen()
@@ -310,7 +324,7 @@ local function alertRows()
       right = a.pending and ns.Badge("new") or (hit and ns.Tone("pos", "triggered") or (hit == false and ns.Tone("neutral", "waiting") or ns.Tone("neutral", "-"))),
       sub = string.format("when %s  -  now %s%s  -  %s", alertWant(a), nowText, live and " (live)" or "", HOUSE_TEXT[a.house] or HOUSE_TEXT.home),
       tip = ns.TipFooter({ a.name or ns.ItemName(id), "Alert when " .. alertWant(a) .. " at " .. (HOUSE_TEXT[a.house] or HOUSE_TEXT.home) .. ".",
-        a.pending and "Set here: the app starts checking it after your next /reload." or "The app checks it after every new snapshot." },
+        a.pending and "Set here: sent to the app at the next reload." or "The app checks it after every new snapshot." },
         { click = "the item (price chart)", right = "remove this alert" }),
       alert = true,
     }
@@ -377,14 +391,12 @@ function ns.AlertEditor(parent, target, onClose)
     { value = "home", label = ns.FactionAH() }, { value = "blackwater", label = "Blackwater" },
   }, function() return e.houseValue end, function(v) e.houseValue = v e:Sync() end)
   e.house:SetPoint("LEFT", e, "TOPLEFT", 8, -60)
-  e.valueLabel = ns.Text(e, "GameFontNormal")
+  -- the value: its caption follows the kind of alert (the box stays in one place)
+  e.value = ns.TextBox(e, "", 110)
+  e.valueLabel = e.value.label
   e.valueLabel:SetPoint("LEFT", e, "TOPLEFT", 8, -86)
-  e.value = CreateFrame("EditBox", nil, e, "InputBoxTemplate")
-  e.value:SetSize(110, 20)
+  e.value:ClearAllPoints()
   e.value:SetPoint("LEFT", e, "TOPLEFT", 60, -86)
-  e.value:SetAutoFocus(false)
-  e.value:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-  e.value:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
   e.help = ns.OneLine(ns.Text(e, "GameFontDisableSmall"))
   e.help:SetPoint("LEFT", e.value, "RIGHT", 10, 0)
   e.cancel = ns.Button(e, "Cancel", nil, function() e:Close() end, "ghost")
@@ -500,6 +512,7 @@ local function build(page)
   end)
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  page.pager = ns.Pager(page, page.list, "market", MAX_ROWS)
   function page:Layout(w)
     ns.Stack(self, self.toolbar:Layout(w), { self.detail }, self.list)
   end
@@ -537,8 +550,9 @@ local function refresh(page)
   end
   page:Layout(ns.PageWidth(page))
   if not ns.HasData() then
-    page.detail:SetText("No market data from the app yet: in the app, Setup -> In-game addon -> Update, then type /reload.")
-    page.list:Set({}, "Once the app has sent its data, the market appears here.")
+    page.detail:SetText("")
+    page.pager:Slice(0)
+    page.list:Set({}, { title = "No market data from the app.", body = "Prices, patterns and your watchlist show here." })
     return
   end
   local q = page.search:GetText() or ""
@@ -546,7 +560,7 @@ local function refresh(page)
   local list
   if #q >= 2 then
     list = searchRows(q)
-    page.detail:SetText(string.format("%d item%s matching \"%s\"%s", #list, #list == 1 and "" or "s", q, #list >= MAX_ROWS and " (first 60)" or ""))
+    page.detail:SetText(string.format("%s item%s matching \"%s\".", ns.Thousands(#list), #list == 1 and "" or "s", q))
   elseif chip == "alerts" then
     local ev = eventRows()
     list = alertRows()
@@ -568,7 +582,10 @@ local function refresh(page)
       hol and (" " .. ns.Tone("info", hol)) or ""))
   end
   local rows = {}
-  for i = 1, math.min(MAX_ROWS, #list) do
+  -- back to page 1 when what's listed changes (section, pattern, house, search)
+  local first, last = page.pager:Slice(#list, table.concat({ chip, ns.db.settings.signalType or "all", house(), q,
+    tostring(ns.db.settings.alertView), tostring(ns.db.settings.marketThin) }, "|"))
+  for i = first, last do
     local r = list[i]
     if r.alert or r.event then
       rows[#rows + 1] = { icon = r.icon, left = r.left, right = r.right, badge = r.badge, sub = r.sub, tip = r.tip or r.item, color = r.color,
@@ -581,9 +598,15 @@ local function refresh(page)
     else
       local now = ns.PriceNow(r.item, house())
       local sub = {}
-      if r.c24 then sub[#sub + 1] = "24h " .. pct(r.c24) end
-      if chip == "listed" and r.qty then sub[#sub + 1] = string.format("%d listed", r.qty) end
-      if now.spd and now.spd > 0 then sub[#sub + 1] = string.format("%g sold/day", now.spd) end
+      -- the row's number is the one its section is sorted by; the price goes under it then
+      local sorted = #q < 2 and ((chip == "gainers" or chip == "losers") and r.c24 and pct(r.c24)
+        or (chip == "sellers" and now.spd and now.spd > 0 and string.format("%g/day", now.spd))
+        or (chip == "listed" and r.qty and string.format("%d listed", r.qty))
+        or (chip == "signals" and ns.PatternProfit(r) > 0 and ("|cff40ff40+" .. ns.Money(ns.PatternProfit(r)) .. "|r"))) or nil
+      if sorted and now.min then sub[#sub + 1] = "cheapest " .. ns.Money(now.min) end
+      if r.c24 and not (chip == "gainers" or chip == "losers") then sub[#sub + 1] = "24h " .. pct(r.c24) end
+      if chip == "listed" and r.qty and not sorted then sub[#sub + 1] = string.format("%d listed", r.qty) end
+      if now.spd and now.spd > 0 and chip ~= "sellers" then sub[#sub + 1] = string.format("%g sold/day", now.spd) end
       if r.signals then
         local sg = r.signals[1]
         local want = ns.db.settings.signalType or "all"
@@ -595,7 +618,7 @@ local function refresh(page)
       local watched = ns.Watched(r.key or tostring(r.item))
       rows[#rows + 1] = {
         left = (watched and (ns.IconText("watch", 12) .. " ") or "") .. (r.name or ns.ItemName(r.item)),
-        right = now.min and ns.Money(now.min) or (r.price and ns.Money(r.price)) or "-",
+        right = sorted or (now.min and ns.Money(now.min)) or (r.price and ns.Money(r.price)) or "-",
         badge = now.live and ns.Badge("live") or (now.proven and ns.Badge("proven", "sales seen") or nil),
         sub = table.concat(sub, "  -  "),
         tip = r.item, opens = true,
@@ -607,11 +630,12 @@ local function refresh(page)
       }
     end
   end
-  local empty = (#q >= 2 and "No item names match. (Only items the app has data for can be found.)")
-    or (chip == "watch" and "Nothing on your watchlist yet. Shift-click any item to star it.")
-    or (chip == "alerts" and ((ns.db.settings.alertView or "mine") == "fired" and "No alert has gone off yet."
-      or "No price alerts yet. Open an item (click it) and press its alert button, or set them in the app."))
-    or "Nothing here right now."
+  local empty = (#q >= 2 and { tone = "neutral", title = string.format("No items match \"%s\".", q),
+                                fix = { "Clear Find", function() page.search:SetText("") end } })
+    or (chip == "watch" and { tone = "neutral", title = "Your watchlist is empty.", body = "Shift-click any item to star it." })
+    or (chip == "alerts" and ((ns.db.settings.alertView or "mine") == "fired" and { tone = "neutral", title = "No alert has gone off." }
+      or { tone = "neutral", title = "No price alerts.", body = "Open an item and press its alert button." }))
+    or { tone = "neutral", title = "Nothing in this section." }
   page.list:Set(rows, empty)
 end
 

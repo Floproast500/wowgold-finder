@@ -104,9 +104,14 @@ class App:
 
     def save_profile(self, user, changes):
         current = self.profile(user)
+        changes = dict(changes)
+        for old, new in config.LEGACY_SHARED.items():  # an old shared setting: every tab's
+            if old in changes:
+                for k in new:
+                    changes.setdefault(k, changes[old])
         current.update({k: v for k, v in changes.items() if k in config.PROFILE_DEFAULTS})
         p = config.validate_profile(current)
-        self.db.x("INSERT OR REPLACE INTO profiles VALUES (?,?,?)", (user, json.dumps(p), int(time.time())))
+        self.db.x("INSERT OR REPLACE INTO profiles VALUES (?,?,?)", (user, json.dumps(config.stored(p)), int(time.time())))
         return p
 
     def touch_profile(self, user):
@@ -136,7 +141,7 @@ class App:
     def client(self, region):
         cid, secret = config.credentials()
         if not cid or not secret:
-            raise AuthError(401, config.OAUTH_URL, "- add your Blizzard API credentials in Setup")
+            raise AuthError(401, config.OAUTH_URL, "- add your Blizzard API credentials in Settings")
         with self._clients_lock:
             c = self._clients.get(region)
             if not c or (c.client_id, c.client_secret) != (cid, secret):
@@ -480,7 +485,7 @@ class App:
                 current = self.profile(user)
                 current.update(changes)
                 self.db.x("UPDATE profiles SET data=? WHERE user=?",
-                          (json.dumps(config.validate_profile(current)), user))
+                          (json.dumps(config.stored(config.validate_profile(current))), user))
 
     def add_party_member(self, user, name, surname):
         p = self.profile(user)
@@ -1175,6 +1180,8 @@ class App:
         m = self.market(p, "home")
         members = gathering.members_from(p, p["party"] if party else None, self.profession_names())
         loc = p.get("location") or {}
+        # kills an hour for skinning: yours as the addon measured them, unless you set a number
+        p = dict(p, kill_rate=config.kill_rate(p, self.db.kv_get("combat_stats"), self.xp_state(p)["level"]))
         key = ("gathering", p["region"], m.ts, json.dumps(members, sort_keys=True), p["node_competition"],
                self.db.scalar("SELECT COUNT(*) FROM node_seen", default=0),
                self.db.scalar("SELECT COUNT(*) FROM stop_visits", default=0),
@@ -1219,6 +1226,7 @@ class App:
         tasks, members, markets = self._tasks(p, party)
         budget = int(p["gold"] * analysis.COPPER_PER_GOLD)
         out = planner.plan(tasks, budget, mode, include_unproven, p["min_profit_gold"] * analysis.COPPER_PER_GOLD)
+        out["minimums"] = {"profit": p["min_profit_gold"], "roi": p["min_roi"]}
         planner.assign(out["tasks"], members)
         out["members"] = members
         out["available"] = {"tasks": len(tasks), "verified": sum(1 for t in tasks if t["verified"])}

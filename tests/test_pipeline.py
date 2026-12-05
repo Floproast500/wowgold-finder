@@ -173,7 +173,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(analysis.variant_name("2075:b6.1702", "Priest's Mace"), "Priest's Mace of the Owl")
 
     def test_crafting_explains_rows_below_minimums(self):
-        strict = config.validate_profile({**self.p, "min_profit_gold": 1000})
+        strict = config.for_tab(config.validate_profile({**self.p, "crafting_min_profit": 1000}), "crafting")
         rows, meta = self.app.run_crafting(strict)
         self.assertEqual(rows, [])
         self.assertGreater(meta["skipped"].get("below your minimums", 0), 0)
@@ -185,7 +185,7 @@ class Pipeline(unittest.TestCase):
         each with the points to go. Training (M6): the next rank, "train now" only with both the
         skill and the level, from the maximum the addon reports when it has."""
         from wowgold import addon
-        p = config.validate_profile({**self.p, "min_profit_gold": 0.01, "professions": [{"id": 171, "skill": 30}]})
+        p = config.for_tab(config.validate_profile({**self.p, "crafting_min_profit": 0.01, "professions": [{"id": 171, "skill": 30}]}), "crafting")
         soon, meta = self.app.run_crafting_soon(p)
         self.assertEqual(meta["lookahead"], addon.CRAFT_LOOKAHEAD)
         now = {r["recipe_id"] for r in self.app.run_crafting(p)[0]}
@@ -223,7 +223,7 @@ class Pipeline(unittest.TestCase):
 
     def test_cooldown_recipe_item_and_station(self):
         # one transmute per cooldown is only a few silver here, so lower the minimum profit
-        rows, _ = self.app.run_crafting(config.validate_profile({**self.p, "min_profit_gold": 0.01}))
+        rows, _ = self.app.run_crafting(config.for_tab(config.validate_profile({**self.p, "crafting_min_profit": 0.01}), "crafting"))
         tr = [r for r in rows if r["recipe"] == "Transmute: Tin to Silver"]
         self.assertTrue(tr, [r["recipe"] for r in rows])
         self.assertEqual(tr[0]["crafts"], 1)
@@ -461,6 +461,22 @@ class Pipeline(unittest.TestCase):
                 self.assertLessEqual(c["skill"], skills[c["pid"]] + addon.CRAFT_LOOKAHEAD)
                 self.assertEqual(c["have"], skills[c["pid"]])
                 self.assertTrue(c["id"].startswith("craft:") and c["steps"] and c["reagents"])
+            # worked out at your Max crafts: the app's own numbers (with the ones under your
+            # minimums); "up": the same craft for up to CRAFTS_SENT crafts, where more would sell
+            pc = config.for_tab(self.app.profile(user), "crafting")
+            at, _ = self.app.run_crafting(dict(addon.lookahead(pc), min_profit_gold=0, min_roi=0, own_value="market"))
+            at = {f"craft:{r['recipe_id']}": r for r in at}
+            more, _ = self.app.run_crafting(dict(addon.lookahead(pc), min_profit_gold=0, min_roi=0, own_value="market",
+                                                 max_crafts=addon.CRAFTS_SENT))
+            more = {f"craft:{r['recipe_id']}": r for r in more}
+            for c in crafting:
+                self.assertEqual((c["each"], c["crafts"]), (int(at[c["id"]]["profit"]), at[c["id"]]["crafts"]))
+                self.assertLessEqual(c["crafts"], pc["max_crafts"])
+                if c["id"] in more and more[c["id"]]["crafts"] > c["crafts"]:
+                    self.assertEqual((c["up"]["each"], c["up"]["crafts"]), (int(more[c["id"]]["profit"]), more[c["id"]]["crafts"]))
+                else:
+                    self.assertNotIn("up", c)
+            self.assertTrue(any(c.get("up") for c in crafting))
             self.assertTrue(set(data["deals"]) >= {"flips", "vendor", "cross", "disenchant", "crates", "writs"})
             self.assertTrue(data["market"]["rows"] and data["names"])
             self.assertEqual(set(data["settings"]), set(addon.ADDON_SETTINGS) | {"date_range", "date_from", "date_to"})
@@ -523,6 +539,11 @@ class Pipeline(unittest.TestCase):
                 return d
             self.assertEqual(same(bestiary_file.read_text()), same(ours))
             harness = Path(__file__).with_name("addon_harness.lua")
+            if os.environ.get("WGF_KEEP_HARNESS_INPUT"):  # for running the harness again by hand
+                keep = Path(os.environ["WGF_KEEP_HARNESS_INPUT"])
+                shutil.rmtree(keep, ignore_errors=True)
+                shutil.copytree(data_file.parent, keep / "addon")
+                shutil.copy(sv / "WoWGoldFinder.lua", keep / "saved.lua")
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -563,7 +584,8 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.app.db.kv_get("flights"), {"Sentinel Hill, Westfall": True, "Stormwind, Elwynn": False,
                                                              "Lakeshire, Redridge": True, "Darkshire, Duskwood": False})
             # settings and stars changed in game reach the app
-            self.assertEqual((p["min_profit_gold"], p["min_roi"], p["own_value"]), (3, 0.25, "free"))
+            self.assertEqual((p["gathering_competition"], p["kill_rate"]), (0.25, 60))  # set on the Gathering tab
+            self.assertEqual((p["crafting_min_profit"], p["deals_min_roi"], p["own_value"]), (0.1, 0.15, "market"))  # set back
             self.assertIn("2770", p["watchlist"])
             self.assertNotIn("2589", p["watchlist"])
             self.assertEqual(summary["settings"], sorted(addon.ADDON_SETTINGS + ("date_range",)))
@@ -607,9 +629,9 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(addon.build_data(self.app, p)["party_failed"], ["Nobody Here"])
             self.assertIsNone(addon.import_saved(self.app, user))  # nothing new
             # ...but never overwrite a later change made in the web app
-            self.app.save_profile(user, {"min_profit_gold": 7})
+            self.app.save_profile(user, {"gathering_competition": 0.9})
             addon.import_saved(self.app, user, force=True)
-            self.assertEqual(self.app.profile(user)["min_profit_gold"], 7)
+            self.assertEqual(self.app.profile(user)["gathering_competition"], 0.9)
             self.assertEqual(asked, [1])  # the same press never updates twice
             st = addon.status(self.app.db)
             self.assertEqual(self.app.db.kv_get("addon")["data_app_version"], addon.updater.VERSION)  # see follow_version

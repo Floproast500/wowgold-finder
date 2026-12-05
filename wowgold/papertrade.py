@@ -44,7 +44,7 @@ def log_plan(app, user, p, ts=None):
     ts = ts or app._snapshot_ts(p["region"], houses["home"])
     if not ts or app.db.scalar("SELECT 1 FROM plan_log WHERE user=? AND ts=? LIMIT 1", (user, ts)):
         return 0
-    plan = app.run_plan(p, "gold")
+    plan = app.run_plan(config.for_tab(p, "plan"), "gold")
     rows = []
     for t in plan["tasks"]:
         if t["kind"] not in KINDS:
