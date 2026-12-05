@@ -765,8 +765,91 @@ def charts_tab(app, p, names, keys_first=()):
         it = items.get(iid) or {}
         if it.get("name"):
             names[iid] = analysis.variant_name(key, it["name"])
+    first_ts = app.db.scalar("SELECT MIN(ts) FROM snapshots WHERE region=?", (region,), default=None)
     return {"items": out, "labels": names_h, "listings_ts": home.listings_ts, "fmt": CHART_FORMAT,
-            "eh": end_h, "ed": end_d}
+            "eh": end_h, "ed": end_d, "since": int(first_ts) if first_ts else None, "seen": seen}
+
+
+INFO_QUESTS = 3  # quest rewards named for an item in the item index
+INFO_BOXES = 3   # containers named for an item
+
+
+def _info_text(s):
+    """A name for the item index: none of its separators."""
+    return " ".join(str(s or "").replace("|", " ").replace(";", " ").split())
+
+
+def item_index(app, p, charted, seen, names):
+    """Where every item comes from, for the item view's Sources and the tooltip (Chart.lua
+    ns.ItemInfo), one string an item: "when each house last listed it (day,close,cheapest per house,
+    ;-separated; items with no chart)|a merchant who sells it (name,price)|crafting (profession,skill,
+    cost now)|world drop (the lowest creature level)|containers (id,chance per 10000;...)|quest rewards
+    (name;...)|p: binds when picked up". Items with nothing to say aren't listed; the creatures that
+    drop an item come from Bestiary.lua. charted: the chart keys; seen: {house: {key: [day, close,
+    cheapest]}} (charts_tab)."""
+    items = app.items()
+    out = defaultdict(lambda: [""] * 7)
+    charted_ids = {int(k.split(":")[0]) for k in charted if k.split(":")[0].isdigit()}
+    last = {}
+    for i, h in enumerate(CHART_HOUSES):
+        for key, row in (seen.get(h) or {}).items():
+            base = key.split(":")[0]
+            if not base.isdigit() or int(base) in charted_ids:
+                continue
+            cur = last.setdefault(int(base), [None, None, None])
+            if cur[i] is None or row[0] > cur[i][0]:
+                cur[i] = row
+    for iid, per in last.items():
+        out[iid][0] = ";".join(",".join(_n(v) for v in x) if x else "" for x in per).rstrip(";")
+    for iid, vs in app.vendor_places(p["faction"]).items():
+        it = items.get(iid) or {}
+        if vs and it.get("purchase_price"):
+            v = min(vs, key=lambda v: v["name"] or "")
+            out[iid][1] = f"{_info_text(v['name'])},{round(it['purchase_price'] / max(1, it.get('purchase_quantity') or 1))}"
+    # crafting: what the materials cost now (bought, from a merchant or crafted, the cheapest)
+    profs = {pid: x.get("name") for pid, x in app.professions_by_id().items()}
+    recipes = staticdata.load_recipes(app.db, [r[0] for r in app.db.rows("SELECT DISTINCT profession_id FROM recipes")])
+    thresholds = staticdata.load_thresholds(app.db)
+    cm = analysis.CostModel(app.market(p, "home"), items, recipes, p["faction"], cut=p["faction_cut"])
+    for iid, prs in cm.producers.items():
+        best = None
+        for pr in prs:
+            c = cm.recipe_cost(pr, frozenset({iid}))
+            if c is not None and (best is None or c / max(1, pr["crafted_qty"] or 1) < best[0]):
+                best = (c / max(1, pr["crafted_qty"] or 1), pr)
+        if best:
+            pr = best[1]
+            skill = staticdata.estimated_required_skill(thresholds.get(pr["id"]))
+            out[iid][2] = f"{_info_text(profs.get(pr['profession_id']) or 'Crafting')},{_n(skill)},{round(best[0])}"
+    for iid, lv in app.db.rows("SELECT item_id, min_level FROM world_drops"):
+        if lv:
+            out[iid][3] = str(int(lv))
+    boxes = defaultdict(list)
+    for cid, iid, chance in app.db.rows("SELECT container_id, item_id, chance FROM container_loot WHERE chance>0"):
+        boxes[iid].append((chance, cid))
+    for iid, bs in boxes.items():
+        bs.sort(key=lambda b: (-b[0], b[1]))
+        out[iid][4] = ";".join(f"{cid},{int(round(ch * 10000))}" for ch, cid in bs[:INFO_BOXES])
+        for _ch, cid in bs[:INFO_BOXES]:
+            it = items.get(cid) or {}
+            if cid not in names and it.get("name"):
+                names[cid] = it["name"]
+    quests = defaultdict(list)
+    for iid, name, level in app.db.rows("SELECT r.item_id, q.name, q.level FROM quest_rewards r JOIN quests q "
+                                        "ON q.id=r.quest_id WHERE q.name IS NOT NULL ORDER BY q.level, q.name"):
+        if _info_text(name) not in quests[iid]:
+            quests[iid].append(_info_text(name))
+    for iid, qs in quests.items():
+        out[iid][5] = ";".join(qs[:INFO_QUESTS])
+    facts = app.item_facts()
+    res = {}
+    for iid, f in out.items():
+        if (facts.get(iid) or {}).get("binding") == "ON_ACQUIRE":
+            f[6] = "p"
+        text = "|".join(f).rstrip("|")
+        if text:
+            res[iid] = text
+    return res
 
 
 UPDATE_DONE_DAYS = 7  # "updated to x.y.z" stays in game this long
@@ -885,6 +968,7 @@ def build_data(app, p, user="local"):
     prices = price_table(home, None)
     shown = staticdata.referenced_item_ids(app.db) | {i for i in prices if isinstance(i, int)}
     charts = charts_tab(app, p, names, [r["key"] for r in market.get("rows", []) + market.get("bw_rows", [])])
+    iteminfo = item_index(app, p, charts["items"], charts.pop("seen", {}), names)
     for k, v in gather_names.items():
         names.setdefault(k, v)
     # every item the app shows anywhere (drops, rewards, vendors, containers, recipes, the auction
@@ -907,6 +991,7 @@ def build_data(app, p, user="local"):
                   "snaps": {h: v["snapshots"] for h, v in pr["houses"].items()}, "source": pr["source"]},
         "track": p.get("track"),
         "charts": charts,
+        "iteminfo": iteminfo,
         "version": DATA_VERSION, "generated": int(time.time()), "snapshot": home.ts or 0,
         "update": update_export(app.db),
         "faction": p["faction"], "ruleset": config.RULESETS.get(p["ruleset"]),
@@ -1229,14 +1314,22 @@ def data_lua(data):
     shared = collections.Counter(_clean((e.get("w") or {}).get("t")) for e in items.values())
     vt = [t for t, n in shared.most_common() if n > 1 and t]
     texts = {t: i + 1 for i, t in enumerate(vt)}
+    info = data.get("iteminfo") or {}
     parts = ["-- Written by the WoW Gold Finder app. Don't edit: it's replaced after every new auction snapshot.\n"
              "-- WoW reads it when you log in or type /reload.\n"
-             "WoWGoldFinderData = ", luaparse.dumps(dict(data, charts=dict(charts, items={}, vt=vt)), compact_depth=2), "\n"]
+             "WoWGoldFinderData = ", luaparse.dumps(dict(data, charts=dict(charts, items={}, vt=vt), iteminfo={}),
+                                                    compact_depth=2), "\n"]
     keys = list(items)
     for i in range(0, len(keys), CHART_CHUNK):
         parts.append("do local function charts(I)\n")
         parts += [f"I[{luaparse.dumps(k)}]={luaparse.dumps(pack_chart(items[k], texts))}\n" for k in keys[i:i + CHART_CHUNK]]
         parts.append("end charts(WoWGoldFinderData.charts.items) end\n")
+    # the item index, the same way (ns.ItemInfo)
+    ids = sorted(info)
+    for i in range(0, len(ids), CHART_CHUNK):
+        parts.append("do local function info(I)\n")
+        parts += [f"I[{int(k)}]={luaparse.dumps(info[k])}\n" for k in ids[i:i + CHART_CHUNK]]
+        parts.append("end info(WoWGoldFinderData.iteminfo) end\n")
     return "".join(parts)
 
 

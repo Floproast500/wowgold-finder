@@ -677,6 +677,19 @@ step("tooltip", function()
   tooltipCallback(GameTooltip, { id = id })
   local text = table.concat(GameTooltip.lines or {}, "\n")
   if not text:find("WoW Gold Finder") then error("no tooltip lines for item " .. tostring(id)) end
+  if text:find("reload") then error("the tooltip shouldn't ask for a /reload") end
+  -- every item gets a line: one never listed says so, one listed long ago says when
+  GameTooltip.lines = {}
+  tooltipCallback(GameTooltip, { id = 424242 })
+  text = table.concat(GameTooltip.lines or {}, "\n")
+  if not text:find("WoW Gold Finder") or not text:find("Not sold on the AH") then error("a never-listed item's tooltip: " .. text) end
+  d.iteminfo = d.iteminfo or {}
+  d.iteminfo[424242] = "1700000000,12000,11000"
+  GameTooltip.lines = {}
+  tooltipCallback(GameTooltip, { id = 424242 })
+  text = table.concat(GameTooltip.lines or {}, "\n")
+  d.iteminfo[424242] = nil
+  if not text:find("Last seen") or not text:find(ns.HouseName("home"), 1, true) then error("an item listed long ago: " .. text) end
 end)
 
 step("auction house", function()
@@ -3560,7 +3573,10 @@ step("every switch in Settings turns its feature off and on again", function()
     end,
     hideMinimap = function() return ns.minimap.shown ~= false end,
     tipBuyers = function() local t = tip(anyId) return t:find("Buyers pay") ~= nil or t:find("Asking price") ~= nil end,
-    tipMarket = function() local t = tip(mvId) return t:find("Market value") ~= nil or t:find("Cheapest listed") ~= nil end,
+    tipMarket = function()
+      local t = tip(mvId)
+      return t:find("Market value") ~= nil or t:find("Cheapest listed") ~= nil or tip(424242):find("Not sold on the AH") ~= nil
+    end,
     tipSold = function() return tip(spdId):find("Sells per day") ~= nil end,
     tipLive = function()
       local keep = ns.scan

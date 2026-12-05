@@ -226,7 +226,7 @@ local INGAME_SWITCHES = {
 local ADVANCED_SWITCHES = {
   { "Tooltip lines", {
     feature("tipBuyers", "What buyers pay", "What buyers pay (or the asking price when nobody has bought at it)."),
-    feature("tipMarket", "Market value and cheapest", "The market value and the cheapest listing."),
+    feature("tipMarket", "Market value and cheapest", "The market value and the cheapest listing; for an item not listed now, when it last was."),
     feature("tipSold", "Sold a day", "How many sell a day."),
     feature("tipLive", "Live price", "What a scan at the auction house just found."),
     feature("tipVendor", "Vendor price", "What a vendor pays for it."),

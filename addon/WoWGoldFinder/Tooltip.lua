@@ -18,7 +18,8 @@ local function addLines(tt, id)
   local shop
   for _, s in ipairs(d.shopping or {}) do if s.item == id then shop = s end end
   local box = d.containers and d.containers[id]
-  if not p and not craft and not shop and not box and not (ns.ScanFor and ns.ScanFor(id)) then return end
+  -- every item gets a Gold Finder line: its prices, else when an auction house last listed it, else
+  -- that it isn't sold there
   if p then
     if p.sale and on("tipBuyers") then
       line(tt, p.proven and "Buyers pay" or "Asking price", ns.Money(p.sale), p.proven and 0.4 or 1, 1, p.proven and 0.4 or 1)
@@ -28,6 +29,19 @@ local function addLines(tt, id)
       if p.min then line(tt, "Cheapest listed", ns.Money(p.min)) end
     end
     if p.spd and p.spd > 0 and on("tipSold") then line(tt, "Sells per day", string.format("%.0f%s", p.spd, p.proven and " (proven)" or "")) end
+  elseif on("tipMarket") and ns.LastListed then
+    local e = ns.ChartEntry and ns.ChartEntry(ns.ChartKey(id))
+    local last, value, house
+    for _, h in ipairs({ "home", "blackwater", "other" }) do
+      local ts, v = ns.LastListed(id, e, h)
+      if ts and (not last or ts > last) then last, value, house = ts, v, h end
+    end
+    if last then
+      line(tt, "Last seen", string.format("%s on %s (%s)", value and ns.Money(value) or "?",
+        date(last % 86400 == 0 and "!%d %b" or "%d %b", last), ns.HouseName(house)), 0.7, 0.7, 0.7)
+    else
+      text("Not sold on the AH", 0.7, 0.7, 0.7)
+    end
   end
   local live = on("tipLive") and ns.ScanFor and ns.ScanFor(id)
   if live then
@@ -37,7 +51,7 @@ local function addLines(tt, id)
   local vendor = on("tipVendor") and ns.VendorPrice(id)
   if vendor and vendor > 0 then
     line(tt, "Vendor pays", ns.Money(vendor), 0.8, 0.8, 0.8)
-  elseif vendor == 0 and p then
+  elseif vendor == 0 then
     line(tt, "Vendor pays", "won't buy it", 1, 0.4, 0.4)
   end
   local bw = on("tipBlackwater") and ns.Price(id, true)
@@ -66,11 +80,9 @@ local function addLines(tt, id)
     for _, k in ipairs(LINE_SWITCHES) do if not on(k) then return end end
   end
   local age = ns.DataAgeHours()
-  if age and age > 3 and on("tipAge") then tt:AddLine(string.format("prices %s old - /reload after the app updates", ns.Hours(age)), 0.6, 0.6, 0.6) end
+  if age and age > 3 and on("tipAge") then tt:AddLine(string.format("prices %s old", ns.Hours(age)), 0.6, 0.6, 0.6) end
   if ns.ChartKey and (ns.db.settings.chartKey or "alt") ~= "off" and on("tipChart") then
-    local charts = (d.charts or {}).items or {}
-    tt:AddLine((charts[ns.ChartKey(id)] and "" or "(no price history) ") .. ((ns.db.settings.chartKey == "ctrlalt") and "Ctrl-Alt-click" or "Alt-click")
-      .. ": price chart", 0.5, 0.5, 0.5)
+    tt:AddLine(((ns.db.settings.chartKey == "ctrlalt") and "Ctrl-Alt-click" or "Alt-click") .. ": price chart", 0.5, 0.5, 0.5)
   end
   tt = tt0
   tt:AddLine(" ")
