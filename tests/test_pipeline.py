@@ -179,6 +179,45 @@ class Pipeline(unittest.TestCase):
         self.assertGreater(meta["skipped"].get("below your minimums", 0), 0)
         self.assertTrue(meta["best_below_minimum"]["recipe"])
 
+    def test_coming_up_crafts_and_training(self):
+        """Crafting -> Coming up (M17): the in-game Crafting tab's "Coming up" for the app, from the
+        same lookahead (addon.lookahead): crafts in your next 50 points, none you can craft now,
+        each with the points to go. Training (M6): the next rank, "train now" only with both the
+        skill and the level, from the maximum the addon reports when it has."""
+        from wowgold import addon
+        p = config.validate_profile({**self.p, "min_profit_gold": 0.01, "professions": [{"id": 171, "skill": 30}]})
+        soon, meta = self.app.run_crafting_soon(p)
+        self.assertEqual(meta["lookahead"], addon.CRAFT_LOOKAHEAD)
+        now = {r["recipe_id"] for r in self.app.run_crafting(p)[0]}
+        ahead = {r["recipe_id"]: r for r in self.app.run_crafting(addon.lookahead(p))[0]}
+        self.assertTrue(soon, list(ahead))
+        self.assertEqual({r["recipe_id"] for r in soon},
+                         {k for k, r in ahead.items() if (r["required_skill"] or 1) > 30})
+        for r in soon:
+            self.assertNotIn(r["recipe_id"], now)
+            self.assertEqual((r["have"], r["away"]), (30, r["required_skill"] - 30))
+            self.assertTrue(0 < r["away"] <= addon.CRAFT_LOOKAHEAD)
+        # training: Alchemy 30 (Apprentice, up to 75) -> Journeyman from skill 50 and level 10
+        db = self.app.db
+        try:
+            tr = self.app.training(p)[171]
+            self.assertEqual((tr["rank"], tr["cap"], tr["skill"], tr["level"], tr["due"], tr["can"]),
+                             ("Journeyman", 150, 50, 10, False, False))
+            p55 = config.validate_profile({**p, "professions": [{"id": 171, "skill": 55}],
+                                           "character": {"name": "X", "surname": "Y", "level": 12}})
+            self.assertTrue(self.app.training(p55)[171]["can"])  # skill 55, level 12: train now
+            low = config.validate_profile({**p55, "character": {"name": "X", "surname": "Y", "level": 8}})
+            self.assertEqual((self.app.training(low)[171]["due"], self.app.training(low)[171]["can"]), (True, False))
+            # the addon said the maximum is already 150: Expert next, from 125
+            db.kv_set("prof_caps", {"ts": 1, "caps": {"171": 150}})
+            tr = self.app.training(p55)[171]
+            self.assertEqual((tr["rank"], tr["skill"], tr["due"], tr["max_known"]), ("Expert", 125, False, True))
+            # Artisan already: nothing to train
+            db.kv_set("prof_caps", {"ts": 1, "caps": {"171": 300}})
+            self.assertNotIn(171, self.app.training(p55))
+        finally:
+            db.kv_set("prof_caps", None)
+
     def test_cooldown_recipe_item_and_station(self):
         # one transmute per cooldown is only a few silver here, so lower the minimum profit
         rows, _ = self.app.run_crafting(config.validate_profile({**self.p, "min_profit_gold": 0.01}))
@@ -531,6 +570,11 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(st["houses"]["home"]["id"], 111)
             self.assertFalse(st["warnings"], st["warnings"])
             self.assertEqual([r[0] for r in st["rulesets"]], [2, 1, 3, 15])  # live list, no Hardcore
+            self.assertEqual(st["download_errors"], [])
+            soon = get("/api/crafting?view=soon")
+            self.assertEqual(soon["view"], "soon")
+            self.assertIn("training", soon)
+            self.assertIn("training", get("/api/gathering"))
             for path in ("/api/crafting", "/api/flips", "/api/vendor", "/api/arbitrage",
                          "/api/trends?house=blackwater", "/api/item?key=2840", "/api/search?q=bar",
                          "/api/gathering", "/api/gathering?party=1", "/api/plan?mode=hour", "/api/plan?mode=quick&unproven=1"):
