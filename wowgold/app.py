@@ -785,7 +785,8 @@ class App:
         prof_ids = [x["id"] for x in p["professions"]]
         recipes = staticdata.load_recipes(self.db, prof_ids)
         thresholds, rmeta = self.recipe_data()
-        rows, meta = analysis.crafting(m, self.items(), recipes, thresholds, p, self.professions_by_id(), rmeta)
+        rows, meta = analysis.crafting(m, self.items(), recipes, thresholds, p, self.professions_by_id(), rmeta,
+                                       seen=learned.vendor_prices(self.db))
         synced = {r[0] for r in self.db.q("SELECT profession_id FROM profession_sync")}
         meta["professions_pending"] = [pid for pid in prof_ids if pid not in synced]
         meta["has_thresholds"] = bool(thresholds)
@@ -843,7 +844,8 @@ class App:
         thresholds, rmeta = self.recipe_data()
         craftable, _ = analysis.craftable_recipes(recipes, thresholds, p, rmeta)
         model = analysis.CostModel(m, items, [r for r, _req, _k in craftable], p["faction"], rmeta,
-                                   owned=p["own_materials"], own_value=p["own_value"], cut=p["faction_cut"])
+                                   owned=p["own_materials"], own_value=p["own_value"], cut=p["faction_cut"],
+                                   seen=learned.vendor_prices(self.db))
         data = analysis.forever_data()
         return {
             "crates": analysis.crates(m, items, p, model),
@@ -901,7 +903,7 @@ class App:
 
     def mob_data(self):
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))
-        return self.cached(("mobs", meta), lambda: farming.load(self.db), keep=16)
+        return self.cached(("mobs", meta, json.dumps(learned.loot_stamp(self.db))), lambda: farming.load(self.db), keep=16)
 
     def run_farming(self, p, level=None, below=farming.LEVEL_BELOW, above=farming.LEVEL_ABOVE, top=40):
         """The best creatures to farm at your level (or the level given)."""
@@ -924,7 +926,7 @@ class App:
             self.add_trips(p, rows)
             return {"rows": rows, "level": level, "has_data": bool(data["mobs"]), "combat": combat,
                     "foreverdb": self.db.kv_get("foreverdb_meta"), "zones_for_level": self.zones_for_level(p, level)}
-        key += (self._fdb_key(),)
+        key += (self._fdb_key(), json.dumps(learned.loot_stamp(self.db)))
         return self.cached(key, compute)
 
     def _zone_extras(self, r, p, geo, waypoints=None):
@@ -948,11 +950,13 @@ class App:
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))
         spells = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(n), 0) FROM mob_spells", default="0")
         facts = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(MAX(ts), 0) FROM creature_facts", default="0")
-        return self.cached(("bestiary", meta, spells, facts), lambda: bestiary.load(self.db), keep=16)
+        loot = json.dumps(learned.loot_stamp(self.db))
+        return self.cached(("bestiary", meta, spells, facts, loot), lambda: bestiary.load(self.db), keep=16)
 
     def _valuer(self, p):
         m = self.market(p, "home")
-        return self.cached(("valuer", p["region"], m.ts, m.since, m.until, p["faction_cut"], self._fdb_key()),
+        return self.cached(("valuer", p["region"], m.ts, m.since, m.until, p["faction_cut"], self._fdb_key(),
+                            json.dumps(learned.loot_stamp(self.db))),
                            lambda: bestiary.Valuer(m, self.items(), p["faction_cut"], self.mob_data(),
                                                    containers.opened_values(self.run_containers(p)["by_id"])))
 
@@ -974,7 +978,8 @@ class App:
         combat = self.db.kv_get("combat_stats")
         key = ("bestiary-list", p["region"], self.market(p, "home").ts, level, q, lo, hi, rank, zone, kind, sort, then,
                has_drops, p["faction"], p["faction_cut"], p["node_competition"], json.dumps(combat, sort_keys=True),
-               json.dumps(xs, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")))
+               json.dumps(xs, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")),
+               json.dumps(learned.loot_stamp(self.db)))
 
         def compute():
             data = self.bestiary_data()
@@ -1008,7 +1013,7 @@ class App:
         combat = self.db.kv_get("combat_stats")
         key = ("xp", p["region"], self.market(p, "home").ts, level, top, p["faction"], p["node_competition"],
                json.dumps(combat, sort_keys=True), json.dumps(xs, sort_keys=True),
-               json.dumps(self.db.kv_get("foreverdb_meta")), self.where_key(p))
+               json.dumps(self.db.kv_get("foreverdb_meta")), self.where_key(p), json.dumps(learned.loot_stamp(self.db)))
 
         def compute():
             data = self.bestiary_data()

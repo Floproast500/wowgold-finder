@@ -557,9 +557,12 @@ model ID; Forever's own creatures load through the game and are learned as you m
 ## 7. Waiting for in-game data (from the 1.12 builders)
 These build on what the addon only started recording in 1.12: merchant goods, loot and models. Each can be checked
 on real data once your copy holds a few days of those records (`vendor_seen`, `loot_seen`, `trainer_services`).
-- ☐ Craft costs use the vendor prices you saw in game, including your reputation discount, over the 1.12 tables.
-- ☐ Money per kill recorded in game, next to forever-db's coin range.
-- ☐ Creatures forever-db has few recordings for: blend your own loot counts into their drop rates.
+- ☑ Craft costs use the vendor prices you saw in game, including your reputation discount, over the 1.12 tables.
+  (1.12.3: your cheapest everyday price wins; the reagent's hover says "seen in game".)
+- ☑ Money per kill recorded in game, next to forever-db's coin range.
+  (1.12.3: the addon counts a corpse's copper; it replaces forever-db's in gold an hour from 10 kills.)
+- ☑ Creatures forever-db has few recordings for: blend your own loot counts into their drop rates.
+  (1.12.3: under 50 forever-db kills, yours are pooled in; the drop's hover says how many are yours.)
 - Decided (no build): classic look-alike models have no switch of their own. They are a last-resort picture inside
   the model box, which has no switch, and they record nothing.
 - Yours to decide: your saved kill rate (36 an hour) counts as your own setting, so measured kill speed doesn't

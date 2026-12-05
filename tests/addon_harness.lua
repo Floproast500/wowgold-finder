@@ -1461,6 +1461,9 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   -- the app's detail: every zone with spawns, drop counts (seen of kills), respawn, coin range
   local body = f.body.text or ""
   if not body:find("Lives in") then error("detail lacks where it lives: " .. body) end
+  -- the money you looted (the app's test gave the thug 5 kills at 1s 20c), next to the coin range
+  if not body:find("Money you looted: " .. ns.Money(120) .. " a kill (5 kills).", 1, true) then
+    error("detail lacks your money a kill: " .. body) end
   local m2000 = ns.Mob(2000)
   if #ns.MobZones(m2000) == 0 then error("no zones decoded for 2000") end
   local drop1 = ns.MobDrops(m2000)[1]
@@ -2545,6 +2548,15 @@ step("what the game's windows show, and what enemies drop", function()
   fire("LOOT_OPENED")
   LOOT = { { nil, wolf(2) } }
   fire("LOOT_OPENED")
+  -- its money: your gold going up while the window is open, or just after; not later
+  MONEY = MONEY + 35
+  fire("PLAYER_MONEY")
+  fire("LOOT_CLOSED")
+  NOW = NOW + 5
+  MONEY = MONEY + 7
+  fire("PLAYER_MONEY")
+  MONEY = MONEY - 42
+  fire("PLAYER_MONEY")
   LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", wolf(3) }, { "|Hitem:2770::|h[Copper Ore]|h", wolf(3) } }
   fire("LOOT_OPENED")
   fire("LOOT_OPENED")                                        -- the same corpse again
@@ -2559,6 +2571,7 @@ step("what the game's windows show, and what enemies drop", function()
   if not w or w.k ~= 3 or w.i[2589] ~= 2 or w.i[2770] ~= 1 or w.i[2318] then
     error("wolf loot: " .. (w and (w.k .. " corpses, " .. tostring(w.i[2589]) .. " cloth, " .. tostring(w.i[2318]) .. " leather") or "none"))
   end
+  if w.m ~= 35 or w.mk ~= 3 then error("wolf money: " .. tostring(w.m) .. " copper from " .. tostring(w.mk) .. " corpses") end
 end)
 
 step("item names", function()
@@ -3374,6 +3387,8 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
       bp.list.rows[1].scripts.OnClick(bp.list.rows[1], "LeftButton")
       if not bp.detailFrame.shown then error("creature view didn't open") end
       if bp.listView.shown ~= false then fail("the creature view should hide the list's controls") end
+      -- (with the money you looted: the app's test recorded it for every creature but the wolves)
+      if not (bp.detailFrame.body.text or ""):find("Money you looted", 1, true) then fail("the sweep's creature lacks the money line") end
       detailCheck("creature view", bp.detailFrame, "model")
       checkMain(where .. " bestiary creature view")
       states = states + 1
@@ -5235,12 +5250,20 @@ step("every switch in Settings turns its feature off and on again", function()
       local keep = ns.db.loot[1001]
       ns.db.loot[1001] = nil
       NOW = NOW + 1
-      LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", "Creature-0-1-2-3-1001-" .. NOW } }  -- a fresh Coyote
+      local coyote = "Creature-0-1-2-3-1001-" .. NOW  -- a fresh Coyote, with cloth and money
+      LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", coyote }, { nil, coyote } }
       fire("LOOT_OPENED")
+      MONEY = MONEY + 120
+      fire("PLAYER_MONEY")
+      fire("LOOT_CLOSED")
       LOOT = nil
-      local recorded = ns.db.loot[1001] ~= nil
+      local rec = ns.db.loot[1001]
+      local recorded = rec ~= nil and rec.m == 120 and rec.mk == 1
+      MONEY = MONEY - 120
+      fire("PLAYER_MONEY")
       ns.db.loot[1001] = keep  -- leave the records as they were
-      return recorded
+      -- and its records are used only while it's on: the money you looted in a creature's detail
+      return recorded and ns.MobLootedText({ looted = { 120, 12 } }) ~= nil
     end,
     recordRecipes = function()
       local c = ns.Char()

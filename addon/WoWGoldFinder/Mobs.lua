@@ -53,8 +53,12 @@ function ns.Mob(npc)
     family = str(18), respawn = num(19), note = str(21), kills = num(22) or 0, world = num(23) or 0,
     raw = { drops = f[13], spots = f[14], moves = f[15], zones = f[24], elsewhere = f[25] },
   }
-  local lo, hi = (f[20] or ""):match("^(%d+)%.(%d+)$")
+  -- the coin range (forever-db), then ~ the money you looted: copper a kill . kills
+  local coin, mine = (f[20] or ""):match("^([^~]*)~?(.*)$")
+  local lo, hi = (coin or ""):match("^(%d+)%.(%d+)$")
   if lo then m.coin = { tonumber(lo), tonumber(hi) } end
+  local each, kills = (mine or ""):match("^(%d+)%.(%d+)$")
+  if each then m.looted = { tonumber(each), tonumber(kills) } end
   m.min, m.max = m.min or m.max, m.max or m.min
   m.zone = m.map and b.zones and b.zones[m.map] or nil
   m.value = m.money + m.items
@@ -100,7 +104,8 @@ function ns.MobDrops(m)
     local id = tonumber(p[1])
     if id then
       out[#out + 1] = { item = id, chance = (tonumber(p[2]) or 0) / 10000, unit = tonumber(p[3]) or 0, src = p[4],
-                        seen = tonumber(p[5] or ""), of = tonumber(p[6] or ""), grey = p[7] == "1" }
+                        seen = tonumber(p[5] or ""), of = tonumber(p[6] or ""), grey = p[7] == "1",
+                        yours = tonumber(p[8] or "") }  -- (of the kills, yours)
     end
   end
   table.sort(out, function(a, b) return a.chance * a.unit > b.chance * b.unit end)
