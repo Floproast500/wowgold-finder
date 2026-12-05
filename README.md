@@ -4,6 +4,8 @@ Find ways to make gold in WoW: Forever that fit **your** character: your profess
 
 It reads the auction houses through Blizzard's official API, keeps its own price history, and checks what actually **sells** (not just what people ask for) before recommending anything. It plans your gold and your time, finds the best gathering routes for your skill, and comes with an **in-game addon** that brings it all into WoW: prices in tooltips, a panel next to the auction house, and gold-making quests with waypoints, solo or with your party. Everything runs on your own PC; you can also reach it from your phone.
 
+**Using an AI assistant?** Give it this repository's link: [AGENTS.md](AGENTS.md) tells it how to install the app and the addon, walks you through setup with a checklist, and explains how everything works.
+
 ---
 
 ## Contents
