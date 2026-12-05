@@ -323,6 +323,16 @@ the big tables.
   - Switches for XP calibration and node recording.
   - A web layout sweep.
 
+- F8 Pagination (your ask, 5 Dec): every list that shows only part of its rows gets pages: ◀ 81–160 of 6,011 ▶.
+  - The pager sits under the list. It goes back to page 1 when a filter, sort or search changes, and keeps the page
+    across tab switches.
+  - Addon lists: Enemies (80 a page), Market and its search (60), Farming's three lists (40).
+  - Web lists: the Enemies and Market tables, and any other table the server cuts (`offset`/`limit` on the API, with
+    the total).
+  - Any export cap that hides rows from the addon is lifted where the size allows; otherwise the pager says how many
+    the app has.
+  - The overlap sweep covers the pager at every size.
+
 **G. Charts and the item view: never empty**
 - G1 Every item's recent chart ships in Data.lua. With the smaller scope it fits: about 20 MB and 33 MiB at full
   history, a fixed size, with no extra addon folders and no WoW restart.
