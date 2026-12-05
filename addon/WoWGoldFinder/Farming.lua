@@ -205,17 +205,20 @@ end
 local function ewma(old, new, w) if not old then return new end return old * (1 - w) + new * w end
 
 function ns.RecordFight(npc, seconds, mobLevel, gap)
-  local c = ns.db.combat or { kills = 0 }
-  ns.db.combat = c
-  c.kills = (c.kills or 0) + 1
-  c.ts = time()
-  local level = UnitLevel("player") or 1
-  if mobLevel and mobLevel > 0 and seconds > 1 and seconds < 180 then
-    local sample = math.min(5, math.max(0.2, seconds / ns.FightSeconds(mobLevel, level, 1)))
-    c.ratio = ewma(c.ratio, sample, 0.1)
-    c.fights = (c.fights or 0) + 1
+  -- your kill speed (Settings: Time your fights)
+  if ns.FeatureOn("killTiming") then
+    local c = ns.db.combat or { kills = 0 }
+    ns.db.combat = c
+    c.kills = (c.kills or 0) + 1
+    c.ts = time()
+    local level = UnitLevel("player") or 1
+    if mobLevel and mobLevel > 0 and seconds > 1 and seconds < 180 then
+      local sample = math.min(5, math.max(0.2, seconds / ns.FightSeconds(mobLevel, level, 1)))
+      c.ratio = ewma(c.ratio, sample, 0.1)
+      c.fights = (c.fights or 0) + 1
+    end
+    if gap and gap >= 0 and gap < 120 then c.downtime = ewma(c.downtime, gap, 0.1) end
   end
-  if gap and gap >= 0 and gap < 120 then c.downtime = ewma(c.downtime, gap, 0.1) end
   -- farming quests count their creature
   for _, q in pairs(ns.db.quests or {}) do
     if q.task.kind == "farm" and q.task.npc == npc then q.kills = (q.kills or 0) + 1 end
@@ -521,7 +524,7 @@ local function questTip(e, level)
   local gName, gx, gy, gZone, gMap = q[10], q[12], q[13], q[14], q[11]
   local tip = { string.format("%s  (level %d, from level %d)", name, qlevel or 0, need or 1),
     string.format("|cff9fd0ff%d XP at level %d|r%s", e.xp, level, e.xp < full and string.format(" (%d at its own level: you're over 5 levels above it)", full) or "") }
-  if (m.g or 0) > 0 then
+  if (m.g or 0) > 0 and ns.FeatureOn("tipReward") then
     tip[#tip + 1] = string.format("|cff40ff40Gold: about %s|r (%s money + %s in reward items, estimated)", ns.Money(e.gold), ns.Money(money or 0), ns.Money(m.g))
     for _, it in ipairs(m.r or {}) do
       tip[#tip + 1] = string.format("  %s: %s%s", ns.ItemName(it[1]), ns.Money(it[2] or 0), it[3] == 1 and "  |cffaaaaaa(a choice)|r" or "")
@@ -568,25 +571,25 @@ local function questClick(e)
     local st = stops[k]
     ns.db.questStop[q[1]] = k
     ns.PinPlace(st[1], st[2], st[3], st[4])
-    ns.Print(string.format("Pinned for \"%s\": %s in %s (%.0f, %.0f).", name, st[4], st[5] or "?", (st[2] or 0) / 10, (st[3] or 0) / 10))
+    ns.Say("chatPins", string.format("Pinned for \"%s\": %s in %s (%.0f, %.0f).", name, st[4], st[5] or "?", (st[2] or 0) / 10, (st[3] or 0) / 10))
     if k == 1 then
-      if m.o then ns.Print("To do: " .. ns.QuestText(m.o)) end
+      if m.o then ns.Say("chatPins", "To do: " .. ns.QuestText(m.o)) end
       local h = type(q[23]) == "table" and q[23] or nil
-      if h then ns.Print(string.format("Hand it in to %s in %s.", h[1] or "?", h[5] or "?")) end
+      if h then ns.Say("chatPins", string.format("Hand it in to %s in %s.", h[1] or "?", h[5] or "?")) end
     end
     return
   end
   if en and en[3] and (ns.OnQuest(q[1]) or not gMap) then
     ns.PinPlace(en[3], en[4], en[5], en[2])
-    ns.Print(string.format("Pinned %s in %s: hand in \"%s\" there.", en[2] or "?", en[6] or "?", name))
+    ns.Say("chatPins", string.format("Pinned %s in %s: hand in \"%s\" there.", en[2] or "?", en[6] or "?", name))
     return
   end
   if not gMap then return end
   ns.PinPlace(gMap, gx, gy, gName)
-  ns.Print(string.format("Pinned %s in %s for \"%s\".", gName, gZone or "?", name))
-  if m.o then ns.Print("To do: " .. ns.QuestText(m.o)) end
+  ns.Say("chatPins", string.format("Pinned %s in %s for \"%s\".", gName, gZone or "?", name))
+  if m.o then ns.Say("chatPins", "To do: " .. ns.QuestText(m.o)) end
   if en and en[1] ~= gNpc then
-    ns.Print(string.format("You hand it in to %s in %s: click the quest again once you have it to pin them.", en[2] or "?", en[6] or "?"))
+    ns.Say("chatPins", string.format("You hand it in to %s in %s: click the quest again once you have it to pin them.", en[2] or "?", en[6] or "?"))
   end
 end
 
@@ -730,7 +733,7 @@ ns.On("QUEST_ACCEPTED", function(a, b)
       break
     end
   end
-  ns.Print(string.format("You hand that quest in to %s in %s (%.0f, %.0f)%s. Farming -> Quests: click it to pin them.",
+  ns.Say("chatQuests", string.format("You hand that quest in to %s in %s (%.0f, %.0f)%s. Farming -> Quests: click it to pin them.",
     en[2] or "?", en[6] or "?", (en[4] or 0) / 10, (en[5] or 0) / 10, ns.ZoneFlagText(en[3])))
 end)
 ns.On("PLAYER_LEVEL_UP", function() ns.RefreshOpen() end)

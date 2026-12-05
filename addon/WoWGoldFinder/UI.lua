@@ -26,6 +26,21 @@ function ns.Print(msg)
   print("|cffffd700WoW Gold Finder:|r " .. tostring(msg))
 end
 
+-- every feature has a switch in Settings: on unless you turned it off (settings.off[key])
+function ns.FeatureOn(key)
+  local s = ns.db and ns.db.settings
+  return not (s and s.off and s.off[key])
+end
+function ns.SetFeature(key, on)
+  local s = ns.db.settings
+  s.off = s.off or {}
+  s.off[key] = (not on) and true or nil
+end
+-- a chat message of a kind you can switch off (Settings: Chat)
+function ns.Say(kind, msg)
+  if ns.FeatureOn(kind) then ns.Print(msg) end
+end
+
 ns.On("ADDON_LOADED", function(name)
   if name ~= ADDON then return end
   WoWGoldFinderDB = WoWGoldFinderDB or {}
@@ -510,18 +525,27 @@ function ns.ToggleButton(parent, label, get, set, tip)
 end
 
 -- a saved setting that's on or off: "Caption [On]"
-function ns.Switch(parent, caption, get, set, tip)
+function ns.Switch(parent, caption, get, set, tip, o)
   local f = CreateFrame("Frame", nil, parent)
   f:SetHeight(22)
-  f.caption = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  f.caption = f:CreateFontString(nil, "OVERLAY", (o and o.first) and "GameFontHighlight" or "GameFontNormal")
   f.caption:SetText(caption or "")
-  f.caption:SetPoint("LEFT", f, "LEFT", 0, 0)
-  local cw = (caption and caption ~= "") and (stringWidth(f.caption) + 8) or 0
   f.button = ns.Button(f, "Off", 52, nil)
-  f.button:SetPoint("LEFT", f, "LEFT", cw, 0)
+  if o and o.first then
+    -- [On] Label: a list of switches lines up
+    ns.OneLine(f.caption)
+    f.caption:SetJustifyH("LEFT")
+    f.button:SetPoint("LEFT", f, "LEFT", 0, 0)
+    f.caption:SetPoint("LEFT", f.button, "RIGHT", 8, 0)
+    f:SetWidth(60 + stringWidth(f.caption))
+  else
+    f.caption:SetPoint("LEFT", f, "LEFT", 0, 0)
+    local cw = (caption and caption ~= "") and (stringWidth(f.caption) + 8) or 0
+    f.button:SetPoint("LEFT", f, "LEFT", cw, 0)
+    f:SetWidth(cw + 52)
+  end
   f.button.knob = f.button:CreateTexture(nil, "ARTWORK")
   f.button.knob:SetSize(8, 12)
-  f:SetWidth(cw + 52)
   function f:Update()
     local on = get() and true or false
     self.on = on
@@ -546,13 +570,20 @@ function ns.Switch(parent, caption, get, set, tip)
     f:Update()
   end)
   if tip then
-    f.button:SetScript("OnEnter", function(self)
+    local function show(self)
       GameTooltip:SetOwner(self, "ANCHOR_TOP")
       GameTooltip:SetText(caption or "", 1, 0.82, 0)
       GameTooltip:AddLine(type(tip) == "function" and tip() or tip, 1, 1, 1, true)
       GameTooltip:Show()
-    end)
+    end
+    f.button:SetScript("OnEnter", show)
     f.button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    -- [On] Label: the label hovers too
+    if o and o.first then
+      f:EnableMouse(true)
+      f:SetScript("OnEnter", show)
+      f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
   end
   f:Update()
   return f
@@ -826,7 +857,7 @@ function ns.List(parent, rowHeight)
   end
   local function onEnter(r)
     local it = r.data
-    if not it or it.header then return end
+    if not it or it.header or not ns.FeatureOn("rowTips") then return end
     local lines, item = ns.RowTip(it)
     GameTooltip:SetOwner(r, "ANCHOR_RIGHT")
     if item then

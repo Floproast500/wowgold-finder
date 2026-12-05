@@ -41,6 +41,7 @@ local function buyRows()
   local d, rows = ns.Data(), {}
   local bw = atBlackwater()
   local house = bw and "blackwater" or "home"  -- (used for live prices too)
+  if not ns.FeatureOn("ahBuy") then return { { left = "The shopping list is off (Settings -> Advanced)." } } end
   local seen = {}
   for _, q in pairs(ns.db.quests or {}) do
     for i, st in ipairs(q.task.steps or {}) do
@@ -78,6 +79,7 @@ local function buyRows()
 end
 
 local function sellRows()
+  if not ns.FeatureOn("ahSell") then return { { left = "Sell suggestions are off (Settings -> Advanced)." } } end
   local rows = {}
   local counts = {}
   if C_Container then
@@ -265,7 +267,7 @@ local function limitFor(id)
 end
 
 local function recordDeal(id, units, cheapest, limit, why)
-  if units <= 0 then deals[id] = nil return end
+  if units <= 0 or not ns.FeatureOn("ahDeals") then deals[id] = nil return end
   deals[id] = {
     left = string.format("%s: %d under %s", ns.ItemName(id), units, ns.Money(limit)),
     right = ns.Money(cheapest),

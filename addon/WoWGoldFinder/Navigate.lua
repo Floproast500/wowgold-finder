@@ -608,17 +608,17 @@ function ns.StepTerrain()
   st.terrain = not any
   if lift and not st.toldLift then
     st.toldLift = true
-    ns.Print("The way there takes a lift: the purple part of the line. Step on and ride it, then follow the line on.")
+    ns.Say("chatRoute", "The way there takes a lift: the purple part of the line. Step on and ride it, then follow the line on.")
   end
   if partial and st.quest and ns.SkipUnreachableStop and ns.SkipUnreachableStop(st.quest) then
     return  -- a route stop you can't walk to: the next stop's line is on its way
   end
   if partial and not st.warned then
     st.warned = true
-    ns.Print("That spot can't be reached on foot from here (probably a bridge or a lift): the line goes as close as the ground allows, the orange part is the rest.")
+    ns.Say("chatRoute", "That spot can't be reached on foot from here (probably a bridge or a lift): the line goes as close as the ground allows, the orange part is the rest.")
   elseif not st.terrain and not st.warned then
     st.warned = true
-    ns.Print("Part of the way has no walking path (a lift, a bridge or a boat): that part of the line is orange.")
+    ns.Say("chatRoute", "Part of the way has no walking path (a lift, a bridge or a boat): that part of the line is orange.")
   end
   if ns.DrawRouteDots then ns.DrawRouteDots() end
 end
@@ -634,7 +634,7 @@ function ns.WantTerrain(map)
   ns.db.terrainWanted[map] = time()
   if not asked[map] and ns.navState and ns.navState.map == map then
     asked[map] = true
-    ns.Print("The line here follows mapped cliffs only for now: the app is reading this zone's ground. "
+    ns.Say("chatRoute", "The line here follows mapped cliffs only for now: the app is reading this zone's ground. "
       .. "Type /reload in a minute or two for a line that walks around every cliff.")
   end
 end
@@ -659,7 +659,7 @@ function ns.NavigateTo(map, mx, my, label, quest)
   local c, gx, gy = ns.MapToWorld(map, mx, my)
   if not c then ns.navState = nil return end
   local final = { map = map, mx = mx, my = my, label = label }
-  local ride = ns.TravelRide(map, mx * 1000, my * 1000)
+  local ride = ns.FeatureOn("flyTo") and ns.TravelRide(map, mx * 1000, my * 1000) or nil
   if ride and ride.at then
     -- first the flight master (or the dock): the line leads there, then on from where you land
     ns.navState = { cont = tostring(ride.at.cont), gx = ride.at.x, gy = ride.at.y, label = ride.leg.from or label,
@@ -667,7 +667,7 @@ function ns.NavigateTo(map, mx, my, label, quest)
     local now = GetTime and GetTime() or time()
     if ride.text ~= lastRide or now - lastRideAt > 120 then
       lastRide, lastRideAt = ride.text, now
-      ns.Print(ride.text .. ". The line leads to the " .. (ride.leg["do"] == "fly" and "flight master" or "dock") .. " first.")
+      ns.Say("chatRoute", ride.text .. ". The line leads to the " .. (ride.leg["do"] == "fly" and "flight master" or "dock") .. " first.")
     end
   else
     ns.navState = { cont = c, gx = gx, gy = gy, label = label, map = map, quest = quest, final = final }

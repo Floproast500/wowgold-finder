@@ -228,7 +228,7 @@ function ns.TrainingRows(profs, level, only)
           or ns.Badge("later", string.format("from skill %d", nr[3])),
         sub = string.format("%s - %s (%.0f, %.0f)", t[2], t[6] or "?", (t[4] or 0) / 10, (t[5] or 0) / 10),
         tip = tip, due = due,
-        onClick = function() ns.PinPlace(t[3], t[4], t[5], t[2]) ns.Print(string.format("Pinned %s (%s trainer) in %s.", t[2], p.name, t[6] or "?")) end,
+        onClick = function() ns.PinPlace(t[3], t[4], t[5], t[2]) ns.Say("chatPins", string.format("Pinned %s (%s trainer) in %s.", t[2], p.name, t[6] or "?")) end,
       }
     end
   end
@@ -398,7 +398,7 @@ end
 
 -- nodes you really gathered (where, and which kind): the app trusts those spots more
 ns.On("LOOT_OPENED", function()
-  if not GetLootSourceInfo or not ns.db then return end
+  if not GetLootSourceInfo or not ns.db or not ns.FeatureOn("recordNodes") then return end
   local ok, guid = pcall(GetLootSourceInfo, 1)
   guid = ok and ns.Plain(guid) or nil
   if type(guid) ~= "string" then return end

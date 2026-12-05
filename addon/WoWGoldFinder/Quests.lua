@@ -45,7 +45,9 @@ local function setWaypoint(task, i)
   local w = task.waypoints and task.waypoints[i]
   if not w or not task.map then return end
   pinned[task.id] = nil
-  if TomTom and TomTom.AddWaypoint then
+  if not ns.FeatureOn("pins") then
+    -- (map pins are off: the line to follow still leads there)
+  elseif TomTom and TomTom.AddWaypoint and ns.FeatureOn("tomtom") then
     pcall(TomTom.AddWaypoint, TomTom, task.map, w[1] / 1000, w[2] / 1000, { title = task.title .. " (" .. i .. ")" })
   elseif C_Map and C_Map.SetUserWaypoint and UiMapPoint then
     local ok = pcall(C_Map.SetUserWaypoint, UiMapPoint.CreateFromCoordinates(task.map, w[1] / 1000, w[2] / 1000))
@@ -246,11 +248,11 @@ local function arrived(id, q)
       wp[id], nxt[1] / 10, nxt[2] / 10)
   end
   if off then msg = msg .. " |cffff9933" .. find .. " is off: turn it on in your minimap's tracking menu.|r" end
-  ns.Print(msg)
-  if UIErrorsFrame and UIErrorsFrame.AddMessage then
+  ns.Say("chatQuests", msg)
+  if UIErrorsFrame and UIErrorsFrame.AddMessage and ns.FeatureOn("chatQuests") then
     UIErrorsFrame:AddMessage(string.format("Stop %d reached: look around for %s", i, here and here[4] or "nodes"), 0.25, 1, 0.25)
   end
-  if PlaySound and SOUNDKIT and SOUNDKIT.MAP_PING then pcall(PlaySound, SOUNDKIT.MAP_PING) end
+  if PlaySound and SOUNDKIT and SOUNDKIT.MAP_PING and ns.FeatureOn("sounds") then pcall(PlaySound, SOUNDKIT.MAP_PING) end
   setWaypoint(q.task, wp[id])
   ns.UpdateTracker()
 end
@@ -267,13 +269,13 @@ function ns.SkipUnreachableStop(id)
     q.visited = q.visited or {}
     q.visited[i] = time() + 3600
     wp[id] = (bestSpot(q, i))
-    ns.Print("That spot can't be reached on foot from where you are (it's up a cliff or across a bridge): going to the next best one.")
+    ns.Say("chatQuests", "That spot can't be reached on foot from where you are (it's up a cliff or across a bridge): going to the next best one.")
     setWaypoint(q.task, wp[id])
     ns.UpdateTracker()
     return true
   end
   wp[id] = i % #list + 1
-  ns.Print(string.format("Stop %d can't be reached on foot from where you are (it's up a cliff or across a bridge): going to stop %d instead.", i, wp[id]))
+  ns.Say("chatQuests", string.format("Stop %d can't be reached on foot from where you are (it's up a cliff or across a bridge): going to stop %d instead.", i, wp[id]))
   setWaypoint(q.task, wp[id])
   ns.UpdateTracker()
   return true
@@ -347,7 +349,7 @@ function ns.DrawRouteDots()
     local cx, cy = place(c, x, y)
     if cx then dot(cx, cy, s, r, g, b) end
   end
-  for id, q in pairs(ns.db.quests) do
+  for id, q in pairs(ns.FeatureOn("routeDots") and ns.db.quests or {}) do
     if q.task.map then
       for _, s in ipairs(q.task.spots or {}) do mapDot(q.task.map, s[1] / 1000, s[2] / 1000, size, 1, 0.82, 0) end
       local w = q.task.waypoints and q.task.waypoints[wp[id] or 1]
@@ -382,10 +384,10 @@ function ns.Accept(task)
     wp[task.id] = task.dynamic and (bestSpot(q)) or nearestWaypoint(task)
     setWaypoint(task, wp[task.id])
   end
-  ns.Print("Quest accepted: " .. (task.title or "?"))
+  ns.Say("chatQuests", "Quest accepted: " .. (task.title or "?"))
   if task.waypoints and #task.waypoints > 0 then
     local find = findHint(task)
-    ns.Print((task.dynamic and "The map pin always leads to the nearest spot worth checking, and skips spots you've just checked or mined. "
+    ns.Say("chatQuests", (task.dynamic and "The map pin always leads to the nearest spot worth checking, and skips spots you've just checked or mined. "
         or "Follow the map pin from stop to stop. ")
       .. "Yellow dots on your world map: every spot a node can spawn here."
       .. (find and (" Turn on " .. find .. " (minimap tracking) to see the nodes that are up.") or ""))
@@ -407,11 +409,11 @@ function ns.Finish(id, abandoned)
       minutes = math.floor(minutes + 0.5), started = q.accepted, finished = time(),
     })
     while #ns.db.results > 200 do table.remove(ns.db.results, 1) end
-    ns.Print(string.format("Quest complete: %s (%s, %s%s)", q.task.title or "?", ns.Minutes(minutes),
+    ns.Say("chatQuests", string.format("Quest complete: %s (%s, %s%s)", q.task.title or "?", ns.Minutes(minutes),
       q.task.kind == "gather" and "gathered " or (q.task.kind == "farm" and "looted " or "gold change "),
       ns.Money(q.task.kind == "gather" and gathered or (q.task.kind == "farm" and (gathered + math.max(0, GetMoney() - q.money0)))
         or (GetMoney() - q.money0))))
-    if PlaySound and SOUNDKIT then pcall(PlaySound, SOUNDKIT.IG_QUEST_LIST_COMPLETE) end
+    if PlaySound and SOUNDKIT and ns.FeatureOn("sounds") then pcall(PlaySound, SOUNDKIT.IG_QUEST_LIST_COMPLETE) end
   end
   ns.db.quests[id] = nil
   wp[id] = nil
@@ -473,8 +475,23 @@ local function stepLine(q, i)
   return color .. "- " .. what .. "|r" .. suffix, p, what
 end
 
+local function finishDone()
+  if not ns.FeatureOn("autoFinish") then return end
+  for id, q in pairs(ns.db.quests) do
+    local n = #(q.task.steps or {})
+    if n > 0 and ns.StepProgress(q, n, ns.Count) >= 1 and ns.QuestDone(q, ns.Count) then
+      C_Timer.After(0.5, function() if ns.db.quests[id] then ns.Finish(id) end end)
+    end
+  end
+end
+
 function ns.UpdateTracker()
   if not ns.db then return end
+  finishDone()
+  if not ns.FeatureOn("tracker") then
+    if tracker then tracker:Hide() end
+    return
+  end
   if not tracker then
     tracker = ns.Panel("WoWGoldFinderTracker", UIParent, 320, 60, nil)
     tracker:SetPoint("RIGHT", UIParent, "RIGHT", -60, 120)
@@ -516,7 +533,7 @@ function ns.UpdateTracker()
     head:SetPoint("TOPRIGHT", -10, y)
     head.text:SetText(q.task.title or "?")
     head:SetScript("OnClick", function(_, button)
-      if button == "RightButton" then ns.Finish(id, true) ns.Print("Quest abandoned.") else ns.Toggle("quests") end
+      if button == "RightButton" then ns.Finish(id, true) ns.Say("chatQuests", "Quest abandoned.") else ns.Toggle("quests") end
     end)
     head:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_LEFT")
@@ -563,9 +580,6 @@ function ns.UpdateTracker()
       end)
       l:Show()
       y = y - 14
-      if p >= 1 and i == #q.task.steps and ns.QuestDone(q, ns.Count) then
-        C_Timer.After(0.5, function() if ns.db.quests[id] then ns.Finish(id) end end)
-      end
     end
     if q.task.waypoints and #q.task.waypoints > 0 then
       n = n + 1
@@ -641,8 +655,9 @@ ns.On("WGF_READY", function()
           setWaypoint(q.task, wp[id])
         end
         -- gathering: wandered off (mining what your minimap showed)? if a clearly better spot is
-        -- now closer, lead there instead
-        if q.task.dynamic and time() - (q.rechecked or 0) >= 6 then
+        -- now closer, lead there instead (both moves are the "next stop by itself" switch)
+        local auto = ns.FeatureOn("autoAdvance")
+        if auto and q.task.dynamic and time() - (q.rechecked or 0) >= 6 then
           q.rechecked = time()
           local k, score = bestSpot(q)
           local now = spotScore(q, wp[id])
@@ -658,7 +673,7 @@ ns.On("WGF_READY", function()
           local x, y = ns.XY(pos)
           -- arrived, or Blizzard cleared the pin because you got there first
           local cleared = pinned[id] and C_Map.HasUserWaypoint and not C_Map.HasUserWaypoint()
-          if x and (closeTo(map, w, x, y) or (cleared and closeTo(map, w, x, y, 3))) then
+          if auto and x and (closeTo(map, w, x, y) or (cleared and closeTo(map, w, x, y, 3))) then
             arrived(id, q)
           end
         end

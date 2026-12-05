@@ -72,6 +72,15 @@ to move)" asides (their hovers say them). The harness's glance check runs with t
 title/number/tag within 60/16/18 characters, every row has a tooltip, a click opens the details (or the row's own
 view) with a named button for what the click used to do, hints within 64 characters and other page texts within 140.
 
+**A switch for every feature.** Settings → In game has the price chart key and a switch for each common feature
+(tooltips, the auction house, quests and the map, chat, alerts, the minimap button, what's sent to the app); Advanced
+has the rest (each item-tooltip line, the AH panel's Buy and Sell, quests finishing by themselves, TomTom, sounds, the
+other chat messages, what the addon records). 47 switches, all on by default (today's behaviour), each with a short
+label and a one-line hover; both lists scroll and take 1 to 3 columns by width. The harness walks every switch on its
+page: on, the feature works; clicked off, it stops (no tooltip line, no panel, no message, no pin, nothing recorded);
+clicked on, it's back. A switch without a check (or a check without a switch) fails the run. The layout sweep checks
+what scrolls (the switch lists, a row's details) inside its own box too.
+
 **What the sweep can't see (check in game):** text widths are estimates (7.5 px a character for normal text, 6.2 for
 small); a row's title may end in "…" by design (its tooltip has it all); textures, the tracker, the
 minimap button and the world map line aren't checked; `GetUnboundedStringWidth`, `SetResizeBounds` and an empty

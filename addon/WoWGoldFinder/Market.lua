@@ -617,6 +617,7 @@ end
 
 -- after a full scan: say which alerts just triggered (live, at the house you're at)
 ns.On("WGF_SCANNED", function()
+  if not ns.FeatureOn("alerts") then return end
   local here = ns.House and ns.House() or "home"
   for _, a in ipairs(ns.Alerts()) do
     if (a.house or "home") == here and a.kind ~= "buy_signal" then
@@ -632,7 +633,7 @@ end)
 -- at login: alerts the app saw go off since you last looked
 ns.On("WGF_READY", function()
   local d = ns.Data()
-  if not d or ns.db.alertsToldFor == d.generated then return end
+  if not d or ns.db.alertsToldFor == d.generated or not ns.FeatureOn("alerts") then return end
   ns.db.alertsToldFor = d.generated
   local new = unreadEvents()
   for i = 1, math.min(5, #new) do ns.Print("|cff40ff40Alert:|r " .. (new[i].text or "")) end

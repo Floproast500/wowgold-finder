@@ -316,7 +316,7 @@ local function vendorBuyRows(page)
         tip = tip, chartItem = r.item,
         onClick = function()
           if at and ns.PinPlace and ns.PinPlace(at[3], at[4], at[5], at[1]) then
-            ns.Print(string.format("Map pin on %s in %s: buy %d %s at %s each.", at[1], at[2], r.units or 0, name, ns.Money(r.vendor)))
+            ns.Say("chatPins", string.format("Map pin on %s in %s: buy %d %s at %s each.", at[1], at[2], r.units or 0, name, ns.Money(r.vendor)))
           end
         end,
       }

@@ -720,7 +720,7 @@ function ns.PinMailbox(mb)
   end
   ns.PinPlace(map, x, y, "Mailbox")
   local z = ((ns.Data() or {}).zinfo or {})[map]
-  ns.Print(string.format("Pinned a mailbox in %s (%.0f, %.0f)%s.", z and z.name or "this zone", x / 10, y / 10,
+  ns.Say("chatPins", string.format("Pinned a mailbox in %s (%.0f, %.0f)%s.", z and z.name or "this zone", x / 10, y / 10,
     yards and string.format(", about %d yards from %s as the crow flies", yards, mb and "the loop" or "you") or ""))
   return true
 end
@@ -922,6 +922,7 @@ end
 
 -- "Getting there: about 12 min - fly Orgrimmar -> Crossroads (an estimate)", or nil
 function ns.TravelTip(map, x, y)
+  if not ns.FeatureOn("travelTips") then return nil end
   local plan = ns.TravelFromHere(map, x or 500, y or 500)
   if not plan then return nil end
   local via = ns.TravelVia(plan)

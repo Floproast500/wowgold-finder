@@ -137,6 +137,10 @@ function ns.ShareLines(t)
 end
 
 function ns.ShareQuest(t)
+  if not ns.FeatureOn("shareSend") then
+    ns.Print("Posting quests to party chat is off (Settings -> In game).")
+    return
+  end
   if not IsInGroup() then
     ns.Print("You're not in a party.")
     return
@@ -152,7 +156,7 @@ end
 
 local GROUP_CHANNELS = { PARTY = true, RAID = true, INSTANCE_CHAT = true }
 ns.On("CHAT_MSG_ADDON", function(prefix, msg, channel, sender)
-  if prefix ~= PREFIX or not GROUP_CHANNELS[channel] then return end
+  if prefix ~= PREFIX or not GROUP_CHANNELS[channel] or not ns.FeatureOn("shareReceive") then return end
   local me = UnitName("player")
   if sender and me and sender:match("^" .. me) then return end
   inbox[sender] = inbox[sender] or {}
@@ -162,7 +166,7 @@ ns.On("CHAT_MSG_ADDON", function(prefix, msg, channel, sender)
   if q then
     q.from = sender
     ns.incoming[q.id] = q
-    ns.Print(string.format("%s shared a quest: %s  (Party tab -> Shared quests: /wgf party)", sender, q.title or "?"))
+    ns.Say("chatParty", string.format("%s shared a quest: %s  (Party tab -> Shared quests: /wgf party)", sender, q.title or "?"))
     ns.RefreshOpen()
   end
 end)
@@ -201,11 +205,11 @@ ns.On("WGF_READY", function()
   if not s then return end
   local left = ns.PartySyncLeft()
   if left then
-    ns.Print(left > 0 and string.format("Party sync, step 2 of 2: the app is looking up your party. /reload in about %d seconds "
+    ns.Say("chatParty", left > 0 and string.format("Party sync, step 2 of 2: the app is looking up your party. /reload in about %d seconds "
       .. "(or click Reload now in the Party tab).", left) or "Party sync, step 2 of 2: /reload now to load your party's professions.")
     startSyncTicker()
   else
-    if ((ns.Data() or {}).generated or 0) >= (s.ts or 0) then ns.Print("Party synced: your party's professions are loaded.") end
+    if ((ns.Data() or {}).generated or 0) >= (s.ts or 0) then ns.Say("chatParty", "Party synced: your party's professions are loaded.") end
     ns.db.partySync = nil
   end
 end)

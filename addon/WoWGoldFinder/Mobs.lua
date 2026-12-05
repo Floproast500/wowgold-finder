@@ -361,7 +361,7 @@ end
 -- a map pin (and the line to follow) at a place: map id, x/y in permille
 function ns.PinPlace(map, x, y, title)
   if not map or map == 0 or not x then return false end
-  if C_Map and C_Map.SetUserWaypoint and UiMapPoint then
+  if C_Map and C_Map.SetUserWaypoint and UiMapPoint and ns.FeatureOn("pins") then
     local ok = pcall(C_Map.SetUserWaypoint, UiMapPoint.CreateFromCoordinates(map, x / 1000, y / 1000))
     if ok and C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true) end
   end
@@ -381,13 +381,13 @@ function ns.TrackCreature(npc, quiet)
     return false
   end
   local s = spots[ns.NearestSpot(map, spots)]
-  if C_Map and C_Map.SetUserWaypoint and UiMapPoint then
+  if C_Map and C_Map.SetUserWaypoint and UiMapPoint and ns.FeatureOn("pins") then
     local ok = pcall(C_Map.SetUserWaypoint, UiMapPoint.CreateFromCoordinates(map, s[1] / 1000, s[2] / 1000))
     if ok and C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true) end
   end
   if ns.NavigateTo then ns.NavigateTo(map, s[1] / 1000, s[2] / 1000, m.name) end
   ns.db.tracking = { npc = npc, ts = time() }
-  ns.Print(string.format("Tracking %s (level %s) in %s: the map pin is on the nearest of its %d spawn points.",
+  ns.Say("chatPins", string.format("Tracking %s (level %s) in %s: the map pin is on the nearest of its %d spawn points.",
     m.name, ns.MobLevelText(m), m.zone or "?", m.spawns or #spots))
   return true
 end

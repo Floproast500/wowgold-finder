@@ -1,6 +1,7 @@
 -- WoW Gold Finder: settings, on three pages: General (what you spend, used right here, and the app's
 -- own settings: minimum profit, how many crafts, ...; those go to the app at your next /reload, and
--- its new lists come back with the reload after that), In game (switches) and Advanced.
+-- its new lists come back with the reload after that), In game (a switch for every common feature)
+-- and Advanced (the app's other settings, and the rest of the switches).
 local ADDON, ns = ...
 if not CreateFrame then return end
 
@@ -97,17 +98,18 @@ function ns.UpdateText()
 end
 
 -- once per version: tell the player in chat that an update is out, or that one was installed
-ns.On("WGF_READY", function()
+function ns.SayUpdates()
   local u = ns.UpdateInfo()
   local db = ns.db
   if u.done and u.done.to and db.updateSaid ~= "done " .. u.done.to then
     db.updateSaid = "done " .. u.done.to
-    ns.Print(ns.UpdateText())
+    ns.Say("chatUpdates", ns.UpdateText())
   elseif u.latest and db.updateSaid ~= "out " .. u.latest then
     db.updateSaid = "out " .. u.latest
-    ns.Print(string.format("version %s is out. Settings -> \"Update app + addon\" updates both.", u.latest))
+    ns.Say("chatUpdates", string.format("version %s is out. Settings -> \"Update app + addon\" updates both.", u.latest))
   end
-end)
+end
+ns.On("WGF_READY", function() ns.SayUpdates() end)
 
 local function numberBox(page, label, x, y, width, get, set, tip)
   local fs = ns.Text(page, "GameFontHighlight")
@@ -168,43 +170,189 @@ function ns.ParseDate(text, now)
   return time({ year = year, month = m, day = d, hour = tonumber(hh) or 0, min = tonumber(mm) or 0, sec = 0 })
 end
 
+-------------------------------------------------------------------------------
+-- a switch for every in-game feature: on unless you turn it off (ns.FeatureOn). An entry is
+-- {key, label, hover}, or {key, label, hover, get, set} for an older setting with its own key.
+-------------------------------------------------------------------------------
+local TOP = 26          -- the page choice's row
+local NOTE_END = 312    -- where the Advanced page's app settings end (the note takes 2 lines when narrow)
+local function feature(key, label, tip, apply)
+  return { key, label, tip, function() return ns.FeatureOn(key) end,
+           function(v) ns.SetFeature(key, v) if apply then apply(v) end end }
+end
+local function own(key, label, tip, onByDefault, apply)
+  return { key, label, tip,
+           function() if onByDefault then return ns.db.settings[key] ~= false end return ns.db.settings[key] and true or false end,
+           function(v) ns.db.settings[key] = v if apply then apply(v) end end }
+end
+local function panel() if ns.UpdateAHPanel then ns.UpdateAHPanel() end end
+local INGAME_SWITCHES = {
+  { "Tooltips", {
+    own("tooltip", "Prices in item tooltips", "Item tooltips show the app's prices, your plan and live scans."),
+    own("mobTooltip", "Enemy tooltips", "Hovering an enemy shows its drops, gold and XP an hour, how easy it is and its moves.", true),
+    feature("rowTips", "Hover on list rows", "Hovering a row in this window shows more about it."),
+    feature("travelTips", "Travel times in tooltips", "Tooltips say how long it takes to get to a place."),
+  } },
+  { "Auction house", {
+    own("ahPanel", "Auction house panel", "The Gold Finder panel beside the auction house: Buy, Sell and Deals.", false, panel),
+    feature("autoScan", "Scan when it opens", "Scans the auction house (or your tasks' items) when you open it."),
+    feature("ahDeals", "Highlight deals", "Listings under your price limit show under Deals as you search.", panel),
+  } },
+  { "Quests and the map", {
+    feature("tracker", "Quest tracker", "Your Gold Finder quests and their steps on screen.", function() ns.UpdateTracker() end),
+    feature("autoAdvance", "Next stop by itself", "Arriving at a stop moves the pin on to the next one."),
+    feature("pins", "Map pins", "Quests, Track and the Pin buttons put a pin on your map."),
+    own("routeLine", "Line to follow", "A dotted line on your minimap and world map to the next stop.", true,
+      function(v) if not v and ns.NavigateStop then ns.NavigateStop() end end),
+    feature("routeDots", "Route dots on the world map", "A yellow dot for every spot a node can spawn on your route.",
+      function() if ns.DrawRouteDots then ns.DrawRouteDots() end end),
+    feature("flyTo", "Flight paths and boats", "Far away, the line leads to a flight master or a dock first."),
+  } },
+  { "Chat", {
+    feature("chatQuests", "Quest messages", "Quest accepted, stop reached, quest complete."),
+    feature("chatPins", "Pin messages", "What was pinned on your map, and where."),
+    feature("shareSend", "Post quests to party", "Shift-click (or Post to party chat) posts a quest in party chat."),
+    feature("shareReceive", "Quests your party shares", "Quests party members share show under Party, Shared quests."),
+  } },
+  { "Other", {
+    feature("alerts", "Price alerts", "Says in chat when one of your price alerts goes off."),
+    { "hideMinimap", "Minimap button", "The Gold Finder button on your minimap (/wgf opens the window too).",
+      function() return not ns.db.settings.hideMinimap end,
+      function(v) ns.db.settings.hideMinimap = not v if ns.minimap then ns.minimap:SetShown(v) end end },
+    feature("syncGold", "Send your gold to the app", "The app plans with the gold you have."),
+    feature("syncBags", "Send your bags to the app", "Materials in your bags count in the app's plans."),
+    feature("syncBank", "Send your bank to the app", "Materials in your bank count in the app's plans."),
+  } },
+}
+local ADVANCED_SWITCHES = {
+  { "Tooltip lines", {
+    feature("tipBuyers", "What buyers pay", "What buyers pay (or the asking price when nobody has bought at it)."),
+    feature("tipMarket", "Market value and cheapest", "The market value and the cheapest listing."),
+    feature("tipSold", "Sold a day", "How many sell a day."),
+    feature("tipLive", "Live price", "What a scan at the auction house just found."),
+    feature("tipVendor", "Vendor price", "What a vendor pays for it."),
+    feature("tipBlackwater", "Blackwater price", "What it goes for at Blackwater."),
+    feature("tipCraft", "Crafting profit", "What crafting it costs and makes, when you can craft it."),
+    feature("tipPlan", "Your plan's buy limit", "Your plan: buy so many at or under a price."),
+    feature("tipBox", "What's inside", "Clams, trunks and lockboxes: what's inside, and open or sell."),
+    feature("tipAge", "How old the prices are", "Says when the app's prices are over 3 hours old."),
+    feature("tipChart", "Price chart key", "The line saying which click opens the price chart."),
+    feature("tipReward", "Quest reward value", "XP quests: what the money and the reward items are worth."),
+  } },
+  { "Auction house panel", {
+    feature("ahBuy", "Shopping list (Buy)", "Buy: your plan's shopping list and your quests' buys.", panel),
+    feature("ahSell", "Sell suggestions (Sell)", "Sell: what in your bags is worth posting, and at what price.", panel),
+  } },
+  { "Quests", {
+    feature("autoFinish", "Finish quests by themselves", "A quest whose steps are all done finishes and records how it went."),
+    feature("tomtom", "Use TomTom", "With TomTom installed, quest stops use its waypoints."),
+    feature("sounds", "Sounds", "A sound when you reach a stop or finish a quest."),
+  } },
+  { "Messages", {
+    feature("chatRoute", "Line and travel messages", "Lifts, ledges and where to fly on the way."),
+    feature("chatScan", "Scan messages", "What an auction house scan found."),
+    feature("chatParty", "Party messages", "Party sync steps and quests shared with you."),
+    feature("chatUpdates", "Update notices", "Says when a new version is out or was installed."),
+    own("share", "Party addons can accept", "Posting a quest also sends it to party members' addons, so they can accept it."),
+  } },
+  { "What the addon records", {
+    feature("killTiming", "Time your fights", "Measures your kill speed for the farming estimates."),
+    own("recordMoves", "Record enemy moves", "Remembers the moves enemies use (for their tooltips).", true),
+    feature("recordNodes", "Record nodes you gather", "Remembers where you gathered, so routes skip empty spots."),
+  } },
+}
+-- every switch, for the harness and /wgf: {key, label, hover, get, set, page}
+ns.SWITCHES = {}
+for _, x in ipairs({ { INGAME_SWITCHES, "ingame" }, { ADVANCED_SWITCHES, "advanced" } }) do
+  for _, grp in ipairs(x[1]) do
+    for _, sw in ipairs(grp[2]) do
+      ns.SWITCHES[#ns.SWITCHES + 1] = { key = sw[1], label = sw[2], tip = sw[3], get = sw[4], set = sw[5], page = x[2], group = grp[1] }
+    end
+  end
+end
+
+-- the groups' headings and switches in a frame
+local function switchGroups(parent, groups, add)
+  local out = {}
+  for _, grp in ipairs(groups) do
+    local g = { head = ns.OneLine(ns.Text(parent, "GameFontNormal")), switches = {} }
+    g.head:SetText(grp[1])
+    for _, sw in ipairs(grp[2]) do
+      local w = add(ns.Switch(parent, sw[2], sw[4], sw[5], sw[3], { first = true }))
+      w.key = sw[1]
+      g.switches[#g.switches + 1] = w
+    end
+    out[#out + 1] = g
+  end
+  return out
+end
+
+-- lays the groups out from y down in columns (as many as fit, at most 3) -> the y under the last
+local function layoutGroups(frame, groups, y, w)
+  local cols = math.max(1, math.min(3, math.floor((w + 16) / 300)))
+  local colW = math.floor((w - 16 * (cols - 1)) / cols)
+  for _, g in ipairs(groups) do
+    g.head:ClearAllPoints()
+    g.head:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, y)
+    g.head:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -2, y)
+    y = y - 22
+    for n, sw in ipairs(g.switches) do
+      local c, r = (n - 1) % cols, math.floor((n - 1) / cols)
+      sw:ClearAllPoints()
+      sw:SetPoint("TOPLEFT", frame, "TOPLEFT", 14 + c * (colW + 16), y - r * 26)
+      sw:SetWidth(colW - 14)
+      sw.caption:SetWidth(colW - 14 - 60)
+    end
+    y = y - math.ceil(#g.switches / cols) * 26 - 8
+  end
+  return y
+end
+
 -- the Advanced page: the rest of the app's "My Character -> Advanced"
 local function buildAdvanced(page, add)
-  local a = CreateFrame("Frame", nil, page)
-  a:SetAllPoints()
-  a:Hide()
-  page.advanced = a
-  heading(a, "Auction house costs (sent to the app at your next /reload)", -30)
-  add(numberBox(a, "Your faction's AH cut (%):", 14, -52, 50,
+  local box = CreateFrame("Frame", nil, page)
+  box:SetAllPoints()
+  box:Hide()
+  page.advanced = box
+  box.scroll = CreateFrame("ScrollFrame", nil, box, "UIPanelScrollFrameTemplate")
+  box.scroll.scrolls = true
+  box.scroll:SetPoint("TOPLEFT", 0, -TOP)
+  box.scroll:SetPoint("BOTTOMRIGHT", -24, 0)
+  local a = CreateFrame("Frame", nil, box.scroll)
+  a:SetSize(560, 300)
+  box.scroll:SetScrollChild(a)
+  box.content = a
+  heading(a, "Auction house costs (sent to the app at your next /reload)", -4)
+  add(numberBox(a, "Your faction's AH cut (%):", 14, -26, 50,
     function() local r = appSettings().faction_cut return r and math.floor(r * 1000 + 0.5) / 10 end,
     function(v) setApp("faction_cut", math.min(90, math.max(0, v)) / 100) end, "What your faction's auction house keeps of each sale (Forever: 5%)."))
-  add(numberBox(a, "Blackwater cut (%):", 300, -52, 50,
+  add(numberBox(a, "Blackwater cut (%):", 300, -26, 50,
     function() local r = appSettings().blackwater_cut return r and math.floor(r * 1000 + 0.5) / 10 end,
     function(v) setApp("blackwater_cut", math.min(90, math.max(0, v)) / 100) end, "What Blackwater keeps of each sale (Forever: 15%)."))
-  add(numberBox(a, "Deposit, your faction (% of vendor price):", 14, -78, 50,
+  add(numberBox(a, "Deposit, your faction (% of vendor price):", 14, -52, 50,
     function() local r = appSettings().deposit_faction return r and math.floor(r * 100 + 0.5) end,
     function(v) setApp("deposit_faction", math.min(1000, math.max(0, v)) / 100) end,
     "The deposit for a 24-hour posting as a share of what a vendor pays (Forever: 60%). Lost when it doesn't sell."))
-  add(numberBox(a, "Deposit, Blackwater (%):", 14, -104, 50,
+  add(numberBox(a, "Deposit, Blackwater (%):", 14, -78, 50,
     function() local r = appSettings().deposit_blackwater return r and math.floor(r * 100 + 0.5) end,
     function(v) setApp("deposit_blackwater", math.min(1000, math.max(0, v)) / 100) end, "Blackwater's 24-hour deposit (Forever: 300% of the vendor price)."))
   add(ns.Choice(a, "Auction length you post:", {
     { value = 2, label = "2 hours" }, { value = 8, label = "8 hours" }, { value = 24, label = "24 hours" },
-  }, function() return appSettings().post_hours or 24 end, function(v) setApp("post_hours", v) end)):SetPoint("TOPLEFT", 14, -130)
-  heading(a, "Estimates", -164)
-  add(numberBox(a, "Price memory (days):", 14, -186, 40,
+  }, function() return appSettings().post_hours or 24 end, function(v) setApp("post_hours", v) end)):SetPoint("TOPLEFT", 14, -104)
+  heading(a, "Estimates", -138)
+  add(numberBox(a, "Price memory (days):", 14, -160, 40,
     function() return appSettings().history_days end, function(v) setApp("history_days", math.min(14, math.max(1, math.floor(v)))) end,
     "How many days of history count as an item's usual price (for flips and trend targets)."))
-  add(numberBox(a, "Kills an hour:", 300, -186, 50,
+  add(numberBox(a, "Kills an hour:", 300, -160, 50,
     function() return appSettings().kill_rate end, function(v) setApp("kill_rate", math.min(400, math.max(1, v))) end,
     "For skinning and farming estimates until the addon has measured your own kill speed."))
   add(ns.Switch(a, "Collect the other faction's AH:", function() return appSettings().track_other_faction ~= false end,
     function(v) setApp("track_other_faction", v) end,
-    "The app also reads the other faction's auction house (for price comparisons).")):SetPoint("TOPLEFT", 14, -212)
-  heading(a, "Your own dates (for \"Prices from\")", -246)
+    "The app also reads the other faction's auction house (for price comparisons).")):SetPoint("TOPLEFT", 14, -186)
+  heading(a, "Your own dates (for \"Prices from\")", -220)
   local function dateBox(label, x, key)
     local fs = ns.Text(a, "GameFontHighlight")
-    fs:SetPoint("TOPLEFT", x, -268)
+    fs:SetPoint("TOPLEFT", x, -242)
     fs:SetText(label)
     local box = CreateFrame("EditBox", nil, a, "InputBoxTemplate")
     box:SetSize(110, 20)
@@ -240,11 +388,20 @@ local function buildAdvanced(page, add)
     ns.db.appSettings = s
     ns.RefreshOpen()
   end)
-  a.useDates:SetPoint("TOPLEFT", 440, -266)
+  a.useDates:SetPoint("TOPLEFT", 440, -240)
   a.note = ns.Text(a, "GameFontDisableSmall")
-  a.note:SetPoint("TOPLEFT", 14, -300)
-  a.note:SetPoint("TOPRIGHT", -2, -300)
+  a.note:SetPoint("TOPLEFT", 14, -274)
+  a.note:SetPoint("TOPRIGHT", -2, -274)
   a.note:SetText("All of these go to the app with \"Send to the app\" on the General page (it reloads your interface).")
+  box.from, box.to, box.useDates, box.note = a.from, a.to, a.useDates, a.note
+  -- the rest of the in-game switches (the common ones are on the In game page)
+  a.switchHead = heading(a, "More switches (saved right away)", -NOTE_END)
+  box.groups = switchGroups(a, ADVANCED_SWITCHES, add)
+  function box:Layout(w)
+    local cw = math.max(200, w - 24)
+    a:SetWidth(cw)
+    a:SetHeight(-layoutGroups(a, self.groups, -NOTE_END - 24, cw) + 8)
+  end
 end
 
 local function build(page)
@@ -255,8 +412,8 @@ local function build(page)
   -- row 1: which page (no caption); each page starts under it
   page.pageChoice = ns.Choice(page, nil, {
     { value = "general", label = "General", tip = "What you spend, the app's main settings, sending them to the app, updates." },
-    { value = "ingame", label = "In game", tip = "Tooltips, the auction house panel, the line to follow, the minimap button, the price chart key." },
-    { value = "advanced", label = "Advanced", tip = "Auction house cuts and deposits, auction length, estimates, your own dates." },
+    { value = "ingame", label = "In game", tip = "A switch for every feature: tooltips, the auction house, quests and the map, chat." },
+    { value = "advanced", label = "Advanced", tip = "Auction house cuts and deposits, auction length, estimates, your own dates, more switches." },
   }, function() return tab.sub or "general" end, function(v) tab.sub = v ns.RefreshOpen() end)
   page.toolbar = ns.Toolbar(page, 0)
   page.toolbar:Add(page.pageChoice)
@@ -323,22 +480,10 @@ local function build(page)
     "Then /reload (or restart WoW if it says so)." } })
   page.updateBtn:SetPoint("LEFT", page.reload, "RIGHT", 10, 0)
 
-  -- the In game page: switches saved right away
+  -- the In game page: the price chart key, then a switch for every common feature (saved right
+  -- away; they scroll in a small window)
   local g = outer.ingame
-  heading(g, "In game (saved right away)", -30)
-  add(ns.Switch(g, "Price lines in tooltips:", function() return ns.db.settings.tooltip and true or false end,
-    function(v) ns.db.settings.tooltip = v end, "Item tooltips show the app's prices, your plan and live scans.")):SetPoint("TOPLEFT", 14, -52)
-  add(ns.Switch(g, "Auction house panel:", function() return ns.db.settings.ahPanel and true or false end,
-    function(v) ns.db.settings.ahPanel = v if ns.UpdateAHPanel then ns.UpdateAHPanel() end end,
-    "The Gold Finder panel beside the auction house: Buy, Sell and Deals.")):SetPoint("TOPLEFT", 14, -78)
-  add(ns.Switch(g, "Line to follow:", function() return ns.db.settings.routeLine ~= false end,
-    function(v) ns.db.settings.routeLine = v if not v and ns.NavigateStop then ns.NavigateStop() end end,
-    "A dotted line on your minimap and world map from where you are to the next stop: around mapped cliffs and through the passes between zones. Off: map pins only.")):SetPoint("TOPLEFT", 300, -52)
-  add(ns.Switch(g, "Minimap button:", function() return not ns.db.settings.hideMinimap end,
-    function(v) ns.db.settings.hideMinimap = not v if ns.minimap then ns.minimap:SetShown(v) end end,
-    "The Gold Finder button on your minimap (/wgf opens the window too).")):SetPoint("TOPLEFT", 14, -104)
-  -- added in 1.10 (kept after the others: their order is part of the saved layout)
-  add(ns.Choice(page, "Prices from:", {
+  local pricesFrom = add(ns.Choice(page, "Prices from:", {
     { value = "all", label = "All history", tip = "Every snapshot the app has (charts and averages over all of it)." },
     { value = "24h", label = "Last 24h", tip = "Only the last 24 hours of history, counted back from the newest snapshot." },
     { value = "3d", label = "Last 3 days", tip = "Only the last 3 days of history, counted back from the newest snapshot." },
@@ -354,15 +499,22 @@ local function build(page)
       if not s.date_from and not s.date_to then outer.sub = "advanced" ns.RefreshOpen() return end
     end
     setApp("date_range", v)
-  end)):SetPoint("TOPLEFT", 14, -234)
+  end))
+  pricesFrom:SetPoint("TOPLEFT", 14, -234)
   local chart = add(ns.Choice(g, "Price chart:", {
     { value = "alt", label = "Alt-click", tip = "Alt-click any item (bags, chat links, lists) for its price chart." },
     { value = "ctrlalt", label = "Ctrl-Alt-click", tip = "Ctrl and Alt held while clicking an item: its price chart." },
     { value = "off", label = "Off", tip = "No price chart on clicks (/wgf chart <item> still works)." },
   }, function() return ns.db.settings.chartKey or "alt" end, function(v) ns.db.settings.chartKey = v end))
-  chart:SetPoint("TOPLEFT", 14, -130)
-  add(ns.Switch(g, "Enemy tooltips:", function() return ns.db.settings.mobTooltip ~= false end,
-    function(v) ns.db.settings.mobTooltip = v end, "Hovering an enemy shows what it drops, gold and XP an hour at your level, how easy it is for you and the moves it has used.")):SetPoint("TOPLEFT", 300, -78)
+  chart:SetPoint("TOPLEFT", 14, -(TOP + 4))
+  g.scroll = CreateFrame("ScrollFrame", nil, g, "UIPanelScrollFrameTemplate")
+  g.scroll.scrolls = true
+  g.scroll:SetPoint("TOPLEFT", 0, -(TOP + 32))
+  g.scroll:SetPoint("BOTTOMRIGHT", -24, 0)
+  g.content = CreateFrame("Frame", nil, g.scroll)
+  g.content:SetSize(560, 300)
+  g.scroll:SetScrollChild(g.content)
+  g.groups = switchGroups(g.content, INGAME_SWITCHES, add)
   -- in a narrow window the choices' buttons get narrower so they stop at the edge
   page.about = ns.Wrap(ns.Text(page, "GameFontDisableSmall"), 2)
   -- the General page flows like a toolbar (a pair goes on one line when it fits, else on two), then
@@ -380,7 +532,7 @@ local function build(page)
   flow:Add(controls[6], { at = 300 })
   flow:Add(controls[7], { newLine = true })
   flow:Add(controls[8], { newLine = true })
-  flow:Add(controls[13], { newLine = true })
+  flow:Add(pricesFrom, { newLine = true })
   function outer:Layout(w)
     w = w or 600
     self.toolbar:Layout(w)
@@ -391,10 +543,15 @@ local function build(page)
     general.about:SetPoint("TOPLEFT", general.reload, "BOTTOMLEFT", 0, -10)
     general.about:SetWidth(w - 16)
     chart:FitWidth(w - 14)
+    local cw = math.max(200, w - 24)
+    g.content:SetWidth(cw)
+    g.content:SetHeight(-layoutGroups(g.content, g.groups, -2, cw) + 8)
+    self.advanced:Layout(w)
   end
   -- the general page's widgets are reached through the tab's page (as before)
   for _, k in ipairs({ "fixed", "budgetNow", "status", "reload", "updateBtn", "about" }) do outer[k] = page[k] end
   buildAdvanced(outer, add)
+  outer:Layout(ns.PageWidth(outer))
 end
 
 local function refresh(page)
