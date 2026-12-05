@@ -258,10 +258,14 @@ def summary(trip):
 def steps_text(trip):
     """Plain steps for a trip: 'Fly from Orgrimmar to Gadgetzan (about 4 min)'."""
     out = []
-    for leg in (trip or {}).get("legs") or ():
+    legs = (trip or {}).get("legs") or ()
+    for k, leg in enumerate(legs):
         m = max(1, round(leg["s"] / 60))
         if leg["do"] == "walk":
-            out.append(f"Walk to {leg['to']} (about {m} min)" if leg.get("to") else f"Walk there (about {m} min)")
+            nxt = legs[k + 1]["do"] if k + 1 < len(legs) else None
+            to = (f"the flight master in {short(leg['to'])}" if nxt == "fly" else
+                  f"the {nxt} in {short(leg['to'])}" if nxt in RIDES else leg.get("to"))
+            out.append(f"Walk to {to} (about {m} min)" if leg.get("to") else f"Walk there (about {m} min)")
         elif leg["do"] == "fly":
             out.append(f"Fly from {short(leg['from'])} to {short(leg['to'])} (about {max(1, round(leg['ride'] / 60))} min)")
         else:

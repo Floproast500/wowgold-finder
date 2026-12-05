@@ -438,7 +438,8 @@ class Pipeline(unittest.TestCase):
             self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (1, 2))  # your class and race in game
             self.assertEqual(self.app.db.scalar("SELECT object_id FROM node_seen"), 1732)  # a node you mined
             # the flight paths you know, read from your flight map
-            self.assertEqual(self.app.db.kv_get("flights"), {"Sentinel Hill, Westfall": True, "Stormwind, Elwynn": False})
+            self.assertEqual(self.app.db.kv_get("flights"), {"Sentinel Hill, Westfall": True, "Stormwind, Elwynn": False,
+                                                             "Lakeshire, Redridge": True, "Darkshire, Duskwood": False})
             # settings and stars changed in game reach the app
             self.assertEqual((p["min_profit_gold"], p["min_roi"], p["own_value"]), (3, 0.25, "free"))
             self.assertIn("2770", p["watchlist"])

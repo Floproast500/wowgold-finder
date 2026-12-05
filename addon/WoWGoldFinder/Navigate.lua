@@ -831,14 +831,24 @@ end
 -- the flight paths you know, read from your flight map: travel times (here and in the app, after
 -- the next /reload) use only these on a continent whose flight map you've opened
 ns.On("TAXIMAP_OPENED", function()
-  if not (NumTaxiNodes and TaxiNodeName and ns.Char) then return end
-  local c = ns.Char()
+  local c = ns.Char and ns.Char()
   if not c then return end
   c.flights = c.flights or {}
-  for i = 1, ns.Plain(NumTaxiNodes()) or 0 do
-    local name = ns.Plain(TaxiNodeName(i))
-    local kind = TaxiNodeGetType and ns.Plain(TaxiNodeGetType(i))
-    if type(name) == "string" and name ~= "" then c.flights[name] = kind ~= "NONE" end
+  if NumTaxiNodes and TaxiNodeName then
+    for i = 1, ns.Plain(NumTaxiNodes()) or 0 do
+      local name = ns.Plain(TaxiNodeName(i))
+      local kind = TaxiNodeGetType and ns.Plain(TaxiNodeGetType(i))
+      if type(name) == "string" and name ~= "" then c.flights[name] = kind ~= "NONE" end
+    end
+  elseif C_TaxiMap and C_TaxiMap.GetAllTaxiNodes and GetTaxiMapID then
+    -- the newer flight map API: state 2 (Enum.FlightPathState.Unreachable) is a path you don't know
+    local ok, nodes = pcall(C_TaxiMap.GetAllTaxiNodes, GetTaxiMapID())
+    for _, n in ipairs(ok and type(nodes) == "table" and nodes or {}) do
+      local name = ns.Plain(n.name)
+      if type(name) == "string" and name ~= "" then c.flights[name] = ns.Plain(n.state) ~= 2 end
+    end
+  else
+    return
   end
   ns.flightsVersion = (ns.flightsVersion or 0) + 1
 end)

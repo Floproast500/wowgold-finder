@@ -92,7 +92,9 @@ class Trips(unittest.TestCase):
         self.assertLess(trip["s"], 600)
         self.assertGreater(trip["s"], 320 + 2 * travel.FLIGHT_OVERHEAD)
         self.assertEqual(travel.summary(trip), "fly Orgrimmar → Gadgetzan")
-        self.assertIn("Fly from Orgrimmar to Gadgetzan (about 5 min)", travel.steps_text(trip))
+        steps = travel.steps_text(trip)
+        self.assertIn("Fly from Orgrimmar to Gadgetzan (about 5 min)", steps)
+        self.assertTrue(steps[0].startswith("Walk to the flight master in Orgrimmar"), steps)
         # walking all the way is much slower
         self.assertGreater(t.walk_seconds(self.pt(t, DUROTAR_ORG), self.pt(t, TANARIS_GADGET)), 3 * trip["s"])
 
@@ -131,7 +133,9 @@ class Trips(unittest.TestCase):
         self.assertEqual(len(zep), 1)
         self.assertEqual((zep[0]["from"], zep[0]["to"]), ("Orgrimmar, Durotar", "Grom'gol, Stranglethorn"))
         self.assertEqual(zep[0]["s"], 80 + 150 + travel.BOARD_OVERHEAD)
-        self.assertTrue(any("Take the zeppelin from Orgrimmar to Grom'gol" in s for s in travel.steps_text(trip)))
+        steps = travel.steps_text(trip)
+        self.assertTrue(any("Take the zeppelin from Orgrimmar to Grom'gol" in s for s in steps))
+        self.assertTrue(steps[0].startswith("Walk to the zeppelin in Orgrimmar"), steps)
         # the Alliance takes their own boat (Theramore), never the Horde's zeppelin
         a = travel.Travel(self.data, "alliance", 45)
         kinds = [leg["do"] for leg in a.trip(a.point(*DUROTAR_ORG), a.point(*STV_GROMGOL))["legs"]]

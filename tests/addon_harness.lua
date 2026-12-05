@@ -1491,6 +1491,16 @@ step("quest stops, fishing pools, flight paths (D2)", function()
   fire("TAXIMAP_OPENED")
   local fl = ns.Char().flights or {}
   if fl["Sentinel Hill, Westfall"] ~= true or fl["Stormwind, Elwynn"] ~= false then error("flight paths not recorded") end
+  -- a client with only the newer flight map API
+  NumTaxiNodes, TaxiNodeName, TaxiNodeGetType = nil, nil, nil
+  GetTaxiMapID = function() return 1415 end
+  C_TaxiMap = { GetAllTaxiNodes = function() return { { name = "Lakeshire, Redridge", state = 1 }, { name = "Darkshire, Duskwood", state = 2 } } end }
+  fire("TAXIMAP_OPENED")
+  fl = ns.Char().flights
+  if fl["Lakeshire, Redridge"] ~= true or fl["Darkshire, Duskwood"] ~= false or fl["Sentinel Hill, Westfall"] ~= true then
+    error("flight paths (C_TaxiMap) not recorded")
+  end
+  GetTaxiMapID, C_TaxiMap = nil, nil
 end)
 
 step("quests, trainers, holidays (forever-db)", function()
