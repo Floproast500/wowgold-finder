@@ -333,6 +333,28 @@ the big tables.
     the app has.
   - The overlap sweep covers the pager at every size.
 
+- F9 One look per element (your ask, 5 Dec):
+  - Back is the arrow button left of the title on every detail. The shared detail's "Back" text button (UI.lua:732)
+    goes.
+  - Buttons, switches, drop-downs, pagers, empty notes, headers and tags each come from one shared helper.
+  - A harness check fails any page that builds its own variant.
+  - The web app does the same.
+- F10 Every drill-down follows the Enemies detail (your ask, 5 Dec: "a really good example for the readability and
+  should be a standard for all of the item drilldowns"). Layout:
+  - **Header:** arrow back, title, and the actions on the right.
+  - **Portrait on the left:** an item's icon art, large, with its quality colour (a creature's 3D model; a profession
+    or zone icon for crafts and routes).
+  - **Beside it, short lines, one fact each,** with key numbers coloured and the rest grey:
+    - what it is: quality, type, item level, binding, stack, vendor price;
+    - the deal in one line;
+    - the price at each house, what buyers paid, sold a day, sells within;
+    - how sure the numbers are.
+  - **Then sections as tidy lists:** name left, number right, more on hover. For example Vendors, Reagents, Where to
+    sell, Steps, Listings.
+
+  One shared detail helper serves Deals, Crafting, Plan, Market, the AH panel, Gathering, Farming and Enemies. The
+  item view (G) uses the same header and portrait. The web app's drawers follow the same order.
+
 **G. Charts and the item view: never empty**
 - G1 Every item's recent chart ships in Data.lua. With the smaller scope it fits: about 20 MB and 33 MiB at full
   history, a fixed size, with no extra addon folders and no WoW restart.
@@ -382,6 +404,25 @@ the big tables.
   - The character key survives an empty realm name.
   - Warn on `SAVED_VARIABLES_TOO_LARGE`.
 
+- ☑ H1–H4 merged 5 Dec (9f0ca1c).
+- H5 Follow-ups the H builder proposed (best practice, so taken):
+  - Hide Blizzard's post-error popup when the error is ours.
+  - A Confirm post that times out says so.
+  - An over-limit refusal searches again.
+  - Half-received party quests are dropped after a minute.
+  - Party surnames get the same empty-realm fallback.
+  - The Sell row shows the whole-silver price Post will use (F's row text).
+- In-game checks for the 1.12 notes:
+  - `SupportsCopperValues` and the AUCTION_DURATION strings.
+  - A copper-priced gear post through Blizzard's Sell tab.
+  - The post warning: Blizzard's popup flashes and closes, then Confirm post.
+  - `/console taintLog 1` and a Post: no "action failed".
+  - A COMMODITY_PRICE_UPDATED logger and a multi-price buy.
+  - QueryOwnedAuctions from a timer (is buyoutAmount per unit?).
+  - In a party: InChatMessagingLockdown in the world and a dungeon; 12 SendAddonMessage results; loadDeprecationFallbacks.
+  - The UnitFullName realm, GetRealmName and the CHAT_MSG_ADDON sender format.
+  - COMMODITY_PURCHASED and ITEM_PURCHASED fire on buys.
+
 **I. New users: keyless, nothing to set up** (roadmap research)
 - I1 Snapshot hygiene:
   - Strip `update_check`, `update_result`, `flights`, `prof_caps` and `party_roster_tried` (other players' names)
@@ -419,6 +460,18 @@ the big tables.
   - Ruleset and faction are prefilled from the addon when it has seen the character. Settings keeps the same guide.
   - Shared prices cover PvP (all current users). Other rulesets are told plainly that they need their own key.
 
+**L. Creature models always load** (your ask, 5 Dec)
+- L1 Every creature view shows its 3D model.
+  - Load it by display ID (`SetDisplayInfo`, as Blizzard's own UI does), not by `SetCreature`, which only draws
+    creatures the game has seen nearby.
+  - Display IDs come from cMaNGOS classic-db (GPL-3.0, credited), checked against the Forever client's
+    CreatureDisplayInfo, and ship prebuilt with the bestiary.
+  - Forever's own creatures: the addon notes the display ID of any creature you target or mouse over, and the app
+    adds it.
+  - With no ID known: `SetCreature` after asking the game to load the creature, with retries.
+- L2 A loading spinner (the game's own `LoadingSpinnerTemplate`) shows until the model has loaded. If none can load,
+  the box says so in a few words: never an empty box.
+
 **J. Bug batch**
 - J1 One "prices are old" rule (2 h) for the tooltip, Mobs and Core.
 - J2 "Shift-click: post to party" hints only when posting to party is on.
@@ -447,12 +500,12 @@ the big tables.
   `CLAUDE.md` points Claude Code at it, and a test keeps its routes, options and commands in step with the code.
 
 **Releases:**
-- **1.12:** E validated on GitHub, F, G, H, I1–I3 and J, merged and tested. AGENTS.md rechecked
+- **1.12 (one release, 6 Dec overnight; you approved all best-practice calls):** E validated on GitHub, F, G, H,
+  H5, I, J, K and L, merged and tested; `tools/release.py` bumps, checks, builds and publishes. AGENTS.md rechecked
   against what shipped (Settings name, first-start setup, the feed).
   1. Bump the version.
   2. Restart the service so a full static sync runs.
   3. Build the packages and publish the release.
-- **1.13:** K plus the remaining I.
 - In-game checks are listed in each release's notes.
 
 ## Standing rules

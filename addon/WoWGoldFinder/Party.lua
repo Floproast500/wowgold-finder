@@ -136,6 +136,76 @@ function ns.ShareLines(t)
   return lines
 end
 
+-------------------------------------------------------------------------------
+-- a quest for party members' addons goes in parts. The game lets each prefix send 10 messages at
+-- once, then 1 a second, and blocks addon chat in some places (InChatMessagingLockdown): parts wait
+-- their turn, a part the game held back is tried again, and a quest that couldn't go out is said
+-- in one line.
+-------------------------------------------------------------------------------
+local BURST, GAP, TRIES = 10, 1, 5
+local outbox = {}                        -- parts waiting, in order: {msg, channel, job, tries}
+local tokens, filledAt, waiting = BURST, 0, false
+
+local function locked()
+  local f = C_ChatInfo and C_ChatInfo.InChatMessagingLockdown
+  return f ~= nil and ns.Plain(f()) == true
+end
+
+-- what SendAddonMessage said: "ok", "wait" (held back: try again) or "no"
+local function outcome(r)
+  r = ns.Plain(r)
+  local R = Enum and Enum.SendAddonMessageResult or {}
+  if r == nil or r == true or r == (R.Success or 0) then return "ok" end
+  if r == (R.AddonMessageThrottle or 3) or r == (R.ChannelThrottle or 8) then return "wait" end
+  return "no"
+end
+
+local function notSent(job)
+  if job.failed then return end
+  job.failed = true
+  ns.Print(string.format("Couldn't send %s to your party's addons.", job.title))
+end
+
+local sendParts
+local function sendLater()
+  if waiting then return end
+  waiting = true
+  C_Timer.After(GAP, function()
+    waiting = false
+    sendParts(true)
+  end)
+end
+
+-- tick: a second has gone by since the last part was held back
+sendParts = function(tick)
+  local now = GetTime()
+  tokens = math.min(BURST, tokens + (now - filledAt) / GAP)
+  filledAt = now
+  if tick then tokens = math.max(tokens, 1) end
+  while outbox[1] do
+    local part = outbox[1]
+    if part.job.failed then
+      table.remove(outbox, 1)
+    elseif locked() then
+      notSent(part.job)
+    elseif tokens < 1 then
+      return sendLater()
+    else
+      tokens = tokens - 1
+      local ok, r = pcall(C_ChatInfo.SendAddonMessage, PREFIX, part.msg, part.channel)
+      local said = ok and outcome(r) or "no"
+      if said == "ok" then
+        table.remove(outbox, 1)
+      elseif said == "wait" and part.tries < TRIES then
+        part.tries, tokens = part.tries + 1, 0
+        return sendLater()
+      else
+        notSent(part.job)
+      end
+    end
+  end
+end
+
 function ns.ShareQuest(t)
   if not ns.FeatureOn("shareSend") then
     ns.Print("Posting quests to party chat is off.")
@@ -145,20 +215,35 @@ function ns.ShareQuest(t)
     ns.Print("You're not in a party.")
     return
   end
-  local channel = ns.GroupChannel()
-  for _, line in ipairs(ns.ShareLines(t)) do SendChatMessage(line, channel) end
-  if ns.db.settings.share and C_ChatInfo and C_ChatInfo.SendAddonMessage then
-    for _, chunk in ipairs(ns.Chunk(ns.EncodeQuest(t), 240)) do
-      C_ChatInfo.SendAddonMessage(PREFIX, chunk, channel)
-    end
+  local title = plain(t.title or "the quest")
+  if locked() then
+    ns.Print(string.format("Party chat is blocked here: %s wasn't shared.", title))
+    return
   end
+  local channel = ns.GroupChannel()
+  local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+  for _, line in ipairs(ns.ShareLines(t)) do send(line, channel) end
+  if ns.db.settings.share and C_ChatInfo and C_ChatInfo.SendAddonMessage then
+    local job, parts = { title = title }, ns.Chunk(ns.EncodeQuest(t), 240)
+    if #parts > ns.MAX_PARTS then return notSent(job) end
+    for _, part in ipairs(parts) do outbox[#outbox + 1] = { msg = part, channel = channel, job = job, tries = 0 } end
+    sendParts()
+  end
+end
+
+-- is a message from you? The sender is "Name-Realm" (or "Name"), compared whole: Bob isn't Bobby
+local function fromMe(sender)
+  local _, name, realm = ns.CharKey()
+  if type(sender) ~= "string" or not name then return false end
+  if sender == name then return true end
+  if not realm then return sender:match("^(.-)%-") == name end
+  return sender == name .. "-" .. realm or sender == name .. "-" .. (realm:gsub("[%s%-]", ""))
 end
 
 local GROUP_CHANNELS = { PARTY = true, RAID = true, INSTANCE_CHAT = true }
 ns.On("CHAT_MSG_ADDON", function(prefix, msg, channel, sender)
   if prefix ~= PREFIX or not GROUP_CHANNELS[channel] or not ns.FeatureOn("shareReceive") then return end
-  local me = UnitName("player")
-  if sender and me and sender:match("^" .. me) then return end
+  if fromMe(sender) then return end
   inbox[sender] = inbox[sender] or {}
   local full = ns.Unchunk(inbox[sender], msg)
   if not full then return end

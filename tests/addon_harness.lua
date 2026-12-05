@@ -1916,19 +1916,22 @@ step("item names", function()
 end)
 
 step("your own auction house buys are saved for the app (not demand)", function()
+  -- (H2) the game names what was bought: COMMODITY_PURCHASED (item, how many) and ITEM_PURCHASED
+  -- (item), from our Buy or Blizzard's; a bid on the last item searched is no clue to what was bought
   WoWGoldFinderDB.ahBuys = nil
   C_AuctionHouse.ConfirmCommoditiesPurchase(2589, 20)
   fire("COMMODITY_PURCHASE_SUCCEEDED")
+  fire("COMMODITY_PURCHASED", 2589, 20)
   C_AuctionHouse.ConfirmCommoditiesPurchase(2592, 5)
   fire("COMMODITY_PURCHASE_FAILED")                  -- not bought: not saved
-  fire("COMMODITY_PURCHASE_SUCCEEDED")
-  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 15215 })
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 4306 }) -- (searched last, but not what was bought)
   C_AuctionHouse.PlaceBid(77, 5000)
   fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 77)
+  fire("ITEM_PURCHASED", 15215)
   local b = WoWGoldFinderDB.ahBuys or {}
   if #b ~= 2 then error("saved " .. #b .. " buys, wanted 2") end
   if b[1].item ~= 2589 or b[1].qty ~= 20 or not b[1].ts or not b[1].house then error("commodity buy saved wrong") end
-  if b[2].item ~= 15215 or b[2].qty ~= 1 then error("gear buy saved wrong") end
+  if b[2].item ~= 15215 or b[2].qty ~= 1 then error("gear buy saved wrong: " .. tostring(b[2].item)) end
 end)
 
 -- where a region sits, from the anchors and sizes the stubs recorded: left, right, top, bottom with
@@ -2594,11 +2597,21 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   WoWGoldFinderDB.ahBuys = {}
   -- every call to the auction house that searches, buys, cancels or posts
   local calls, keep = {}, {}
+  local pressing  -- the button being clicked
+  -- (Forever refuses a purchase or post from a button that was disabled before the call: the call
+  -- comes first, the repaint after)
+  local CALLED_ON_CLICK = { StartCommoditiesPurchase = true, ConfirmCommoditiesPurchase = true, PlaceBid = true,
+                            PostCommodity = true, PostItem = true, ConfirmPostCommodity = true, ConfirmPostItem = true }
   for _, n in ipairs({ "SendSearchQuery", "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase",
-                       "PlaceBid", "PostCommodity", "PostItem", "GetNumItemSearchResults", "GetItemSearchResultInfo" }) do
+                       "PlaceBid", "PostCommodity", "PostItem", "ConfirmPostCommodity", "ConfirmPostItem",
+                       "GetNumItemSearchResults", "GetItemSearchResultInfo" }) do
     keep[n] = ah[n]
     if n:find("^Get") then ah[n] = keep[n] else
-      ah[n] = function(...) calls[#calls + 1] = { n, ... } if keep[n] then return keep[n](...) end end
+      ah[n] = function(...)
+        if CALLED_ON_CLICK[n] and pressing and pressing.enabled == false then error(n .. " called from a disabled button") end
+        calls[#calls + 1] = { n, ... }
+        if keep[n] then return keep[n](...) end
+      end
     end
   end
   local function count(n) local c = 0 for _, x in ipairs(calls) do if x[1] == n then c = c + 1 end end return c end
@@ -2606,9 +2619,18 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   local BUYPOST = { ConfirmCommoditiesPurchase = true, PlaceBid = true, PostCommodity = true, PostItem = true }
   local function press(b)
     local before = #calls
+    pressing = b
     b.scripts.OnClick(b, "LeftButton")
-    local n = 0
-    for k = before + 1, #calls do if BUYPOST[calls[k][1]] then n = n + 1 end end
+    pressing = nil
+    local n, made = 0, false
+    for k = before + 1, #calls do
+      if calls[k][1] == "CreateFromBagAndSlot" then made = true end
+      if BUYPOST[calls[k][1]] then
+        n = n + 1
+        -- (H1) Forever blocks a post from a click that made its own item location
+        if made then error("the click made an item location before " .. calls[k][1]) end
+      end
+    end
     if n > 1 then error("one click made " .. n .. " purchases or posts") end
   end
   local function said(n, pattern) return table.concat(printed, "\n", n + 1):find(pattern) ~= nil end
@@ -2670,19 +2692,33 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   press(b)
   fire("COMMODITY_PRICE_UPDATED", 100, 1600)
   if count("CancelCommoditiesPurchase") ~= 2 then error("a total over 15 x the limit wasn't refused") end
+  -- (H2) a total over what the listed 15 came to (10 at 80c and 5 at 1s: 13s) is refused, though
+  -- its average (93c) and total (14s) are under the limit: cheaper ones went first, so some of these
+  -- cost over 1s each. The listings are looked up again.
+  n = #printed
+  local q0 = count("SendSearchQuery")
+  press(b)
+  fire("COMMODITY_PRICE_UPDATED", 93, 1400)
+  if count("CancelCommoditiesPurchase") ~= 3 or count("ConfirmCommoditiesPurchase") ~= 0 then
+    error("a total over the listings Buy counted on wasn't refused and cancelled: " .. label(b))
+  end
+  if not said(n, "more than the 13.-listed: nothing bought") then error("no message for a total over the listings: " .. printed[#printed]) end
+  if count("SendSearchQuery") ~= q0 + 1 or label(b) ~= "Searching..." then error("after a total over the listings they should be looked up again") end
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 990001)
+  if label(b) ~= "Buy 15" then error("after the fresh listings Buy should be back: " .. label(b)) end
 
   -- no price, or no answer in time: cancelled
   n = #printed
   press(b)
   fire("COMMODITY_PRICE_UNAVAILABLE")
-  if count("CancelCommoditiesPurchase") ~= 3 or not said(n, "No price") then error("an unavailable price wasn't cancelled") end
+  if count("CancelCommoditiesPurchase") ~= 4 or not said(n, "No price") then error("an unavailable price wasn't cancelled") end
   local keepAfter, timers = C_Timer.After, {}
   C_Timer.After = function(_, fn) timers[#timers + 1] = fn end
   press(b)
   C_Timer.After = keepAfter
   NOW = NOW + 6
   for _, fn in ipairs(timers) do fn() end
-  if count("CancelCommoditiesPurchase") ~= 4 then error("no answer in time wasn't cancelled") end
+  if count("CancelCommoditiesPurchase") ~= 5 then error("no answer in time wasn't cancelled") end
   if label(b) ~= "Buy 15" then error("after a timeout Buy should be back: " .. label(b)) end
 
   -- too little gold: refused before asking, or when the price comes back
@@ -2694,14 +2730,14 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   MONEY = keepMoney
   press(b)
   MONEY = 1000
-  fire("COMMODITY_PRICE_UPDATED", 90, 1350)
+  fire("COMMODITY_PRICE_UPDATED", 87, 1300)
   MONEY = keepMoney
-  if count("CancelCommoditiesPurchase") ~= 5 or count("ConfirmCommoditiesPurchase") ~= 0 then error("a price over your gold wasn't refused and cancelled") end
+  if count("CancelCommoditiesPurchase") ~= 6 or count("ConfirmCommoditiesPurchase") ~= 0 then error("a price over your gold wasn't refused and cancelled") end
 
-  -- at or under the limit: Confirm buys the 15, once
+  -- at or under the limit, and no more than the listings came to: Confirm buys the 15, once
   press(b)
-  fire("COMMODITY_PRICE_UPDATED", 90, 1350)
-  if not label(b):find("^Confirm: 15 for 13s 50c$") or b.enabled == false then error("Confirm: " .. label(b)) end
+  fire("COMMODITY_PRICE_UPDATED", 87, 1300)
+  if not label(b):find("^Confirm: 15 for 13s 0c$") or b.enabled == false then error("Confirm: " .. label(b)) end
   layoutCheck("AH panel (details: Confirm)", panel, panel:GetWidth(), panel:GetHeight())
   n = #printed
   press(b)
@@ -2712,13 +2748,15 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   if count("ConfirmCommoditiesPurchase") ~= 1 then error("more clicks bought again") end
   fire("COMMODITY_PURCHASE_SUCCEEDED")
   if not said(n, "Bought 15") then error("no message after the buy") end
+  -- (the game says what was bought after it says the buy went through: Buy counts it then)
+  fire("COMMODITY_PURCHASED", 990001, 15)
   fire("COMMODITY_SEARCH_RESULTS_UPDATED", 990001)
   if label(b) ~= "Buy 5" then error("after buying 15 of 20, Buy should offer the 5 left: " .. label(b)) end
 
-  -- gear: one click buys the cheapest at or under the limit (not your own, not bid-only)
+  -- gear: one click buys the cheapest at or under the limit (not your own or your alts', not bid-only)
   local ITEMS = { { auctionID = 1, buyoutAmount = 6000 }, { auctionID = 2, buyoutAmount = 4500, quantity = 1 },
                   { auctionID = 3, buyoutAmount = 3000, containsOwnerItem = true }, { auctionID = 4, buyoutAmount = 4000, quantity = 1 },
-                  { auctionID = 5, bidAmount = 100 } }
+                  { auctionID = 5, bidAmount = 100 }, { auctionID = 7, buyoutAmount = 3500, quantity = 1, containsAccountItem = true } }
   ah.GetNumItemSearchResults = function() return #ITEMS end
   ah.GetItemSearchResultInfo = function(_, i) return ITEMS[i] end
   d, b = open({ left = "Probe gear", item = 990002, trade = { kind = "buy", item = 990002, qty = 1, max = 5000 } })
@@ -2729,14 +2767,19 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   local bid = last("PlaceBid")
   if count("PlaceBid") ~= 1 or bid[2] ~= 4 or bid[3] ~= 4000 then error("gear should be bought once, the cheapest at or under the limit (auction 4)") end
   fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 4)
+  fire("ITEM_PURCHASED", 990002)
   ITEMS = { { auctionID = 6, buyoutAmount = 9000, quantity = 1 } }
   d, b = open({ left = "Probe gear 2", item = 990004, trade = { kind = "buy", item = 990004, qty = 1, max = 5000 } })
   fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 990004 })
   press(b)
   if count("PlaceBid") ~= 1 then error("gear over the limit was bought") end
 
-  -- Post: the bag stack, at the suggested price, with the right call for its kind
-  ItemLocation = { CreateFromBagAndSlot = function(_, bag, slot) return { bag = bag, slot = slot } end }
+  -- Post: the bag stack, at the suggested price, with the right call for its kind. (H1) Its item
+  -- location is made when the button is painted, never in the click (press checks)
+  ItemLocation = { CreateFromBagAndSlot = function(_, bag, slot)
+    calls[#calls + 1] = { "CreateFromBagAndSlot", bag, slot }
+    return { bag = bag, slot = slot }
+  end }
   Enum.ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 }
   ah.GetItemCommodityStatus = function(loc) return loc.bag == 0 and 2 or 1 end
   ah.CalculateCommodityDeposit = function(_, _, qty) return 3 * qty end
@@ -2767,13 +2810,98 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   n = #printed
   fire("AUCTION_HOUSE_AUCTION_CREATED", 99)
   if not said(n, "Posted 40") then error("no message after posting") end
-  d, b = open({ left = "Probe post gear", item = 990003, trade = { kind = "post", item = 990003, qty = 1, price = 2500 } })
+  -- (H1) gear goes up in whole silver (the auction house can refuse copper on gear), rounded down so
+  -- it stays under the listing it undercuts: 25s 67c is posted at 25s
+  local gear = { left = "Probe post gear", item = 990003, trade = { kind = "post", item = 990003, qty = 1, price = 2567 } }
+  d, b = open(gear)
+  if label(b) ~= "Post 1 at " .. plainText(ns.Money(2500)) then error("gear's Post should say the price in whole silver: " .. label(b)) end
   press(b)
   local pi = last("PostItem")
   if count("PostItem") ~= 1 or pi[2].bag ~= 1 or pi[3] ~= dur or pi[4] ~= 1 or pi[5] ~= nil or pi[6] ~= 2500 then
-    error("gear should be posted with PostItem(location, duration, 1, nil, 2500)")
+    error("gear should be posted with PostItem(location, duration, 1, nil, 2500), got " .. tostring(pi and pi[6]))
   end
   fire("AUCTION_HOUSE_AUCTION_CREATED", 100)
+
+  -- (H1) the auction house asks to confirm a post: PostItem says so (needsConfirmation), or the
+  -- warning event does. Confirm post confirms ours; Blizzard's own popup for it (whose Accept would
+  -- confirm whatever its Sell tab last tried) is hidden on the next frame.
+  local hidden, nextFrame = {}, {}
+  local keepHide, keepAfter2, keepPostItem = StaticPopup_Hide, C_Timer.After, ah.PostItem
+  StaticPopup_Hide = function(which) hidden[#hidden + 1] = which end
+  C_Timer.After = function(delay, fn) if delay == 0 then nextFrame[#nextFrame + 1] = fn else keepAfter2(delay, fn) end end
+  for _, how in ipairs({ "needsConfirmation", "event" }) do
+    ah.PostItem = function(...)
+      keepPostItem(...)
+      if how == "event" then fire("AUCTION_HOUSE_POST_WARNING") return false end
+      return true
+    end
+    d, b = open(gear)
+    local c0 = count("ConfirmPostItem")
+    press(b)
+    if label(b) ~= "Confirm post" or b.enabled == false then error("a post to confirm (" .. how .. ") should offer Confirm post: " .. label(b)) end
+    if #hidden > 0 or #nextFrame == 0 then error("Blizzard's popup should be hidden on the next frame (" .. how .. ")") end
+    for _, fn in ipairs(nextFrame) do fn() end
+    nextFrame = {}
+    if hidden[1] ~= "AUCTION_HOUSE_POST_WARNING" then error("Blizzard's post warning popup wasn't hidden (" .. how .. ")") end
+    hidden = {}
+    press(b)
+    local cp = last("ConfirmPostItem")
+    if count("ConfirmPostItem") ~= c0 + 1 or cp[2].bag ~= 1 or cp[4] ~= 1 or cp[6] ~= 2500 then error("Confirm post should confirm ours (" .. how .. ")") end
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 101)
+  end
+  -- a warning while nothing of ours is posting is Blizzard's: its popup stays
+  fire("AUCTION_HOUSE_POST_WARNING")
+  if #nextFrame > 0 or #hidden > 0 then error("Blizzard's own post warning was hidden") end
+  ah.PostItem, C_Timer.After, StaticPopup_Hide = keepPostItem, keepAfter2, keepHide
+
+  -- (H1) auction lengths come from the game's own names for them: with 12, 24 and 48 hours, a
+  -- 24-hour post is the game's duration 2; with Forever's 2, 8 and 24 hours it's duration 3
+  local keepApp = ns.db.appSettings
+  ns.db.appSettings = { post_hours = 24, ts = (WoWGoldFinderData.generated or 0) + 1 }
+  for _, x in ipairs({ { "12 Hours", "24 Hours", "48 Hours", 2 }, { "2 Hours", "8 Hours", "24 Hours", 3 } }) do
+    AUCTION_DURATION_ONE, AUCTION_DURATION_TWO, AUCTION_DURATION_THREE = x[1], x[2], x[3]
+    d, b = open(gear)
+    if not hover(b):find("for 24 Hours", 1, true) then error("Post's hover should say the game's length: " .. hover(b)) end
+    press(b)
+    if last("PostItem")[3] ~= x[4] then error("24 hours with lengths " .. x[1] .. "/" .. x[2] .. "/" .. x[3] .. " should be duration " .. x[4]) end
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 102)
+  end
+  AUCTION_DURATION_ONE, AUCTION_DURATION_TWO, AUCTION_DURATION_THREE = nil, nil, nil
+  ns.db.appSettings = keepApp
+
+  -- (H1) commodity or gear: the game says (GetItemCommodityStatus), with no guess from the stack size
+  local keepInfo, keepStatus = C_Item.GetItemInfo, ah.GetItemCommodityStatus
+  BAGS[2] = { { itemID = 990005, stackCount = 20 } }
+  C_Item.GetItemInfo = function(id)
+    if id == 990005 then return "Item990005", nil, nil, nil, nil, nil, nil, 200 end
+    return keepInfo(id)
+  end
+  ah.GetItemCommodityStatus = function(loc) if loc.bag == 2 then return 0 end return keepStatus(loc) end
+  local probe5 = { left = "Probe post 5", item = 990005, trade = { kind = "post", item = 990005, qty = 20, price = 300 } }
+  local p0 = count("PostCommodity") + count("PostItem")
+  d, b = open(probe5)
+  if b.enabled ~= false or not hover(b):find("hasn't loaded", 1, true) then error("Post with the kind unknown should wait for the game: " .. label(b)) end
+  press(b)
+  ah.GetItemCommodityStatus = keepStatus
+  -- (H1) an item the auction house won't take (IsSellItemValid): Post is off and says so
+  ah.IsSellItemValid = function(loc) return loc.bag ~= 2 end
+  d, b = open(probe5)
+  if b.enabled ~= false or not hover(b):find("won't take", 1, true) then error("Post for an item the auction house won't take: " .. label(b)) end
+  press(b)
+  ah.IsSellItemValid = nil
+  if count("PostCommodity") + count("PostItem") ~= p0 then error("a disabled Post posted") end
+  -- the stack moved between the paint and the click: nothing posted; the next click posts it
+  d, b = open(probe5)
+  if b.enabled == false then error("Post for a stack in your bags: " .. label(b)) end
+  BAGS[2] = { { itemID = 990006, stackCount = 1 }, { itemID = 990005, stackCount = 20 } }
+  n = #printed
+  press(b)
+  if count("PostItem") + count("PostCommodity") ~= p0 or not said(n, "moved in your bags") then error("a stack that moved was posted") end
+  press(b)
+  pi = last("PostItem")
+  if count("PostItem") + count("PostCommodity") ~= p0 + 1 or pi[2].bag ~= 2 or pi[2].slot ~= 2 then error("Post should find the stack where it moved") end
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 103)
+  BAGS[2], C_Item.GetItemInfo = nil, keepInfo
 
   -- the switch off: no buttons
   ns.SetFeature("ahTrade", false)
@@ -2823,6 +2951,7 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
 
   -- leave the game as it was
   for name, fn in pairs(keep) do ah[name] = fn end
+  ah.ConfirmPostCommodity, ah.ConfirmPostItem = nil, nil
   ah.GetItemCommodityStatus, ah.CalculateCommodityDeposit, Enum.ItemCommodityStatus, ItemLocation = nil, nil, nil, nil
   BAGS[1] = nil
   COMMODITY, MONEY, WoWGoldFinderDB.ahBuys, AuctionHouseFrame.shown = keepCommodity, keepMoney, keepBuys, keepShown
@@ -3049,6 +3178,150 @@ step("party chat: 2-3 lines with the steps (M16); raid chat and raid messages in
   for _, b in ipairs(page.section.buttons) do if b.value == "people" then b.scripts.OnClick(b) end end
   IN_GROUP = keepGroup
   ns.main:Hide()
+end)
+
+step("party messages (H3): 10 at once, then 1 a second; held back, sent again; refused or blocked, said once; your own name exactly", function()
+  local keepGroup, keepAfter, keepSend = IN_GROUP, C_Timer.After, C_ChatInfo.SendAddonMessage
+  IN_GROUP = true
+  local timers = {}
+  C_Timer.After = function(delay, fn) timers[#timers + 1] = { delay, fn } end
+  local function tick()
+    local t = table.remove(timers, 1)
+    if t[1] < 1 then error("parts after the 10th should wait a second, not " .. t[1]) end
+    NOW = NOW + t[1]
+    t[2]()
+  end
+  local function lines(n, pattern)
+    local c = 0
+    for i = n + 1, #printed do if printed[i]:find(pattern) then c = c + 1 end end
+    return c
+  end
+  local wps = {}
+  for i = 1, 400 do wps[i] = { 100 + i, 200 + i } end
+  local long = { id = "route:long", title = "Long loop", map = 1436, waypoints = wps }
+  local parts = #ns.Chunk(ns.EncodeQuest(long), 240)
+  if parts <= 12 or parts > 40 then error("the probe route should take 13-40 parts: " .. parts) end
+
+  -- a long quest: 10 parts at once, then 1 a second; a part the game holds back goes again
+  NOW = NOW + 60
+  local a0 = #addonMessages
+  ns.ShareQuest(long)
+  if #addonMessages - a0 ~= 10 then error("the first burst should be 10 parts, sent " .. (#addonMessages - a0) .. " of " .. parts) end
+  tick()
+  if #addonMessages - a0 ~= 11 then error("a second later one more part should go: " .. (#addonMessages - a0)) end
+  local held = false
+  C_ChatInfo.SendAddonMessage = function(...)
+    if not held then held = true return 3 end  -- Enum.SendAddonMessageResult.AddonMessageThrottle
+    return keepSend(...)
+  end
+  tick()
+  if not held or #addonMessages - a0 ~= 11 then error("a part the game held back counted as sent") end
+  while #timers > 0 do tick() end
+  if #addonMessages - a0 ~= parts then error("every part should go in the end: " .. (#addonMessages - a0) .. " of " .. parts) end
+  ns.incoming[long.id] = nil
+  for i = a0 + 1, #addonMessages do local m = addonMessages[i]; fire("CHAT_MSG_ADDON", m[1], m[2], "PARTY", "Tessa-Ironbrook") end
+  local got = ns.incoming[long.id]
+  if not got or #got.waypoints ~= 400 then error("the long route didn't arrive whole") end
+  ns.incoming[long.id] = nil
+
+  -- the game refuses a part (addon chat locked down): the rest is dropped, said in one line
+  local n = #printed
+  C_ChatInfo.SendAddonMessage = function() return 11 end  -- Enum.SendAddonMessageResult.AddOnMessageLockdown
+  NOW = NOW + 60
+  ns.ShareQuest(long)
+  if lines(n, "Couldn't send Long loop to your party's addons%.") ~= 1 or #timers > 0 then error("a refused quest should be said once and dropped") end
+  -- held back every time: tried again a few times, then said in one line
+  n = #printed
+  C_ChatInfo.SendAddonMessage = function() return 3 end
+  ns.ShareQuest(long)
+  local ticks = 0
+  while #timers > 0 and ticks < 50 do tick() ticks = ticks + 1 end
+  if #timers > 0 or ticks < 2 or lines(n, "Couldn't send Long loop") ~= 1 then error("a quest held back for good should be said once (" .. ticks .. " tries)") end
+  C_ChatInfo.SendAddonMessage = keepSend
+
+  -- chat locked down (C_ChatInfo.InChatMessagingLockdown): nothing is sent, said in one line
+  n = #printed
+  local c0, a1 = #chat, #addonMessages
+  C_ChatInfo.InChatMessagingLockdown = function() return true end
+  ns.ShareQuest(long)
+  if #chat ~= c0 or #addonMessages ~= a1 or lines(n, "Party chat is blocked here: Long loop wasn't shared%.") ~= 1 then
+    error("a quest shared while chat is locked down should send nothing and say so once")
+  end
+  -- locked down halfway: the rest is dropped, said once
+  C_ChatInfo.InChatMessagingLockdown = nil
+  NOW = NOW + 60
+  ns.ShareQuest(long)
+  C_ChatInfo.InChatMessagingLockdown = function() return true end
+  n = #printed
+  tick()
+  if #timers > 0 or lines(n, "Couldn't send Long loop") ~= 1 then error("parts locked down halfway should be dropped and said once") end
+  C_ChatInfo.InChatMessagingLockdown = nil
+
+  -- party chat lines go through C_ChatInfo.SendChatMessage (the global one is going away)
+  local viaC = {}
+  C_ChatInfo.SendChatMessage = function(msg, channel) viaC[#viaC + 1] = channel .. ": " .. msg end
+  c0 = #chat
+  local small = { id = "route:me", title = "Short loop", map = 1436, waypoints = { { 100, 200 } } }
+  a1 = #addonMessages
+  ns.ShareQuest(small)
+  C_ChatInfo.SendChatMessage = nil
+  if #viaC == 0 or #chat ~= c0 or not viaC[1]:find("^PARTY: %[Gold Finder%] Short loop") then error("party chat should use C_ChatInfo.SendChatMessage") end
+
+  -- your own messages are skipped by your exact name (with or without the realm): Bob isn't Bobby
+  local mine = {}
+  for i = a1 + 1, #addonMessages do mine[#mine + 1] = addonMessages[i] end
+  local function from(sender)
+    ns.incoming[small.id] = nil
+    for _, m in ipairs(mine) do fire("CHAT_MSG_ADDON", m[1], m[2], "PARTY", sender) end
+    local ok = ns.incoming[small.id] ~= nil
+    ns.incoming[small.id] = nil
+    return ok
+  end
+  if from("Brumboldt-Doomlet") or from("Brumboldt") then error("your own quest came back as shared with you") end
+  if not from("Brumboldtson-Doomlet") then error("a player whose name starts with yours was ignored") end
+  if not from("Brumboldt-Otherrealm") then error("a player with your name on another realm was ignored") end
+
+  if #timers > 0 then error("parts left waiting") end
+  C_Timer.After, IN_GROUP = keepAfter, keepGroup
+end)
+
+step("guards (H4): an empty realm keeps your character's key; saved data too big to load is said once", function()
+  local keepFull, keepRealm = UnitFullName, GetRealmName
+  local function key() return (ns.CharKey()) end
+  local function as(name, realm, realmName)
+    UnitFullName = function(u) if u == "player" then return name, realm end return keepFull(u) end
+    GetRealmName = function() return realmName end
+  end
+  -- the game hands back an empty realm: the last one saved for you (never "Brumboldt-")
+  as("Brumboldt", "", "")
+  if key() ~= "Brumboldt-Doomlet" then error("an empty realm should keep your key: " .. key()) end
+  if ns.Char().surname ~= "Doomlet" then error("an empty realm wiped your saved realm") end
+  as("Brumboldt", nil, nil)
+  if key() ~= "Brumboldt-Doomlet" then error("no realm should keep your key: " .. key()) end
+  -- your own party messages are still yours
+  local small = { id = "route:me2", title = "Short loop", map = 1436, waypoints = { { 100, 200 } } }
+  local a0 = #addonMessages
+  ns.ShareQuest(small)
+  for i = a0 + 1, #addonMessages do local m = addonMessages[i]; fire("CHAT_MSG_ADDON", m[1], m[2], "PARTY", "Brumboldt-Doomlet") end
+  if ns.incoming[small.id] then error("with no realm from the game your own quest came back as shared") end
+  -- nobody of that name saved: the realm's name, else "?"
+  as("Newbie", "", "")
+  if key() ~= "Newbie-?" then error("a new character with no realm: " .. key()) end
+  as("Newbie", "", "Doomlet")
+  if key() ~= "Newbie-Doomlet" then error("a new character should take the realm's name: " .. key()) end
+  UnitFullName, GetRealmName = keepFull, keepRealm
+  if key() ~= "Brumboldt-Doomlet" then error("the key changed back: " .. key()) end
+
+  -- SAVED_VARIABLES_TOO_LARGE: one short line, once; another addon's isn't ours
+  local n = #printed
+  fire("SAVED_VARIABLES_TOO_LARGE", "SomeOtherAddon")
+  fire("SAVED_VARIABLES_TOO_LARGE", "WoWGoldFinder")
+  fire("SAVED_VARIABLES_TOO_LARGE", "WoWGoldFinder")
+  local said = {}
+  for i = n + 1, #printed do said[#said + 1] = printed[i] end
+  if #said ~= 1 or not said[1]:find("too big to load: this session won't be saved%.$") then
+    error("saved data too big should be said once: " .. table.concat(said, " | "))
+  end
 end)
 
 step("party sync: the button says it reloads; step 2 of 2 counts down (UX 5.2)", function()

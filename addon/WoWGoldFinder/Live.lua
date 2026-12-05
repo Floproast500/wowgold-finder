@@ -325,29 +325,16 @@ end)
 
 -- Your own purchases, saved for the app (B9): units you bought vanish from the auction house like
 -- any sale, so the app would count your buying as other people's demand. It takes them back out.
-local pendingBuy, lastItemKey
-ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey) lastItemKey = itemKey end)
-if C_AuctionHouse and hooksecurefunc then
-  if C_AuctionHouse.ConfirmCommoditiesPurchase then
-    hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity)
-      if itemID and quantity then pendingBuy = { item = itemID, qty = quantity, house = ns.House(), ts = time() } end
-    end)
-  end
-  if C_AuctionHouse.PlaceBid then
-    hooksecurefunc(C_AuctionHouse, "PlaceBid", function()
-      local id = lastItemKey and lastItemKey.itemID
-      if id then pendingBuy = { item = id, qty = 1, house = ns.House(), ts = time() } end
-    end)
-  end
-end
-local function boughtIt()
-  if not pendingBuy then return end
+-- The game says what was bought, from our Buy button or Blizzard's: COMMODITY_PURCHASED (item, how
+-- many) and ITEM_PURCHASED (item).
+local function bought(id, qty)
+  id, qty = ns.Plain(id), ns.Plain(qty)
+  if type(id) ~= "number" or type(qty) ~= "number" or qty <= 0 or not ns.db then return end
   ns.db.ahBuys = ns.db.ahBuys or {}
   local b = ns.db.ahBuys
-  b[#b + 1] = pendingBuy
+  b[#b + 1] = { item = id, qty = math.floor(qty), house = ns.House(), ts = time() }
   while #b > 200 do table.remove(b, 1) end
-  pendingBuy = nil
+  if ns.RepaintTrades then ns.RepaintTrades() end  -- (Buy counts what you bought)
 end
-ns.On("COMMODITY_PURCHASE_SUCCEEDED", boughtIt)
-ns.On("AUCTION_HOUSE_PURCHASE_COMPLETED", boughtIt)
-ns.On("COMMODITY_PURCHASE_FAILED", function() pendingBuy = nil end)
+ns.On("COMMODITY_PURCHASED", function(id, qty) bought(id, qty) end)
+ns.On("ITEM_PURCHASED", function(id) bought(id, 1) end)

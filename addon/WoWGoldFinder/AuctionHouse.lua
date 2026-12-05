@@ -365,10 +365,13 @@ end)
 -------------------------------------------------------------------------------
 local WAIT = 5               -- seconds the auction house has to answer
 local QUOTE = 10             -- seconds a price counts for (when the game doesn't say)
-local HOURS = { 2, 8, 24 }   -- auction lengths: the game's durations 1, 2 and 3
+local HOURS = { 2, 8, 24 }   -- auction lengths on Forever: the game's durations 1, 2 and 3 (when its names for them don't say)
 local pend                   -- the buy or post the auction house hasn't answered yet
 local bound = setmetatable({}, { __mode = "k" })  -- [button] = {trade =, relayout =}
 local kindOf, keyOf, asked, tried = {}, {}, {}, {}  -- an item's kind and search key, searches asked, auctions bid on
+-- what Post would put up, found when its button is painted: [item id] = {loc, bag, slot, n, k, qty, valid}.
+-- The click uses this location: Forever blocks a post from a click that made its own item location.
+local stacks = {}
 
 local function say(msg) ns.Print(msg) end
 local function atAH() return ahOpen and ns.AtAH and ns.AtAH() or false end
@@ -423,8 +426,9 @@ local function itemOffer(t)
     local r = C_AuctionHouse.GetItemSearchResultInfo(key, i)
     local q = r and math.max(1, r.quantity or 1)
     local each = r and r.buyoutAmount and r.buyoutAmount / q
-    if each and r.auctionID and not tried[r.auctionID] and not r.containsOwnerItem and each <= t.max
-      and (not best or each < bestEach) then
+    -- (yours: this character's or one of your alts', which only loses the auction house's cut)
+    if each and r.auctionID and not tried[r.auctionID] and not r.containsOwnerItem and not r.containsAccountItem
+      and each <= t.max and (not best or each < bestEach) then
       best, bestEach = r, each
     end
   end
@@ -440,22 +444,23 @@ local function lookUp(id)
   return ok
 end
 
--- what's in your bags to post: the first stack's location, and how many in all
+-- what's in your bags to post: the first stack's bag and slot, and how many in all
 local function bagStack(id)
-  if not (C_Container and ItemLocation) then return nil, 0 end
-  local loc, n = nil, 0
+  if not C_Container then return nil, nil, 0 end
+  local at, slotAt, n = nil, nil, 0
   for bag = 0, 5 do
     for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
       local info = C_Container.GetContainerItemInfo(bag, slot)
       if info and info.itemID == id and not info.isBound then
         n = n + (info.stackCount or 1)
-        if not loc and not info.isLocked then loc = ItemLocation:CreateFromBagAndSlot(bag, slot) end
+        if not at and not info.isLocked then at, slotAt = bag, slot end
       end
     end
   end
-  return loc, n
+  return at, slotAt, n
 end
 
+-- commodity or gear: the game says, for the stack in your bags (else what a search found)
 local function postKind(loc, id)
   local ah, S = C_AuctionHouse, Enum and Enum.ItemCommodityStatus
   if ah.GetItemCommodityStatus and S then
@@ -463,22 +468,45 @@ local function postKind(loc, id)
     if ok and s == S.Commodity then return "commodity" end
     if ok and s == S.Item then return "item" end
   end
-  if kindOf[id] then return kindOf[id] end
-  local stack = C_Item and C_Item.GetItemInfo and select(8, C_Item.GetItemInfo(id))
-  if type(stack) == "number" and stack > 0 then return stack > 1 and "commodity" or "item" end
+  return kindOf[id]
 end
 
--- the auction length: the one you post (Settings -> Advanced, sent by the app), else 24 hours
+-- auction lengths in hours (the game's durations 1, 2 and 3), read from the game's own names for
+-- them ("2 Hours", "8 Hours", "24 Hours" on Forever); Forever's 2, 8 and 24 when they don't say
+local function hours()
+  local out = {}
+  for i, k in ipairs({ "ONE", "TWO", "THREE" }) do
+    local s = _G["AUCTION_DURATION_" .. k]
+    local h = type(s) == "string" and tonumber(s:match("%d+")) or nil
+    if not h or h <= 0 or (i > 1 and h <= out[i - 1]) then return HOURS end
+    out[i] = h
+  end
+  return out
+end
+
+-- the auction length: the one you post (Settings -> Advanced, sent by the app), else the longest
 local function duration()
   local d = ns.Data() or {}
   local mine = ns.db.appSettings
   local h = (mine and mine.post_hours and (mine.ts or 0) > (d.generated or 0)) and mine.post_hours or (d.settings or {}).post_hours
-  for i, x in ipairs(HOURS) do if x == h then return i end end
+  for i, x in ipairs(hours()) do if x == h then return i end end
   return 3
 end
 local function lengthText(dur)
   local game = _G["AUCTION_DURATION_" .. (({ "ONE", "TWO", "THREE" })[dur] or "")]
-  return type(game) == "string" and game or (HOURS[dur] .. " hours")
+  return type(game) == "string" and game or (hours()[dur] .. " hours")
+end
+
+-- the price a post goes up at: gear in whole silver (the auction house can refuse copper on gear),
+-- rounded down so it stays under the listing it undercuts; commodities to the copper, unless the
+-- game says it takes no copper at all
+local function postPrice(price, k)
+  if type(price) ~= "number" then return price end
+  price = math.floor(price)
+  local ah = C_AuctionHouse
+  local copper = not ah.SupportsCopperValues or ns.Plain(ah.SupportsCopperValues()) ~= false
+  if k == "commodity" and copper then return price end
+  return math.max(100, price - price % 100)
 end
 
 -- how many one Post click puts up: commodities all you have, anything else one at a time
@@ -494,6 +522,29 @@ local function deposit(k, loc, id, dur, qty)
   if k == "commodity" and ah.CalculateCommodityDeposit then ok, v = pcall(ah.CalculateCommodityDeposit, id, dur, qty)
   elseif k == "item" and ah.CalculateItemDeposit then ok, v = pcall(ah.CalculateItemDeposit, loc, dur, qty) end
   return ok and type(v) == "number" and v or nil
+end
+
+-- the stack a Post button would put up, found (and its item location made) when the button is
+-- painted, never in the click: {loc, bag, slot, n, k, qty, valid}, or nil when none is in your bags
+local function postStack(id)
+  local bag, slot, n = bagStack(id)
+  local old = stacks[id]
+  if not bag or not ItemLocation then
+    stacks[id] = nil
+    return nil, n
+  end
+  local s = { bag = bag, slot = slot, n = n }
+  -- (the same slot keeps its location)
+  s.loc = (old and old.bag == bag and old.slot == slot and old.loc) or ItemLocation:CreateFromBagAndSlot(bag, slot)
+  s.k = postKind(s.loc, id)
+  s.qty = postQty(s.loc, n, s.k)
+  s.valid = true
+  if C_AuctionHouse.IsSellItemValid then
+    local ok, v = pcall(C_AuctionHouse.IsSellItemValid, s.loc, false)
+    if ok and ns.Plain(v) == false then s.valid = false end
+  end
+  stacks[id] = s
+  return s, n
 end
 
 local function away(t)
@@ -542,11 +593,12 @@ end
 -- a Post button now
 local function postLook(t)
   local name = ns.ItemName(t.item)
-  local loc, n = bagStack(t.item)
-  local k = loc and postKind(loc, t.item)
-  local qty = loc and postQty(loc, n, k) or 0
-  local label = string.format("Post %d at %s", qty > 0 and qty or t.qty or 0, ns.Money(t.price))
-  local each = string.format("%s at %s each.", name, ns.Money(t.price))
+  local s = postStack(t.item)
+  local k = s and s.k
+  local qty = s and s.qty or 0
+  local price = postPrice(t.price, k)
+  local label = string.format("Post %d at %s", qty > 0 and qty or t.qty or 0, ns.Money(price))
+  local each = string.format("%s at %s each.", name, ns.Money(price))
   if not atAH() then return label, false, { label, each, "At an auction house." } end
   if pend and pend.kind == "post" and pend.item == t.item then
     if pend.state == "warn" then return "Confirm post", true, { "Confirm post", each, "The auction house asks to confirm this one." } end
@@ -555,9 +607,10 @@ local function postLook(t)
   if pend then return label, false, { label, each, "Waiting for the auction house." } end
   if qty <= 0 then return "Post", false, { "Post", name .. ": none in your bags." } end
   if not k then return label, false, { label, each, "The game hasn't loaded this item yet." } end
+  if not s.valid then return label, false, { label, each, "The auction house won't take this item." } end
   local dur = duration()
-  local dep = deposit(k, loc, t.item, dur, qty)
-  return label, true, { label, string.format("%d %s at %s each, for %s.", qty, name, ns.Money(t.price), lengthText(dur)),
+  local dep = deposit(k, s.loc, t.item, dur, qty)
+  return label, true, { label, string.format("%d %s at %s each, for %s.", qty, name, ns.Money(price), lengthText(dur)),
                         dep and ("Deposit: " .. ns.Money(dep) .. " (kept if it doesn't sell).") or "Deposit: the auction house's usual.",
                         "Click: post it." }
 end
@@ -621,6 +674,18 @@ local function timeout(p, secs, msg)
   end)
 end
 
+-- the auction house asks to confirm a post of ours: Confirm post. Blizzard's window shows its own
+-- popup for it too, whose Accept confirms whatever its Sell tab last tried, so that popup is hidden
+-- (on the next frame: Blizzard's window hears the warning after we do)
+local function warned(p)
+  if pend ~= p or p.state ~= "posting" then return end
+  p.state, p.at = "warn", GetTime()
+  if C_Timer and StaticPopup_Hide then
+    C_Timer.After(0, function() pcall(StaticPopup_Hide, "AUCTION_HOUSE_POST_WARNING") end)
+  end
+  repaintTrades()
+end
+
 local function quoteLeft(p)
   local left = C_AuctionHouse.GetQuoteDurationRemaining and C_AuctionHouse.GetQuoteDurationRemaining()
   if type(left) == "number" then return left end
@@ -665,7 +730,8 @@ local function buyClick(t)
     if GetMoney() < cost then
       return say(string.format("Not enough gold: %d %s cost about %s. Nothing bought.", units, name, ns.Money(cost)))
     end
-    pend = { kind = "buy", item = t.item, qty = units, max = t.max, state = "start", at = GetTime() }
+    -- cost: what the listings Buy counted on come to (the price that comes back may not be more)
+    pend = { kind = "buy", item = t.item, qty = units, max = t.max, cost = cost, state = "start", at = GetTime() }
     C_AuctionHouse.StartCommoditiesPurchase(t.item, units)
     timeout(pend, WAIT, "No price from the auction house: nothing bought.")
   elseif k == "item" then
@@ -692,18 +758,26 @@ local function postClick(t)
     return
   end
   if not ready() then return say("The auction house is busy: nothing posted.") end
-  local loc, n = bagStack(t.item)
-  if not loc or n <= 0 then return say(name .. ": none in your bags.") end
-  local k = postKind(loc, t.item)
-  if not k or not t.price or t.price < 1 then return end
-  local p = { kind = "post", item = t.item, k = k, loc = loc, dur = duration(), qty = postQty(loc, n, k),
-              price = math.floor(t.price), state = "posting", at = GetTime() }
-  pend = p
-  if k == "commodity" then
-    C_AuctionHouse.PostCommodity(p.loc, p.dur, p.qty, p.price)
-  else
-    C_AuctionHouse.PostItem(p.loc, p.dur, p.qty, nil, p.price)
+  -- the stack the button found when it was painted (no new item location in this click)
+  local s = stacks[t.item]
+  if not s or not s.loc or s.qty <= 0 then return say(name .. ": none in your bags.") end
+  local info = C_Container.GetContainerItemInfo(s.bag, s.slot)
+  if not info or info.itemID ~= t.item or info.isLocked then
+    say(name .. " moved in your bags: nothing posted.")
+    return repaintTrades()
   end
+  if not s.k or not s.valid or not t.price or t.price < 1 then return end
+  local p = { kind = "post", item = t.item, k = s.k, loc = s.loc, dur = duration(), qty = s.qty,
+              price = postPrice(t.price, s.k), state = "posting", at = GetTime() }
+  pend = p
+  local needs
+  if s.k == "commodity" then
+    needs = C_AuctionHouse.PostCommodity(p.loc, p.dur, p.qty, p.price)
+  else
+    needs = C_AuctionHouse.PostItem(p.loc, p.dur, p.qty, nil, p.price)
+  end
+  -- the auction house wants a confirmation (the warning event may come too, or instead)
+  if ns.Plain(needs) == true then warned(p) end
   timeout(p, WAIT * 2, nil)
   repaintTrades()
 end
@@ -791,6 +865,13 @@ ns.On("COMMODITY_PRICE_UPDATED", function(unit, total)
   if unit > p.max or total > p.max * p.qty then
     return stop(p, string.format("%s costs %s each now, over your %s: nothing bought.", name, ns.Money(unit), ns.Money(p.max)))
   end
+  -- more than the listings Buy counted on (cheaper ones were bought first): some of these would cost
+  -- more than your limit, which an average under it can hide. Refused, and the listings looked up again.
+  if p.cost and total > p.cost then
+    stop(p, string.format("%d %s cost %s now, more than the %s listed: nothing bought.", p.qty, name, ns.Money(total), ns.Money(p.cost)))
+    lookUp(p.item)
+    return repaintTrades()
+  end
   if GetMoney() < total then
     return stop(p, string.format("Not enough gold: %d %s cost %s. Nothing bought.", p.qty, name, ns.Money(total)))
   end
@@ -807,13 +888,11 @@ ns.On("COMMODITY_PRICE_UNAVAILABLE", function()
   if p and p.kind == "buy" and (p.state == "start" or p.state == "quote") then stop(p, "No price from the auction house: nothing bought.") end
 end)
 ns.On("AUCTION_HOUSE_POST_WARNING", function()
-  if pend and pend.kind == "post" and pend.state == "posting" then
-    pend.state, pend.at = "warn", GetTime()
-    repaintTrades()
-  end
+  if pend and pend.kind == "post" then warned(pend) end
 end)
 
--- the answers (registered after Live.lua's handlers, which save your buys for the app: Buy counts them)
+-- the answers (Live.lua saves your buys for the app from COMMODITY_PURCHASED and ITEM_PURCHASED,
+-- and repaints these buttons when it does: Buy counts them)
 ns.On("WGF_READY", function()
   ns.On("COMMODITY_PURCHASE_SUCCEEDED", function()
     local p = pend
