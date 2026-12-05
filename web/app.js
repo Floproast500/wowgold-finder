@@ -1100,8 +1100,11 @@ async function loadForever(force) {
 
 // clams, trunks and lockboxes: what's inside (estimate) against what they sell for
 async function loadContainers(force) {
-  let d;
-  try { d = await cached('containers', 'containers', force); } catch (e) { $('#containers-table').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  // its own fetch (cached() would put a spinner over the crates table above)
+  let d = state.data.containers;
+  if (!d || force) {
+    try { d = state.data.containers = await api('containers'); } catch (e) { $('#containers-table').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  }
   const rows = d.rows.filter((r) => r.inside > 0 || r.sell > 0);
   $('#containers-card').hidden = !rows.length;
   $('#containers-meta').innerHTML = 'What a container holds on average (the 1.12 loot tables, or WoW: Forever\'s own records once 20 or more have been opened; each item at what buyers pay here after the cut, or a vendor\'s price) against what the container itself sells for. Estimates: contents are random.';

@@ -184,7 +184,11 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
   auto-switching; the Farming XP kill-time bug; party chat stays short).
 - ☐ C3 UI decisions B1–B8 (names: Plan, Enemies, Patterns).
 - ☐ C4 Session tracker; undercut watch.
-- ☐ C5 forever-db #7, 9, 11, 12, 13, 15, 18, 23.
+- ☑ C5 forever-db #7, 9, 11, 12, 13, 15, 18, 23: quest reward items in quest gold and a Most gold order (#7); open or
+  sell for containers, and dropped containers at the better of the two in Farming (#9); contested / other faction's
+  zones marked, never re-ranked (#11); turn-ins and objectives, the turn-in pinned once you're on the quest (#12);
+  extra creature spots (#13); zones for your level (#15); the nearest mailbox to each loop, the other faction's
+  towns left out (#18); the forever-db build in Setup and the addon's Settings (#23). *In-game check still to do.*
 
 **D. 1.13: bigger pieces**
 - ☐ D1 UI kit and the views rebuilt on it (steps 22, 24), app then addon.

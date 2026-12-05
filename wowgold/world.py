@@ -98,6 +98,11 @@ def reward_value(rewards, value_of):
     return round(fixed + (best["value"] if best else 0)), items
 
 
+CLASS_NAMES = {1: "Warrior", 2: "Paladin", 3: "Hunter", 4: "Rogue", 5: "Priest", 7: "Shaman", 8: "Mage", 9: "Warlock",
+               11: "Druid"}
+RACE_NAMES = {1: "Human", 2: "Orc", 3: "Dwarf", 4: "Night Elf", 5: "Undead", 6: "Tauren", 7: "Gnome", 8: "Troll"}
+
+
 def quest_text(text, name=None, cls=None, race=None, female=None):
     """Quest text for you: $N your name, $C your class, $R your race, $Gmale:female; by your gender
     (both when unknown), $B a space."""

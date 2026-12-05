@@ -855,7 +855,7 @@ class App:
             more = {"rewards": w.get("quest_rewards"), "info": w.get("quest_info"),
                     "value": lambda iid: world.item_value(prices, facts, iid),
                     "text": (lambda t: t) if raw_text else
-                    (lambda t: world.quest_text(t, char.get("name"), char.get("class"), char.get("race")))}
+                    (lambda t: world.quest_text(t, char.get("name"), world.CLASS_NAMES.get(cls), world.RACE_NAMES.get(race)))}
             zinfo = self.geo().get("zinfo")
             rows = world.quests(w["quests"], self.bestiary_data(), self.zone_names(), p["faction"], level,
                                 w["quest_reqs"], cls, race, more=more, sort=sort)
