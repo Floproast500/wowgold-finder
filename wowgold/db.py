@@ -189,6 +189,8 @@ CREATE TABLE IF NOT EXISTS quest_objectives (quest_id INTEGER PRIMARY KEY, ender
 -- where quest objective items come from: kind 'c' creature / 'o' object, chance 0 = rate unknown
 CREATE TABLE IF NOT EXISTS quest_items (item_id INTEGER, kind TEXT, source_id INTEGER, chance REAL);
 CREATE INDEX IF NOT EXISTS quest_items_item ON quest_items(item_id);
+-- quests an item starts (looted or handed to you): where that item drops is where the quest begins
+CREATE TABLE IF NOT EXISTS quest_starters (item_id INTEGER, quest_id INTEGER);
 -- objects quests use (givers, enders, objectives, item sources) and fishing pools, with spawn points
 CREATE TABLE IF NOT EXISTS objects (id INTEGER PRIMARY KEY, name TEXT);
 CREATE TABLE IF NOT EXISTS object_spawns (object_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);

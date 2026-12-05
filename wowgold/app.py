@@ -25,6 +25,7 @@ OVERDUE_WINDOW = 20 * 60  # ...for this long, then go back to the normal interva
 CHARACTER_REFRESH = 30 * 60    # re-read imported characters' professions this often
 PARTY_REFRESH = 6 * 3600       # ...and party members' (less often: they're someone else's)
 ADDON_CHECK_SECONDS = 60       # look for new addon SavedVariables this often
+OPEN_DATA_CHECK_SECONDS = 3600  # without API keys: check this often for game data that needs none
 
 
 class Job:
@@ -64,6 +65,7 @@ class App:
         self.last_auto = 0
         self.pending_refresh = False
         self.last_addon_check = 0
+        self.last_open_check = 0
         self.pending_update = False
         self.restart_hook = None  # set by the server: restarts the app into new code
         self._stop = threading.Event()
@@ -218,11 +220,11 @@ class App:
         prof_ids = sorted({p["id"] for prof in profiles for p in prof["professions"]})
         self.sync_static(client, prof_ids)
 
-        ids = set(staticdata.vendor_item_ids())
+        ids = set(staticdata.vendor_item_ids()) | staticdata.referenced_item_ids(self.db)
         for reg, houses in tracked.items():
             for _rs, hid in houses:
                 ids.update(auctions.house_item_ids(self.db, reg, hid))
-        for r in staticdata.load_recipes(self.db, prof_ids):
+        for r in staticdata.load_recipes(self.db, [p["id"] for p in staticdata.professions(self.db)]):
             ids.update(x for x in (r["crafted_item"], r["alliance_item"], r["horde_item"]) if x)
             ids.update(rid for rid, _q in r["reagents"])
         if staticdata.missing_item_ids(self.db, ids):
@@ -243,32 +245,55 @@ class App:
             self.db.kv_set("alerts_stamp", stamp)
             self.sync_addon()
 
-    def sync_static(self, client, prof_ids, force=False):
-        if force or not self.db.scalar("SELECT COUNT(*) FROM professions"):
-            self.job.update(message="Loading profession list", done=0, total=0)
-            staticdata.sync_professions(client, self.db)
+    def open_data_due(self):
+        """(client tables due, forever-db due): the game data that needs no Blizzard API login."""
+        meta = self.db.kv_get("thresholds_meta") or {}
+        # also refresh right away when a newer app version added client tables still empty here
+        missing_extras = any(not self.db.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
+                             for t in ("recipe_meta", "bonus_names", "no_disenchant", "no_vendor", "client_items"))
+        stale = meta.get("fetched_at", 0) < time.time() - staticdata.THRESHOLD_REFRESH_DAYS * 86400
+        vendor_flags_missing = not self.db.kv_get("no_vendor_checked")  # added in 1.7.2: fetch right away
+        client = stale or vendor_flags_missing or (missing_extras and meta.get("extras_checked", 0) < time.time() - 86400)
+        return bool(client), foreverdb.needs_sync(self.db)
+
+    def sync_open_data(self, force=False):
+        """The game client's tables (wago.tools: skill levels, item names, vendor prices) and
+        forever-db (creatures, quests, places, loot) when due: neither needs a Blizzard login, so a
+        new install has them before you add API keys."""
         try:
-            meta = self.db.kv_get("thresholds_meta") or {}
-            # also refresh right away when a newer app version added client tables still empty here
-            missing_extras = any(not self.db.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
-                                 for t in ("recipe_meta", "bonus_names", "no_disenchant", "no_vendor", "client_items"))
-            stale = meta.get("fetched_at", 0) < time.time() - staticdata.THRESHOLD_REFRESH_DAYS * 86400
-            vendor_flags_missing = not self.db.kv_get("no_vendor_checked")  # added in 1.7.2: fetch right away
-            if force or stale or vendor_flags_missing or (missing_extras and meta.get("extras_checked", 0) < time.time() - 86400):
+            client, fdb = self.open_data_due()
+        except Exception:  # noqa: BLE001 - checked again next time
+            traceback.print_exc()
+            client, fdb = True, False
+        try:
+            if force or client:
                 self.job.update(message="Loading recipe skill levels (wago.tools)", done=0, total=0)
                 staticdata.sync_skill_thresholds(self.db, force=True)
             self.db.kv_set("thresholds_error", None)
         except Exception as e:  # noqa: BLE001 - optional data source
             self.db.kv_set("thresholds_error", str(e))
-        if force or foreverdb.needs_sync(self.db):
+        if force or fdb:
             self.job.update(message="Downloading community game data (forever-db)", done=0, total=0)
             foreverdb.sync(self.db, force=force)
+
+    def refresh_open(self):
+        """Without a Blizzard login: the game data that needs none, then the addon's data."""
+        self.sync_open_data()
+        self.sync_addon()
+
+    def sync_static(self, client, prof_ids, force=False):
+        if force or not self.db.scalar("SELECT COUNT(*) FROM professions"):
+            self.job.update(message="Loading profession list", done=0, total=0)
+            staticdata.sync_professions(client, self.db)
+        self.sync_open_data(force)
         listed = {r[0]: r[1] for r in self.db.q("SELECT profession_id, recipe_count FROM profession_sync")}
         stored = {r[0]: r[1] for r in self.db.q("SELECT profession_id, COUNT(*) FROM recipes GROUP BY profession_id")}
         names = {p["id"]: p["name"] for p in staticdata.professions(self.db)}
-        for pid in prof_ids:
+        # your professions first, then every other one (recipe items, reagents and recipe sources
+        # everywhere in the app: drops, vendors, quest rewards)
+        for pid in list(prof_ids) + sorted(set(names) - set(prof_ids)):
             # (re)sync when never synced, or when some recipe downloads failed last time
-            if force or pid not in listed or stored.get(pid, 0) < listed[pid]:
+            if (force and pid in prof_ids) or pid not in listed or stored.get(pid, 0) < listed[pid]:
                 if pid not in names:
                     continue  # e.g. a profession the addon reported that Blizzard's API doesn't list
                 label = f"Loading {names.get(pid, 'profession')} recipes"
@@ -441,7 +466,9 @@ class App:
         try:
             res = addon.follow_app(self.db)
             st = self.db.kv_get("addon") or {}
-            if res or (st.get("data_written_at") and st.get("data_app_version") != updater.VERSION):
+            # (and on a new install: the addon gets the prices and game data that came with the app
+            # right away, not the empty file it was installed with)
+            if res or not st.get("data_written_at") or st.get("data_app_version") != updater.VERSION:
                 self.sync_addon()
             return res
         except Exception:  # noqa: BLE001 - the addon is optional; never stop the app starting
@@ -456,11 +483,23 @@ class App:
             if config.MODE != "server" and updater.auto_check_allowed():
                 self.check_update()  # at most once a day
             cid, secret = config.credentials()
-            if not config.REFRESH_MINUTES or not cid or not secret:
+            if not config.REFRESH_MINUTES:
                 continue
             if time.time() - self.last_addon_check >= ADDON_CHECK_SECONDS:
                 self.last_addon_check = time.time()
                 self.sync_addon(import_first=True)
+            if not cid or not secret:
+                # no Blizzard login yet: keep the game data that needs none current (checked hourly)
+                if time.time() - self.last_open_check >= OPEN_DATA_CHECK_SECONDS:
+                    self.last_open_check = time.time()
+                    try:
+                        due = any(self.open_data_due())
+                    except Exception:  # noqa: BLE001 - checked again next hour
+                        traceback.print_exc()
+                        due = False
+                    if due:
+                        self.start("Downloading game data", self.refresh_open)
+                continue
             try:
                 due = self.next_check_at()
             except Exception:  # noqa: BLE001 - never let scheduling stop collection
@@ -549,7 +588,8 @@ class App:
         n += ":" + str(self.db.scalar("SELECT COUNT(*) FROM no_vendor", default=0))
         meta = json.dumps(self.db.kv_get("thresholds_meta"))
         analysis.SUFFIXES = self.cached(("suffixes", meta), lambda: staticdata.load_bonus_names(self.db))
-        return self.cached(("items", n), lambda: staticdata.load_items(self.db))
+        fdb = json.dumps(self.db.kv_get("foreverdb_meta"))  # names of items the API doesn't know
+        return self.cached(("items", n, meta, fdb), lambda: staticdata.load_items(self.db))
 
     def item_facts(self):
         """Vendor price, binding and lock of every item (the game client's item table, with the API's
@@ -833,6 +873,7 @@ class App:
                                                      "quest_reqs": world.load_quest_reqs(self.db),
                                                      "quest_rewards": world.load_quest_rewards(self.db),
                                                      "quest_info": world.load_quest_info(self.db),
+                                                     "quest_starters": world.load_quest_starters(self.db),
                                                      "trainers": world.load_trainers(self.db),
                                                      "holidays": world.load_holidays(self.db)}, keep=4)
 
@@ -915,11 +956,12 @@ class App:
             r["trip"] = to(tr.point(*at))
         return rows
 
-    def run_quests(self, p, level=None, sort="xp", raw_text=False):
+    def run_quests(self, p, level=None, sort="xp", raw_text=False, every=False):
         """Quests worth the most XP (sort="gold": the most gold, reward items included) at your level
         (or `level`) that you can take: your faction's, and your class's and race's once the
         character import or the addon has told us them. raw_text: objectives keep their $N / $C
-        tokens (the addon fills them in)."""
+        tokens (the addon fills them in). every: quests of every level (the addon picks the ones
+        for your live level)."""
         xs = self.xp_state(p)
         level = int(level or xs["level"])
         sort = "gold" if sort == "gold" else "xp"
@@ -927,20 +969,24 @@ class App:
         cls, race = char.get("class_id"), char.get("race_id")
         m = self.market(p, "home")
         combat = self.db.kv_get("combat_stats")
-        key = ("quests", p["faction"], level, cls, race, sort, raw_text, json.dumps(xs, sort_keys=True), m.ts,
+        key = ("quests", p["faction"], level, cls, race, sort, raw_text, every, json.dumps(xs, sort_keys=True), m.ts,
                p["region"], p["faction_cut"], self._fdb_key(), p["node_competition"],
                json.dumps(combat, sort_keys=True), self.where_key(p))
 
         def compute():
             w = self.world_data()
             prices, facts = gathering.Prices(m, self.items(), p["faction_cut"]), self.item_facts()
+            sources, zone_names, bdata = self.quest_data()["sources"], self.zone_names(), self.bestiary_data()
             more = {"rewards": w.get("quest_rewards"), "info": w.get("quest_info"),
+                    "starters": w.get("quest_starters"),
+                    "starter_place": lambda iid: world.starter_place(
+                        iid, sources.get(iid), bdata, zone_names, lambda i: (facts.get(i) or {}).get("name")),
                     "value": lambda iid: world.item_value(prices, facts, iid),
                     "text": (lambda t: t) if raw_text else
                     (lambda t: world.quest_text(t, char.get("name"), world.CLASS_NAMES.get(cls), world.RACE_NAMES.get(race)))}
             zinfo = self.geo().get("zinfo")
             rows = world.quests(w["quests"], self.bestiary_data(), self.zone_names(), p["faction"], level,
-                                w["quest_reqs"], cls, race, more=more, sort=sort)
+                                w["quest_reqs"], cls, race, more=more, sort=sort, every=every)
             for r in rows:
                 for it in r["rewards"]:
                     it["name"] = (facts.get(it["item_id"]) or {}).get("name") or f"Item #{it['item_id']}"
@@ -1178,7 +1224,7 @@ class App:
             "label": self.house_names(p)[label],
             "points": trends.load_series(self.db, p["region"], hid, lo, key, until=m.until).get(key, []),
             "sales": trends.load_sales(self.db, p["region"], hid, key, lo, until=m.until),
-            "book": book[:25], "book_total": {"levels": len(book), "units": sum(q for _, q in book)},
+            "book": book, "book_total": {"levels": len(book), "units": sum(q for _, q in book)},
             "listings_ts": m.listings_ts,
             "current": {"price": m.mv.get(key), "min_price": m.min_price(key), "qty": m.quantity(key),
                         "sold_per_day": m.sold_per_day.get(key), "sold_price": m.sold_price.get(key),
@@ -1225,7 +1271,7 @@ class App:
             "daily": trends.load_daily(self.db, p["region"], hid, key, since if m.filtered else 0, m.until),
             "sales": trends.load_sales(self.db, p["region"], hid, key, since, until=m.until),
             "profile": trends.hour_profile({key: pts}, tz),
-            "order_book": book[:25],
+            "order_book": book,
             "book_total": {"levels": len(book), "units": sum(q for _, q in book)},
             "current": {"price": m.mv.get(key), "min_price": m.min_price(key), "qty": m.quantity(key),
                         "hist_value": m.hist.get(key), "sold_per_day": m.sold_per_day.get(key),
@@ -1253,11 +1299,8 @@ class App:
         return out
 
     def _names(self, ids):
-        ids = list(ids)[:2000]
-        if not ids:
-            return {}
-        return {str(r[0]): r[1] for r in self.db.q(
-            f"SELECT id, name FROM items WHERE id IN ({','.join('?' * len(ids))})", ids)}
+        items = self.items()
+        return {str(i): items[i]["name"] for i in ids if (items.get(i) or {}).get("name")}
 
     # ---- status --------------------------------------------------------------------------
     def status(self, user):
@@ -1328,7 +1371,7 @@ class App:
             "background": service.status() if config.MODE != "server" else None,
             "token": self.token_info(),
             "alerts": [dict(r) for r in self.db.q(
-                "SELECT id, ts, item_key, house_id, text, seen FROM alert_events WHERE user=? ORDER BY id DESC LIMIT 30",
+                "SELECT id, ts, item_key, house_id, text, seen FROM alert_events WHERE user=? ORDER BY id DESC",
                 (user,))],
             "rulesets": [[i, config.RULESETS.get(i, f"Ruleset {i}")] for i in ruleset_ids],
             "own_material_names": self._names([int(k) for k in p["own_materials"]]),

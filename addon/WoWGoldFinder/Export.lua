@@ -149,15 +149,30 @@ ns.On("BANKFRAME_CLOSED", scanBank)
 ns.On("PLAYER_LOGOUT", function() ns.SaveState(nil, true) end)
 
 -------------------------------------------------------------------------------
--- names of items the app doesn't know (the game client knows them all)
+-- items the app doesn't fully know: name, quality, vendor price and binding, read from the game
 -------------------------------------------------------------------------------
 local pending = {}
+local function learn(id)
+  local name, _, quality, _, _, _, _, _, _, _, sell, _, _, bind
+  if C_Item and C_Item.GetItemInfo then
+    name, _, quality, _, _, _, _, _, _, _, sell, _, _, bind = C_Item.GetItemInfo(id)
+  end
+  if not name and C_Item and C_Item.GetItemNameByID then name = C_Item.GetItemNameByID(id) end
+  if not name then return false end
+  ns.db.names[id] = name
+  if type(sell) == "number" then
+    ns.db.facts[id] = { tonumber(quality) or -1, sell, tonumber(bind) or -1 }
+    return true
+  end
+  return false
+end
 ns.On("WGF_READY", function()
   local d = ns.Data()
   if not d or not d.unknown or not C_Item then return end
+  ns.db.facts = ns.db.facts or {}
   local queue = {}
   for _, id in ipairs(d.unknown) do
-    if not ns.db.names[id] then queue[#queue + 1] = id end
+    if not ns.db.facts[id] then queue[#queue + 1] = id end
   end
   local i = 0
   if #queue == 0 or not C_Timer then return end
@@ -166,15 +181,13 @@ ns.On("WGF_READY", function()
       i = i + 1
       local id = queue[i]
       if not id then ticker:Cancel() return end
-      local name = C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
-      if name then ns.db.names[id] = name else pending[id] = true; pcall(C_Item.RequestLoadItemDataByID, id) end
+      if not learn(id) then pending[id] = true; pcall(C_Item.RequestLoadItemDataByID, id) end
     end
   end)
 end)
 ns.On("ITEM_DATA_LOAD_RESULT", function(id, ok)
   if ok and pending[id] then
     pending[id] = nil
-    local name = C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
-    if name then ns.db.names[id] = name end
+    learn(id)
   end
 end)

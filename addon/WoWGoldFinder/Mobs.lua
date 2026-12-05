@@ -51,7 +51,7 @@ function ns.Mob(npc)
     moneyEst = (f[9] or ""):find("e", 1, true) ~= nil, items = num(10) or 0, walk = num(11), cap = num(12),
     dungeon = str(16), reaction = ({ n = "neutral", A = "Alliance", H = "Horde" })[f[17] or ""] or "hostile",
     family = str(18), respawn = num(19), note = str(21), kills = num(22) or 0, world = num(23) or 0,
-    raw = { drops = f[13], spots = f[14], moves = f[15], zones = f[24] },
+    raw = { drops = f[13], spots = f[14], moves = f[15], zones = f[24], elsewhere = f[25] },
   }
   local lo, hi = (f[20] or ""):match("^(%d+)%.(%d+)$")
   if lo then m.coin = { tonumber(lo), tonumber(hi) } end
@@ -108,8 +108,23 @@ function ns.MobDrops(m)
   return out
 end
 
--- where it spawns (a sample of its spots, in thousandths of the map): map, {{x, y}}
-function ns.MobSpots(m)
+-- where it spawns (every spawn point, in thousandths of the map): map, {{x, y}}. With a map: its
+-- spawn points on that map (one of its other zones), or nil
+function ns.MobSpots(m, onMap)
+  if onMap and onMap ~= ns.MobSpots(m) then
+    for _, part in ipairs(split(m.raw.elsewhere, ";")) do
+      local map, coords = part:match("^(%d+):(.*)$")
+      if tonumber(map) == onMap then
+        local out, c = {}, split(coords, ".")
+        for i = 1, #c - 1, 2 do
+          local x, y = tonumber(c[i]), tonumber(c[i + 1])
+          if x and y then out[#out + 1] = { x, y } end
+        end
+        return onMap, out
+      end
+    end
+    return nil
+  end
   if m.spots then return m.spotMap, m.spots end
   local out = {}
   local map, coords = (m.raw.spots or ""):match("^(%d+):(.*)$")

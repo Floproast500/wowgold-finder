@@ -115,8 +115,47 @@ def sync_items(client, db, ids, progress=None):
     return saved
 
 
+def referenced_item_ids(db):
+    """Every item the app shows outside the auction house: what recipes teach with, quest rewards and
+    the items quests start from, loot, container contents, vendor goods and gathering yields (their
+    names, vendor prices and binding come from the API like auction items)."""
+    ids = set()
+    for sql in ("SELECT teach_item FROM recipe_meta WHERE recipe_id IN (SELECT id FROM recipes)",
+                "SELECT item_id FROM quest_rewards", "SELECT item_id FROM quest_starters",
+                "SELECT item_id FROM creature_drops", "SELECT item_id FROM mob_drops",
+                "SELECT container_id FROM container_loot", "SELECT item_id FROM container_loot",
+                "SELECT item_id FROM vendor_items", "SELECT item_id FROM node_loot",
+                "SELECT item_id FROM pool_loot", "SELECT item_id FROM skin_sources"):
+        try:
+            ids |= {r[0] for r in db.rows(sql) if isinstance(r[0], int) and r[0] > 0}
+        except Exception:  # noqa: BLE001 - a table an older download didn't fill
+            continue
+    return ids
+
+
 def load_items(db):
+    """Every item the game has: what Blizzard's API said, then the game client's item table (name,
+    quality, vendor price, binding: as good as the API's), then forever-db's (name, quality, class and
+    levels; no vendor price: the addon reads that in game) for the ones neither knows."""
     items = {r["id"]: dict(r) for r in db.q("SELECT * FROM items")}
+
+    def unknown(it):
+        return it is None or not it.get("name") or it.get("source") == "missing"
+
+    for iid, name, quality, sell, binding, _locked in db.rows(
+            "SELECT id, name, quality, sell_price, binding, locked FROM client_items WHERE name IS NOT NULL"):
+        it = items.get(iid)
+        if unknown(it):
+            items[iid] = {**(it or {}), "id": iid, "name": name, "quality": quality or "COMMON",
+                          "sell_price": sell or 0, "binding": binding, "source": "client"}
+    from .foreverdb import ITEM_CLASS, QUALITY
+    for iid, name, q, req, ilvl, cls in db.rows(
+            "SELECT id, name, quality, req_level, item_level, class_id FROM fdb_items WHERE name IS NOT NULL"):
+        it = items.get(iid)
+        if unknown(it):
+            items[iid] = {**(it or {}), "id": iid, "name": name, "quality": QUALITY.get(q, "COMMON"),
+                          "level": ilvl, "required_level": req, "item_class": ITEM_CLASS.get(cls),
+                          "source": "forever-db"}
     # the API lists a sell price for some items vendors won't take (e.g. Blinding Powder)
     for iid, in db.q("SELECT item_id FROM no_vendor"):
         it = items.get(iid)

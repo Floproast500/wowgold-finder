@@ -15,10 +15,8 @@ QUEST_BELOW = 9    # quests up to 9 levels below you still give some XP (10% at 
 QUEST_ABOVE = 2    # quests you can pick up within 2 levels are listed as "at level N"
 QUEST_HARDER = 4   # ...and none more than 4 levels above you (level-60 holiday and war-effort quests
                    # anyone can pick up would top every list)
-MAX_QUESTS = 80
 RANK_CAPS = (75, 150, 225, 300)   # Apprentice, Journeyman, Expert, Artisan
 TRAIN_LEVEL = {150: 10, 225: 20, 300: 35}  # character level each rank needs
-MAX_TRAINERS = 4
 HOLIDAY_DAYS = 60  # holidays starting within this many days (or on now)
 
 
@@ -55,6 +53,30 @@ def load_quest_rewards(db):
     for qid, iid, choice in db.rows("SELECT quest_id, item_id, choice FROM quest_rewards"):
         out[qid].append((iid, bool(choice)))
     return dict(out)
+
+
+def load_quest_starters(db):
+    """{quest: [items that start it]} (looted or handed to you)."""
+    out = defaultdict(list)
+    for iid, qid in db.rows("SELECT item_id, quest_id FROM quest_starters ORDER BY item_id"):
+        out[qid].append(iid)
+    return dict(out)
+
+
+def starter_place(iid, sources, data, zone_names, name_of=None):
+    """Where a quest-starting item comes from: {item, name, npc, from, map, x, y, zone} at the creature
+    most likely to drop it that has a place (sources: [(kind, id, chance)]), or None."""
+    for kind, sid, _ch in sorted(sources or (), key=lambda s: -(s[2] or 0)):
+        if kind != "c":
+            continue
+        c = data["creatures"].get(sid)
+        place = _place(sid, data, zone_names) if c else None
+        if place:
+            mid, x, y, zone = place
+            item = (name_of(iid) if name_of else None) or f"Item #{iid}"
+            return {"item": iid, "npc": sid, "name": f"{item} (from {c['name']})", "from": c["name"],
+                    "map": mid, "x": x, "y": y, "zone": zone}
+    return None
 
 
 def load_quest_info(db):
@@ -214,15 +236,17 @@ def _npc_at(ref, data, zone_names, faction):
     return {"npc": int(gid), "name": c["name"], "map": mid, "x": x, "y": y, "zone": zone}
 
 
-def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None, more=None, sort="xp"):
+def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None, more=None, sort="xp", every=False):
     """Quests at your level by XP (sort="gold": by money plus reward items): what each gives you now,
     its money and items, who gives it and where, who you hand it in to, what it asks, and how long
     it took players (forever-db's measured runs) where known. Quests you can't take are left out:
     another faction's, race's or class's (race and class when known), and those whose earlier
     quests you can't have done yet (reqs: load_quest_reqs). more: {"rewards": load_quest_rewards,
-    "info": load_quest_info, "value": f(item) -> (copper, proven), "text": f(text) -> text}."""
+    "info": load_quest_info, "value": f(item) -> (copper, proven), "text": f(text) -> text}. every: quests
+    of every level, not just the ones around yours."""
     reqs, more = reqs or {}, more or {}
     rewards, info, value_of = more.get("rewards") or {}, more.get("info") or {}, more.get("value")
+    starters, start_at = more.get("starters") or {}, more.get("starter_place")
     text_of = more.get("text") or quest_text
     shut = prereq_check({q["id"]: q for q in qs}, reqs, faction, cls, race)
     rows = []
@@ -230,7 +254,8 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None,
         if not q["xp"] or not q["level"] or not q["name"]:
             continue
         need = q["min"] or 1
-        if need > level + QUEST_ABOVE or q["level"] < level - QUEST_BELOW or q["level"] > level + QUEST_HARDER:
+        if not every and (need > level + QUEST_ABOVE or q["level"] < level - QUEST_BELOW
+                          or q["level"] > level + QUEST_HARDER):
             continue
         r = reqs.get(q["id"]) or {}
         if not race_ok(r.get("races"), faction, race) or not class_ok(r.get("classes"), cls):
@@ -253,8 +278,12 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None,
             if place and not giver:
                 mid, x, y, zone = place
                 giver = {"npc": int(gid), "name": c["name"], "map": mid, "x": x, "y": y, "zone": zone}
+        if not usable and not q["givers"] and start_at:
+            # no one gives it: an item you loot starts it, so it begins where that item drops
+            giver = next((pl for pl in (start_at(i) for i in starters.get(q["id"]) or ()) if pl), None)
+            usable = giver is not None
         if not usable:
-            continue  # only the other faction gives it
+            continue  # only the other faction gives it (or nothing and nobody starts it)
         xp = quest_xp(q["xp"], q["level"], level)
         minutes = round(q["seconds"] / 60, 1) if q["seconds"] else None
         items_value, items = reward_value(rewards.get(q["id"]), value_of) if value_of else (0, [])
@@ -267,7 +296,7 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None,
                 break
         rows.append({"id": q["id"], "name": q["name"], "level": q["level"], "min_level": need,
                      "xp": xp, "xp_full": q["xp"], "money": q["money"] or 0, "minutes": minutes,
-                     "items_value": items_value, "rewards": items[:8], "gold": gold,
+                     "items_value": items_value, "rewards": items, "gold": gold,
                      "gold_h": int(gold * 60 / minutes) if minutes and gold else None,
                      "ender": ender, "objective": text_of(qi.get("objective")),
                      "runs": q["runs"] or 0, "xp_h": int(xp * 60 / minutes) if minutes else None,
@@ -280,7 +309,7 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None,
         rows.sort(key=lambda r: (r["later"], -r["gold"], -r["xp"]))
     else:
         rows.sort(key=lambda r: (r["later"], -r["xp"], -r["money"]))
-    return rows[:MAX_QUESTS]
+    return rows
 
 
 # ---- zones: whose land, which levels, the nearest mailbox ---------------------------------
@@ -384,7 +413,7 @@ def trainers(trainer_ids, data, zone_names, faction, skill_lines, here=None, par
     cont = parents.get(here)
     for sl, rows in out.items():
         rows.sort(key=lambda t: (t["map"] != here, parents.get(t["map"]) != cont, t["zone"], t["name"]))
-        out[sl] = rows[:MAX_TRAINERS]
+        out[sl] = rows
     return dict(out)
 
 

@@ -78,7 +78,8 @@ function ns.QuestRows(level, by)
   local more = (ns.Data() or {}).quest_more or {}
   for _, q in ipairs((ns.Data() or {}).quests or {}) do
     local id, qlevel, need, full = q[1], q[3] or 1, q[4] or 1, q[5] or 0
-    if need <= level + 2 and qlevel >= level - 9 and not questDone(id) and ns.QuestOpen(q) then
+    -- (the app's window: up to 9 levels below you, none more than 4 above; the app sends every level)
+    if need <= level + 2 and qlevel >= level - 9 and qlevel <= level + 4 and not questDone(id) and ns.QuestOpen(q) then
       local m = more[id] or {}
       out[#out + 1] = { q = q, xp = ns.QuestXP(full, qlevel, level), later = need > level,
                         gold = (q[6] or 0) + (m.g or 0), more = m }

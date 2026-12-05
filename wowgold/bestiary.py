@@ -24,7 +24,6 @@ RESPAWN_SECONDS = farming.RESPAWN_SECONDS
 RARE_RESPAWN_SECONDS = 3 * 3600  # rares (and rare elites) come back after hours, not minutes
 RARE = {2, 4}
 MIN_SPACING, MAX_SPACING = 15.0, 150.0  # yards between spawns you fight
-MAX_LIST = 400
 SORTS = ("ease", "gold_h", "xp_h", "level", "name", "value_kill")
 
 
@@ -236,6 +235,7 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
            "gold_h": round(value * kills_h), "xp": xp, "xp_h": round(xp_h),
            "xp_h_rested": round(xp_with_rest(xp_h, rested)), "ease": round(score, 1), "ease_label": label,
            "kills_recorded": c["kills"], "measured": bool(measured),
+           # (a list row previews its 4 best drops; the creature's page has them all)
            "drops": loot if full else loot[:4], "world_value": round(world, 1)}
     if full:
         row.update({"money_range": [c["gold_min"], c["gold_max"]] if not money_est else None,
@@ -243,13 +243,13 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
                     "zones": sorted(([m, (geo.get("zones") or {}).get(m, {}).get("name")
                                       or data.get("zone_names", {}).get(m) or f"Map {m}", len(xy)]
                                      for m, xy in (data["spawns"].get(c["id"]) or {}).items()), key=lambda z: -z[2]),
-                    "spots": {str(m): [[x, y] for x, y in xy[:120]] for m, xy in (data["spawns"].get(c["id"]) or {}).items()},
-                    "spells": [[s, n] for s, n in data["spells"].get(c["id"], [])[:20]]})
+                    "spots": {str(m): [[x, y] for x, y in xy] for m, xy in (data["spawns"].get(c["id"]) or {}).items()},
+                    "spells": [[s, n] for s, n in data["spells"].get(c["id"], [])]})
     return row
 
 
 def browse(data, valuer, geo, p, level, q="", lo=None, hi=None, rank=None, zone=None, kind=None, sort="ease",
-           then="gold_h", combat=None, xp_ratio=1.0, rested=0, limit=MAX_LIST, has_drops=False):
+           then="gold_h", combat=None, xp_ratio=1.0, rested=0, limit=None, has_drops=False):
     """The encyclopedia list: hostile creatures matching the filters, sorted by ease (then gold or
     XP an hour), by gold or XP an hour, by level or by name."""
     q = (q or "").strip().lower()

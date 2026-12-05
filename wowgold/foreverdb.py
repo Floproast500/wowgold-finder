@@ -27,16 +27,20 @@ from collections import defaultdict
 URL = os.environ.get("WOWGOLD_FOREVERDB_URL",
                      "https://github.com/Woulve/forever-db/releases/latest/download/forever.json.gz")
 REFRESH_DAYS = 7
-DATA_VERSION = 6  # bump when extract() keeps more: the next start downloads again
+DATA_VERSION = 7  # bump when extract() keeps more: the next start downloads again
 # 5: who can take a quest (qx), never-implemented quests (nyi), node loot chances (odrop)
 # 6: quest reward items (qrw, rew), quest enders and objectives (qe, qtext), container contents
 #    (idrop), zone faction and levels (area, spf Zones), mailboxes (spf), extra creature spots (spm),
 #    the build date (meta); quest objective counts and spots (qcount, qsp: quest times), fishing
 #    pools, travel (flight paths, boats, map bounds)
+# 7: zone sizes from the game's map bounds where the zone borders lack them (Arathi, Hillsbrad, the
+#    Hinterlands, Alterac, Western Plaguelands, Ironforge, Undercity were left out of everything),
+#    placeholder quests (<UNUSED>, <TXT>, <TEST>) dropped, quests an item starts (start), objective
+#    items' sources from every known spot (spm too), zone levels from the creatures living there
+#    where Shortest Path Forever has none, quest objectives whole (were cut at 400 characters)
 MIN_DB_CHANCE = 50  # 1.12 drop rates under 0.5% (per 10000) are left out: random world drops
 MIN_OPENS = 20      # container recordings replace the 1.12 rates from the first opening: trusted from 20
 SPOT_NEAR = 15      # extra creature spots (spm) closer than this to a known one (map units) add nothing
-OBJECTIVE_CHARS = 400
 RETRY_HOURS = 24
 MAX_BYTES = 400 * 1024 * 1024
 
@@ -93,7 +97,7 @@ def _valid(name, v):
         return k[:1] in ("c", "o") and isinstance(x, dict)
     if name == "zbord":
         return isinstance(x, dict) and "ui" in x
-    if name == "world":
+    if name in ("world", "start"):
         return k.isdigit() and isinstance(x, int)
     if name in ("oskill", "umap", "item", "npc", "obj", "skin", "gold", "umaa", "drop", "ctype",
                 "quest", "qrw", "qwk", "qg", "vend", "taxi", "dng", "hol", "qx", "odrop", "rew", "qe", "idrop",
@@ -123,7 +127,7 @@ def _valid(name, v):
 # tables only some features need: missing ones are empty (the rest still works)
 OPTIONAL = ("seen", "gold", "nfac", "spf", "walls", "zcross", "zcrossDel", "umaa",
             "drop", "ctype", "resp", "ind", "dng", "world", "quest", "qrw", "qwk", "qg", "vend", "taxi", "note", "hol",
-            "qx", "nyi", "odrop", "rew", "qe", "qtext", "idrop", "area", "spm", "meta", "qcount", "qsp")
+            "qx", "nyi", "odrop", "rew", "qe", "qtext", "idrop", "area", "spm", "meta", "qcount", "qsp", "start")
 # big tables cut down to what's used as soon as they're decoded (quest text: the objectives only)
 SLIM = {"qtext": lambda v: {k: x["o"] for k, x in v.items() if isinstance(x, dict) and isinstance(x.get("o"), str)}}
 
@@ -203,6 +207,23 @@ def zone_sizes(zbord):
     return out
 
 
+def bound_sizes(t):
+    """{uiMap: (width, height) in yards} from the game's map bounds (umaa: world yards), for zones
+    whose borders forever-db doesn't have. Map x runs along world -y, map y along world -x."""
+    out = {}
+    for v in (t.get("umaa") or {}).values():
+        if isinstance(v, list) and len(v) >= 12 and _num(v[0], v[7], v[8], v[10], v[11]):
+            w, h = v[11] - v[8], v[10] - v[7]
+            if w > 0 and h > 0 and int(v[0]) not in out:
+                out[int(v[0])] = (round(w, 1), round(h, 1))
+    return out
+
+
+def placeholder_quest(name):
+    """Quest rows that were never real quests: '<UNUSED>', '<TXT> No Reward', '<TEST> ...', '<NYI> ...'."""
+    return not name or name.lstrip().startswith("<") or "UNUSED" in name
+
+
 def extract(t):
     """Rows for the app's tables from decoded forever-db tables."""
     items = []
@@ -223,6 +244,7 @@ def extract(t):
     node_ids = {n[0] for n in nodes}
 
     sizes = zone_sizes(t["zbord"])
+    sizes.update({k: v for k, v in bound_sizes(t).items() if k not in sizes})
     zones = []
     for mid, v in t["umap"].items():
         if not mid.isdigit():
@@ -329,10 +351,12 @@ def extract_quest_detail(t):
     progressed: qsp), enders (qe) and the item the giver hands you. Plus where quest items drop
     (1.12 loot tables, including the quest-only rates other views leave out). -> rows, object ids"""
     qx, qc, qe, qsp = t.get("qx") or {}, t.get("qcount") or {}, t.get("qe") or {}, t.get("qsp") or {}
-    spz, qg = t.get("spz") or {}, t.get("qg") or {}
+    qg = t.get("qg") or {}
     info, items, objs = [], set(), set()
-    for k in t.get("quest") or {}:
-        if not k.isdigit():
+    starters = quest_starters(t)
+    items |= {iid for iid, _q in starters}
+    for k, v in (t.get("quest") or {}).items():
+        if not k.isdigit() or not isinstance(v, list) or not v or placeholder_quest(v[0] if isinstance(v[0], str) else ""):
             continue
         row = qx.get(k) if isinstance(qx.get(k), list) else []
         get = lambda i: row[i - 1] if len(row) >= i else None  # noqa: E731  (QuestieDB fields are 1-based)
@@ -345,27 +369,38 @@ def extract_quest_detail(t):
         if not objectives:  # no counts recorded (0: how many isn't known)
             for kind, i in (("c", 8), ("o", 9), ("i", 10)):
                 objectives += [[kind, x, 0] for x in get(i) or () if isinstance(x, int) and not (kind == "i" and x == src)]
-        spots = {}
+        where = {}
         for by_map in (get(16), get(22), qsp.get(k)):
             if isinstance(by_map, dict):
-                _spots(by_map, spots)
+                _spots(by_map, where)
         enders = [x for x in qe.get(k) or () if isinstance(x, str)][:4]
-        if not objectives and not spots and not enders:
+        if not objectives and not where and not enders:
             continue
-        info.append((int(k), json.dumps(enders), json.dumps(objectives), json.dumps(spots) if spots else None, src))
+        info.append((int(k), json.dumps(enders), json.dumps(objectives), json.dumps(where) if where else None, src))
         items |= {o[1] for o in objectives if o[0] == "i"}
         objs |= {o[1] for o in objectives if o[0] == "o"} | _ref_ids(enders, "o") | _ref_ids(qg.get(k), "o")
     sources = []
     for kind, table in (("c", t.get("drop") or {}), ("o", t.get("odrop") or {})):
         for iid in items:
             rows = [r for r in table.get(str(iid)) or () if isinstance(r, list) and len(r) >= 2 and isinstance(r[0], int)
-                    and spz.get(f"{kind}{r[0]}") and _num(r[1])]
+                    and spots(t, f"{kind}{r[0]}") and _num(r[1])]
             rows.sort(key=lambda r: -r[1])
             for r in rows[:MAX_SOURCES]:
                 sources.append((iid, kind, r[0], min(10000, max(0, r[1])) / 10000))
                 if kind == "o":
                     objs.add(r[0])
-    return {"quest_objectives": info, "quest_items": sources}, objs
+    return {"quest_objectives": info, "quest_items": sources, "quest_starters": starters}, objs
+
+
+def quest_starters(t):
+    """(item, quest) for quests an item starts (looted or given: forever-db's start table), so a quest
+    no NPC gives still has somewhere to begin: where the item drops."""
+    quest = t.get("quest") or {}
+    out = []
+    for iid, q in (t.get("start") or {}).items():
+        if iid.isdigit() and isinstance(q, int) and str(q) in quest:
+            out.append((int(iid), q))
+    return sorted(set(out))
 
 
 def _bad_item(t, iid):
@@ -476,7 +511,7 @@ def extract_world(t):
                 if isinstance(q, int):
                     recorded_rewards[q].add(int(iid))
     for k, v in (t.get("quest") or {}).items():
-        if not k.isdigit() or not v or not isinstance(v[0], str) or int(k) in closed:
+        if not k.isdigit() or not v or not isinstance(v[0], str) or int(k) in closed or placeholder_quest(v[0]):
             continue
         req = quest_req(int(k), qx.get(k))
         if req:
@@ -533,14 +568,11 @@ def reward_rows(qid, qrw_row, recorded=None, nyi_items=()):
 
 
 def quest_objective(text):
-    """A quest's objective text, one line ($B line breaks as spaces), cut at OBJECTIVE_CHARS. The
-    $N / $C / $R / $G name, class, race and gender tokens are kept: whoever shows it fills them in."""
+    """A quest's objective text, one line ($B line breaks as spaces), whole. The $N / $C / $R / $G
+    name, class, race and gender tokens are kept: whoever shows it fills them in."""
     if not isinstance(text, str) or not text.strip():
         return None
-    text = re.sub(r"\s+", " ", re.sub(r"\$[Bb]", " ", text)).strip()
-    if len(text) > OBJECTIVE_CHARS:
-        text = text[:OBJECTIVE_CHARS].rsplit(" ", 1)[0] + "..."
-    return text
+    return re.sub(r"\s+", " ", re.sub(r"\$[Bb]", " ", text)).strip()
 
 
 def container_loot(t):
@@ -582,6 +614,7 @@ def zone_info(t):
         if isinstance(v, list) and len(v) >= 12 and isinstance(v[0], int):
             by_ui.setdefault(v[0], v)
     out = []
+    derived = None
     for mid, v in (t.get("umap") or {}).items():
         if not mid.isdigit() or not isinstance(v, list) or len(v) < 3 or v[2] != ZONE_TYPE:
             continue
@@ -590,10 +623,44 @@ def zone_info(t):
         mask = row[4] if isinstance(row, list) and len(row) > 4 else None
         z = levels.get(mid) if isinstance(levels.get(mid), dict) else {}
         lo, hi = z.get("low"), z.get("high")
+        if not (isinstance(lo, int) and isinstance(hi, int)) and not (row and _city(row)):
+            if derived is None:
+                derived = creature_levels(t)
+            lo, hi = derived.get(int(mid), (None, None))
         out.append((int(mid), FACTION_MASK.get(mask), lo if isinstance(lo, int) else None,
                     hi if isinstance(hi, int) else None,
                     a[1] if a else None, a[7] if a else None, a[8] if a else None, a[10] if a else None,
                     a[11] if a else None))
+    return out
+
+
+def _city(area_row):
+    """A capital city (the area table's capital flag): no level range in the game."""
+    return isinstance(area_row, list) and len(area_row) > 5 and isinstance(area_row[5], int) and bool(area_row[5] & 0x100)
+
+
+LEVEL_SPREAD = (0.1, 0.9)  # a zone's level range: the 10th to 90th percentile of its hostile creatures' levels
+
+
+def creature_levels(t):
+    """{uiMap: (low, high)} for zones Shortest Path Forever gives no levels: the levels of the hostile
+    creatures that live there (10th to 90th percentile, one per spawn point)."""
+    nfac = t.get("nfac") or {}
+    by = defaultdict(list)
+    for k, v in (t.get("npc") or {}).items():
+        if not k.isdigit() or k in nfac or not isinstance(v, list) or len(v) < 4:
+            continue
+        lv = v[3] if isinstance(v[3], int) else v[2] if isinstance(v[2], int) else None
+        if not lv:
+            continue
+        for mid, coords in ((t.get("spz") or {}).get(f"c{k}") or {}).items():
+            if str(mid).isdigit() and isinstance(coords, list):
+                by[int(mid)] += [lv] * (len(coords) // 2)
+    out = {}
+    for mid, lvs in by.items():
+        if len(lvs) >= 20:
+            lvs.sort()
+            out[mid] = (lvs[int(len(lvs) * LEVEL_SPREAD[0])], lvs[min(len(lvs) - 1, int(len(lvs) * LEVEL_SPREAD[1]))])
     return out
 
 

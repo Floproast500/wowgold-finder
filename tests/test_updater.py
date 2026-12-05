@@ -481,8 +481,9 @@ class AddonFollowsTheApp(unittest.TestCase):
         a = appmod.App.__new__(appmod.App)
         a.db = self.db
         a.sync_addon = mock.Mock()
-        self.assertIsNone(a.follow_version())  # the addon never had data: nothing to rewrite
-        a.sync_addon.assert_not_called()
+        self.assertIsNone(a.follow_version())  # a new install: the addon gets its data right away
+        a.sync_addon.assert_called_once_with()
+        a.sync_addon.reset_mock()
         self.db.kv_set("addon", {"data_written_at": 1, "data_app_version": "1.0.0"})
         a.follow_version()  # written by the old version
         a.sync_addon.assert_called_once_with()
