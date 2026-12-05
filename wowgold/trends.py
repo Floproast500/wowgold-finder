@@ -385,6 +385,12 @@ def hour_profile(series, tz_offset_min=0, min_span=2 * DAY):
     if not used:
         return None
     hours = [statistics.median(by_hour[h]) if by_hour.get(h) else None for h in range(24)]
+    # medians of skewed ratios (rare spikes lift the day's mean) can all fall below zero: centred,
+    # the cheapest hour is below the day's level and the priciest above it
+    known = [x for x in hours if x is not None]
+    if known:
+        centre = sum(known) / len(known)
+        hours = [None if x is None else x - centre for x in hours]
     noise = []
     for h in range(24):
         v = by_hour.get(h) or []

@@ -125,6 +125,23 @@ class Indicators(unittest.TestCase):
         cyc = {"a": series([100 * (1 + 0.05 * math.sin(2 * math.pi * i / 24)) for i in range(5 * 24)])}
         self.assertTrue(trends.hour_profile(cyc)["meaningful"])
 
+    def test_hour_profile_is_centred_when_spikes_skew_it(self):
+        """A small daily cycle plus a big spike at a different hour each day: the spikes lift every
+        day's mean, so every hour's median ratio is below it. Centred, the cheapest hour is below
+        the day's level and the priciest above it (never "priciest around 04 (-0.0%)")."""
+        vals = []
+        for i in range(6 * 24):
+            day, hour = divmod(i, 24)
+            v = 100 * (1 + 0.01 * math.sin(2 * math.pi * hour / 24))
+            if hour == (day * 7 + 3) % 24:
+                v *= 1.6
+            vals.append(v)
+        hours = [x for x in trends.hour_profile({"a": series(vals)})["hours"] if x is not None]
+        self.assertEqual(len(hours), 24)
+        self.assertLess(min(hours), 0)
+        self.assertGreater(max(hours), 0)
+        self.assertAlmostEqual(sum(hours), 0, places=9)
+
 
 class Screener(unittest.TestCase):
     def test_gainers_need_a_sale_in_the_last_day(self):
