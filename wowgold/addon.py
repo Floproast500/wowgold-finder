@@ -779,6 +779,63 @@ def _info_text(s):
     return " ".join(str(s or "").replace("|", " ").replace(";", " ").split())
 
 
+def item_sources(app, p):
+    """{item: [merchant (name,price), crafting (profession,skill,cost now), world drop (the lowest
+    creature level), containers (id,chance per 10000;...), quest rewards (name;...), "p" when it binds
+    when picked up]}: where every item comes from, worked out once a snapshot (the item index and the
+    web app's item drawer)."""
+    m = app.market(p, "home")
+    key = ("item_sources", p["region"], p["faction"], m.ts, m.since, m.until, p["faction_cut"], app._fdb_key(),
+           app.db.scalar("SELECT COUNT(*) FROM recipes", default=0))
+    return app.cached(key, lambda: _item_sources(app, p, m), keep=4)
+
+
+def _item_sources(app, p, m):
+    items = app.items()
+    out = defaultdict(lambda: [""] * 6)
+    for iid, vs in app.vendor_places(p["faction"]).items():
+        it = items.get(iid) or {}
+        if vs and it.get("purchase_price"):
+            v = min(vs, key=lambda v: v["name"] or "")
+            out[iid][0] = f"{_info_text(v['name'])},{round(it['purchase_price'] / max(1, it.get('purchase_quantity') or 1))}"
+    # crafting: what the materials cost now (bought, from a merchant or crafted, the cheapest)
+    profs = {pid: x.get("name") for pid, x in app.professions_by_id().items()}
+    recipes = staticdata.load_recipes(app.db, [r[0] for r in app.db.rows("SELECT DISTINCT profession_id FROM recipes")])
+    thresholds = staticdata.load_thresholds(app.db)
+    cm = analysis.CostModel(m, items, recipes, p["faction"], cut=p["faction_cut"])
+    for iid, prs in cm.producers.items():
+        best = None
+        for pr in prs:
+            c = cm.recipe_cost(pr, frozenset({iid}))
+            if c is not None and (best is None or c / max(1, pr["crafted_qty"] or 1) < best[0]):
+                best = (c / max(1, pr["crafted_qty"] or 1), pr)
+        if best:
+            pr = best[1]
+            skill = staticdata.estimated_required_skill(thresholds.get(pr["id"]))
+            out[iid][1] = f"{_info_text(profs.get(pr['profession_id']) or 'Crafting')},{_n(skill)},{round(best[0])}"
+    for iid, lv in app.db.rows("SELECT item_id, min_level FROM world_drops"):
+        if lv:
+            out[iid][2] = str(int(lv))
+    boxes = defaultdict(list)
+    for cid, iid, chance in app.db.rows("SELECT container_id, item_id, chance FROM container_loot WHERE chance>0"):
+        boxes[iid].append((chance, cid))
+    for iid, bs in boxes.items():
+        bs.sort(key=lambda b: (-b[0], b[1]))
+        out[iid][3] = ";".join(f"{cid},{int(round(ch * 10000))}" for ch, cid in bs[:INFO_BOXES])
+    quests = defaultdict(list)
+    for iid, name, _level in app.db.rows("SELECT r.item_id, q.name, q.level FROM quest_rewards r JOIN quests q "
+                                         "ON q.id=r.quest_id WHERE q.name IS NOT NULL ORDER BY q.level, q.name"):
+        if _info_text(name) not in quests[iid]:
+            quests[iid].append(_info_text(name))
+    for iid, qs in quests.items():
+        out[iid][4] = ";".join(qs[:INFO_QUESTS])
+    facts = app.item_facts()
+    for iid, f in out.items():
+        if (facts.get(iid) or {}).get("binding") == "ON_ACQUIRE":
+            f[5] = "p"
+    return dict(out)
+
+
 def item_index(app, p, charted, seen, names):
     """Where every item comes from, for the item view's Sources and the tooltip (Chart.lua
     ns.ItemInfo), one string an item: "when each house last listed it (day,close,cheapest per house,
@@ -788,7 +845,6 @@ def item_index(app, p, charted, seen, names):
     drop an item come from Bestiary.lua. charted: the chart keys; seen: {house: {key: [day, close,
     cheapest]}} (charts_tab)."""
     items = app.items()
-    out = defaultdict(lambda: [""] * 7)
     charted_ids = {int(k.split(":")[0]) for k in charted if k.split(":")[0].isdigit()}
     last = {}
     for i, h in enumerate(CHART_HOUSES):
@@ -799,56 +855,20 @@ def item_index(app, p, charted, seen, names):
             cur = last.setdefault(int(base), [None, None, None])
             if cur[i] is None or row[0] > cur[i][0]:
                 cur[i] = row
-    for iid, per in last.items():
-        out[iid][0] = ";".join(",".join(_n(v) for v in x) if x else "" for x in per).rstrip(";")
-    for iid, vs in app.vendor_places(p["faction"]).items():
-        it = items.get(iid) or {}
-        if vs and it.get("purchase_price"):
-            v = min(vs, key=lambda v: v["name"] or "")
-            out[iid][1] = f"{_info_text(v['name'])},{round(it['purchase_price'] / max(1, it.get('purchase_quantity') or 1))}"
-    # crafting: what the materials cost now (bought, from a merchant or crafted, the cheapest)
-    profs = {pid: x.get("name") for pid, x in app.professions_by_id().items()}
-    recipes = staticdata.load_recipes(app.db, [r[0] for r in app.db.rows("SELECT DISTINCT profession_id FROM recipes")])
-    thresholds = staticdata.load_thresholds(app.db)
-    cm = analysis.CostModel(app.market(p, "home"), items, recipes, p["faction"], cut=p["faction_cut"])
-    for iid, prs in cm.producers.items():
-        best = None
-        for pr in prs:
-            c = cm.recipe_cost(pr, frozenset({iid}))
-            if c is not None and (best is None or c / max(1, pr["crafted_qty"] or 1) < best[0]):
-                best = (c / max(1, pr["crafted_qty"] or 1), pr)
-        if best:
-            pr = best[1]
-            skill = staticdata.estimated_required_skill(thresholds.get(pr["id"]))
-            out[iid][2] = f"{_info_text(profs.get(pr['profession_id']) or 'Crafting')},{_n(skill)},{round(best[0])}"
-    for iid, lv in app.db.rows("SELECT item_id, min_level FROM world_drops"):
-        if lv:
-            out[iid][3] = str(int(lv))
-    boxes = defaultdict(list)
-    for cid, iid, chance in app.db.rows("SELECT container_id, item_id, chance FROM container_loot WHERE chance>0"):
-        boxes[iid].append((chance, cid))
-    for iid, bs in boxes.items():
-        bs.sort(key=lambda b: (-b[0], b[1]))
-        out[iid][4] = ";".join(f"{cid},{int(round(ch * 10000))}" for ch, cid in bs[:INFO_BOXES])
-        for _ch, cid in bs[:INFO_BOXES]:
-            it = items.get(cid) or {}
-            if cid not in names and it.get("name"):
-                names[cid] = it["name"]
-    quests = defaultdict(list)
-    for iid, name, level in app.db.rows("SELECT r.item_id, q.name, q.level FROM quest_rewards r JOIN quests q "
-                                        "ON q.id=r.quest_id WHERE q.name IS NOT NULL ORDER BY q.level, q.name"):
-        if _info_text(name) not in quests[iid]:
-            quests[iid].append(_info_text(name))
-    for iid, qs in quests.items():
-        out[iid][5] = ";".join(qs[:INFO_QUESTS])
-    facts = app.item_facts()
+    sources = item_sources(app, p)
     res = {}
-    for iid, f in out.items():
-        if (facts.get(iid) or {}).get("binding") == "ON_ACQUIRE":
-            f[6] = "p"
+    for iid in set(last) | set(sources):
+        per = last.get(iid)
+        f = [";".join(",".join(_n(v) for v in x) if x else "" for x in per).rstrip(";") if per else ""]
+        f += sources.get(iid) or [""] * 6
         text = "|".join(f).rstrip("|")
         if text:
             res[iid] = text
+        for b in (f[4].split(";") if f[4] else ()):
+            cid = int(b.split(",")[0])
+            it = items.get(cid) or {}
+            if cid not in names and it.get("name"):
+                names[cid] = it["name"]
     return res
 
 

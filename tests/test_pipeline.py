@@ -299,6 +299,32 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(d["order_book"])
         self.assertGreater(d["stats"]["trend_per_day"], 0.03)
 
+    def test_chart_data(self):
+        """GET /api/chart (G2): the candles of a timeframe built like the addon's (charts.build),
+        every house, scrolling back 14 days of hours or 400 days of days; Auto when the pick is
+        unknown or has nothing in its window; an item never listed says since when."""
+        from wowgold import charts
+        c = self.app.chart_data(self.p, "2842", "home", "1h")
+        self.assertEqual((c["tf"], c["auto"], c["base"], c["k"]), ("1h", False, "h", 1))
+        self.assertEqual([t["key"] for t in c["timeframes"]], [t[0] for t in charts.TIMEFRAMES])
+        self.assertEqual(c["first"], c["end"] - charts.WEB_HOURS + 1)
+        home = c["houses"]["home"]["bars"]
+        self.assertEqual(len(home), 72)  # the fixture: 72 hours of snapshots, all in the 14 days
+        self.assertTrue(all(c["first"] <= b[0] <= c["end"] and len(b) == 9 for b in home))
+        self.assertTrue(all(b[2] >= max(b[1], b[4]) and b[3] <= min(b[1], b[4]) for b in home))
+        self.assertTrue(c["houses"]["blackwater"]["bars"])
+        self.assertEqual(c["houses"]["home"]["last"][1], home[-1][4])
+        auto = self.app.chart_data(self.p, "2842", "home", "nope")
+        self.assertTrue(auto["auto"])
+        self.assertEqual(auto["tf"], auto["picked"])
+        d = self.app.chart_data(self.p, "2842", "blackwater", "1w")
+        self.assertEqual((d["house"], d["base"], d["k"], d["first"]), ("blackwater", "d", 7, d["end"] - charts.WEB_DAYS // 7 + 1))
+        never = self.app.chart_data(self.p, "424242", "home", "auto")
+        self.assertIsNone(never["tf"])
+        self.assertFalse(any(t["has"] for t in never["timeframes"]))
+        self.assertEqual({h: x["bars"] for h, x in never["houses"].items()}, {"home": [], "other": [], "blackwater": []})
+        self.assertIsNotNone(never["since"])
+
     def test_farming_and_xp_tell_no_data_from_nothing_at_this_level(self):
         """Gold and XP lists with no rows say why: no creature data at all (has_data false), or
         nothing around the level asked for (has_data true): level 80 has no creatures here."""
@@ -679,8 +705,12 @@ class Pipeline(unittest.TestCase):
             for path in ("/api/crafting", "/api/flips", "/api/vendor", "/api/arbitrage",
                          "/api/trends?house=blackwater", "/api/item?key=2840", "/api/search?q=bar",
                          "/api/gathering", "/api/gathering?party=1", "/api/plan?mode=hour", "/api/plan?mode=quick&unproven=1",
-                         "/api/containers", "/api/quests"):
+                         "/api/containers", "/api/quests", "/api/chart?key=2840&house=blackwater&tf=3h"):
                 self.assertIsInstance(get(path), dict, path)
+            self.assertEqual(get("/api/chart?key=2840&house=nowhere&tf=bogus")["house"], "home")
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(base + "/api/chart")
+            self.assertEqual(cm.exception.code, 400)
             self.assertEqual(get("/api/quests?sort=gold&level=10")["sort"], "gold")  # most gold, reward items included
             with urllib.request.urlopen(base + "/") as r:
                 self.assertIn(b"<title>", r.read())

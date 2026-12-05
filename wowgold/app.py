@@ -12,7 +12,7 @@ import time
 import traceback
 import urllib.parse
 
-from . import (addon, alerts, analysis, auctions, bestiary, config, containers, farming, foreverdb, gathering,
+from . import (addon, alerts, analysis, auctions, bestiary, charts, config, containers, farming, foreverdb, gathering,
                papertrade, planner, questtime, service, snapshot, staticdata, terrain, travel, trends, updater,
                world)
 from .blizzard import ApiError, AuthError, BlizzardClient
@@ -1356,7 +1356,86 @@ class App:
             "watched": key in p["watchlist"],
             "liquid": key in self._liquid(m),
             "data_range": self.provenance(p),
+            "sources": self.item_sources(p, iid),
         }
+
+    def chart_data(self, p, key, house_label="home", tf="auto"):
+        """GET /api/chart: one item's candles of a timeframe (wowgold/charts.py: the same candles,
+        windows and Auto as the addon's item view), scrolling back through 14 days of hours and 400
+        days of days. Every house comes in full; the page draws the one you picked as candles and
+        the others as lines. A timeframe with nothing in its window says when the item was last
+        listed."""
+        houses = config.houses_for(p, other=True)
+        if house_label not in houses:
+            house_label = "home"
+        region = p["region"]
+        home = self.market(p, "home")
+        end_ts = int(home.ts or max([self.market(p, h).ts or 0 for h in houses]) or time.time())
+        end_h, end_d = end_ts // charts.HOUR, end_ts // charts.DAY
+        rows, last = {}, {}
+        for h, hid in houses.items():
+            m = self.market(p, h)
+            lo = (end_h - charts.WEB_HOURS - 24) * charts.HOUR  # (a day more: the first candle's open)
+            dlo = (end_d - charts.WEB_DAYS - 7) * charts.DAY
+            if m.filtered:
+                lo, dlo = max(lo, m.since), max(dlo, int(m.since) - int(m.since) % charts.DAY)
+            until = int(m.until) if m.until else 2 ** 40
+            pts = self.db.rows("SELECT ts, min_price, market_value, quantity FROM price_history WHERE region=? AND "
+                               "house_id=? AND item_key=? AND ts>=? AND ts<=? ORDER BY ts", (region, hid, key, lo, until))
+            sold = self.db.rows("SELECT ts, units, value FROM sales WHERE region=? AND house_id=? AND item_key=? "
+                                "AND ts>=? AND ts<=? ORDER BY ts", (region, hid, key, lo, until))
+            days = [dict(r) for r in self.db.q(
+                "SELECT day, open, high, low, close, min_low, qty_sum, points, sold FROM price_daily WHERE region=? "
+                "AND house_id=? AND item_key=? AND day>=? AND day<=? ORDER BY day", (region, hid, key, dlo, until))]
+            hr, dr = charts.hourly_rows(pts, sold), charts.daily_rows(days)
+            rows[h] = (hr, dr)
+            lh = next(([r[0] * charts.HOUR, r[4]] for r in reversed(hr) if r[4] is not None), None)
+            ld = [dr[-1][0] * charts.DAY, dr[-1][4]] if dr else None
+            last[h] = lh if lh and (not ld or lh[0] > ld[0]) else ld
+        main = house_label if any(rows[house_label]) else next((h for h in houses if any(rows[h])), house_label)
+        picked = charts.auto(*rows[main], end_h, end_d)
+        tfs = []
+        for name, base, k, n, off in charts.TIMEFRAMES:
+            counts = {h: len(charts.build(*rows[h], name, end_h, end_d)[0]) for h in houses}
+            tfs.append({"key": name, "has": any(counts.values()), "candles": counts.get(main, 0), "shown": n,
+                        "span": n * k * (charts.HOUR if base == "h" else charts.DAY)})
+        has = {t["key"]: t["has"] for t in tfs}
+        auto = tf not in charts.TF or not has[tf]
+        tf = picked if auto else tf
+        out = {"key": key, "house": house_label, "tf": tf, "auto": auto, "picked": picked, "timeframes": tfs,
+               "end_ts": end_ts, "house_names": self.house_names(p),
+               "since": self.db.scalar("SELECT MIN(ts) FROM snapshots WHERE region=?", (region,), default=None),
+               "houses": {h: {"last": last[h], "bars": []} for h in houses}}
+        if tf:
+            name, base, k, n, off = charts.TF[tf]
+            web_n = (charts.WEB_HOURS if base == "h" else charts.WEB_DAYS) // k
+            for h in houses:
+                bars, end = charts.build(*rows[h], tf, end_h, end_d, n=web_n)
+                out["houses"][h]["bars"] = [[b[0]] + [round(x, 2) if isinstance(x, float) else x for x in b[1:]] for b in bars]
+                out.update(base=base, k=k, off=off, end=end, first=end - web_n + 1)
+        return out
+
+    def item_sources(self, p, iid):
+        """Where an item comes from, for the item drawer's Sources (the addon's item view has the
+        same): merchants, crafting, creatures that drop it, world drops, containers, quest rewards."""
+        f = addon.item_sources(self, p).get(iid) or [""] * 6
+        items = self.items()
+        out = {"bop": f[5] == "p"}
+        if f[0]:
+            name, price = f[0].rsplit(",", 1)
+            out["vendor"] = {"name": name, "price": int(price)}
+        if f[1]:
+            prof, skill, cost = f[1].rsplit(",", 2)
+            out["craft"] = {"profession": prof, "skill": int(skill) if skill else None, "cost": int(cost)}
+        if f[2]:
+            out["world"] = int(f[2])
+        out["containers"] = [{"id": int(c), "name": (items.get(int(c)) or {}).get("name") or f"Item #{c}", "chance": int(ch) / 10000}
+                             for c, ch in (b.split(",") for b in f[3].split(";") if b)]
+        out["quests"] = [q for q in f[4].split(";") if q]
+        out["drops"] = [{"npc": n, "name": name, "chance": ch} for n, name, ch in self.db.rows(
+            "SELECT d.npc_id, c.name, d.chance FROM creature_drops d JOIN creatures c ON c.id=d.npc_id "
+            "WHERE d.item_id=? AND d.chance>0 ORDER BY d.chance DESC LIMIT 8", (iid,))]
+        return out
 
     def search_items(self, p, q, limit=60):
         home = self.market(p, "home")
