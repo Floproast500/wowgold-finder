@@ -130,11 +130,8 @@ local function showDetail(page, npc)
     }
   end
   f.drops:Set(rows, "No item drops recorded.")
-  -- the model: the game draws creatures it has seen
-  f.model.facing = 0
-  pcall(f.model.ClearModel, f.model)
-  pcall(f.model.SetCreature, f.model, npc)
-  pcall(f.model.SetFacing, f.model, 0)
+  -- the model: by its display ID, with a spinner while it loads (Mobs.lua)
+  ns.ShowCreatureModel(f.model, npc)
   f.farm:Update()
 end
 
@@ -247,34 +244,9 @@ local function build(page)
   f.title = ns.OneLine(ns.Text(f, "GameFontNormalLarge"))
   f.title:SetPoint("LEFT", f.back, "RIGHT", 6, 0)
   f.title:SetPoint("RIGHT", f.farm, "LEFT", -8, 0)
-  f.model = CreateFrame("PlayerModel", nil, f)
+  f.model = ns.CreatureModel(f)
   f.model:SetSize(190, 200)
   f.model:SetPoint("TOPLEFT", 4, -30)
-  f.model.bg = f.model:CreateTexture(nil, "BACKGROUND")
-  f.model.bg:SetAllPoints()
-  f.model.bg:SetColorTexture(1, 1, 1, 0.04)
-  f.model:EnableMouse(true)
-  if f.model.EnableMouseWheel then f.model:EnableMouseWheel(true) end
-  f.model:SetScript("OnMouseDown", function(self) self.dragX = GetCursorPosition() end)
-  f.model:SetScript("OnMouseUp", function(self) self.dragX = nil end)
-  f.model:SetScript("OnUpdate", function(self)
-    if not self.dragX then return end
-    local x = GetCursorPosition()
-    self.facing = (self.facing or 0) + (x - self.dragX) * 0.015
-    self.dragX = x
-    pcall(self.SetFacing, self, self.facing)
-  end)
-  f.model:SetScript("OnMouseWheel", function(self, delta)
-    self.zoom = math.min(2.5, math.max(0.5, (self.zoom or 1) - delta * 0.1))
-    pcall(self.SetCamDistanceScale, self, self.zoom)
-  end)
-  f.model:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText("Model", 1, 0.82, 0)
-    GameTooltip:AddLine("Drag to turn it, mouse wheel to zoom. The game shows creatures it has seen nearby.", 1, 1, 1, true)
-    GameTooltip:Show()
-  end)
-  f.model:SetScript("OnLeave", function() GameTooltip:Hide() end)
   f.body = ns.Text(f, "GameFontHighlightSmall")
   f.body:SetPoint("TOPLEFT", f.model, "TOPRIGHT", 10, 0)
   f.body:SetPoint("TOPRIGHT", -4, -30)

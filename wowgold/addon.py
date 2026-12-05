@@ -1308,9 +1308,10 @@ def bestiary_lua(app, p):
     one packed string per creature (decoded only when shown, so it costs little memory):
     name|sub|min|max|rank|type|map|spawns|money(est flag)|item value|walk s|kills/h cap|drops|spots|moves|dungeon|
     reaction ("" hostile, n neutral, A / H the faction it fights for)|family|respawn s|coin min.max|note|
-    kills recorded|world-drop value a kill|zones|spots on its other maps
+    kills recorded|world-drop value a kill|zones|spots on its other maps|models
     drops: item.chance(per 10000).value each.src.seen.of.grey;...   spots: map:x.y.x.y... (every spawn point)
-    moves: name~count;...   zones: map~spawns;...   other spots: map:x.y.x.y;map:x.y..."""
+    moves: name~count;...   zones: map~spawns;...   other spots: map:x.y.x.y;map:x.y...
+    models: display.display... (its 3D models, for SetDisplayInfo; see creature_models)"""
     from . import bestiary
     xs = app.xp_state(p)
     level = xs["level"]
@@ -1321,6 +1322,7 @@ def bestiary_lua(app, p):
     mobs = {}
     names = {}
     comp = p.get("node_competition", 0.5)
+    models = creature_models(app.db)
     for c in data["creatures"].values():
         if not bestiary.hostile(c, p["faction"], bestiary.has_loot(data, c["id"])):
             continue
@@ -1356,11 +1358,21 @@ def bestiary_lua(app, p):
                   {"neutral": "n", "Alliance": "A", "Horde": "H"}.get(e["reaction"], ""),
                   c.get("family") or "", c.get("respawn") or "", coin, (c.get("note") or "").replace("\n", " "),
                   c.get("kills") or 0, round(e.get("world_value") or 0), ";".join(f"{m}~{n}" for m, n in all_zones),
-                  elsewhere]
+                  elsewhere, ".".join(str(d) for d in models.get(c["id"], ()))]
         mobs[c["id"]] = "|".join(str(f).replace("|", "/") for f in fields)
     return {"made": int(time.time()), "level": level, "mobs": mobs, "zones": zones, "names": names,
             "model": {"elite_hp": bestiary.ELITE_HP, "loot_s": farming.LOOT_SECONDS, "rest": farming.REST_SHARE,
                       "rare_respawn": bestiary.RARE_RESPAWN_SECONDS}}
+
+
+def creature_models(db):
+    """{creature: [display IDs]} the addon draws 3D models with (SetDisplayInfo): the one the addon saw
+    in game first (WoW: Forever's own creatures have no other), then the shipped table's (cMaNGOS
+    classic-db, checked against the client: tools/build_creature_displays.py)."""
+    out = dict(staticdata.creature_displays())
+    for npc, did in db.rows("SELECT npc_id, display_id FROM creature_models"):
+        out[npc] = [did] + [x for x in out.get(npc, ()) if x != did]
+    return out
 
 
 def write_bestiary(app, p, force=False):
@@ -1370,8 +1382,10 @@ def write_bestiary(app, p, force=False):
         return None
     st = app.db.kv_get("addon") or {}
     m = app.market(p, "home")
+    learned = app.db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(display_id), 0) FROM creature_models", default=0)
     stamp = (f"{(app.db.kv_get('foreverdb_meta') or {}).get('fetched_at')}|{m.ts}|{app.xp_state(p)['level']}|"
-             f"{app.db.scalar('SELECT COUNT(*) || COALESCE(SUM(n), 0) FROM mob_spells', default=0)}|{p['faction']}")
+             f"{app.db.scalar('SELECT COUNT(*) || COALESCE(SUM(n), 0) FROM mob_spells', default=0)}|{p['faction']}|"
+             f"{len(staticdata.creature_displays())}.{learned}")
     dest = addon_dir(root) / BESTIARY_FILE
     if not force and st.get("bestiary_for") == stamp and _still_ours(dest, st, "bestiary_file"):
         return None
@@ -1645,6 +1659,14 @@ def import_saved(app, user="local", force=False):
                         "rank=excluded.rank, min_lv=MIN(min_lv, excluded.min_lv), max_lv=MAX(max_lv, excluded.max_lv), "
                         "ts=excluded.ts", rows)
             summary["creatures"] = len(rows)
+    models = saved.get("mobModels")  # {npc: display ID} seen in game, for creatures with no known model
+    if isinstance(models, dict):
+        rows = [(npc, did, mtime) for npc, did in list(models.items())[:5000]
+                if type(npc) is int and type(did) is int and 0 < npc < 10_000_000 and 0 < did < 10_000_000]
+        if rows:
+            app.db.many("INSERT INTO creature_models VALUES (?,?,?) ON CONFLICT(npc_id) DO UPDATE SET "
+                        "display_id=excluded.display_id, ts=excluded.ts", rows)
+            summary["models"] = len(rows)
     ops = saved.get("watchOps")
     if isinstance(ops, list):
         last = st.get("watch_ts", 0)

@@ -5,10 +5,12 @@ Recipe skill thresholds are not in the API, so they come from the game client's
 SkillLineAbility table via wago.tools. The API recipe ID equals SkillLineAbility.ID.
 """
 import csv
+import gzip
 import io
 import json
 import time
 import urllib.request
+import zlib
 
 from . import config
 from .blizzard import ApiError
@@ -269,6 +271,23 @@ def vendor_stock():
         except (OSError, ValueError, TypeError, AttributeError):
             _STOCK = (set(), {})
     return _STOCK
+
+
+_DISPLAYS = None
+
+
+def creature_displays():
+    """{creature: [display IDs]} for the addon's 3D models, from creature_displays.json.gz (cMaNGOS
+    classic-db's model IDs that the WoW: Forever client has, built by tools/build_creature_displays.py)."""
+    global _DISPLAYS
+    if _DISPLAYS is None:
+        try:
+            d = json.loads(gzip.decompress(config.CREATURE_DISPLAYS_PATH.read_bytes()))
+            _DISPLAYS = {int(k): [v] if isinstance(v, int) else [int(x) for x in v]
+                         for k, v in (d.get("displays") or {}).items()}
+        except (OSError, EOFError, zlib.error, ValueError, TypeError, AttributeError):
+            _DISPLAYS = {}
+    return _DISPLAYS
 
 
 # ---- professions & recipes --------------------------------------------------------

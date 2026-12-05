@@ -20,6 +20,7 @@ CONFIG_PATH = Path(os.environ.get("WOWGOLD_CONFIG", DATA_DIR / "config.json"))
 WEB_DIR = ROOT / "web"
 VENDOR_ITEMS_PATH = ROOT / "wowgold" / "vendor_items.json"
 VENDOR_STOCK_PATH = ROOT / "wowgold" / "vendor_stock.json"
+CREATURE_DISPLAYS_PATH = ROOT / "wowgold" / "creature_displays.json.gz"
 FOREVER_DATA_PATH = ROOT / "wowgold" / "forever_data.json"
 
 MODE = os.environ.get("WOWGOLD_MODE", "local").lower()          # local | server

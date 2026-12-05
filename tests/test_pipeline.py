@@ -388,10 +388,15 @@ class Pipeline(unittest.TestCase):
         import shutil
         import subprocess
         import fdb_fixture
-        from wowgold import addon, foreverdb
+        from wowgold import addon, foreverdb, staticdata
         lua = shutil.which("lua5.1")
         if not lua:
             self.skipTest("lua5.1 not installed")
+        # the shipped model table: two display IDs for the Defias Thug, none for the rest (the harness
+        # checks SetDisplayInfo, the next ID, and SetCreature for creatures without one)
+        keep_displays = staticdata._DISPLAYS
+        staticdata._DISPLAYS = {2000: [4500, 4501]}
+        self.addCleanup(setattr, staticdata, "_DISPLAYS", keep_displays)
         if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):
             foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
             self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
@@ -517,6 +522,13 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.app.db.kv_get("xp_calibration")["kills"], 1)
             self.assertEqual(tuple(self.app.db.one("SELECT spell, n FROM mob_spells WHERE npc_id=2000")), ("Fireball", 1))
             self.assertEqual(self.app.db.scalar("SELECT rank FROM creature_facts WHERE npc_id=2000"), 0)  # seen in game
+            # the model of a creature with none (the first such one, targeted in game) reaches the
+            # encyclopedia, ahead of any shipped one
+            bare = min(n for n, s in luaparse.loads(ours)["WoWGoldFinderBestiary"]["mobs"].items() if s.endswith("|"))
+            self.assertEqual(list(self.app.db.rows("SELECT npc_id, display_id FROM creature_models")), [(bare, 6100)])
+            self.assertEqual(summary["models"], 1)
+            mobs = addon.bestiary_lua(self.app, p)["mobs"]
+            self.assertTrue(mobs[bare].endswith("|6100") and mobs[2000].endswith("|4500.4501"))
             self.assertIn(2770, self.app.db.kv_get("bag_items")["items"])
             # your own auction house buys reached the app (they're taken out of the sales: not demand)
             self.assertEqual(sorted(r[0] for r in self.app.db.q("SELECT item_id FROM own_buys")), [2589, 15215])
@@ -548,7 +560,56 @@ class Pipeline(unittest.TestCase):
                 os.environ["WOWGOLD_WOW_DIR"] = old
             self.app.db.kv_set("addon", None)
             self.app.db.x("DELETE FROM profiles WHERE user=?", (user,))
+            self.app.db.x("DELETE FROM creature_models")
             self.app.__dict__.pop("request_update", None)
+
+    def test_learned_models_import(self):
+        """Models the addon saw in game (mobModels) reach the app's table, bad entries left out, and
+        the encyclopedia is written again with them first."""
+        from wowgold import addon, staticdata
+        keep_displays = staticdata._DISPLAYS
+        staticdata._DISPLAYS = {}  # (no shipped models: the fixture's creatures are WoW: Forever's own here)
+        self.addCleanup(setattr, staticdata, "_DISPLAYS", keep_displays)
+        import fdb_fixture
+        from wowgold import foreverdb
+        if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):
+            foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+            self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
+        wow = Path(tempfile.mkdtemp(prefix="wowgold-wow-")) / "_forever_"
+        (wow / "Interface" / "AddOns" / "WoWGoldFinder").mkdir(parents=True)
+        sv = wow / "WTF" / "Account" / "1#1" / "SavedVariables"
+        sv.mkdir(parents=True)
+        old = os.environ.get("WOWGOLD_WOW_DIR")
+        os.environ["WOWGOLD_WOW_DIR"] = str(wow)
+        user = "models"
+        self.app.db.x("DELETE FROM creature_models")
+        try:
+            base = self.app.profile("local")
+            self.app.save_profile(user, dict(base, character={"name": "Brumboldt", "surname": "Doomlet", "imported_at": 1}))
+            p = self.app.profile(user)
+            self.assertTrue(addon.write_bestiary(self.app, p, force=True))
+            self.assertIsNone(addon.write_bestiary(self.app, p))  # nothing new
+            npc = next(n for n, s in addon.bestiary_lua(self.app, p)["mobs"].items() if s.endswith("|"))
+            (sv / "WoWGoldFinder.lua").write_text(
+                'WoWGoldFinderDB = {chars = {["Brumboldt-Doomlet"] = {name = "Brumboldt", seen = %d}}, mobModels = '
+                '{[%d] = 7000, [200006] = true, [200007] = "x", [-1] = 5, [200008] = 0, [200009] = 99999999}}'
+                % (int(time.time()), npc))
+            summary = addon.import_saved(self.app, user, force=True)
+            self.assertEqual(summary["models"], 1)
+            self.assertEqual(list(self.app.db.rows("SELECT npc_id, display_id FROM creature_models")), [(npc, 7000)])
+            self.assertTrue(addon.write_bestiary(self.app, p))  # a new model: written again
+            text = (wow / "Interface" / "AddOns" / "WoWGoldFinder" / addon.BESTIARY_FILE).read_text()
+            self.assertTrue(luaparse.loads(text)["WoWGoldFinderBestiary"]["mobs"][npc].endswith("|7000"))
+            addon.import_saved(self.app, user, force=True)
+            self.assertIsNone(addon.write_bestiary(self.app, p))  # the same model again: nothing new
+        finally:
+            if old is None:
+                os.environ.pop("WOWGOLD_WOW_DIR", None)
+            else:
+                os.environ["WOWGOLD_WOW_DIR"] = old
+            self.app.db.x("DELETE FROM creature_models")
+            self.app.db.kv_set("addon", None)
+            self.app.db.x("DELETE FROM profiles WHERE user=?", (user,))
 
     def test_raid_roster_import(self):
         """A raid's roster reaches the app: up to config.PARTY_MAX names (not 4), only names the app
