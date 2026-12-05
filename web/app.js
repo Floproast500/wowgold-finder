@@ -1511,7 +1511,8 @@ async function saveCredentials(e) {
 
 async function toggleStar(key) {
   const on = !state.status.profile.watchlist.includes(key);
-  const res = await api('watchlist', { key, on });
+  let res;
+  try { res = await api('watchlist', { key, on }); } catch (e) { alertMsg(e); return; }
   state.status.profile = res.profile;
   if (state.drawer?.key === key) $('#d-star').setAttribute('aria-pressed', String(on));
   $$(`[data-star="${CSS.escape(key)}"]`).forEach((b) => b.setAttribute('aria-pressed', String(on)));
@@ -1815,7 +1816,10 @@ async function addAlert() {
   }
   // browsers only allow this prompt directly inside the click, so ask before any await
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-  const r = await api('alerts', { action: 'add', alert: { key: dr.key, house: dr.house, kind, value, name: dr.data.item.name } });
+  let r;
+  try {
+    r = await api('alerts', { action: 'add', alert: { key: dr.key, house: dr.house, kind, value, name: dr.data.item.name } });
+  } catch (e) { msg.innerHTML = `<span class="error">${esc(e.message)}</span>`; return; }
   state.status.profile = r.profile;
   $('#d-alert-value').value = '';
   msg.innerHTML = '<span class="ok">Alert added.</span>';
@@ -1922,6 +1926,7 @@ function wire() {
     const app = e.target.closest('[data-app]');
     if (app) { appAction(app.dataset.app); return; }
     const act = e.target.closest('[data-act]');
+    if (act && act.dataset.act === 'dismiss') { act.closest('.state')?.remove(); return; }
     if (act) { doAct(act.dataset.act, act.dataset.arg); return; }
     if (e.target.closest('[data-unproven]')) { toggleUnproven(); return; }
     const del = e.target.closest('[data-alert-id]');
@@ -2006,7 +2011,8 @@ function wire() {
   $('#date-apply').onclick = () => {
     const f = $('#date-from').value, t = $('#date-to').value;
     $('#date-panel').hidden = true;
-    setDateRange({ preset: 'custom', from: f ? Math.floor(new Date(f) / 1000) : null, to: t ? Math.floor(new Date(t) / 1000) : null });
+    // the inputs stop at the minute: "to 16:04" includes the snapshot taken at 16:04:37
+    setDateRange({ preset: 'custom', from: f ? Math.floor(new Date(f) / 1000) : null, to: t ? Math.floor(new Date(t) / 1000) + 59 : null });
   };
   $('#date-cancel').onclick = () => { $('#date-panel').hidden = true; $('#date-custom').hidden = true; };
 }
@@ -2031,7 +2037,7 @@ async function appAction(action) {
 }
 
 function alertMsg(e) {
-  $('#warnings').insertAdjacentHTML('afterbegin', stateBlock('error', esc(e.message || e), '', null, { inline: true }));
+  $('#warnings').insertAdjacentHTML('afterbegin', stateBlock('error', esc(e.message || e), '', null, { inline: true, close: 'dismiss' }));
 }
 
 async function refreshNow() {
@@ -2275,7 +2281,8 @@ function alertText(a) {
 }
 
 async function removeAlert(id) {
-  const r = await api('alerts', { action: 'remove', id });
+  let r;
+  try { r = await api('alerts', { action: 'remove', id }); } catch (e) { alertMsg(e); return; }
   state.status.profile = r.profile;
   renderAlerts(state.status.alerts || []);
   renderItemAlerts();

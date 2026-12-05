@@ -601,3 +601,15 @@ class VersionsInStep(unittest.TestCase):
         self.assertEqual(core and core.group(1), VERSION, "addon Core.lua ns.version")
         for toc in (root / "addon" / "WoWGoldFinder").glob("*.toc"):
             self.assertIn(f"## Version: {VERSION}\n", toc.read_text(), toc.name)
+
+
+class PageMarkup(unittest.TestCase):
+    def test_settings_form_always_reaches_save(self):
+        """The browser's own form checks must never block Save: gold from the addon has
+        silver in it (22.22), and an invalid field inside the closed Assumptions card can't
+        show its message, so Save silently did nothing. The server clamps every value."""
+        html = (APP_JS.parent / "index.html").read_text()
+        form = re.search(r'<form id="profile-form"[^>]*>', html).group(0)
+        self.assertIn("novalidate", form)
+        gold = re.search(r'<input[^>]*id="f-gold"[^>]*>', html).group(0)
+        self.assertIn('step="any"', gold)

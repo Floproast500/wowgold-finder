@@ -328,7 +328,7 @@
   <section class="panel narrow" id="tab-character" hidden>
     <div class="panel-head"><h2>My Character</h2><button class="info" popovertarget="pop-character" aria-label="About: My Character"></button></div>
     <div popover id="pop-character" class="info-pop"><h4>My Character</h4><p>Who you are in game, what you can make and what you have: every view uses this. Most of it fills in by itself with the Armory import or the in-game addon.</p><p>Import and Party changes save at once. Everything else saves with the Save bar that appears when you change something.</p></div>
-    <form id="profile-form" autocomplete="off">
+    <form id="profile-form" autocomplete="off" novalidate>
       <section class="card">
         <div class="section-head"><h3>Character</h3><button class="info" popovertarget="pop-import" aria-label="About: Import"></button><span class="section-meta"><span class="badge kind">Import saves at once</span></span></div>
         <div popover id="pop-import" class="info-pop"><h4>Import from the Armory</h4><p>Optional: fills in your faction, professions and known recipes. Characters appear in Blizzard's API from level 10, a little while after you log out.</p><p>The shard or layer you're on doesn't matter: every shard on your ruleset shares your faction's auction house and the neutral Blackwater one.</p></div>
@@ -341,7 +341,7 @@
         <div class="grid3">
           <label>Ruleset<select name="ruleset" id="f-ruleset"></select></label>
           <label>Faction<select name="faction" id="f-faction"><option value="alliance">Alliance</option><option value="horde">Horde</option></select></label>
-          <label class="gold-input">Gold you can spend<span><input type="number" name="gold" id="f-gold" min="0" step="1"> g</span></label>
+          <label class="gold-input">Gold you can spend<span><input type="number" name="gold" id="f-gold" min="0" step="any"> g</span></label>
         </div>
       </section>
 
