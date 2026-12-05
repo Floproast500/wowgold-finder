@@ -12,7 +12,7 @@ Standing rules are at the bottom.
   first week of December".
 - **R2. A database snapshot ships with the app.**
   - (a) Included in the installers and the GitHub release package.
-  - (b) Committed to the (private) GitHub repo at the end of this build.
+  - (b) Committed to the GitHub repo at the end of this build.
   - Never includes the API key or `config.json`.
 - **R3. Quality check of all data** now that there are many snapshots: find and fix real problems.
 - **R4. Profit justification.** Explain the Deals tab's "Expected profit" (Tellurium Necklace of the Tiger:
@@ -153,12 +153,12 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
 - ☑ A1 A git checkout updates from the same buttons: fetch, check the remote has the new version and is a fast-forward,
   try it on the side, then `git merge --ff-only` (refused while tracked files have uncommitted changes).
 - ☑ A2 Commit and push.
-- ☐ A3 Rebuild the snapshot from today's data; build every package.
-- ◐ A4 One repo, made public (5 Dec, your call: no second repo): history rewritten so no commit holds the old
+- ☑ A3 Rebuild the snapshot from today's data (2 Dec 05:04 → 5 Dec 15:05); build every package.
+- ☑ A4 One repo, made public (5 Dec, your call: no second repo): history rewritten so no commit holds the old
   third-party spot file, its fetcher, mentions of it or your character's name (backup bundle in `private/`); the
   1.10.0 release (its packages held that file) deleted; release v1.11.0 with all packages, the update zip and
-  SHA256SUMS.txt.
-- ☐ A5 Restart the background service.
+  SHA256SUMS.txt. GitHub may still serve the old commits by their exact ID for a while (your call: public now).
+- ☑ A5 Restart the background service (5 Dec 15:44; the addon in WoW followed to 1.11.0).
 
 **B. 1.11.1: numbers you can trust**
 - ☐ B1 Crash guard: never relist above today's market value.
