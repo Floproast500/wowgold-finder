@@ -113,7 +113,7 @@ function ns.SaveState(what, leaving)
   if UnitClass then c.class = ns.Plain(select(3, UnitClass("player"))) or c.class end
   if UnitRace then c.race = ns.Plain(select(3, UnitRace("player"))) or c.race end
   local money = ns.Plain(GetMoney())
-  if type(money) == "number" and not (leaving and money == 0 and (c.money or 0) > 0) and ns.FeatureOn("syncGold") then c.money = money end
+  if type(money) == "number" and not (leaving and money == 0 and (c.money or 0) > 0) then c.money = money end
   if what == nil or what == "profs" then
     local profs = ns.Professions()
     if not (empty(profs) and not empty(c.profs)) then c.profs = profs end
@@ -122,7 +122,7 @@ function ns.SaveState(what, leaving)
     local map, zone, x, y = ns.Where()
     if map then c.zone = { map = map, name = zone, sub = GetSubZoneText and GetSubZoneText() or nil, x = x, y = y } end
   end
-  if (what == nil or what == "bags") and ns.FeatureOn("syncBags") then
+  if what == nil or what == "bags" then
     local bags = scanBags({ 0, 1, 2, 3, 4, 5 })
     if not (leaving and empty(bags) and not empty(c.bags)) then c.bags = bags end
     local sell = scanSellable()
@@ -132,7 +132,7 @@ end
 
 local function scanBank()
   local c = ns.Char()
-  if c and ns.FeatureOn("syncBank") then c.bank = scanBags({ -1, 6, 7, 8, 9, 10, 11, 12, -3 }) end
+  if c then c.bank = scanBags({ -1, 6, 7, 8, 9, 10, 11, 12, -3 }) end
 end
 
 ns.On("PLAYER_ENTERING_WORLD", function() ns.SaveState() end)
@@ -141,7 +141,7 @@ ns.On("ZONE_CHANGED_NEW_AREA", function() ns.SaveState("zone"); ns.Fire("WGF_ZON
 ns.On("PLAYER_MONEY", function()
   local c = ns.Char()
   local money = ns.Plain(GetMoney())
-  if c and type(money) == "number" and ns.FeatureOn("syncGold") then c.money = money end
+  if c and type(money) == "number" then c.money = money end
 end)
 ns.On("BAG_UPDATE_DELAYED", function() ns.SaveState("bags"); ns.Fire("WGF_BAGS") end)
 ns.On("BANKFRAME_OPENED", scanBank)
