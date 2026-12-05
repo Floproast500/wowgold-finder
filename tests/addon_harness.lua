@@ -3235,6 +3235,45 @@ step("party messages (H3): 10 at once, then 1 a second; held back, sent again; r
   C_Timer.After, IN_GROUP = keepAfter, keepGroup
 end)
 
+step("guards (H4): an empty realm keeps your character's key; saved data too big to load is said once", function()
+  local keepFull, keepRealm = UnitFullName, GetRealmName
+  local function key() return (ns.CharKey()) end
+  local function as(name, realm, realmName)
+    UnitFullName = function(u) if u == "player" then return name, realm end return keepFull(u) end
+    GetRealmName = function() return realmName end
+  end
+  -- the game hands back an empty realm: the last one saved for you (never "Brumboldt-")
+  as("Brumboldt", "", "")
+  if key() ~= "Brumboldt-Doomlet" then error("an empty realm should keep your key: " .. key()) end
+  if ns.Char().surname ~= "Doomlet" then error("an empty realm wiped your saved realm") end
+  as("Brumboldt", nil, nil)
+  if key() ~= "Brumboldt-Doomlet" then error("no realm should keep your key: " .. key()) end
+  -- your own party messages are still yours
+  local small = { id = "route:me2", title = "Short loop", map = 1436, waypoints = { { 100, 200 } } }
+  local a0 = #addonMessages
+  ns.ShareQuest(small)
+  for i = a0 + 1, #addonMessages do local m = addonMessages[i]; fire("CHAT_MSG_ADDON", m[1], m[2], "PARTY", "Brumboldt-Doomlet") end
+  if ns.incoming[small.id] then error("with no realm from the game your own quest came back as shared") end
+  -- nobody of that name saved: the realm's name, else "?"
+  as("Newbie", "", "")
+  if key() ~= "Newbie-?" then error("a new character with no realm: " .. key()) end
+  as("Newbie", "", "Doomlet")
+  if key() ~= "Newbie-Doomlet" then error("a new character should take the realm's name: " .. key()) end
+  UnitFullName, GetRealmName = keepFull, keepRealm
+  if key() ~= "Brumboldt-Doomlet" then error("the key changed back: " .. key()) end
+
+  -- SAVED_VARIABLES_TOO_LARGE: one short line, once; another addon's isn't ours
+  local n = #printed
+  fire("SAVED_VARIABLES_TOO_LARGE", "SomeOtherAddon")
+  fire("SAVED_VARIABLES_TOO_LARGE", "WoWGoldFinder")
+  fire("SAVED_VARIABLES_TOO_LARGE", "WoWGoldFinder")
+  local said = {}
+  for i = n + 1, #printed do said[#said + 1] = printed[i] end
+  if #said ~= 1 or not said[1]:find("too big to load: this session won't be saved%.$") then
+    error("saved data too big should be said once: " .. table.concat(said, " | "))
+  end
+end)
+
 step("party sync: the button says it reloads; step 2 of 2 counts down (UX 5.2)", function()
   ns.ShowTab("party")
   local page = ns.main.pages.party

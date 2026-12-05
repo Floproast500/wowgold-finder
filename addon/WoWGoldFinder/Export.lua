@@ -7,9 +7,31 @@ if not CreateFrame then return end
 -- item classes worth reporting: gems (3), reagents (5), trade goods (7)
 local KEEP_CLASS = { [3] = true, [5] = true, [7] = true }
 
+-- a name or realm the game gave: "" or a hidden value counts as none
+local function given(s)
+  s = ns.Plain(s)
+  if type(s) == "string" and s ~= "" then return s end
+  return nil
+end
+
+-- the realm last saved for a character of this name (the one seen last)
+local function lastRealm(name)
+  local realm, at
+  for _, c in pairs(ns.db and ns.db.chars or {}) do
+    if type(c) == "table" and c.name == name and given(c.surname) and (not at or (c.seen or 0) > at) then
+      realm, at = c.surname, c.seen or 0
+    end
+  end
+  return realm
+end
+
+-- "Name-Realm": the realm from your full name, else the last one saved for you, else the realm's
+-- name (the game can hand back an empty realm: never "Name-")
 function ns.CharKey()
   local name, realm = UnitFullName("player")
-  return (name or "?") .. "-" .. (realm or GetRealmName() or "?"), name, realm
+  name = given(name) or given(UnitName("player"))
+  realm = given(realm) or (name and lastRealm(name)) or given(GetRealmName and GetRealmName())
+  return (name or "?") .. "-" .. (realm or "?"), name, realm
 end
 
 function ns.Char()
@@ -20,9 +42,17 @@ function ns.Char()
     c = {}
     ns.db.chars[key] = c
   end
-  c.name, c.surname = name, realm
+  c.name, c.surname = name, realm or c.surname
   return c
 end
+
+-- the game ran out of memory loading the saved data, so it won't save this session: say so once
+local tooLarge = false
+ns.On("SAVED_VARIABLES_TOO_LARGE", function(addon)
+  if addon ~= ADDON or tooLarge then return end
+  tooLarge = true
+  ns.Print("Your saved data was too big to load: this session won't be saved.")
+end)
 
 -- live professions: {{id = skill line, name, skill, max}} and {Mining = 148, ...}
 function ns.Professions()
