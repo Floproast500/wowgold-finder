@@ -211,7 +211,7 @@ Each person creates their own free API key (step 2 above). It takes two minutes 
 - **Return / day** is profit per gold per day your gold is tied up: a quick 20% beats a slow 30%.
 - **Each row assumes you could spend your whole budget on it.** Pick the best few, not all of them.
 - **Recipe skill levels** are estimates from the game client's data (shown as `~120`) unless you import your character.
-- **Merchant's Favor** costs are crate + cheapest bundle − the silver the turn-in pays, per Favor. A crafted bundle, like a writ's item, counts only recipes Crafting would (one nothing teaches on WoW: Forever only if you know it). Favor amounts and crate contents come from community research (Dec 2026); they're in `wowgold/forever_data.json` if Blizzard changes them.
+- **Merchant's Favor** costs are crate + cheapest bundle − the silver the turn-in pays, per Favor. A crafted bundle, like a writ's item and an item's Crafting source in its tooltip and item view, counts only recipes Crafting would (one nothing teaches on WoW: Forever only if you know it). Favor amounts and crate contents come from community research (Dec 2026); they're in `wowgold/forever_data.json` if Blizzard changes them.
 - **Likely gone.** The app measures how fast listings at each discount (under 50%, 70%, 85%, 95% of market value) disappear from your auction houses between snapshots. With the age of the newest snapshot that gives the chance a cheap listing is still there; under 50% shows **likely gone**, and the Plan counts only the expected share of its profit.
 - **When it checks.** Each auction house publishes at about the same minute every hour (yours at :04). The app learns that minute and checks about a minute later, every 2 minutes while a snapshot is late, and at least every 10 minutes regardless.
 - **Gathering** values a node at what its ore, stones, gems and Forever's Scarce materials sell for on your auction house (after the cut; anything beyond what sells in about 3 days is valued at vendor price). Gold per hour assumes a loop through the zone's best spots (from every known spawn point), your travel speed, about 5 seconds per node and a share of nodes taken by other players (50% by default). Treat it as a ranking of zones, not a promise. Node locations, zones and skinnable creatures come from [forever-db](https://github.com/Woulve/forever-db) (community data, GPL-3.0, downloaded once a week); chances from forever-db's 1.12 loot tables where it has them, quantities and the rest (Forever's Scarce materials, Pristine Leather where forever-db hasn't measured it) from Classic loot tables (in `wowgold/gathering.json`). Skill colours follow Forever's thresholds (herbs stay useful 15 points longer than in Classic).
@@ -305,7 +305,7 @@ data/                      created on first run: wowgold.db, config.json, wowgol
 ```
 
 ```sh
-python3 -m unittest discover -s tests   # 429 tests: simulated market + fake API, the addon under
+python3 -m unittest discover -s tests   # 431 tests: simulated market + fake API, the addon under
                                         # Lua 5.1 with a stubbed WoW API (needs lua5.1/luac5.1)
 python3 tools/demo.py                   # the UI with 3 days of simulated data (no API key needed)
 python3 tools/coverage.py               # data audit: is every item, creature, quest, zone, path, node and

@@ -537,11 +537,14 @@ model ID; Forever's own creatures load through the game and are learned as you m
   - The web Market's Patterns get the addon's pattern picker (All patterns (n), then each pattern with its count);
     the app filters and pages by it.
   - Comments and docstrings say Settings, not Setup.
-- ☑ **1.12.2 (two follow-ups, 6 Dec):**
+- ☑ **1.12.2 (follow-ups, 6 Dec):**
   - The web's Patterns tab picks the pattern type with the Market's drop-down (the same helper, names, order, counts
-    and default) instead of chips.
+    and default) instead of chips. With a pattern picked, each row shows that pattern's tag and profit and the list
+    sorts by it, as the Market's does; All patterns is as before.
   - Crates and Craftsman's Writs leave out "Not on Forever" recipes you don't know, as Crafting does, in the app and
     the addon. On your data no crate or writ row changed.
+  - So does the item index's crafting source (tooltips, the item view, the web's item drawer). On your data 42 of
+    1,941 items lose it (e.g. the Stormcloth set, Thorium Greatsword); Data.lua is 1.5 KB smaller and loads as fast.
 - In-game checks are listed in each release's notes.
 
 ## Standing rules
