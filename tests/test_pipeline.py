@@ -368,6 +368,9 @@ class Pipeline(unittest.TestCase):
                                                      "imported_at": 1_700_000_000, "professions": [{"id": 182, "skill": 50}]}]))
             res = addon.install(self.app.db)
             self.assertTrue(res["first_install"])
+            # the forever-db build the data is from (a real download stores it; the fixture is stored directly)
+            meta = self.app.db.kv_get("foreverdb_meta") or {}
+            self.app.db.kv_set("foreverdb_meta", dict(meta, build="2026-12-01", hash="0123456789abcdef"))
             n = addon.write_data(self.app, user)
             data_file = wow / "Interface" / "AddOns" / "WoWGoldFinder" / "Data.lua"
             self.assertTrue(n and data_file.exists())
@@ -400,6 +403,15 @@ class Pipeline(unittest.TestCase):
             self.assertNotIn("Salve via Hunting", q)  # a Horde quest
             self.assertNotIn("Second Step", q)        # after a quest you can't pick up before level 15
             self.assertEqual(data["gather"]["trainers"]["Mining"][0][1], "Brant Ironhand")
+            # forever-db extras: reward items and turn-ins, containers, zones, mailboxes, the build
+            more = data["quest_more"][3000]
+            self.assertGreater(more["g"], 0)
+            self.assertEqual((more["e"][1], more["e"][2]), ("Stormwind Guard", 1429))
+            self.assertIn("$N", more["o"])  # the addon fills in your name
+            self.assertEqual((data["containers"][900030]["src"], data["containers"][900030]["n"]), ("rec", 25))
+            self.assertEqual((data["zinfo"][1418]["f"], data["zinfo"][1429]["lo"]), ("C", 1))
+            self.assertEqual(len(data["mailboxes"]), 3)
+            self.assertEqual(data["fdb"], {"build": "2026-12-01", "hash": "0123456789abcdef"})
             self.assertIsInstance(data["holidays"], list)
             self.assertTrue(data["charts"]["items"])
             first = next(iter(data["charts"]["items"].values()))
@@ -538,8 +550,10 @@ class Pipeline(unittest.TestCase):
             self.assertEqual([r[0] for r in st["rulesets"]], [2, 1, 3, 15])  # live list, no Hardcore
             for path in ("/api/crafting", "/api/flips", "/api/vendor", "/api/arbitrage",
                          "/api/trends?house=blackwater", "/api/item?key=2840", "/api/search?q=bar",
-                         "/api/gathering", "/api/gathering?party=1", "/api/plan?mode=hour", "/api/plan?mode=quick&unproven=1"):
+                         "/api/gathering", "/api/gathering?party=1", "/api/plan?mode=hour", "/api/plan?mode=quick&unproven=1",
+                         "/api/containers", "/api/quests"):
                 self.assertIsInstance(get(path), dict, path)
+            self.assertEqual(get("/api/quests?sort=gold&level=10")["sort"], "gold")  # most gold, reward items included
             with urllib.request.urlopen(base + "/") as r:
                 self.assertIn(b"<title>", r.read())
             # POST without the custom header is rejected

@@ -147,7 +147,16 @@ local function routeTip(z)
           it[5] == 1 and "" or "  |cffff9933unproven|r", it[6] == 1 and "  |cffff9933more than sells|r" or "")
       end
     end
+    local mail = r.mail
+    if mail then
+      local mz = ((ns.Data() or {}).zinfo or {})[mail[1]]
+      tip[#tip + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies. Ctrl-click: pin it.",
+        mz and mz.name or "?", mail[2] / 10, mail[3] / 10, mail[4] or 0)
+    end
   end
+  local flag = ns.ZoneFlag(z.map)
+  if flag == "contested" then tip[#tip + 1] = "|cffff9933Contested zone: on a PvP ruleset the other faction can attack you here.|r"
+  elseif flag then tip[#tip + 1] = "|cffff4040" .. flag .. ": its guards attack you.|r" end
   return tip
 end
 
@@ -247,7 +256,7 @@ local function otherViewRows(view, skills)
       end
       tip[#tip + 1] = "|cffaaaaaaClick: farm the first creature as a quest (kill, skin, loot).|r"
       rows[#rows + 1] = {
-        left = z.zone, right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = ns.Money(z.per) .. " a skin",
+        left = z.zone .. ns.ZoneFlagText(z.map), right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = ns.Money(z.per) .. " a skin",
         sub = table.concat(names, ", "), tip = tip,
         onClick = function()
           local m = z.mobs[1]
@@ -261,7 +270,7 @@ local function otherViewRows(view, skills)
   elseif view == "fishing" then
     for _, z in ipairs(ns.FishingRows(skills.Fishing)) do
       rows[#rows + 1] = {
-        left = z.zone, right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = string.format("%d%% landed", math.floor(z.land * 100 + 0.5)),
+        left = z.zone .. ns.ZoneFlagText(z.map), right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = string.format("%d%% landed", math.floor(z.land * 100 + 0.5)),
         sub = string.format("zone skill %d  -  about %s a catch", z.skill, ns.Money(z.per)),
         tip = { z.zone, string.format("Fishing skill %d zone: you land about %d%% of the fish at your skill.", z.skill, math.floor(z.land * 100 + 0.5)),
           string.format("About %s a catch.", ns.Money(z.per)) },
@@ -319,13 +328,14 @@ local function refresh(page)
     tip[#tip + 1] = "|cffaaaaaaOrange: always gives a skill point. Yellow: usually. Green: sometimes. Grey: never.|r"
     tip[#tip + 1] = "|cffaaaaaaClick: start this route as a quest with waypoints.|r"
     rows[#rows + 1] = {
-      left = (z.map == map and "|cff40ff40You are here: |r" or "") .. z.name,
+      left = (z.map == map and "|cff40ff40You are here: |r" or "") .. z.name .. ns.ZoneFlagText(z.map),
       right = z.route and ("|cff40ff40" .. ns.Money(z.route.gold_h) .. "/h|r") or ns.Money(z.avg),
       badge = z.route and "" or "per node",
       sub = table.concat(names, ", "),
       tip = tip,
       onClick = function()
-        if ns.Accept then ns.Accept(ns.RouteQuest(z)) end
+        if IsControlKeyDown and IsControlKeyDown() and z.route and z.route.mail then ns.PinMailbox(z.route.mail)
+        elseif ns.Accept then ns.Accept(ns.RouteQuest(z)) end
       end,
     }
   end

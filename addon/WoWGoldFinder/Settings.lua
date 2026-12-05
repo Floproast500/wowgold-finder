@@ -389,8 +389,9 @@ local function refresh(page)
   local d = ns.Data() or {}
   local u, asked = ns.UpdateInfo()
   page.updateBtn:SetShown(u.latest ~= nil and u.can ~= false and not asked)
-  page.about:SetText(ns.UpdateText() or string.format("Addon %s.  App data for %s, %s.", ns.version or "?",
-    d.character or "your character", d.generated and ("written " .. ns.Hours((time() - d.generated) / 3600) .. " ago") or "not written yet"))
+  page.about:SetText(ns.UpdateText() or string.format("Addon %s.  App data for %s, %s.%s", ns.version or "?",
+    d.character or "your character", d.generated and ("written " .. ns.Hours((time() - d.generated) / 3600) .. " ago") or "not written yet",
+    (d.fdb and d.fdb.build) and ("  forever-db build " .. d.fdb.build .. ".") or ""))
 end
 
 ns.AddTab("settings", "Settings", build, refresh, 9)

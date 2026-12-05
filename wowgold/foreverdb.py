@@ -8,24 +8,34 @@ only what it uses:
     each one gives (1.12 loot chances),
   - zone names and sizes in yards (for routes),
   - which creatures can be skinned for which leather, their levels and where they live,
-  - creatures, their drops, quests (and who can take them), vendors and trainers.
+  - creatures, their drops, quests (and who can take them), vendors and trainers,
+  - what quests give and who they're handed in to, what clams, trunks and lockboxes hold,
+    whose land each zone is and its levels, mailboxes, and the data's build date.
 
 The full file is about 85 MB of JSON, mostly quest/locale text. Parsing all of it would need
 ~700 MB of memory, so only the needed top-level tables are decoded, straight from the text.
 """
 import gzip
 import json
+import math
 import os
 import re
 import time
 import urllib.request
+from collections import defaultdict
 
 URL = os.environ.get("WOWGOLD_FOREVERDB_URL",
                      "https://github.com/Woulve/forever-db/releases/latest/download/forever.json.gz")
 REFRESH_DAYS = 7
-DATA_VERSION = 5  # bump when extract() keeps more: the next start downloads again
+DATA_VERSION = 6  # bump when extract() keeps more: the next start downloads again
 # 5: who can take a quest (qx), never-implemented quests (nyi), node loot chances (odrop)
+# 6: quest reward items (qrw, rew), quest enders and objectives (qe, qtext), container contents
+#    (idrop), zone faction and levels (area, spf Zones), mailboxes (spf), extra creature spots (spm),
+#    the build date (meta)
 MIN_DB_CHANCE = 50  # 1.12 drop rates under 0.5% (per 10000) are left out: random world drops
+MIN_OPENS = 20      # container recordings replace the 1.12 rates from the first opening: trusted from 20
+SPOT_NEAR = 15      # extra creature spots (spm) closer than this to a known one (map units) add nothing
+OBJECTIVE_CHARS = 400
 RETRY_HOURS = 24
 MAX_BYTES = 400 * 1024 * 1024
 
@@ -85,8 +95,15 @@ def _valid(name, v):
     if name == "world":
         return k.isdigit() and isinstance(x, int)
     if name in ("oskill", "umap", "item", "npc", "obj", "skin", "gold", "umaa", "drop", "ctype",
-                "quest", "qrw", "qwk", "qg", "vend", "taxi", "dng", "hol", "qx", "odrop"):
+                "quest", "qrw", "qwk", "qg", "vend", "taxi", "dng", "hol", "qx", "odrop", "rew", "qe", "idrop",
+                "area"):
         return k.lstrip("-").isdigit() and isinstance(x, list)
+    if name == "spm":
+        return k[:1] in ("c", "o") and isinstance(x, dict)
+    if name == "qtext":
+        return k.isdigit() and isinstance(x, dict)
+    if name == "meta":
+        return isinstance(v.get("build"), str)
     if name == "nyi":
         return k[:1] in ("i", "q") and k[1:].isdigit()
     if name == "seen":
@@ -105,7 +122,9 @@ def _valid(name, v):
 # tables only some features need: missing ones are empty (the rest still works)
 OPTIONAL = ("seen", "gold", "nfac", "spf", "walls", "zcross", "zcrossDel", "umaa",
             "drop", "ctype", "resp", "ind", "dng", "world", "quest", "qrw", "qwk", "qg", "vend", "taxi", "note", "hol",
-            "qx", "nyi", "odrop")
+            "qx", "nyi", "odrop", "rew", "qe", "qtext", "idrop", "area", "spm", "meta")
+# big tables cut down to what's used as soon as they're decoded (quest text: the objectives only)
+SLIM = {"qtext": lambda v: {k: x["o"] for k, x in v.items() if isinstance(x, dict) and isinstance(x.get("o"), str)}}
 
 
 def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", "npc"), optional=OPTIONAL):
@@ -127,12 +146,39 @@ def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", 
                 out[name] = {}
                 continue
             raise ValueError(f"forever-db has no '{name}' table (format changed?)")
-        out[name] = best
+        out[name] = SLIM[name](best) if name in SLIM else best
     return out
 
 
 def _pairs(coords):
     return list(zip(coords[0::2], coords[1::2]))
+
+
+def spots(t, key):
+    """{map: [x, y, ...]} where a creature ("c<npc>") can be: forever-db's spawn points (spz), plus
+    the places it was seen that those lack (spm: Drop Tables kill spots, in-game recordings and
+    hand fixes), each at least SPOT_NEAR from every point already known (most spm points sit on
+    a known spawn: counting them again would make a creature look twice as common)."""
+    base = t["spz"].get(key) or {}
+    extra = (t.get("spm") or {}).get(key)
+    if not isinstance(extra, dict) or not extra:
+        return base
+    out = dict(base)
+    near = SPOT_NEAR * SPOT_NEAR
+    for mid, coords in extra.items():
+        if not mid.isdigit() or not isinstance(coords, list):
+            continue
+        have = _pairs(out.get(mid) or [])
+        added = []
+        for x, y in _pairs(coords):
+            if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                continue
+            if all((x - a) * (x - a) + (y - b) * (y - b) >= near for a, b in have):
+                have.append((x, y))
+                added += [x, y]
+        if added:
+            out[mid] = list(out.get(mid) or []) + added
+    return out
 
 
 def zone_sizes(zbord):
@@ -210,7 +256,7 @@ def extract(t):
             npcs.append((nid, v[0], v[2] if len(v) > 2 else None, v[3] if len(v) > 3 else None))
     npc_spawns = []
     for nid in skinnable:
-        for mid, coords in (t["spz"].get(f"c{nid}") or {}).items():
+        for mid, coords in spots(t, f"c{nid}").items():
             npc_spawns += [(nid, int(mid), x, y) for x, y in _pairs(coords)]
     # creatures with recorded loot (WoW Forever kill recordings): who drops what, how often
     mobs, mob_drops, mob_spawns = [], [], []
@@ -232,7 +278,7 @@ def extract(t):
         for iid, c in loot.items():
             if iid.isdigit() and isinstance(c, list) and len(c) >= 2 and isinstance(c[0], int) and c[1]:
                 mob_drops.append((nid, int(iid), c[0], c[1]))
-        for mid, coords in (t["spz"].get(f"c{nid}") or {}).items():
+        for mid, coords in spots(t, f"c{nid}").items():
             if mid.isdigit():
                 mob_spawns += [(nid, int(mid), x, y) for x, y in _pairs(coords)]
     out = {"fdb_items": items, "gather_nodes": nodes, "zones": zones, "gather_spawns": spawns,
@@ -245,13 +291,15 @@ def extract(t):
 def extract_world(t):
     """Every creature with a spawn point (for the encyclopedia, tooltips and XP), what it drops,
     plus quests, vendors, flight masters and dungeons."""
-    npc, spz, nfac, gold = t["npc"], t["spz"], t.get("nfac") or {}, t.get("gold") or {}
+    npc, nfac, gold = t["npc"], t.get("nfac") or {}, t.get("gold") or {}
     seen, ctype, resp = t.get("seen") or {}, t.get("ctype") or {}, t.get("resp") or {}
     ind, notes = t.get("ind") or {}, t.get("note") or {}
     creatures, spawns = [], []
     for k, v in npc.items():
-        sp = spz.get(f"c{k}")
-        if not k.isdigit() or not sp or not v or not isinstance(v[0], str):
+        if not k.isdigit() or not v or not isinstance(v[0], str):
+            continue
+        sp = spots(t, f"c{k}")
+        if not sp:
             continue
         name = v[0]
         if "[UNUSED]" in name or "(Only GM" in name or name.startswith("[DNT]"):
@@ -292,9 +340,18 @@ def extract_world(t):
             drops[(nid, iid)] = (n / kills, "rec" if kills >= 20 else "few", n, kills)
     creature_drops = [(nid, iid, round(ch, 5), src, n, k) for (nid, iid), (ch, src, n, k) in drops.items()]
     world = [(int(k), v) for k, v in (t.get("world") or {}).items() if k.isdigit() and isinstance(v, int)]
-    quests, quest_reqs = [], []
+    quests, quest_reqs, quest_rewards, quest_info = [], [], [], []
     qrw, qwk, qg, qx = t.get("qrw") or {}, t.get("qwk") or {}, t.get("qg") or {}, t.get("qx") or {}
-    closed = never_open(qx, t.get("nyi") or {})
+    qe, qtext = t.get("qe") or {}, t.get("qtext") or {}
+    nyi = t.get("nyi") or {}
+    closed = never_open(qx, nyi)
+    nyi_items = {int(k[1:]) for k in nyi if isinstance(k, str) and k[:1] == "i" and k[1:].isdigit()}
+    recorded_rewards = defaultdict(set)  # rewards seen in game (rew): quest -> items
+    for iid, qs in (t.get("rew") or {}).items():
+        if iid.isdigit() and isinstance(qs, list):
+            for q in qs:
+                if isinstance(q, int):
+                    recorded_rewards[q].add(int(iid))
     for k, v in (t.get("quest") or {}).items():
         if not k.isdigit() or not v or not isinstance(v[0], str) or int(k) in closed:
             continue
@@ -302,6 +359,11 @@ def extract_world(t):
         if req:
             quest_reqs.append(req)
         r = qrw.get(k) or []
+        quest_rewards += reward_rows(int(k), r, recorded_rewards.get(int(k)), nyi_items)
+        enders = [x for x in (qe.get(k) or []) if isinstance(x, str)][:4]
+        objective = quest_objective(qtext.get(k))
+        if enders or objective:
+            quest_info.append((int(k), json.dumps(enders), objective))
         w = qwk.get(k) or []
         givers = [x for x in (qg.get(k) or []) if isinstance(x, str)]
         quests.append((int(k), v[0], v[1] if len(v) > 1 and isinstance(v[1], int) else None,
@@ -328,9 +390,175 @@ def extract_world(t):
             hours = [x for x in (v[6] if len(v) > 6 and isinstance(v[6], list) else []) if isinstance(x, int)]
             dates = [x for x in (v[7] if len(v) > 7 and isinstance(v[7], list) else []) if isinstance(x, int)]
             holidays.append((int(k), v[0], json.dumps(hours[:8]), json.dumps(dates[:16])))
+    zones = zone_info(t)
     return {"creatures": creatures, "creature_spawns": spawns, "creature_drops": creature_drops,
             "world_drops": world, "quests": quests, "quest_reqs": quest_reqs, "vendor_items": vendors,
-            "taxi_nodes": taxi, "dungeons": dungeons, "trainers": trainers, "holidays": holidays}
+            "taxi_nodes": taxi, "dungeons": dungeons, "trainers": trainers, "holidays": holidays,
+            "quest_rewards": quest_rewards, "quest_info": quest_info, "container_loot": container_loot(t),
+            "zone_info": zones,
+            "mailboxes": mailbox_towns(mailboxes(t, zones), spawns, {c[0]: c[6] for c in creatures}, zones)}
+
+
+def reward_rows(qid, qrw_row, recorded=None, nyi_items=()):
+    """(quest, item, choice) rows: qrw's fixed rewards (choice 0) and its choices (1), plus items only
+    recorded as rewards in game (rew), counted as a choice: whether you get all of them isn't known."""
+    choice = _ids(qrw_row[2]) if len(qrw_row) > 2 else []
+    fixed = [i for i in (_ids(qrw_row[3]) if len(qrw_row) > 3 else []) if i not in choice]
+    extra = sorted(set(recorded or ()) - set(choice) - set(fixed))
+    return ([(qid, i, 0) for i in fixed if i not in nyi_items]
+            + [(qid, i, 1) for i in choice + extra if i not in nyi_items])
+
+
+def quest_objective(text):
+    """A quest's objective text, one line ($B line breaks as spaces), cut at OBJECTIVE_CHARS. The
+    $N / $C / $R / $G name, class, race and gender tokens are kept: whoever shows it fills them in."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    text = re.sub(r"\s+", " ", re.sub(r"\$[Bb]", " ", text)).strip()
+    if len(text) > OBJECTIVE_CHARS:
+        text = text[:OBJECTIVE_CHARS].rsplit(" ", 1)[0] + "..."
+    return text
+
+
+def container_loot(t):
+    """What containers (clams, trunks, lockboxes...) hold: (container, item, chance, src, n, opens).
+    forever-db's container table (idrop) has the 1.12 rates, but a recorded opening in WoW: Forever
+    replaces an item's rate from the very first one (one lockbox opened: its green at 100%). So
+    containers opened MIN_OPENS times or more use the recordings alone ('rec'); the others use the
+    1.12 rates of the items nobody recorded ('db'). Chance 0 = in the loot table, rate unknown."""
+    by = defaultdict(list)
+    for iid, rows in (t.get("idrop") or {}).items():
+        if not iid.isdigit() or not isinstance(rows, list):
+            continue
+        for r in rows:
+            if isinstance(r, list) and len(r) >= 2 and isinstance(r[0], int):
+                by[r[0]].append((int(iid), r[1] if isinstance(r[1], int) and r[1] > 0 else 0))
+    seen = t.get("seen") or {}
+    out = []
+    for c, rows in by.items():
+        rec = {int(i): v for i, v in (seen.get(f"i{c}") or {}).items()
+               if i.isdigit() and isinstance(v, list) and len(v) >= 2 and isinstance(v[0], int) and isinstance(v[1], int)}
+        opens = max((v[1] for v in rec.values()), default=0)
+        if opens >= MIN_OPENS:
+            out += [(c, i, round(min(1.0, v[0] / opens), 5), "rec", v[0], opens) for i, v in rec.items() if v[0] > 0]
+        else:
+            out += [(c, i, min(10000, ch) / 10000, "db", None, None) for i, ch in rows if i not in rec]
+    return out
+
+
+FACTION_MASK = {0: "C", 2: "A", 4: "H"}  # the game's area faction groups (0: contested)
+
+
+def zone_info(t):
+    """(map, whose land: 'A' / 'H' / 'C' contested / None, lowest and highest level, continent, world
+    bounds min x, min y, max x, max y) for every zone: faction from the game's area table (area,
+    joined through umaa), levels from Shortest Path Forever's zone list (spf Zones)."""
+    area, levels = t.get("area") or {}, (t.get("spf") or {}).get("Zones") or {}
+    by_ui = {}
+    for v in (t.get("umaa") or {}).values():
+        if isinstance(v, list) and len(v) >= 12 and isinstance(v[0], int):
+            by_ui.setdefault(v[0], v)
+    out = []
+    for mid, v in (t.get("umap") or {}).items():
+        if not mid.isdigit() or not isinstance(v, list) or len(v) < 3 or v[2] != ZONE_TYPE:
+            continue
+        a = by_ui.get(int(mid))
+        row = area.get(str(a[2])) if a and a[2] else None
+        mask = row[4] if isinstance(row, list) and len(row) > 4 else None
+        z = levels.get(mid) if isinstance(levels.get(mid), dict) else {}
+        lo, hi = z.get("low"), z.get("high")
+        out.append((int(mid), FACTION_MASK.get(mask), lo if isinstance(lo, int) else None,
+                    hi if isinstance(hi, int) else None,
+                    a[1] if a else None, a[7] if a else None, a[8] if a else None, a[10] if a else None,
+                    a[11] if a else None))
+    return out
+
+
+def _inside(poly, x, y):
+    pts = _pairs(poly)
+    inside = False
+    for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]):
+        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+            inside = not inside
+    return inside
+
+
+def mailboxes(t, zones):
+    """(id, map, x, y, continent, world x, world y) for every mailbox in the open world (Shortest Path
+    Forever's list, world yards): in the smallest zone whose border holds it (a city inside a zone
+    wins), else whose map rectangle does; map position from the zone's world bounds."""
+    bounds = {z[0]: z for z in zones if z[5] is not None and z[7] != z[5] and z[8] != z[6]}
+    borders = defaultdict(list)  # continent -> [(area, map, loop)]
+    for v in (t.get("zbord") or {}).values():
+        if isinstance(v, dict) and v.get("ui") in bounds and isinstance(v.get("w"), list):
+            for loop in v["w"]:
+                if isinstance(loop, list) and len(loop) >= 6:
+                    pts = _pairs(loop)
+                    area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))) / 2
+                    borders[v.get("c")].append((area, v["ui"], loop))
+    out = []
+    for k, m in ((t.get("spf") or {}).get("Mailboxes") or {}).items():
+        if not k.isdigit() or not isinstance(m, dict):
+            continue
+        cont, x, y = m.get("map"), m.get("x"), m.get("y")
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            continue
+        # the smallest zone whose border holds it, then (cities have no border) the smallest zone
+        # rectangle; the first whose map really covers the spot
+        hits = sorted((a, ui) for a, ui, loop in borders.get(cont, ()) if _inside(loop, x, y))
+        hits += sorted(((b[7] - b[5]) * (b[8] - b[6]), ui) for ui, b in bounds.items()
+                       if b[4] == cont and b[5] <= x <= b[7] and b[6] <= y <= b[8])
+        for _a, ui in hits:
+            b = bounds[ui]
+            mx = round((b[8] - y) / (b[8] - b[6]) * 1000)
+            my = round((b[7] - x) / (b[7] - b[5]) * 1000)
+            if 0 <= mx <= 1000 and 0 <= my <= 1000:
+                out.append((int(k), ui, mx, my, cont, round(x, 1), round(y, 1)))
+                break
+    return out
+
+
+TOWN_YARDS = 80  # a mailbox's town: the creatures standing within this many yards of it
+
+
+def mailbox_towns(mail, spawns, facs, zones):
+    """Whose town each mailbox stands in, from the creatures around it (guards, vendors,
+    innkeepers): 'A' / 'H' when mostly that faction's, '' when neutral (Booty Bay, Ratchet,
+    Gadgetzan) or unknown in a contested zone; with no creatures around, the zone's own faction.
+    -> the mailbox rows with that appended."""
+    z = {r[0]: r for r in zones}
+    by_map = defaultdict(list)
+    for nid, mid, x, y in spawns:
+        if facs.get(nid):
+            by_map[mid].append((nid, x, y))
+    out = []
+    for m in mail:
+        mid, x, y = m[1], m[2], m[3]
+        zr = z.get(mid)
+        near = {"A": set(), "H": set(), "AH": set()}
+        if zr and None not in zr[5:9]:
+            sx, sy = (zr[8] - zr[6]) / 1000, (zr[7] - zr[5]) / 1000  # yards per map unit
+            for nid, px, py in by_map.get(mid, ()):
+                f = facs[nid]
+                if f in near and math.hypot((px - x) * sx, (py - y) * sy) <= TOWN_YARDS:
+                    near[f].add(nid)
+        a, h = len(near["A"]), len(near["H"])
+        if a >= 3 and a > 3 * h:
+            f = "A"
+        elif h >= 3 and h > 3 * a:
+            f = "H"
+        elif a + h + len(near["AH"]) >= 3:
+            f = ""
+        else:
+            f = zr[1] if zr and zr[1] in ("A", "H") else ""
+        out.append(tuple(m) + (f,))
+    return out
+
+
+def build_info(t):
+    """The forever-db build (its date) and hash: what the app's data comes from."""
+    meta = t.get("meta") or {}
+    return {k: meta[k] for k in ("build", "hash") if isinstance(meta.get(k), str)}
 
 
 def _ids(v):
@@ -403,6 +631,7 @@ def sync(db, force=False, url=None):
         t = tables(raw)
         del raw
         rows = extract(t)
+        build = build_info(t)
         try:
             from . import navigation
             nav = navigation.build(t)
@@ -415,7 +644,8 @@ def sync(db, force=False, url=None):
     except Exception as e:  # noqa: BLE001 - optional data source
         db.kv_set("foreverdb_error", {"at": int(time.time()), "error": f"{type(e).__name__}: {e}"})
         return None
-    info = {"fetched_at": int(time.time()), "v": DATA_VERSION, "counts": {k: len(v) for k, v in rows.items()}}
+    info = {"fetched_at": int(time.time()), "v": DATA_VERSION, "counts": {k: len(v) for k, v in rows.items()},
+            **build}
     db.kv_set("foreverdb_meta", info)
     db.kv_set("foreverdb_error", None)
     return info

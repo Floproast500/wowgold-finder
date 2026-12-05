@@ -13,7 +13,8 @@ local function addLines(tt, id)
   local craft = d.crafts and d.crafts[id]
   local shop
   for _, s in ipairs(d.shopping or {}) do if s.item == id then shop = s end end
-  if not p and not craft and not shop and not (ns.ScanFor and ns.ScanFor(id)) then return end
+  local box = d.containers and d.containers[id]
+  if not p and not craft and not shop and not box and not (ns.ScanFor and ns.ScanFor(id)) then return end
   tt:AddLine(" ")
   tt:AddLine("WoW Gold Finder", 1, 0.82, 0)
   if p then
@@ -42,6 +43,19 @@ local function addLines(tt, id)
   end
   if shop then
     line(tt, "Your plan", string.format("buy %d at <= %s", shop.qty, ns.Money(shop.max)), 1, 0.6, 0.2)
+  end
+  if box then
+    -- a clam, trunk or lockbox: what's inside on average against what it sells for
+    line(tt, box.v == "open" and "Open it" or "Sell it", string.format("inside about %s, sells for %s", ns.Money(box.inside or 0), ns.Money(box.sell or 0)),
+      0.4, 1, 0.4)
+    local top = {}
+    for _, c in ipairs(box.top or {}) do
+      top[#top + 1] = string.format("%s %s%%", ns.ItemName(c[1]), c[2] >= 100 and string.format("%.0f", c[2] / 100) or string.format("%.1f", c[2] / 100))
+    end
+    if #top > 0 then tt:AddLine("  " .. table.concat(top, ", "), 0.8, 0.8, 0.8, true) end
+    tt:AddLine(string.format("  %s%s%s", box.src == "rec" and string.format("odds from %d openings in WoW: Forever", box.n or 0) or "odds from the 1.12 loot tables",
+      (box.unk or 0) > 0 and string.format(", %d item%s with unknown odds", box.unk, box.unk == 1 and "" or "s") or "",
+      box.lock == 1 and "; locked (key or Lockpicking)" or ""), 0.6, 0.6, 0.6, true)
   end
   local age = ns.DataAgeHours()
   if age and age > 3 then tt:AddLine(string.format("prices %s old - /reload after the app updates", ns.Hours(age)), 0.6, 0.6, 0.6) end
