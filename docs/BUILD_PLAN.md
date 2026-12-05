@@ -500,12 +500,12 @@ the big tables.
   `CLAUDE.md` points Claude Code at it, and a test keeps its routes, options and commands in step with the code.
 
 **Releases:**
-- **1.12:** E validated on GitHub, F, G, H, I1–I3 and J, merged and tested. AGENTS.md rechecked
+- **1.12 (one release, 6 Dec overnight; you approved all best-practice calls):** E validated on GitHub, F, G, H,
+  H5, I, J, K and L, merged and tested; `tools/release.py` bumps, checks, builds and publishes. AGENTS.md rechecked
   against what shipped (Settings name, first-start setup, the feed).
   1. Bump the version.
   2. Restart the service so a full static sync runs.
   3. Build the packages and publish the release.
-- **1.13:** K plus the remaining I.
 - In-game checks are listed in each release's notes.
 
 ## Standing rules
