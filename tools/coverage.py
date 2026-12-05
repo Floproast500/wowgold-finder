@@ -53,6 +53,10 @@ EXCEPTIONS = {
         "Alterac Valley, Arathi Basin and Warsong Gulch creatures: the app never sends you into a battleground",
     "creatures: no loot recorded or in the 1.12 tables":
         "nobody recorded a kill and the 1.12 loot tables list nothing (wards, totems, event creatures)",
+    "creatures: no 3D model in any source (the addon records it in game)":
+        "creatures cMaNGOS classic-db lacks (WoW: Forever's own, ids from 200000, and a few it took from later "
+        "expansions) and that aren't named like a classic creature with one model: the Enemies tab asks the game "
+        "to draw it by creature, and the addon saves its model the first time you target or mouse over it",
     "quests: no giver in any source":
         "started by an event, an escort or a server script: forever-db (QuestieDB) names no giver or item",
     "places: vendor has no spawn point":
@@ -79,8 +83,8 @@ EXCEPTIONS = {
     "quests: no reward recorded":
         "neither forever-db nor Blizzard's API lists a reward: quests that give only reputation or a follow-up",
     "quests: gives no XP (Blizzard's API agrees)":
-        "turn-ins, festivals, crafting writs, reputation and level-60 quests: the quest list ranks by XP, "
-        "so quests that give none aren't in it",
+        "turn-ins, festivals, crafting writs, reputation and level-60 quests with no money either: the quest "
+        "list ranks by XP or gold, so quests that give neither aren't in it",
     "quests: no XP in forever-db, and Blizzard's API doesn't know the quest":
         "neither source has the quest's rewards (removed or never-implemented quests)",
     "quests: for another race or class than this character":
@@ -120,6 +124,15 @@ EXCEPTIONS = {
         "skinning routes are open-world loops; the creature is in the encyclopedia with its dungeon",
     "professions: recipe item with no known source":
         "the recipe item isn't sold, dropped or rewarded in any source (removed or event recipes)",
+    "professions: learned from a trainer":
+        "no recipe item: trainers teach it (cMaNGOS classic-db, or a trainer list the addon read)",
+    "professions: learned from a quest":
+        "no recipe item: a quest teaches it (cMaNGOS classic-db)",
+    "professions: learned with the profession":
+        "no recipe item: you know it once you learn the profession (the client's SkillLineAbility)",
+    "professions: every recipe item is missing from the Forever client":
+        "only Classic Era or Season of Discovery data has the recipe item: it can't be learned on WoW: Forever "
+        "(the app says \"Not on Forever\")",
 }
 
 CITIES = {1453, 1454, 1455, 1456, 1457, 1458}
@@ -164,6 +177,14 @@ def _ids(conn, sql, params=()):
 
 def _rows(conn, sql, params=()):
     return conn.execute(sql, params).fetchall()
+
+
+def _maybe_ids(conn, sql):
+    """_ids, or nothing when an older database lacks the table."""
+    try:
+        return _ids(conn, sql)
+    except sqlite3.OperationalError:
+        return set()
 
 
 def _gathering_json():
@@ -295,6 +316,14 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
     ref |= _ids(conn, "SELECT npc_id FROM vendor_items") | _ids(conn, "SELECT npc_id FROM trainers") | skin
     ref |= _ids(conn, "SELECT id FROM mobs")
     bmobs = (exports or {}).get("bestiary")
+    # 3D models: shipped (classic-db), noted by the addon in game, or a classic look-alike's
+    from wowgold import staticdata
+    shipped, alike = staticdata.creature_displays(), staticdata.creature_lookalikes()
+    try:
+        learned = _ids(conn, "SELECT npc_id FROM creature_models WHERE display_id > 0")
+    except sqlite3.Error:
+        learned = set()
+    models = Counter()
     hostile_n = 0
     for nid in sorted(set(cre) | ref):
         r = cre.get(nid)
@@ -323,6 +352,13 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
                 miss.append("no elite or rare mark in any source (the addon records it in game)")
             if not drops.get(nid) and nid not in looted:
                 miss.append("no loot recorded or in the 1.12 tables")
+        # the encyclopedia's creatures (its model box): the ones it got, or any placed one you can fight
+        if (nid in bmobs) if bmobs is not None else (fight and (spawns.get(nid) or inside)):
+            model =("noted in game" if nid in learned else "shipped" if nid in shipped
+                     else "classic look-alike" if nid in alike else "none")
+            models[model] += 1
+            if model == "none":
+                miss.append("no 3D model in any source (the addon records it in game)")
         if nid in skin and not placed and not inside:
             miss.append("skinnable but not placed")
         if bmobs is not None and fight and not fac and nid not in bmobs and (spawns.get(nid) or inside):
@@ -340,6 +376,7 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
         c.check(nid, miss)
     c.notes.append({"hostile": hostile_n, "skinnable": len(skin), "inside a dungeon (placed at its entrance)":
                     sum(1 for n in entrance if not spawns.get(n))})
+    c.notes.append({"3D models of the encyclopedia's creatures": dict(models)})
     return c
 
 
@@ -467,7 +504,7 @@ def audit_quests(conn, zones, exports=None, faction=None):
                 break
         if not xp and not money and qid not in rewarded:
             miss.append("no reward recorded")
-        if not xp:
+        if not xp and not money:  # (money and no XP: a turn-in to repeat, listed by gold)
             a = api.get(qid)
             miss.append("gives no XP (Blizzard's API agrees)" if a and a[0] else
                         "no XP in forever-db, and Blizzard's API doesn't know the quest" if a else
@@ -508,8 +545,8 @@ def _why_not_listed(conn, faction, char, level=None):
         r = reqs.get(q["id"]) or {}
         if not world.race_ok(r.get("races"), faction, race) or not world.class_ok(r.get("classes"), cls):
             return "for another race or class than this character"
-        if not q["name"] or not q["level"] or not q["xp"]:
-            return ""  # counted already ("no name", "no level", the XP reasons): the list ranks by XP
+        if not q["name"] or not q["level"] or not (q["xp"] or q["money"]):
+            return ""  # counted already ("no name", "no level", the XP reasons): the list ranks by XP or gold
         if r and shut(r, max(60, q["min"] or 1), frozenset({q["id"]})):
             return "needs an earlier quest this character can't take"
         if r and level and shut(r, max(level, q["min"] or 1), frozenset({q["id"]})):
@@ -700,6 +737,7 @@ def audit_gathering(conn, zones):
 
 def audit_professions(conn):
     """Every recipe of every profession: reagents, the skill it needs and where it's learned."""
+    from wowgold import staticdata
     c = Cls("professions")
     profs = {r[0]: r[1] for r in _rows(conn, "SELECT id, name FROM professions")}
     listed = {r[0]: r[1] for r in _rows(conn, "SELECT profession_id, recipe_count FROM profession_sync")}
@@ -719,13 +757,23 @@ def audit_professions(conn):
         else:
             c.check(f"profession {name}", [])
     thresholds = {r[0]: r for r in _rows(conn, "SELECT recipe_id, min_rank, yellow FROM skill_thresholds")}
-    teach = {r[0]: r[1] for r in _rows(conn, "SELECT recipe_id, teach_item FROM recipe_meta WHERE teach_item IS NOT NULL")}
     sourced = (_ids(conn, "SELECT item_id FROM vendor_items") | _ids(conn, "SELECT item_id FROM creature_drops")
                | _ids(conn, "SELECT item_id FROM quest_rewards") | _ids(conn, "SELECT item_id FROM container_loot")
                | _ids(conn, "SELECT DISTINCT CAST(item_key AS INTEGER) FROM price_history")
-               | _ids(conn, "SELECT item_id FROM world_drops"))  # drops anywhere around its level
+               | _ids(conn, "SELECT item_id FROM world_drops")      # drops anywhere around its level
+               | _maybe_ids(conn, "SELECT item_id FROM recipe_sources")  # rare drops and chests
+               | _maybe_ids(conn, "SELECT item_id FROM vendor_seen"))    # merchants the addon read
     for (its,) in _rows(conn, "SELECT items FROM quest_api WHERE items IS NOT NULL"):
         sourced |= {x[0] for x in json.loads(its)}
+    # where each recipe is learned: a trainer, a quest, with the profession, an item (any of the ones that
+    # teach it), or nowhere on Forever (wowgold/recipe_learn.json and the client's item table)
+    try:
+        learn = staticdata.learn_info(_DBShim(conn))
+    except sqlite3.OperationalError:  # an older database: the first teach item only
+        learn = {r[0]: {"how": "item", "items": [r[1]]} for r in _rows(
+            conn, "SELECT recipe_id, teach_item FROM recipe_meta WHERE teach_item IS NOT NULL")}
+    ways = {"trainer": "learned from a trainer", "quest": "learned from a quest",
+            "auto": "learned with the profession", "missing": "every recipe item is missing from the Forever client"}
     for rid, pid, name, crafted, reagents in _rows(
             conn, "SELECT id, profession_id, name, crafted_item, reagents FROM recipes ORDER BY id"):
         miss = []
@@ -733,8 +781,10 @@ def audit_professions(conn):
             miss.append("no reagents")
         if rid not in thresholds:
             miss.append("no skill level")
-        t = teach.get(rid)
-        if t and t not in sourced:
+        how = (learn.get(rid) or {}).get("how")
+        if how in ways:
+            miss.append(ways[how])  # named exceptions: nothing to find
+        elif how == "item" and not set(learn[rid].get("items") or ()) & sourced:
             miss.append("recipe item with no known source")
         c.check(f"recipe {name} ({rid})", miss)
     return c
@@ -761,6 +811,7 @@ def collect_exports(app, p):
     web = set()
     for level in range(1, 61):
         web |= {r["id"] for r in app.run_quests(p, level)["rows"]}
+        web |= {r["id"] for r in app.run_quests(p, level, sort="gold")["rows"] if r.get("repeat")}  # money, no XP
     out["web_quests"] = web
     out["nav"] = app.db.kv_get("nav")
     char = p.get("character") or {}

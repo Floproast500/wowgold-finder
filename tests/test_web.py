@@ -212,18 +212,18 @@ class WebHelpers(unittest.TestCase):
     def test_item_drawer_never_shows_another_items_numbers(self):
         """Opening an item empties the drawer until its numbers arrive; a failed load says so
         and keeps nothing from before; a late answer for an item no longer open is dropped."""
-        out = self.js(("function openItem", "function clearDrawer", "function loadDrawer"),
-                      "$('#d-stats').innerHTML = 'Cheapest now 9g (the last item)';"
+        out = self.js(("TF_KEYS", "function openItem", "function clearDrawer", "function loadDrawer"),
+                      "$('#d-lines').innerHTML = 'Cheapest now 9g (the last item)';"
                       "\nconst a = openItem('111');"
-                      "\nout = { loadingTitle: $('#d-name').textContent, loadingStats: $('#d-stats').innerHTML };"
+                      "\nout = { loadingTitle: $('#d-name').textContent, loadingStats: $('#d-lines').innerHTML };"
                       "\nconst b = openItem('222');"
                       "\nanswers['item?key=222'].ok({ name: 'B' }); await b;"
                       "\nanswers['item?key=111'].ok({ name: 'A' }); await a;"
                       "\nout.rendered = rendered;"
-                      "\n$('#d-stats').innerHTML = 'Cheapest now 1g (item B)';"
+                      "\n$('#d-lines').innerHTML = 'Cheapest now 1g (item B)';"
                       "\nconst c = openItem('333');"
                       "\nanswers['item?key=333'].no(new Error('unknown item')); await c;"
-                      "\nout.failTitle = $('#d-name').textContent; out.failSub = $('#d-sub').textContent; out.failStats = $('#d-stats').innerHTML;",
+                      "\nout.failTitle = $('#d-name').textContent; out.failSub = $('#d-sub').textContent; out.failStats = $('#d-lines').innerHTML;",
                       pre="let chart = null; const TZ = 0; const document = { body: { style: {} } };\n"
                           "const state = { drawer: null };\n"
                           "const rendered = []; function renderDrawer() { rendered.push([state.drawer.key, state.drawer.data.name]); }\n"
@@ -265,6 +265,130 @@ class WebHelpers(unittest.TestCase):
         self.assertIn('data-dhouse="blackwater" aria-pressed="true"', out["toggles"])
         self.assertIn('data-dhouse="home" aria-pressed="false"', out["toggles"])
         self.assertEqual(out["rendered"], ["blackwater answer"])  # the home answer came too late
+
+    CHART_FNS = ("TF_KEYS", "TF_LABEL", "function spanText", "function lastListedText", "function tfButtons",
+                 "function pickTimeframe", "function renderChart", "function loadChart", "function drawChart")
+
+    def chart_answer(self, now, has):
+        tfs = [{"key": k, "has": k in has, "candles": 5 if k in has else 0, "shown": n, "span": span}
+               for k, n, span in (("1h", 72, 72 * 3600), ("3h", 56, 168 * 3600), ("12h", 28, 14 * 86400),
+                                  ("1d", 30, 30 * 86400), ("3d", 20, 60 * 86400), ("1w", 8, 56 * 86400))]
+        return {"key": "2589", "house": "home", "tf": None, "auto": True, "picked": None, "timeframes": tfs,
+                "house_names": {"home": "Horde AH", "other": "Alliance AH", "blackwater": "Blackwater AH"},
+                "since": now - 90 * 86400, "houses": {"home": {"last": [now - 40 * 86400 - now % 86400, 1234], "bars": []},
+                                                      "other": {"last": None, "bars": []}, "blackwater": {"last": None, "bars": []}}}
+
+    def test_item_chart_timeframes_greyed_remembered_and_late_answers(self):
+        """The item chart's timeframes (G2): Auto first; one with nothing in its window greyed,
+        saying when the item was last listed; picking a greyed one does nothing; a pick is
+        remembered; a chart answer for an earlier pick is dropped."""
+        now = 1_800_000_000
+        base = self.chart_answer(now, ("1d", "3d", "1w"))
+        out = self.js(KIT + FORMAT + self.CHART_FNS,
+                      f"const base = {json.dumps(base)};"
+                      "\nstate.drawer = { key: '2589', house: 'home', houses: ['home'], tf: 'auto', data: {}, chart: null };"
+                      "\nrenderChart();"
+                      "\nanswers[0]({ ...base, tf: '1d', picked: '1d' }); await tick();"
+                      "\nout.buttons = $('#d-interval').innerHTML; out.drawn = drawn.slice();"
+                      "\npickTimeframe('1h');"
+                      "\nout.afterGreyed = [calls.length, state.drawer.tf, store('wowgold.tf')];"
+                      "\npickTimeframe('3d'); pickTimeframe('1w');"
+                      "\nout.calls = calls.slice(); out.stored = store('wowgold.tf');"
+                      "\nanswers[2]({ ...base, tf: '1w', auto: false }); answers[1]({ ...base, tf: '3d', auto: false }); await tick();"
+                      "\nout.shown = state.drawer.chart.tf; out.buttons2 = $('#d-interval').innerHTML;"
+                      "\nrenderChart(); out.cached = calls.length;",
+                      pre="let chart = null; const tzShift = (t) => t;\n"
+                          "const state = { drawer: null, status: { profile: { faction: 'horde' } } };\n"
+                          "const stored = {}; function store(k, v) { if (v === undefined) return stored[k] ?? null; stored[k] = v; return null; }\n"
+                          "const drawn = []; function renderLines() { drawn.push('lines'); }\n"
+                          "const calls = [], answers = []; const api = (path) => { calls.push(path); return new Promise((ok) => answers.push(ok)); };\n"
+                          "const tick = () => new Promise((r) => setTimeout(r, 0));")
+        buttons = dict(re.findall(r'data-v="(\w+)" class="([^"]*)"', out["buttons"]))
+        self.assertEqual(list(buttons), ["auto", "1h", "3h", "12h", "1d", "3d", "1w"])
+        self.assertEqual(buttons["auto"], "on")
+        self.assertEqual([k for k, c in buttons.items() if "greyed" in c], ["1h", "3h", "12h"])
+        self.assertIn('aria-disabled="true" title="Not listed in the last 3 days; last listed', out["buttons"])
+        self.assertIn("Candles of a day (24h, UTC): 30 in view, the last 30 days", out["buttons"])
+        self.assertIn("Candles of a week, from the Tuesday reset: 8 in view, the last 8 weeks", out["buttons"])
+        self.assertIn("The finest candles that show this item&#39;s moves: 1d now.", out["buttons"])
+        self.assertEqual(out["afterGreyed"], [1, "auto", None])  # greyed: no request, nothing stored
+        self.assertEqual(out["calls"], ["chart?key=2589&house=home&tf=auto", "chart?key=2589&house=home&tf=3d",
+                                        "chart?key=2589&house=home&tf=1w"])
+        self.assertEqual(out["stored"], "1w")
+        self.assertEqual(out["shown"], "1w")  # the 3d answer came after the 1w pick: dropped
+        self.assertIn('data-v="1w" class="on"', out["buttons2"])
+        self.assertEqual(out["cached"], 3)  # drawing again uses the chart it has
+
+    def test_item_chart_with_nothing_to_draw_says_when_it_was_listed(self):
+        """No candles in any timeframe: the chart says when each house last listed the item, or
+        since when it was never listed (and that it binds when picked up); never "check back"."""
+        now = 1_800_000_000
+        seen = self.chart_answer(now, ())
+        never = self.chart_answer(now, ())
+        never["houses"]["home"]["last"] = None
+        out = self.js(KIT + FORMAT + self.CHART_FNS,
+                      "for (const [k, c, bop] of [['seen', seen, false], ['never', never, false], ['bop', never, true]]) {"
+                      "\n  state.drawer = { key: '2589', house: 'home', houses: ['home', 'blackwater'], tf: 'auto', data: { sources: { bop } }, chart: { ...c, ask: 'auto' } };"
+                      "\n  renderChart(); out[k] = $('#d-chart').innerHTML; }"
+                      "\nout.calls = calls.length;",
+                      pre=f"let chart = null; const tzShift = (t) => t; const seen = {json.dumps(seen)}, never = {json.dumps(never)};\n"
+                          "const state = { drawer: null, status: { profile: { faction: 'horde' } } };\n"
+                          "const calls = []; const api = (path) => { calls.push(path); return new Promise(() => {}); };")
+        self.assertEqual(out["calls"], 0)
+        self.assertIn("Not listed at any auction house in the last 60 days", out["seen"])
+        self.assertRegex(visible_text(out["seen"]), r"Horde AH: last listed .+ at 12s 34c")
+        self.assertIn("Never listed at an auction house since", out["never"])
+        self.assertNotIn("Binds when picked up", out["never"])
+        self.assertIn("Binds when picked up", out["bop"])
+        for html in out.values():
+            self.assertNotIn("check back", str(html).lower())
+
+    def test_chart_carries_the_last_price_through_gaps(self):
+        """Hours with no listing keep their place on the time axis with the last close carried
+        forward, from the candle before the gap; a candle between two gaps doesn't jump."""
+        out = self.js(("function carryLine",),
+                      "const bars = [[10, 0, 0, 0, 1], [11, 0, 0, 0, 2], [14, 0, 0, 0, 3], [16, 0, 0, 0, 4]];"
+                      "\nout = carryLine([10, 11, 12, 13, 14, 15, 16], new Map(bars.map((b) => [b[0], b])));")
+        self.assertEqual(out, [None, 2, 2, 2, None, 3, None])
+
+    def test_item_drawer_top_lines_and_sources(self):
+        """The drawer's top follows the addon's item view (F10): the item's facts on one line,
+        a line a house (value, cheapest, buyers paid, sold a day, listed; a house not listing it
+        says when it last did), how sure; Sources as rows that open creatures and containers."""
+        now = 1_800_000_000
+        d = {"key": "2589", "variant": False, "house_names": {"home": "Horde AH", "other": "Alliance AH", "blackwater": "Blackwater AH"},
+             "item": {"id": 2589, "name": "Linen Cloth", "quality": "COMMON", "item_class": "Trade Goods", "item_subclass": "Cloth",
+                      "level": 5, "binding": None, "stackable": 1, "sell_price": 13},
+             "current": {"price": 1500, "evidence": "sold", "recent_sold": 1450},
+             "compare": {"home": {"current": {"price": 1500, "min_price": 1400, "qty": 220, "sold_per_day": 31.5, "sold_price": 1480, "listings": 12, "exposure_h": 80}},
+                         "other": {"current": {"price": None, "min_price": None, "qty": 0}},
+                         "blackwater": {"current": {"price": 2000, "min_price": 1900, "qty": 5, "sold_per_day": None, "exposure_h": 30}}},
+             "sources": {"bop": False, "vendor": {"name": "Bob the Vendor", "price": 1500}, "craft": {"profession": "Tailoring", "skill": 75, "cost": 2500},
+                         "world": 10, "drops": [{"npc": 3, "name": "Flesh Eater", "chance": 0.25}],
+                         "containers": [{"id": 900030, "name": "Sack", "chance": 0.055}], "quests": ["The Defias Brotherhood"]}}
+        out = self.js(KIT + FORMAT + ("function lastListedText", "BIND_TEXT", "grey", "function itemFactsLine", "function renderLines",
+                                      "function renderSources"),
+                      f"const d = {json.dumps(d)};"
+                      f"\nstate.drawer = {{ key: '2589', house: 'home', chart: {{ houses: {{ other: {{ last: [{now - 3 * 86400 - now % 86400}, 990] }} }} }} }};"
+                      "\nout.facts = itemFactsLine(d); renderLines(d); out.lines = $('#d-lines').innerHTML;"
+                      "\nrenderSources(d); out.sources = $('#d-sources').innerHTML;"
+                      "\nrenderSources({ sources: { bop: true } }); out.none = $('#d-sources').innerHTML;",
+                      pre="const state = { drawer: null, status: { profile: { faction: 'horde' } } };")
+        self.assertEqual(visible_text(out["facts"]), "Common · Trade Goods, Cloth · item level 5 · stacks · a merchant pays 13c · item 2589")
+        lines = [visible_text(x) for x in re.findall(r'<div class="d-line[^"]*"[^>]*>(.*?)</div>', out["lines"])]
+        self.assertEqual(lines[0], "Horde AH value 15s · cheapest 14s · buyers paid 14s 80c · 32 sold a day · 220 listed")
+        self.assertRegex(lines[1], r"^Alliance AH not listed now; last listed .+ at 9s 90c$")
+        self.assertEqual(lines[2], "Blackwater AH value 20s · cheapest 19s · no sales in 30h · 5 listed")
+        self.assertEqual(lines[3], "Proven: sales seen at Horde AH")
+        self.assertIn('class="d-line main" title="Horde AH&#10;12 prices listed', out["lines"].replace("\n", "&#10;"))
+        rows = [(visible_text(a), visible_text(b)) for a, b in re.findall(
+            r'<div class="row-item"[^>]*><div class="row-main">(.*?)</div><span class="row-num">(.*?)</span></div>', out["sources"])]
+        self.assertEqual(rows, [("Bob the Vendor sells it", "15s"), ("Tailoring 75 crafts it", "25s"), ("Flesh Eater drops it", "25.0%"),
+                                ("World drop from creatures of level 10 and up", ""), ("Sack holds it", "5.5%"),
+                                ("The Defias Brotherhood quest reward", "")])
+        self.assertIn('data-creature="3" data-creature-name="Flesh Eater"', out["sources"])
+        self.assertIn('data-item="900030"', out["sources"])
+        self.assertIn("Binds when picked up", out["none"])
 
     def test_header_says_when_the_app_stops_answering(self):
         """Two failed polls in a row: the data bar says when the app was last heard from and a
@@ -366,7 +490,7 @@ class WebHelpers(unittest.TestCase):
         lands on Plan, or on Setup when there's no key and no data (L11)."""
         st_data = {"has_credentials": False, "houses": {"home": {"last_ts": 1_700_000_000}}, "job": {"running": False}}
         st_none = {"has_credentials": False, "houses": {"home": {"last_ts": None}}, "job": {"running": False}}
-        out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function noData", "AUCTION_TABS", "function tabBlocked",
+        out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function feedBanner", "function noData", "AUCTION_TABS", "function tabBlocked",
                              "TABS", "OLD_TABS", "function landingTab"),
                       f"state.status = {json.dumps(st_data)};"
                       "\nout.withData = ['plan', 'market', 'deals', 'farming'].map(tabBlocked);"
@@ -388,6 +512,53 @@ class WebHelpers(unittest.TestCase):
         self.assertEqual(out["old"], "trends")  # showTab maps it to Patterns
         self.assertEqual(out["junk"], "plan")
 
+    def test_shared_prices_without_a_key(self):
+        """E: with no key and the shared prices on, nothing asks for a key while they keep the prices
+        live; the banners say what the shared prices are doing. Off, or not shared for your ruleset:
+        the key banners as before. Setup and the Data table say "last hour HH:MM"."""
+        now = 1_800_000_000
+        old = {"from": now - 3 * 86400, "to": now - 5 * 3600, "newest": now - 5 * 3600, "live": False, "filter": {"preset": "all"}}
+        live = dict(old, live=True, newest=now - 1800, shared=now - 1800)
+        f = {"on": True, "available": True, "covered": True, "newest": now - 1800, "next_at": now + 600, "checked_at": now - 60}
+        base = {"has_credentials": False, "houses": {"home": {}}, "job": {"running": False}, "next_check_at": None,
+                "background": {"supported": True, "enabled": True}, "last_refresh": now - 60, "feed": f}
+        cases = {
+            "first": dict(base, job={"running": True, "message": "Shared prices: downloading the past 7 days"}),
+            "offline": dict(base, feed=dict(f, error="HTTP 503", newest=None)),
+            "soon": dict(base, feed=dict(f, newest=None, checked_at=None)),
+        }
+        out = self.js(KIT + FORMAT + ("function feedBanner", "function bannerFor", "function rangeSpan", "function noData",
+                                      "function feedLine", "function renderFeed"),
+                      f"const cases = {json.dumps(cases)};"
+                      "\nfor (const [k, st] of Object.entries(cases)) out[k] = bannerFor(st, null);"
+                      f"\nout.live = bannerFor(cases.soon, {json.dumps(live)});"
+                      f"\nout.stale = bannerFor(cases.soon, {json.dumps(old)});"
+                      f"\nout.staleOffline = bannerFor(cases.offline, {json.dumps(old)});"
+                      f"\nout.off = bannerFor(dict(cases.soon, {{feed: {json.dumps(dict(f, on=False))}}}), {json.dumps(old)});"
+                      f"\nout.notCovered = bannerFor(dict(cases.soon, {{feed: {json.dumps(dict(f, covered=False))}}}), {json.dumps(dict(live, shared=None))});"
+                      "\nstate.status = cases.first; out.noData = noData();"
+                      f"\nout.line = feedLine({json.dumps(f)}); out.lineOff = feedLine({json.dumps(dict(f, on=False))});"
+                      f"\nrenderFeed({json.dumps(f)}); out.card = $('#feed-msg').innerHTML; out.cardHidden = $('#feed-card').hidden;"
+                      f"\nrenderFeed({json.dumps(dict(f, available=False))}); out.unavailable = $('#feed-card').hidden;",
+                      pre="const state = {}; const dict = (a, b) => Object.assign({}, a, b);")
+        self.assertEqual(out["first"]["title"], "Downloading the past 7 days of prices")
+        self.assertEqual(out["offline"]["title"], "Can't reach the shared prices")
+        self.assertEqual(out["offline"]["action"]["act"], "refresh")
+        self.assertEqual(out["soon"]["title"], "Getting the shared prices")
+        self.assertIsNone(out["live"])  # live from the shared prices: no key nag
+        self.assertIn("The shared prices have no newer hour yet", out["stale"]["body"])
+        self.assertIn("Can't reach the shared prices", out["staleOffline"]["body"])
+        for k in ("first", "offline", "soon", "stale", "staleOffline"):
+            self.assertNotIn("API key", json.dumps(out[k]), k)
+        self.assertIn("API key", out["off"]["body"])  # switched off: as before
+        self.assertEqual(out["notCovered"]["title"], "Add your Blizzard API key")
+        self.assertIn("Downloading the past 7 days of prices", out["noData"])
+        self.assertRegex(out["line"], r"^last hour \d\d:\d\d · next check \d\d:\d\d$")
+        self.assertEqual(out["lineOff"], "off")
+        self.assertRegex(out["card"], r"^Last hour \d\d:\d\d")
+        self.assertFalse(out["cardHidden"])
+        self.assertTrue(out["unavailable"])
+
     def test_old_tab_names_lead_to_the_new_tabs(self):
         """Bookmarks and stored tabs from before the regrouping still work."""
         out = self.js(("OLD_TABS",), "out = OLD_TABS;")
@@ -405,7 +576,7 @@ class WebHelpers(unittest.TestCase):
         dr = {"from": None, "to": None, "newest": now - 3600, "live": True,
               "filter": {"preset": "custom", "from": now - 30 * 86400, "to": now - 29 * 86400}}
         st = {"has_credentials": True, "houses": {"home": {"last_ts": now - 3600}}, "job": {"running": False}}
-        out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function noData", "AUCTION_TABS", "function tabBlocked",
+        out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function feedBanner", "function noData", "AUCTION_TABS", "function tabBlocked",
                              "DEALS", "TAB_TABLE", "tabTable", "SUB_CARDS", "SUB_TEXT", "function hideSubCards", "function loadTab"),
                       "$('#market-meta').innerHTML = 'showing 300 of 8,447';"
                       "\nawait loadTab(); out.market = $('#market-table').innerHTML; out.called = called; out.meta = $('#market-meta').innerHTML;"
@@ -890,7 +1061,9 @@ class PageMarkup(unittest.TestCase):
         self.assertNotIn("Setup", visible)
         self.assertNotIn("Setup", " ".join(re.findall(r'(?:title|aria-label)="([^"]*)"', html)))
         code = "\n".join(line for line in js.splitlines() if not line.strip().startswith("//"))
-        self.assertFalse("Setup" in code, [line for line in code.splitlines() if "Setup" in line][:3])
+        # (in the code's strings, what a page can show; not its names, such as the first start's openSetup)
+        shown = [s for s in re.findall(r"'[^'\n]*'|\"[^\"\n]*\"|`[^`]*`", code) if re.search(r"\bSetup\b", s)]
+        self.assertFalse(shown, shown[:3])
         # one drawer header: the arrow back, the title, the actions
         heads = re.findall(r'<div class="drawer-head">(.*?)\n  </div>', html, re.S)
         self.assertEqual(len(heads), 2)

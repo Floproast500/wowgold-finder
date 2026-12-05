@@ -782,7 +782,7 @@ function ns.DetailPortrait(parent, w, h, frame)
   local p = frame or CreateFrame("Frame", nil, parent)
   p:SetSize(w or 72, h or w or 72)
   p.isPortrait = true
-  p.bg = p:CreateTexture(nil, "BACKGROUND")
+  p.bg = p.bg or p:CreateTexture(nil, "BACKGROUND")  -- (a creature model brings its own)
   p.bg:SetAllPoints()
   p.bg:SetColorTexture(1, 1, 1, 0.05)
   p.edges = {}

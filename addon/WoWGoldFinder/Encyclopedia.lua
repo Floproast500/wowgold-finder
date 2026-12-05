@@ -67,7 +67,7 @@ end
 -------------------------------------------------------------------------------
 -- the detail view
 -------------------------------------------------------------------------------
-local SRC = { rec = "recorded", few = "few kills", db = "classic data" }
+local SRC = { rec = "recorded", few = "few kills", db = "classic data", own = "addon records" }
 
 local function showDetail(page, npc)
   local m = ns.Mob(npc)
@@ -131,11 +131,8 @@ local function showDetail(page, npc)
     }
   end
   f.drops:Set(rows, "No item drops recorded.")
-  -- the model: the game draws creatures it has seen
-  f.model.facing = 0
-  pcall(f.model.ClearModel, f.model)
-  pcall(f.model.SetCreature, f.model, npc)
-  pcall(f.model.SetFacing, f.model, 0)
+  -- the model: by its display ID, with a spinner while it loads (Mobs.lua)
+  ns.ShowCreatureModel(f.model, npc)
   f.farm:Update()
 end
 
@@ -249,30 +246,9 @@ local function build(page)
     showDetail(page, page.current)
   end, "Farm it as a quest: its spawn spots go on your map and a line leads you there. Click again to stop.")
   f.header:SetActions({ f.track, f.farm })
-  f.model = CreateFrame("PlayerModel", nil, f)
+  -- the model (Mobs.lua: loads by display ID, a spinner while it loads, drag and zoom) as the portrait
+  f.model = ns.CreatureModel(f)
   f.portrait = ns.DetailPortrait(f, 190, 200, f.model)
-  f.model:EnableMouse(true)
-  if f.model.EnableMouseWheel then f.model:EnableMouseWheel(true) end
-  f.model:SetScript("OnMouseDown", function(self) self.dragX = GetCursorPosition() end)
-  f.model:SetScript("OnMouseUp", function(self) self.dragX = nil end)
-  f.model:SetScript("OnUpdate", function(self)
-    if not self.dragX then return end
-    local x = GetCursorPosition()
-    self.facing = (self.facing or 0) + (x - self.dragX) * 0.015
-    self.dragX = x
-    pcall(self.SetFacing, self, self.facing)
-  end)
-  f.model:SetScript("OnMouseWheel", function(self, delta)
-    self.zoom = math.min(2.5, math.max(0.5, (self.zoom or 1) - delta * 0.1))
-    pcall(self.SetCamDistanceScale, self, self.zoom)
-  end)
-  f.model:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText("Model", 1, 0.82, 0)
-    GameTooltip:AddLine("Drag to turn it, mouse wheel to zoom. The game shows creatures it has seen nearby.", 1, 1, 1, true)
-    GameTooltip:Show()
-  end)
-  f.model:SetScript("OnLeave", function() GameTooltip:Hide() end)
   f.body = ns.DetailFacts(f)
   f.body:SetPoint("TOPLEFT", f.model, "TOPRIGHT", 12, 0)
   f.body:SetPoint("RIGHT", f, "RIGHT", -4, 0)

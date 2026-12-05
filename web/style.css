@@ -186,6 +186,7 @@ main .banners { padding: 0; margin-bottom: 10px; }
 .toolbar-group select { width: auto; max-width: 200px; }
 .context-line { color: var(--muted); font-size: var(--fs-sm); margin-bottom: var(--sp-2); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .footnote { color: var(--muted); font-size: var(--fs-sm); margin: -6px 0 var(--sp-3); }
+.app-foot { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 28px; color: var(--muted); font-size: var(--fs-xs); }
 
 /* ---- top bar, tabs, data bar ---- */
 .topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: var(--sp-3); padding: 8px 20px; background: var(--bg2); border-bottom: 1px solid var(--line); }
@@ -361,6 +362,14 @@ ol.steps li { margin: 3px 0; }
 .d-stats small { display: block; color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .03em; }
 .d-stats b { font-size: var(--fs-base); }
 .d-section { margin: 16px 0 0; }
+.d-lines { display: flex; flex-direction: column; gap: 3px; margin: 6px 0 10px; font-size: var(--fs-md); }
+.d-line .swatch { margin-right: 4px; }
+.d-line.main b { text-decoration: underline; text-underline-offset: 3px; }
+.d-line .caution { color: var(--caution); }
+.chart-hover { min-height: 1.5em; margin: 6px 0 0; color: var(--muted); }
+.chart-hover b { color: var(--text); }
+.seg button.greyed { opacity: .45; cursor: default; }
+.d-sources .row-num { white-space: nowrap; text-align: right; }
 .d-section.fold { border-top: 1px solid var(--line); padding-top: 10px; }
 .d-signals { margin: 8px 0; display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-md); }
 .d-controls { margin-bottom: 8px; }
@@ -368,6 +377,8 @@ ol.steps li { margin: 3px 0; }
 .house-toggles .btn.main { box-shadow: inset 0 -2px 0 currentColor; }
 .chart { height: 360px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .chart .state { padding-top: 120px; }
+.chart.empty { height: auto; }
+.chart.empty .state { padding: 28px 16px; }
 .chart-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--muted); margin: 6px 0 0; }
 .chart-legend i { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: 5px; border-radius: 2px; }
 .book { width: 100%; font-size: var(--fs-sm); }
@@ -405,6 +416,20 @@ ol.steps li { margin: 3px 0; }
 .login { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 16px; }
 .login .card { width: min(360px, 100%); }
 .login input { width: 100%; margin: 8px 0; }
+
+/* ---- first-start setup ---- */
+.first-setup { position: fixed; inset: 0; z-index: 55; background: var(--bg); overflow-y: auto; display: flex; justify-content: center; align-items: flex-start; padding: 8vh 16px 24px; }
+.first-setup > .card { width: min(560px, 100%); margin: 0; }
+.first-setup .section-meta { margin-left: auto; }
+.first-setup .choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+.first-setup .choices .btn { height: 40px; padding: 0 16px; font-size: var(--fs-base); }
+.first-setup .choices .btn[data-v="alliance"][aria-pressed="true"] { border-color: var(--alliance); color: var(--alliance); background: none; }
+.first-setup .choices .btn[data-v="horde"][aria-pressed="true"] { border-color: var(--horde); color: var(--horde); background: none; }
+.first-setup ol { padding-left: 20px; margin: 6px 0 10px; }
+.first-setup ol li { margin: 4px 0; }
+.first-setup label input { width: 100%; }
+.first-setup .grid2 { margin-top: 6px; }
+.first-setup .caution { color: var(--caution); }
 #remote-steps li { margin: 4px 0; }
 #remote-steps li.done { color: var(--muted); }
 .remote-url { display: flex; gap: 16px; align-items: center; margin: 10px 0; flex-wrap: wrap; }

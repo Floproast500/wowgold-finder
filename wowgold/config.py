@@ -20,6 +20,7 @@ CONFIG_PATH = Path(os.environ.get("WOWGOLD_CONFIG", DATA_DIR / "config.json"))
 WEB_DIR = ROOT / "web"
 VENDOR_ITEMS_PATH = ROOT / "wowgold" / "vendor_items.json"
 VENDOR_STOCK_PATH = ROOT / "wowgold" / "vendor_stock.json"
+CREATURE_DISPLAYS_PATH = ROOT / "wowgold" / "creature_displays.json.gz"
 FOREVER_DATA_PATH = ROOT / "wowgold" / "forever_data.json"
 
 MODE = os.environ.get("WOWGOLD_MODE", "local").lower()          # local | server
@@ -32,6 +33,7 @@ API_BASE = os.environ.get("WOWGOLD_API_BASE")  # default: https://{region}.api.b
 OAUTH_URL = os.environ.get("WOWGOLD_OAUTH_URL", "https://oauth.battle.net/token")
 WAGO_BASE = os.environ.get("WOWGOLD_WAGO_BASE", "https://wago.tools")
 WAGO_PRODUCT = "wowf"  # wago.tools product name for the WoW: Forever client
+FOREVER_CREATURES = 200_000  # WoW: Forever's own creatures have ids from here (no classic data on them)
 
 # Forever has no realms: each Battle.net region runs one world per ruleset, split into
 # shards/layers that all share that ruleset's auction houses. The region only decides
@@ -114,6 +116,9 @@ PROFILE_DEFAULTS = {
     # creatures you kill an hour, for skinning: 0 = measured from your fights (KILL_RATE until
     # the addon has timed enough of them)
     "kill_rate": 0,
+    # the first-start setup (ruleset, faction, API key) was done or skipped: a new profile sees it
+    # once (profiles saved before it existed are marked done by db.py's migration)
+    "setup_done": False,
 }
 
 KILL_RATE = 40  # kills an hour, for skinning, until your own are measured
@@ -284,6 +289,7 @@ def validate_profile(p):
                    "ts": int(t.get("ts") or 0)}
                   if isinstance(t, dict) and t.get("kind") == "creature" and str(t.get("id", "")).isdigit() else None)
     s["use_known_recipes"] = bool(s.get("use_known_recipes"))
+    s["setup_done"] = s.get("setup_done") is True
     s["track_other_faction"] = bool(s.get("track_other_faction", True))
     alerts = []
     for a in (s.get("alerts") or [])[:200]:

@@ -12,7 +12,7 @@ ns.incoming = {}       -- quests shared with you
 local function unitInfo(unit)
   local name, realm = UnitFullName(unit)
   if not name then return nil end
-  return { name = name, surname = realm, level = UnitLevel(unit), unit = unit }
+  return { name = name, surname = ns.MemberSurname(name, realm), level = UnitLevel(unit), unit = unit }
 end
 
 local function isMe(unit)
@@ -241,10 +241,17 @@ local function fromMe(sender)
 end
 
 local GROUP_CHANNELS = { PARTY = true, RAID = true, INSTANCE_CHAT = true }
+local STALE = 60  -- seconds a half-received quest waits for its next part (then it's dropped)
 ns.On("CHAT_MSG_ADDON", function(prefix, msg, channel, sender)
   if prefix ~= PREFIX or not GROUP_CHANNELS[channel] or not ns.FeatureOn("shareReceive") then return end
   if fromMe(sender) then return end
+  -- a quest whose parts stopped coming is dropped: its parts never finish another one
+  local now = GetTime()
+  for who, box in pairs(inbox) do
+    if now - box.at > STALE then inbox[who] = nil end
+  end
   inbox[sender] = inbox[sender] or {}
+  inbox[sender].at = now
   local full = ns.Unchunk(inbox[sender], msg)
   if not full then return end
   local q = ns.DecodeQuest(full)

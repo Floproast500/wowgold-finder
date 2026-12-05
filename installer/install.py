@@ -6,9 +6,11 @@ ships in the package. It:
     data (API key, settings, price history),
   - adds shortcuts (Start menu + desktop on Windows, the app menu on Linux) and an uninstaller,
   - finds WoW: Forever and installs the in-game addon into its Interface/AddOns folder, or asks
-    you for the folder (type it, or pick it in a folder dialog) if it can't find it.
+    you for the folder (type it, or pick it in a folder dialog) if it can't find it,
+  - a new install collects prices in the background from now on (an existing one keeps its choice),
+  - opens the app. Nothing is asked when WoW is found.
 
-Usage: install.py [--prefix DIR] [--wow-dir DIR] [--no-addon] [--yes] [--no-start]
+Usage: install.py [--prefix DIR] [--wow-dir DIR] [--no-addon] [--yes] [--no-start] [--no-background]
        install.py --uninstall [--purge] [--yes]
 """
 import argparse
@@ -59,9 +61,14 @@ class Ask:
             self.gui = shutil.which("kdialog") and "kdialog" or shutil.which("zenity") and "zenity"
 
     def say(self, text):
+        """Something that needs your attention (a dialog when there's no terminal)."""
         print(text)
         if self.gui and not self.yes:
             self._dialog(["--msgbox", text], ["--info", "--text", text])
+
+    def tell(self, text):
+        """Just so you know: printed, never a dialog to click away."""
+        print(text)
 
     def yes_no(self, question, default=True):
         if self.yes:
@@ -218,6 +225,24 @@ def python_exe(prefix):
     return prefix / "python" / ("python.exe" if WIN else "bin/python3")
 
 
+def fetch_prices(prefix):
+    """A new install: the past 7 days of shared prices now, so the app has them on its first start
+    (it fetches them itself when this can't, e.g. without internet). -> True when it got them."""
+    py = python_exe(prefix)
+    py = py if py.exists() else Path(sys.executable)
+    print("Downloading the past 7 days of prices...", flush=True)
+    try:
+        r = subprocess.run([str(py), "-m", "wowgold.feed"], cwd=str(prefix), capture_output=True, text=True,
+                           timeout=15 * 60, **({"creationflags": 0x08000000} if WIN else {}))
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"Couldn't download them now ({e}): the app gets them when it starts.")
+        return False
+    out = (r.stdout or "").strip().splitlines()
+    if out:
+        print(out[-1])
+    return r.returncode == 0
+
+
 def make_shortcuts(prefix, desktop=True):
     made = []
     if WIN:
@@ -284,36 +309,37 @@ def normalise_wow(path):
     return p if addon.looks_like_wow(p) else None
 
 
-def choose_wow(ask, given):
+def find_wow():
+    """The first WoW: Forever folder found on this PC (Battle.net's records, the registry, the
+    usual folders, Wine prefixes), or None."""
     from wowgold import addon
+    return next((c for c in addon.candidates() if addon.looks_like_wow(c)), None)
+
+
+def choose_wow(ask, given):
+    """Where to put the addon. Found by itself: no questions. Only when it isn't found does it
+    ask for the folder (type it or pick it)."""
     if given:
         wow = normalise_wow(given)
         if not wow:
             ask.say(f"{given} doesn't look like a WoW: Forever folder (expected the _forever_ folder).")
         return wow
-    found = next((c for c in addon.candidates() if addon.looks_like_wow(c)), None)
+    found = find_wow()
+    if found:
+        return found
+    if ask.yes:
+        print("WoW: Forever wasn't found, so the addon wasn't installed. The app can install it later.")
+        return None
     while True:
-        if found:
-            if ask.yes_no(f"Found WoW: Forever at\n  {found}\nInstall the in-game addon there?"):
-                return found
-            path = ask.folder("Where is WoW: Forever? Pick the _forever_ folder inside your World of Warcraft folder.",
-                              str(found.parent))
-        else:
-            if ask.yes:
-                print("WoW: Forever wasn't found, so the addon wasn't installed (use --wow-dir, or install it "
-                      "later from the app's Setup page).")
-                return None
-            path = ask.folder("WoW: Forever wasn't found automatically. Where is it? Pick the _forever_ folder "
-                              "inside your World of Warcraft folder.")
+        path = ask.folder("WoW: Forever wasn't found. Where is it? Pick the _forever_ folder in your "
+                          "World of Warcraft folder.")
         if not path:
-            print("Skipping the addon. You can install it later from the app: Setup -> In-game addon.")
+            print("No addon for now. The app can install it later.")
             return None
         wow = normalise_wow(path)
         if wow:
             return wow
-        ask.say(f"{path} doesn't look like a WoW: Forever folder. Look for the _forever_ folder inside "
-                "World of Warcraft.")
-        found = None
+        ask.say(f"{path} doesn't look like a WoW: Forever folder. Pick the _forever_ folder in World of Warcraft.")
 
 
 def install_addon(prefix, wow):
@@ -325,14 +351,80 @@ def install_addon(prefix, wow):
 
 # ---- install / uninstall ----------------------------------------------------------------
 
+def is_new_install(prefix):
+    """Nothing of an earlier install here: no app and no data (settings, price history)."""
+    if (prefix / "run.py").exists():
+        return False
+    data = prefix / "data"
+    try:
+        return not data.exists() or not any(data.iterdir())
+    except OSError:
+        return False
+
+
+def background_on(prefix):
+    """A new install collects prices in the background: switched on through the installed copy
+    (so the startup entry starts that copy). An entry that already exists is left as it is.
+    -> True if it was switched on."""
+    py = python_exe(prefix)
+    cmd = [str(py if py.exists() else sys.executable), str(prefix / "installer" / "install.py"), "--background-on"]
+    try:
+        r = subprocess.run(cmd, cwd=str(prefix), capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and r.stdout.strip().splitlines()[-1:] == ["on"]
+
+
+def switch_background_on():
+    """(--background-on, run by background_on in the installed copy) Switch on background
+    collection unless a startup entry exists: an existing choice is never changed."""
+    try:
+        from wowgold import service
+        st = service.status()
+        if not st.get("supported") or st.get("enabled") or st.get("error"):
+            print("unchanged")
+            return 0
+        service.enable()
+    except Exception as e:  # noqa: BLE001 - the app's Settings can still switch it on
+        print(f"not switched on: {e}")
+        return 1
+    print("on")
+    return 0
+
+
+def _answers(port=PORT):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=1.5) as r:
+            return json.loads(r.read()).get("app") == "wowgold"  # server.APP_ID
+    except (OSError, ValueError):
+        return False
+
+
+def open_app(prefix, background_started, wait=180):
+    """Open the app in the browser. A background copy that was just started is waited for (it
+    serves the page once its first start has unpacked the bundled prices); otherwise the app is
+    started, and it opens the browser itself."""
+    if background_started:
+        for _ in range(wait * 2):
+            if _answers():
+                import webbrowser
+                webbrowser.open(f"http://127.0.0.1:{PORT}")
+                return
+            time.sleep(0.5)
+    start(prefix)
+
+
 def install(args):
     ask = Ask(args.yes)
     prefix = Path(args.prefix).expanduser() if args.prefix else default_prefix()
     print(f"{APP} {version()} installer")
     print(f"Installing to {prefix}")
     upgrading = (prefix / "run.py").exists()
+    new = is_new_install(prefix)
     was_running = running_from(prefix)
     copy_app(prefix)
+    if not args.no_prices and not (prefix / "data" / "wowgold.db").exists():
+        fetch_prices(prefix)
     shortcuts = make_shortcuts(prefix, desktop=not args.no_desktop)
     register_uninstaller(prefix)
     lines = [f"{APP} {version()} is installed in {prefix}" + (" (updated; your settings and price history are kept)" if upgrading else "")]
@@ -346,12 +438,16 @@ def install(args):
             lines.append(f"The in-game addon is installed in {wow / 'Interface' / 'AddOns' / 'WoWGoldFinder'}.")
             if first:
                 lines.append("Restart WoW once so it loads the new addon (a /reload isn't enough the first time).")
+    background = new and not args.no_background and background_on(prefix)
+    if background:
+        lines.append("It checks prices in the background from now on (Settings can turn that off).")
     lines.append("Uninstall: " + ("Windows Settings -> Apps -> WoW Gold Finder." if WIN else "run wowgold-finder-uninstall"))
-    ask.say("\n".join(lines))
+    ask.tell("\n".join(lines))
     if was_running:
         start(prefix, background=True)  # it was running before the update: bring it back
-    elif not args.no_start and ask.yes_no(f"Start {APP} now?"):
-        start(prefix)
+    elif not args.no_start:
+        print(f"Opening {APP}...")
+        open_app(prefix, background)
     return 0
 
 
@@ -425,11 +521,17 @@ def main(argv=None):
     ap.add_argument("--wow-dir", help="the WoW: Forever folder (_forever_) for the in-game addon")
     ap.add_argument("--no-addon", action="store_true", help="don't install the in-game addon")
     ap.add_argument("--no-desktop", action="store_true", help="no desktop shortcut (Windows)")
-    ap.add_argument("--no-start", action="store_true", help="don't offer to start the app")
+    ap.add_argument("--no-start", action="store_true", help="don't open the app at the end")
+    ap.add_argument("--no-prices", action="store_true", help="don't download the past 7 days of prices now")
+    ap.add_argument("--no-background", action="store_true",
+                    help="a new install doesn't switch on background price collection")
+    ap.add_argument("--background-on", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--yes", action="store_true", help="don't ask anything: use the defaults")
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--purge", action="store_true", help="with --uninstall: also delete your settings and history")
     args = ap.parse_args(argv)
+    if args.background_on:
+        return switch_background_on()
     try:
         return uninstall(args) if args.uninstall else install(args)
     except KeyboardInterrupt:

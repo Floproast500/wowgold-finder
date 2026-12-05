@@ -183,9 +183,27 @@ function Frame:AddDoubleLine(l, r) read(l) read(r) self.lines = self.lines or {}
 function Frame:AddLine(l) read(l) self.lines = self.lines or {}; self.lines[#self.lines + 1] = tostring(l) end
 function Frame:StartMoving() end
 function Frame:StopMovingOrSizing() end
+-- model frames: what was asked of them (modelCalls), and whether they draw: a display ID with a file
+-- in MODEL_FILES, a creature the game has cached (CACHED_CREATURES); a unit's model is UNIT_DISPLAYS[unit]
+local modelCalls = {}
+MODEL_FILES, CACHED_CREATURES, UNIT_DISPLAYS = {}, {}, {}
+function Frame:SetDisplayInfo(id) modelCalls[#modelCalls + 1] = "display:" .. tostring(id) self._file = MODEL_FILES[id] end
+function Frame:SetCreature(npc) modelCalls[#modelCalls + 1] = "creature:" .. tostring(npc) self._file = CACHED_CREATURES[npc] end
+function Frame:ClearModel() self._file, self._display = nil, nil end
+function Frame:GetModelFileID() return self._file end
+function Frame:SetUnit(u) self._display = UNIT_DISPLAYS[u] return self._display ~= nil end
+function Frame:GetDisplayInfo() return self._display or 0 end
+NO_SPINNER_TEMPLATE = false  -- a client without the game's LoadingSpinnerTemplate
 
 function CreateFrame(kind, name, parent, template)
+  if template == "LoadingSpinnerTemplate" and NO_SPINNER_TEMPLATE then
+    error('CreateFrame(): Couldn\'t find inherited node "LoadingSpinnerTemplate"', 2)
+  end
   local f = setmetatable({ kind = kind, name = name, parent = parent, template = template, shown = true }, Frame)
+  if template == "LoadingSpinnerTemplate" then  -- (the game's: 48 px, a looping turn while shown)
+    f._w, f._h = 48, 48
+    f.Anim = { Play = function(a) a.playing = true end, Stop = function(a) a.playing = false end }
+  end
   frames[#frames + 1] = f
   addKid(parent, f)
   if template == "UIPanelCloseButton" then f._w, f._h = 32, 32 end
@@ -217,6 +235,8 @@ function CombatLogGetCurrentEventInfo() fail("called CombatLogGetCurrentEventInf
 function UnitGUID(u)
   if u == "player" then return "Player-1-00000001" end
   if u == "target" then return TARGET_GUID end
+  if u == "mouseover" then return MOUSEOVER_GUID end
+  if u == "npc" then return NPC_GUID end
   return nil
 end
 function UnitIsDead(u) return u == "target" and TARGET_DEAD or false end
@@ -318,6 +338,8 @@ C_Map = {
 }
 UiMapPoint = { CreateFromCoordinates = function(m, x, y) return { m, x, y } end }
 C_SuperTrack = { SetSuperTrackedUserWaypoint = function() end }
+local askedLinks = {}
+C_TooltipInfo = { GetHyperlink = function(link) askedLinks[#askedLinks + 1] = link return {} end }
 local tickers = {}
 local later = {} -- long timers (timeouts) wait until a scenario runs them
 local function runLater()
@@ -550,8 +572,34 @@ step("crafting tab", function()
   for _, e in ipairs(ns.CraftRows("now", {}, {}, true)) do
     if e.task == now[1].task then error("known-recipes setting ignored in game") end
   end
+  -- where a recipe you don't know is learned (I5): on hover only, no new tag on the row
+  ns.db.appSettings = { use_known_recipes = false, ts = time() + 1 }
+  local function tipOf(task)
+    ns.RefreshOpen()
+    for _, row in ipairs(page.list.rows) do
+      local text = table.concat(row.tip or {}, "\n")
+      if text:find(task.recipe, 1, true) then return text, row end
+    end
+    error("no row for " .. task.recipe)
+  end
+  local t1, keepLearn = now[1].task, now[1].task.learn
+  t1.how = "From a trainer at 125"
+  local text, row = tipOf(t1)
+  if not text:find("From a trainer at 125.", 1, true) or text:find("learn it from your trainer", 1, true) then
+    error("learn label in the hover: " .. text) end
+  for _, k in ipairs({ "left", "right", "badge", "sub" }) do
+    local v = row[k]
+    v = type(v) == "table" and (v.text or "") or tostring(v or "")
+    if v:find("trainer at 125", 1, true) then error("the learn label belongs in the hover, not on the row (" .. k .. ")") end
+  end
+  t1.how = "Not on Forever"
+  if not tipOf(t1):find("Not on Forever: no trainer or recipe teaches it here.", 1, true) then error("not on Forever hover") end
+  t1.how, t1.learn = nil, { item = 2589, price = 0, where = "Drops from Defias Thug (0.3%)" }
+  if not tipOf(t1):find("Drops from Defias Thug (0.3%)", 1, true) then error("where the recipe item comes from") end
+  t1.learn = keepLearn
   ns.db.appSettings = keepApp
   now[1].task.known = keepKnown
+  ns.RefreshOpen()
   ns.Accept(now[1].task)
   if not ns.db.quests[now[1].task.id] then error("craft quest not accepted") end
   ns.Finish(now[1].task.id, true)
@@ -729,6 +777,19 @@ step("tooltip", function()
   tooltipCallback(GameTooltip, { id = id })
   local text = table.concat(GameTooltip.lines or {}, "\n")
   if not text:find("WoW Gold Finder") then error("no tooltip lines for item " .. tostring(id)) end
+  if text:find("reload") then error("the tooltip shouldn't ask for a /reload") end
+  -- every item gets a line: one never listed says so, one listed long ago says when
+  GameTooltip.lines = {}
+  tooltipCallback(GameTooltip, { id = 424242 })
+  text = table.concat(GameTooltip.lines or {}, "\n")
+  if not text:find("WoW Gold Finder") or not text:find("Not sold on the AH") then error("a never-listed item's tooltip: " .. text) end
+  d.iteminfo = d.iteminfo or {}
+  d.iteminfo[424242] = "1700000000,12000,11000"
+  GameTooltip.lines = {}
+  tooltipCallback(GameTooltip, { id = 424242 })
+  text = table.concat(GameTooltip.lines or {}, "\n")
+  d.iteminfo[424242] = nil
+  if not text:find("Last seen") or not text:find(ns.HouseName("home"), 1, true) then error("an item listed long ago: " .. text) end
 end)
 
 step("auction house", function()
@@ -924,7 +985,10 @@ step("market tab", function()
   page.list.rows[1].scripts.OnClick(page.list.rows[1], "LeftButton")
   local cf = _G.WoWGoldFinderChart
   if not cf or not cf.shown then error("a Market row didn't open the item view (the chart window)") end
-  if not (cf.now.text or ""):find("cheapest") then error("the item view has no 'now' line: " .. tostring(cf.now.text)) end
+  local hl = cf.hdr and cf.hdr[1] and cf.hdr[1].text or ""
+  if not hl:find(ns.HouseName("home"), 1, true) or not (hl:find("cheapest") or hl:find("listed")) then
+    error("the item view has no line for your house: " .. tostring(hl))
+  end
   if not ns.ChartMoreLines or #ns.ChartMoreLines() < 2 then error("no 'More numbers' in the item view") end
   cf:Hide()
   page.search:SetText("")
@@ -968,14 +1032,14 @@ step("market tab", function()
   local f = _G.WoWGoldFinderChart
   f.alert.scripts.OnClick(f.alert)
   if not f.editor.shown then error("the alert editor didn't open in the item view") end
-  if f.stats.shown ~= false then error("the alert editor should cover the bottom of the item view") end
+  if f.sections.shown ~= false then error("the alert editor should cover the bottom of the item view") end
   f.editor.kind.buttons[2].scripts.OnClick(f.editor.kind.buttons[2])   -- market value over
   f.editor.value:SetText("2g 50s")
   f.editor.save.scripts.OnClick(f.editor.save)
   local added = ns.db.alertOps[#ns.db.alertOps]
   if not (added.op == "add" and added.kind == "above" and added.value == 25000 and added.house == "home") then error("alert not saved for the app") end
   if not tostring(added.name):find("^Copper") then error("the alert should carry the item's name: " .. tostring(added.name)) end
-  if f.editor.shown or f.stats.shown == false then error("saving should close the editor and show the item again") end
+  if f.editor.shown or f.sections.shown == false then error("saving should close the editor and show the item again") end
   local pending = 0
   for _, a in ipairs(ns.Alerts()) do if a.pending then pending = pending + 1 end end
   if pending ~= 1 then error("a new alert should show (pending) before the app has it") end
@@ -1495,84 +1559,497 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   PLAYER_LEVEL = 34
 end)
 
-step("price chart", function()
+-- the encyclopedia's creatures with no display ID from the app (like WoW: Forever's own), lowest first
+local function modelless()
+  local out = {}
+  for npc in pairs(WoWGoldFinderBestiary.mobs) do if #ns.MobDisplays(npc) == 0 then out[#out + 1] = npc end end
+  table.sort(out)
+  return out
+end
+
+step("creature models: by display ID or by creature, a spinner until it draws, a note if it never does", function()
+  ns.ShowTab("bestiary")
+  local page = ns.main.pages.bestiary
+  local m = page.detailFrame.model
+  -- the app's display IDs: creature 2000 has two (test_addon_round_trip gives it them)
+  local ids = ns.MobDisplays(2000)
+  if #ids ~= 2 or ids[1] ~= 4500 or ids[2] ~= 4501 then error("display IDs not decoded: " .. table.concat(ids, ",")) end
+  local bare = modelless()
+  if #bare < 2 then error("need two creatures without a display ID to check") end
+  if m.spinner.fallback or m.spinner.template ~= "LoadingSpinnerTemplate" then error("the game's LoadingSpinnerTemplate isn't used") end
+  local function open(npc)
+    if page.detailFrame.shown ~= false then page.detailFrame.back.scripts.OnClick(page.detailFrame.back) end
+    m.scripts.OnHide(m)  -- (opened afresh, as after Back: the game hides the model with its page)
+    for k in pairs(modelCalls) do modelCalls[k] = nil end
+    for k in pairs(askedLinks) do askedLinks[k] = nil end
+    ns.ShowCreature(npc)
+  end
+  local function tick(s) m.scripts.OnUpdate(m, s) end
+  local function calls() return table.concat(modelCalls, " ") end
+  local function loading() return m.state == "loading" and m.spinner.shown ~= false and m.note.shown == false end
+  -- 1. a creature with a display ID: SetDisplayInfo (not SetCreature), the spinner until it draws
+  open(2000)
+  if calls() ~= "display:4500" then error("a creature with a display ID should load by it: " .. calls()) end
+  if not loading() then error("no spinner while the model loads") end
+  tick(0.5)
+  if not loading() then error("the spinner went before the model drew") end
+  m._file = 123456
+  m.scripts.OnModelLoaded(m)
+  if m.state ~= "shown" or m.spinner.shown ~= false or m.note.shown ~= false then error("the spinner stayed after the model drew") end
+  ns.RefreshOpen()  -- a refresh keeps it as it is
+  tick(1)
+  if calls() ~= "display:4500" or m.state ~= "shown" then error("a refresh reloaded the model: " .. calls()) end
+  -- 2. a model the game has ready: drawn at once, no spinner
+  MODEL_FILES[4500] = 123456
+  open(2000)
+  if m.state ~= "shown" or m.spinner.shown ~= false then error("a model that drew at once still shows the spinner") end
+  MODEL_FILES[4500] = nil
+  -- 3. display IDs that don't draw: the next one, then the creature itself after asking the game,
+  -- then after the wait the note (and nothing more is tried)
+  open(2000)
+  tick(1.6)
+  if calls() ~= "display:4500 display:4501" then error("the next display ID wasn't tried: " .. calls()) end
+  if #askedLinks ~= 0 then error("asked the game about a creature that has display IDs") end
+  tick(1.6)
+  if calls() ~= "display:4500 display:4501 creature:2000" then error("no SetCreature after the display IDs: " .. calls()) end
+  if askedLinks[1] ~= "unit:Creature-0-0-0-0-2000-0000000000" then error("the game wasn't asked about it: " .. tostring(askedLinks[1])) end
+  tick(1.6)
+  if not loading() then error("gave up before " .. ns.MODEL_WAIT .. " s") end
+  tick(0.3)
+  if m.state ~= "none" or m.spinner.shown ~= false or m.note.shown == false then error("no note after the wait") end
+  if plainText(m.note.text) ~= "No model for this creature." then error("the note: " .. tostring(m.note.text)) end
+  local n = #modelCalls
+  tick(2)
+  if #modelCalls ~= n then error("kept trying after giving up") end
+  m._file = 99  -- a model that turns up after all replaces the note
+  m.scripts.OnModelLoaded(m)
+  if m.state ~= "shown" or m.note.shown ~= false then error("a late model didn't replace the note") end
+  -- 4. no display ID: the game is asked about it first, then SetCreature every half second until it draws
+  open(bare[1])
+  if askedLinks[1] ~= "unit:Creature-0-0-0-0-" .. bare[1] .. "-0000000000" then error("the game wasn't asked about creature " .. bare[1]) end
+  if calls() ~= "creature:" .. bare[1] then error("no SetCreature for a creature with no display ID: " .. calls()) end
+  if not loading() then error("no spinner while the creature loads") end
+  tick(0.6)
+  tick(0.6)
+  if #modelCalls ~= 3 then error("SetCreature wasn't tried again: " .. calls()) end
+  CACHED_CREATURES[bare[1]] = 4242  -- the game knows it now
+  tick(0.6)
+  if m.state ~= "shown" or m.spinner.shown ~= false then error("the model drew but the box still waits") end
+  CACHED_CREATURES[bare[1]] = nil
+  open(bare[1])  -- ...or the note when it never draws
+  for _ = 1, 11 do tick(0.5) end
+  if m.state ~= "none" or m.note.shown == false or m.spinner.shown ~= false then error("no note for a creature that never drew") end
+  -- 4b. a WoW: Forever creature named after a classic one (the Harvest Golem here: test_addon_round_trip
+  -- gives it look-alike 7700): its own model first, the classic one only when nothing drew by the wait
+  local golem = 2001
+  local own, alike = ns.MobDisplays(golem)
+  if #own ~= 0 or alike ~= 7700 then error("look-alike not decoded: " .. table.concat(own, ",") .. " ~" .. tostring(alike)) end
+  if golem == bare[1] or golem == bare[2] then error("the look-alike creature is one the checks above need without one") end
+  local function hover()
+    GameTooltip.lines = {}
+    m.scripts.OnEnter(m)
+    return table.concat(GameTooltip.lines, "\n")
+  end
+  open(golem)  -- the game draws it (a creature it knows): never the classic model
+  if calls() ~= "creature:" .. golem then error("a look-alike tried before the creature itself: " .. calls()) end
+  CACHED_CREATURES[golem] = 4343
+  tick(0.6)
+  CACHED_CREATURES[golem] = nil
+  for _ = 1, 12 do tick(0.5) end
+  if m.state ~= "shown" or calls():find("display:7700") then error("the classic model replaced the creature's own: " .. calls()) end
+  if hover():find("classic") then error("the hover says classic for the creature's own model") end
+  open(golem)  -- nothing of its own draws: SetCreature until the wait, then the classic model
+  for _ = 1, 9 do tick(0.5) end
+  if calls():find("display:") or not loading() then error("the classic model came before the wait: " .. calls()) end
+  tick(0.6)
+  local want = { "creature:" .. golem }
+  for _ = 1, 9 do want[#want + 1] = "creature:" .. golem end
+  want[#want + 1] = "display:7700"
+  if calls() ~= table.concat(want, " ") then error("not creature, its retries, then the classic model: " .. calls()) end
+  if not loading() then error("no spinner while the classic model loads") end
+  m._file = 5555
+  m.scripts.OnModelLoaded(m)
+  if m.state ~= "shown" or m.note.shown ~= false then error("the classic model didn't show") end
+  if not hover():find("Model of the classic Harvest Golem.", 1, true) then error("the hover doesn't say it's the classic model: " .. hover()) end
+  open(golem)  -- ...and when that doesn't draw either, the note
+  for _ = 1, 10 do tick(0.5) end
+  if calls():sub(-12) ~= "display:7700" or not loading() then error("the classic model wasn't tried: " .. calls()) end
+  tick(1.6)
+  if m.state ~= "none" or m.note.shown == false then error("no note when the classic model didn't draw either") end
+  if hover():find("classic") then error("the hover says classic with no model shown") end
+  local n = #modelCalls
+  tick(2)
+  if #modelCalls ~= n then error("kept trying after the classic model") end
+  -- its own model noted in game (a look-alike doesn't stop that) comes first of all
+  TARGET_GUID, UNIT_DISPLAYS.target = "Creature-0-1-2-3-" .. golem .. "-0008", 6300
+  fire("PLAYER_TARGET_CHANGED")
+  TARGET_GUID, UNIT_DISPLAYS.target = nil, nil
+  if not ns.db.mobModels or ns.db.mobModels[golem] ~= 6300 then error("a look-alike creature's own model wasn't noted") end
+  open(golem)
+  for _ = 1, 4 do tick(0.5) end
+  if not calls():find("^display:6300 creature:" .. golem .. " ") then error("not the noted model, then the creature: " .. calls()) end
+  for _ = 1, 8 do tick(0.5) end
+  if calls():sub(-12) ~= "display:7700" then error("the classic model wasn't last: " .. calls()) end
+  ns.db.mobModels[golem] = nil
+  -- 5. a client without the game's spinner: a turning icon instead
+  NO_SPINNER_TEMPLATE = true
+  local m2 = ns.CreatureModel(UIParent)
+  NO_SPINNER_TEMPLATE = false
+  if not m2.spinner.fallback then error("no fallback spinner") end
+  ns.ShowCreatureModel(m2, bare[1])
+  if m2.spinner.shown == false then error("the fallback spinner isn't shown while it loads") end
+  local turned = 0
+  m2.spinner.tex.SetRotation = function(_, a) turned = a end
+  m2.spinner.scripts.OnUpdate(m2.spinner, 0.25)
+  if turned == 0 then error("the fallback spinner doesn't turn") end
+  m2:Hide()
+  -- 6. models noted in game: your target's or mouseover's, only for creatures with none, never players
+  local facts = {}
+  for k, v in pairs(ns.db.mobFacts or {}) do facts[k] = v end
+  ns.db.mobModels = nil
+  UNIT_DISPLAYS.target, UNIT_DISPLAYS.mouseover = 6100, 6101
+  TARGET_GUID = "Creature-0-1-2-3-2000-0004"
+  fire("PLAYER_TARGET_CHANGED")
+  TARGET_GUID = "Player-1-00000002"
+  fire("PLAYER_TARGET_CHANGED")
+  if ns.db.mobModels and next(ns.db.mobModels) then error("noted a model the app has, or a player's") end
+  -- a value the game hides just now (in combat, instances) isn't kept, and is tried again later
+  local SECRET, keepSecret = 9999, issecretvalue  -- (a hidden number still says "number" to type())
+  issecretvalue = function(v) return v == SECRET end
+  UNIT_DISPLAYS.mouseover = SECRET
+  MOUSEOVER_GUID = "Creature-0-1-2-3-" .. bare[2] .. "-0005"
+  fire("UPDATE_MOUSEOVER_UNIT")
+  issecretvalue = keepSecret
+  if ns.db.mobModels and ns.db.mobModels[bare[2]] then error("kept a display ID the game hides") end
+  UNIT_DISPLAYS.mouseover = 6101
+  fire("UPDATE_MOUSEOVER_UNIT")
+  if not ns.db.mobModels or ns.db.mobModels[bare[2]] ~= 6101 then error("your mouseover's model wasn't noted") end
+  ns.db.mobModels[bare[2]] = nil  -- (the switch check below uses it)
+  TARGET_GUID, MOUSEOVER_GUID = "Creature-0-1-2-3-" .. bare[1] .. "-0006", nil
+  fire("PLAYER_TARGET_CHANGED")
+  TARGET_GUID, UNIT_DISPLAYS.target, UNIT_DISPLAYS.mouseover = nil, nil, nil
+  if ns.db.mobModels[bare[1]] ~= 6100 then error("your target's model wasn't noted") end
+  if ns.MobDisplays(bare[1])[1] ~= 6100 then error("a noted model isn't used") end
+  open(bare[1])
+  if calls() ~= "display:6100" then error("a noted model should load by its display ID: " .. calls()) end
+  -- (bare[1]'s stays: the app adds it to the encyclopedia, test_addon_round_trip checks)
+  ns.db.mobFacts = facts
+  page.detailFrame.back.scripts.OnClick(page.detailFrame.back)
+end)
+
+-- a tiny writer for the app's price series ("E2", wowgold/charts.py), for made-up charts: short
+-- history, gaps, nothing in a timeframe's window
+E2 = {}
+do
+  local all = {}
+  for c = 33, 126 do
+    if c ~= 34 and c ~= 91 and c ~= 92 and c ~= 93 then all[#all + 1] = string.char(c) end
+  end
+  local function uv(n)
+    local s = all[46 + n % 45]
+    n = math.floor(n / 45)
+    while n > 0 do s = all[1 + n % 45] .. s n = math.floor(n / 45) end
+    return s
+  end
+  local function sv(n) return uv(n >= 0 and 2 * n or -2 * n - 1) end
+  local function col(vals, delta)
+    local out, prev = {}, 0
+    for _, v in ipairs(vals) do
+      local x = delta and v - prev or v
+      prev = v
+      out[#out + 1] = x == 0 and (sv(0) .. uv(0)) or sv(x)
+    end
+    return table.concat(out)
+  end
+  local function runs(idx)
+    local out, cur, n = {}, idx[1], 0
+    for _, i in ipairs(idx) do
+      if i == cur then n = n + 1 cur = cur + 1
+      else out[#out + 1] = uv(n) out[#out + 1] = uv(i - cur) n, cur = 1, i + 1 end
+    end
+    out[#out + 1] = uv(n)
+    return table.concat(out)
+  end
+  -- hourly points {{hour, value, cheapest, listed}} (sorted) -> the hourly series
+  function E2.hourly(pts, endH)
+    local idx, c, sp, q = {}, {}, {}, {}
+    for i, p in ipairs(pts) do idx[i], c[i], sp[i], q[i] = p[1], p[2], p[2] - p[3], p[4] end
+    return table.concat({ sv(idx[1] - endH), runs(idx), col(c, true), col(sp, true), col(q, true), "" }, " ")
+  end
+  -- days {{day, close, high, low, cheapest, listed, sold}} -> the daily series (open: the first close)
+  function E2.daily(days, endD)
+    local idx, c, h, l, m, q, v = {}, {}, {}, {}, {}, {}, {}
+    for i, r in ipairs(days) do
+      idx[i], c[i], h[i], l[i], m[i], q[i], v[i] = r[1], r[2], r[3] - r[2], r[2] - r[4], r[4] - r[5], r[6], r[7]
+    end
+    return table.concat({ sv(0), sv(idx[1] - endD), runs(idx), col(c, true), col(h), col(l), col(m), col(q, true), col(v) }, " ")
+  end
+end
+
+-- candles worked out here, another way than Chart.lua (group the rows by slot first): open = the
+-- close before, high = max, low = min, close = the last, volume = the sum
+local function expected(rows, t, last)
+  local groups, order = {}, {}
+  for _, r in ipairs(rows) do
+    local s = math.floor((r.i - t.off) / t.k)
+    if not groups[s] then groups[s] = {} order[#order + 1] = s end
+    table.insert(groups[s], r)
+  end
+  local out, prevClose = {}, nil
+  for _, s in ipairs(order) do
+    local priced, v = {}, 0
+    for _, r in ipairs(groups[s]) do
+      if r.c then priced[#priced + 1] = r end
+      v = v + r.v
+    end
+    local o = prevClose or (priced[1] and priced[1].o)
+    local candle
+    if #priced > 0 then
+      local h, l = o, o
+      for _, r in ipairs(priced) do h, l = math.max(h, r.h), math.min(l, r.l) end
+      prevClose = priced[#priced].c
+      candle = { s = s, o = o, h = h, l = l, c = prevClose, v = v }
+    elseif o then
+      candle = { s = s, o = o, h = o, l = o, c = o, v = v }
+    end
+    if candle and s > last - t.n and s <= last then out[#out + 1] = candle end
+  end
+  return out
+end
+
+step("item view: timeframes, candles, hover", function()
   local C = d.charts
   if not C or not C.items or not next(C.items) then error("no charts from the app") end
-  local bars, st = ns.DecodeCandles("0;8c0;0.5i.5k.5i.5k.3.55,2.5l.5q.5l.5m.0.4q")
-  if #bars ~= 2 or st ~= 10800 or bars[1].o ~= 198 or bars[2].t ~= 2 * 10800 or bars[1].v ~= 3 or bars[2].m ~= 170 then
-    error("candles decoded wrong")
-  end
+  if C.fmt ~= 2 or not C.eh or not C.ed then error("the charts should come with their series (fmt 2, eh, ed)") end
   local book = ns.DecodeBook("5e.rc,5f.fm")
   if #book ~= 2 or book[1][1] ~= 194 or book[1][2] ~= 984 then error("listings decoded wrong") end
-  local key = next(C.items)
-  if type(C.items[key]) ~= "string" then error("charts should come packed, one string an item") end
-  local c = ns.ChartEntry(key)
-  if not c or not (c.home or c.other or c.blackwater) then error("packed chart didn't decode") end
-  ns.OpenChart(key)
-  local cf = _G.WoWGoldFinderChart
-  if not cf or not cf.shown then error("chart window not shown") end
-  for _, h in ipairs({ "home", "other", "blackwater" }) do
-    if c[h] and c[h].c and (not cf.canvas.bars or #cf.canvas.bars == 0) then error("no candles drawn") end
-  end
-  for i = 1, 3 do cf.houseButtons[i].scripts.OnClick(cf.houseButtons[i]) end
-  for i = 1, 3 do cf.houseButtons[i].scripts.OnClick(cf.houseButtons[i]) end
-  for _, b in ipairs(cf.range.buttons) do b.scripts.OnClick(b) end
-  for _, b in ipairs(cf.bookChoice.buttons) do b.scripts.OnClick(b) end
-  if not (cf.book.text or ""):find("Listed now") and not (cf.book.text or ""):find("nothing listed") then error("no listings text") end
-  if c.w and (cf.verdict.text or "") == "" then error("no where-to-sell verdict") end
-  if c.w and not (cf.where.text or ""):find("list at") then error("no where-to-sell table") end
-  -- the new pieces: paid / listed in candles, lines, daily ranges, stats, watch and alert
-  local nb = ns.DecodeCandles("0;8c0;0.5i.5k.5i.5k.3.55.5j.a")
-  if nb[1].p ~= 199 or nb[1].q ~= 10 then error("paid / listed not decoded") end
   local sma = ns.SMA({ { c = 1 }, { c = 2 }, { c = 3 } }, 2)
   if sma[1] ~= nil or sma[2] ~= 1.5 or sma[3] ~= 2.5 then error("moving average wrong") end
   local lo, hi = ns.HourExtremes({ 5, -20, 3, [24] = 40 })
   if lo ~= 1 or hi ~= 23 then error("hour extremes wrong") end
+  -- an item with a lot of hourly history at your house
+  local key, e, most = nil, nil, 0
+  for k, raw in pairs(C.items) do
+    if type(raw) ~= "string" then error("charts should come packed, one string an item") end
+    local x = ns.ChartEntry(k)
+    local hr = ns.ChartRows(x, "home")
+    if #hr > most then key, e, most = k, x, #hr end
+  end
+  if most < 48 then error("no item with two days of hourly prices to check (" .. most .. ")") end
+  local hr, dr = ns.ChartRows(e, "home")
+  if #dr == 0 then error("no daily rows at your house") end
+  ns.db.settings.chartTF = nil
+  ns.OpenChart(key)
+  local cf = _G.WoWGoldFinderChart
+  if not cf or not cf.shown then error("chart window not shown") end
+  if not cf.tfAuto or cf.tfKey ~= ns.ChartAuto(e) then error("Auto should pick the timeframe (" .. tostring(cf.tfKey) .. ")") end
+  if not (cf.hdr[1].text or ""):find("cheapest") and not (cf.hdr[1].text or ""):find("last listed") then
+    error("the header line for your house: " .. tostring(cf.hdr[1].text))
+  end
+  for i = 1, 3 do if plainText(cf.hdr[i].text or "") == "" then error("a house line is empty") end end
+  local sources = {}
+  for _, t in ipairs(ns.TIMEFRAMES) do
+    for _, b in ipairs(cf.tf.buttons) do if b.value == t.key then b.scripts.OnClick(b) end end
+    if cf.tfKey ~= t.key then error(t.key .. ": clicking its button didn't show it (" .. tostring(cf.tfKey) .. ")") end
+    if ns.db.settings.chartTF ~= t.key then error(t.key .. ": the pick isn't remembered") end
+    local rows = t.base == "h" and hr or dr
+    local last = math.floor(((t.base == "h" and C.eh or C.ed) - t.off) / t.k)
+    local want = expected(rows, t, last)
+    local drawn = {}
+    for _, sl in ipairs(cf.canvas.slots or {}) do if sl.b then drawn[#drawn + 1] = sl.b end end
+    if #drawn ~= #want then error(string.format("%s: %d candles drawn, %d expected", t.key, #drawn, #want)) end
+    if #drawn == 0 or #drawn > t.n then error(t.key .. ": " .. #drawn .. " candles (at most " .. t.n .. ")") end
+    for i, w in ipairs(want) do
+      local g = drawn[i]
+      if g.s ~= w.s or g.o ~= w.o or g.h ~= w.h or g.l ~= w.l or g.c ~= w.c or g.v ~= w.v then
+        error(string.format("%s candle %d: got %s %s/%s/%s/%s sold %s, expected %s %s/%s/%s/%s sold %s", t.key, i, g.s, g.o, g.h, g.l, g.c,
+          g.v, w.s, w.o, w.h, w.l, w.c, w.v))
+      end
+    end
+    -- the right source: hourly rows for 1h, 3h, 12h; daily rows for 1d, 3d, 1w
+    local unit = t.base == "h" and 3600 or 86400
+    for _, b in ipairs(drawn) do
+      if b.t ~= (b.s * t.k + t.off) * unit then error(t.key .. ": a candle's time is off") end
+    end
+    sources[t.key] = #drawn
+    -- the 1h candles are the hourly rows themselves
+    if t.key == "1h" then
+      local n = 0
+      for _, r in ipairs(hr) do if r.i > C.eh - 72 and r.i <= C.eh and (r.c or r.v > 0) then n = n + 1 end end
+      if n ~= #drawn then error(string.format("1h: %d candles for %d hours with prices", #drawn, n)) end
+    end
+    -- the volume bars line up with the candles: one slot each, at the candle's x
+    -- hover: the candle under the mouse, with its time, open, high, low, close and volume
+    local sl = cf.canvas.slots[#cf.canvas.slots]
+    cf.canvas.IsMouseOver = function() return true end
+    cf.canvas.GetEffectiveScale = function() return 1 end
+    cf.canvas.GetLeft = function() return 100 - sl.x end
+    cf.canvas.hoverIdx = nil
+    GameTooltip.lines = {}
+    cf.canvas.scripts.OnUpdate(cf.canvas)
+    local tip = table.concat(GameTooltip.lines or {}, "\n")
+    for _, want in ipairs({ "Open / close", "High / low", "Units sold" }) do
+      if not tip:find(want, 1, true) then error(t.key .. ": the candle's hover has no '" .. want .. "': " .. tip) end
+    end
+    if not (GameTooltip.text or ""):find("%d") then error(t.key .. ": the hover has no time: " .. tostring(GameTooltip.text)) end
+    cf.canvas.scripts.OnLeave(cf.canvas)
+  end
+  -- the pick is remembered for the next item too
+  ns.db.settings.chartTF = "3h"
+  ns.OpenChart(key)
+  if cf.tfKey ~= "3h" or cf.tfAuto then error("the remembered timeframe wasn't used") end
+  ns.db.settings.chartTF = nil
+  -- Auto: the finest with 12 candles or more, a third of them moving or selling
+  local auto = ns.ChartAuto(e)
+  for _, t in ipairs(ns.TIMEFRAMES) do
+    if t.key == auto then break end
+    local bars = ns.ChartCandles(e, "home", t.key)
+    local mv = 0
+    for _, b in ipairs(bars) do if b.h ~= b.l or b.v > 0 then mv = mv + 1 end end
+    if #bars >= 12 and mv * 3 >= #bars then error("Auto skipped " .. t.key .. " for " .. tostring(auto)) end
+  end
+  -- house toggles, lines, volume
+  for i = 1, 3 do cf.houseButtons[i].scripts.OnClick(cf.houseButtons[i]) end
+  for i = 1, 3 do cf.houseButtons[i].scripts.OnClick(cf.houseButtons[i]) end
   for _, b in ipairs(cf.lineButtons) do b.scripts.OnClick(b) end
   for _, b in ipairs(cf.vol.buttons) do b.scripts.OnClick(b) end
+  -- F10: the arrow back, the title, the portrait, short lines (what it is, each house, how sure)
+  if not cf.back or not cf.portrait or plainText(cf.title.text or "") == "" then error("the item view's top is missing") end
+  if cf.back.action ~= "back" then error("Back should be the arrow button") end
+  local top = {}
+  for _, fs in ipairs(cf.top.lines) do if fs.shown ~= false then top[#top + 1] = plainText(fs.text or "") end end
+  top = table.concat(top, "\n")
+  for _, want in ipairs({ "Merchant pays", ns.HouseName("home"), ns.HouseName("blackwater") }) do
+    if not top:find(want, 1, true) then error("the lines beside the portrait have no '" .. want .. "':\n" .. top) end
+  end
+  if e.home and (e.home.n or 0) > 0 and not (top:find("Proven", 1, true) or top:find("Unproven", 1, true) or top:find("Nobody bought", 1, true)) then
+    error("no line on how sure the numbers are:\n" .. top)
+  end
+  GameTooltip:Hide()
+  cf.portrait.scripts.OnEnter(cf.portrait)
+  if not GameTooltip.shown then error("the portrait has no item tooltip") end
+  GameTooltip.text = nil
+  cf.hdr[1].hover.scripts.OnEnter(cf.hdr[1].hover)
+  if plainText(GameTooltip.text or "") ~= ns.HouseName("home") then error("your house's line has no hover") end
+  -- the sections: Listings (a header a house), Where to sell (a row a house), each row with a hover;
+  -- a click opens its details
+  local secs = {}
+  for _, s in ipairs(cf.secs) do secs[s.key] = s.list end
+  local function rowsOf(list)
+    local out = {}
+    for _, row in ipairs(list.rows) do if row.shown ~= false and row.data then out[#out + 1] = row end end
+    return out
+  end
+  local headers = 0
+  for _, row in ipairs(rowsOf(secs.book)) do if row.data.header then headers = headers + 1 end end
+  if headers ~= 3 then error("Listings should have a header for each house: " .. headers) end
+  if e.w and e.w.h and e.w.h[1] then
+    local found = false
+    for _, row in ipairs(rowsOf(secs.where)) do if plainText(row.left.text or "") == ns.HouseName("home") then found = true end end
+    if not found then error("Where to sell has no row for your house") end
+  end
+  local listing
+  for _, row in ipairs(rowsOf(secs.book)) do if not row.data.header and row.data.more then listing = row break end end
+  if listing then
+    GameTooltip.lines = {}
+    listing.scripts.OnEnter(listing)
+    if #(GameTooltip.lines or {}) == 0 then error("a listing row has no hover") end
+    listing.scripts.OnClick(listing, "LeftButton")
+    local dt = cf.sections.details
+    if not dt or dt.shown == false or cf.sections.shown ~= false then error("a click on a listing should open its details") end
+    dt.back.scripts.OnClick(dt.back)
+    if cf.sections.shown == false then error("Back should bring the sections back") end
+  end
+  -- where it comes from: Linen Cloth drops from the fixture's creatures; a click opens the creature
+  ns.OpenChart(ns.ChartKey(2589))
+  local creature
+  for _, row in ipairs(rowsOf(secs.src)) do if row.data.opens and row.data.icon == "farm" then creature = row break end end
+  if not creature then error("Sources should list the creatures that drop Linen Cloth") end
+  if not plainText(creature.right.text or ""):find("%%") then error("a creature row should show the drop chance") end
+  creature.scripts.OnClick(creature, "LeftButton")
+  local bp = ns.main and ns.main.pages.bestiary
+  if cf.shown ~= false or not (bp and bp.detailFrame and bp.detailFrame.shown ~= false) then error("a click on a creature should open it in Enemies") end
+  bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
+  ns.OpenChart(key)
   local withStats
   for k in pairs(C.items) do local x = ns.ChartEntry(k) if x.home and x.home.st then withStats = k end end
   if not withStats then error("no chart has the app's stats (median, RSI...)") end
   ns.OpenChart(withStats)
   if not table.concat(ns.ChartMoreLines(), "\n"):find("median") then error("the indicators (median...) are missing from More numbers") end
-  local withDaily
-  for k in pairs(C.items) do local x = ns.ChartEntry(k) if x.home and x.home.d then withDaily = k end end
-  if not withDaily then error("no daily candles from the app") end
-  ns.OpenChart(withDaily)
-  ns.db.settings.chartRange = 30 * 86400
-  cf.range:Update()
-  for _, b in ipairs(cf.range.buttons) do if b.value == 30 * 86400 then b.scripts.OnClick(b) end end
-  if not cf.canvas.bars or #cf.canvas.bars == 0 then error("daily candles not drawn") end
-  ns.db.settings.chartRange = 7 * 86400
-  local watched = ns.Watched(withDaily)
+  local watched = ns.Watched(cf.key)
   cf.watch.scripts.OnClick(cf.watch)
-  if ns.Watched(withDaily) == watched then error("watch button in the chart did nothing") end
+  if ns.Watched(cf.key) == watched then error("watch button in the chart did nothing") end
   cf.watch.scripts.OnClick(cf.watch)
   cf.alert.scripts.OnClick(cf.alert)
   if not cf.editor.shown then error("the chart's alert button didn't open the alert editor") end
   cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
-  if cf.editor.shown or cf.stats.shown == false then error("Cancel should close the editor") end
-  -- Market's alert shortcut opens the same editor
-  ns.ShowMarketItem(tonumber(withDaily:match("^%d+")), withDaily, true)
+  if cf.editor.shown or cf.sections.shown == false then error("Cancel should close the editor") end
+  ns.ShowMarketItem(tonumber(key:match("^%d+")), key, true)
   if not cf.editor.shown then error("ShowMarketItem(..., true) didn't open the alert editor in the item view") end
   cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
-  ns.OpenChart(key)
-  cf.canvas.IsMouseOver = function() return true end
-  cf.canvas.GetEffectiveScale = function() return 1 end
-  cf.canvas.GetLeft = function() return 0 end
-  cf.canvas.scripts.OnUpdate(cf.canvas)
-  -- an item with no price history: says so (every item with history has a chart; nothing to ask for)
+
+  -- made-up items: prices 40 days ago only (just the 3-day and weekly candles), a short history
+  -- with gaps (a dotted line carries the last close over them), none at all (the card)
+  local endH, endD = C.eh, C.ed
+  C.items["990001"] = "!!!!!!!!!" .. string.rep("\t", 6) .. "\n\n" .. E2.daily({ { endD - 40, 5000, 5200, 4900, 4800, 30, 2 },
+    { endD - 39, 5100, 5300, 5000, 4900, 28, 0 } }, endD)
+  local old = ns.ChartEntry("990001")
+  if not old then error("made-up chart didn't decode") end
+  ns.db.settings.chartTF = "1h"
+  ns.OpenChart("990001")
+  local oldAuto = ns.ChartAuto(old)
+  if (oldAuto ~= "3d" and oldAuto ~= "1w") or cf.tfKey ~= oldAuto or not cf.tfAuto then
+    error("a picked timeframe with nothing in it should fall back to Auto (3d or 1w): " .. tostring(cf.tfKey))
+  end
+  for _, k in ipairs({ "1h", "3h", "12h", "1d" }) do
+    if ns.ChartHas(old, k) then error(k .. " should be empty for prices 40 days ago") end
+    for _, b in ipairs(cf.tf.buttons) do
+      if b.value == k then
+        GameTooltip.lines = {}
+        b.scripts.OnEnter(b)
+        local tip = table.concat(GameTooltip.lines or {}, "\n")
+        if not tip:find("Not listed in the last") or not tip:find("last listed") then error(k .. ": a greyed timeframe should say when it was last listed: " .. tip) end
+        b.scripts.OnClick(b)
+        if cf.tfKey ~= oldAuto then error("a greyed timeframe can't be picked") end
+      end
+    end
+  end
+  if #ns.ChartCandles(old, "home", "3d") < 1 or #ns.ChartCandles(old, "home", "1w") < 1 then error("3d / 1w candles from 40 days ago missing") end
+  ns.db.settings.chartTF = nil
+  C.items["990002"] = "!!!!!!!!!" .. string.rep("\t", 6) .. E2.hourly({ { endH - 70, 1000, 990, 5 }, { endH - 60, 1100, 1000, 4 },
+    { endH - 59, 1050, 1000, 4 }, { endH - 10, 900, 880, 2 } }, endH)
+  local short = ns.ChartEntry("990002")
+  ns.db.settings.chartTF = "1h"
+  ns.OpenChart("990002")
+  ns.db.settings.chartTF = nil
+  if cf.tfKey ~= "1h" or #(cf.canvas.slots or {}) ~= 4 then error("a short history with gaps: 4 hourly candles, got " .. #(cf.canvas.slots or {})) end
+  local c3 = cf.canvas.slots[3].b
+  if c3.o ~= 1100 or c3.c ~= 1050 or c3.h ~= 1100 or c3.l ~= 1050 then error("open should be the close before") end
+  if cf.canvas.slots[4].b.o ~= 1050 then error("after a gap, open is the last close") end
+  if (cf.canvas.pools.tex.n or 0) < 12 then error("no dotted line over the gaps") end
+  if #ns.ChartCandles(short, "home", "1d") ~= 0 then error("hourly rows alone make no daily candles") end
   ns.OpenChart("424242")
-  if not (cf.empty.text or ""):find("No price history") then error("an item without history should say so") end
-  if ns.db.chartWanted then error("charts are never requested any more") end
-  -- the packed candles (pack_bars): changes from the previous close, moved bars, gaps, repeats
-  local pb, pst = ns.DecodeCandles("~0;8c0;.5k.3.4.1,.1:-1:2:3..2,,2.-2,.0.1.2.3.4")  -- (made by pack_bars)
-  if pst ~= 10800 or #pb ~= 5 then error("packed candles: wrong count " .. #pb) end
-  if pb[1].c ~= 200 or pb[1].o ~= 200 or pb[1].m ~= 197 or pb[1].q ~= 4 or pb[1].v ~= 1 then error("packed bar 1 wrong") end
-  if pb[2].c ~= 201 or pb[2].o ~= 200 or pb[2].h ~= 203 or pb[2].l ~= 198 or pb[2].m ~= 198 or pb[2].q ~= 2 then error("packed bar 2 wrong") end
-  if pb[3].t ~= 2 * 10800 or pb[3].c ~= 201 or pb[3].q ~= 2 then error("repeated bar wrong") end
-  if pb[4].t ~= 4 * 10800 or pb[4].c ~= 199 then error("gap / falling close wrong") end
-  if pb[5].t ~= 5 * 10800 or pb[5].c ~= 199 or pb[5].m ~= 198 or pb[5].q ~= 2 or pb[5].v ~= 3 or pb[5].p ~= 4 then error("packed bar 5 wrong") end
+  if cf.tfKey then error("an item with no prices should say why, not show a chart") end
+  if not (plainText(cf.cardLines[1].text or "")):find("Never listed") then error("it should say it was never listed: " .. tostring(cf.cardLines[1].text)) end
+  if cf.tf.shown ~= false or cf.more.shown ~= false then error("no timeframes or chart buttons with nothing to chart") end
+  d.iteminfo = d.iteminfo or {}
+  d.iteminfo[424242] = "1700000000,12000,11000;;|Bob the Vendor,1500|Tailoring,75,2500|20|2589,550|The Quest;Another Quest|p"
+  ns.OpenChart("424242")
+  local note = plainText(table.concat(cf.note or {}, "\n"))
+  if plainText(cf.cardLines[2].text or "") == "" then error("the reasons should be drawn") end
+  if not note:find("Not listed at any auction house in the last 60 days", 1, true) or not note:find("Binds when picked up", 1, true) then
+    error("the item view should say why there's no chart:\n" .. note)
+  end
+  local hl = plainText(cf.hdr[1].text or "")
+  if not hl:find("last listed", 1, true) then error("your house's line should say when it was last listed: " .. hl) end
+  local card = {}
+  for _, row in ipairs(rowsOf(secs.src)) do card[#card + 1] = plainText((row.left.text or "") .. " = " .. (row.right.text or "")) end
+  card = table.concat(card, "\n")
+  for _, want in ipairs({ "Bob the Vendor = 15s", "Tailoring 75 = 25s", "World drop", "Item2589 = 5.5%", "The Quest", "Another Quest" }) do
+    if not card:find(want, 1, true) then error("Sources has no '" .. want .. "':\n" .. card) end
+  end
+  d.iteminfo[424242] = nil
+  C.items["990001"], C.items["990002"] = nil, nil
   -- a gear variant with no chart of its own opens its item's chart
   local base = key:match("^(%d+)")
   ns.OpenChart(base .. ":b999999")
@@ -1588,12 +2065,26 @@ step("price chart", function()
   ALT = false
   if not cf.shown then error("Alt-click didn't open the chart") end
   SlashCmdList.WOWGOLDFINDER("chart " .. id)
+  -- fullscreen and back
+  cf.full.scripts.OnClick(cf.full)
+  if not cf.fullscreen or not ns.db.settings.chartFull then error("the item view didn't go fullscreen") end
+  cf.full.scripts.OnClick(cf.full)
+  if cf.fullscreen or ns.db.settings.chartFull then error("the item view didn't go back to the window") end
   -- the header says which days the prices are from, and whether they're live
   local r = d.range
   if not r or not r.to then error("no data range from the app") end
   if not ns.RangeText(r.newest + 600):find("prices") or ns.RangeText(r.newest + 600):find("not live") then error("fresh data should not say 'not live'") end
   if not ns.RangeText(r.newest + 5 * 86400):find("not live") then error("old data must say 'not live'") end
   if #ns.RangeLines(r.newest) < 3 then error("range tooltip too short") end
+  -- the shared prices' newest hour shows on hover (E3), and not when they're off
+  local was = r.shared
+  r.shared = r.newest
+  local said = false
+  for _, l in ipairs(ns.RangeLines(r.newest)) do said = said or (l:find("^Shared prices: last hour %d%d:%d%d$") ~= nil) end
+  if not said then error("the range tooltip should say the shared prices' last hour") end
+  r.shared = nil
+  for _, l in ipairs(ns.RangeLines(r.newest)) do if l:find("Shared prices") then error("shared prices off: no line") end end
+  r.shared = was
 end)
 
 step("quest stops, fishing pools, flight paths (D2)", function()
@@ -1905,6 +2396,15 @@ step("forever-db extras: quest gold and turn-ins, zones, mailboxes, containers, 
   fire("QUEST_ACCEPTED", 3, 3000)
   said = table.concat(printed, "\n", n + 1)
   if not said:find("hand that quest in to Stormwind Guard", 1, true) then error("quest accepted: " .. said) end
+  -- I6: a turn-in that pays money and no XP is listed by gold, not by XP
+  local supplies = {}
+  for _, q in ipairs(d.quests) do if q[1] == 3000 then for k, v in pairs(q) do supplies[k] = v end end end
+  supplies[1], supplies[2], supplies[3], supplies[4], supplies[5], supplies[6] = 3999, "Supplies to Repeat", 10, 1, 0, 90000
+  table.insert(d.quests, supplies)
+  local byGold, byXP = ns.QuestRows(10, "gold"), ns.QuestRows(10, "xp")
+  table.remove(d.quests)
+  if byGold[1].q[1] ~= 3999 then error("a money-only turn-in should top Most gold: " .. tostring(byGold[1].q[2])) end
+  for _, e in ipairs(byXP) do if e.q[1] == 3999 then error("a money-only turn-in listed by XP") end end
   ns.db.settings.farmQuestSort = "xp"
   ns.RefreshOpen()
   if not (fp.list.rows[1].right.text or ""):find("XP") then error("XP order shows XP") end
@@ -1954,6 +2454,97 @@ step("forever-db extras: quest gold and turn-ins, zones, mailboxes, containers, 
   local about = ns.main.pages.settings.about:GetText() or ""
   ns.db.updateOps = keepOps
   if not about:find("forever-db build 2026-12-01", 1, true) then error("about: " .. about) end
+end)
+
+-- what the game's windows show (recipes you know, trainer and merchant lists) and what enemies drop
+LOOT = nil  -- the loot window: {{item link or nil for money, corpse guid, another corpse's guid...}}
+GetNumLootItems = function() return LOOT and #LOOT or 0 end
+GetLootSlotLink = function(slot) return LOOT and LOOT[slot] and LOOT[slot][1] or nil end
+local nodeSource = GetLootSourceInfo
+GetLootSourceInfo = function(slot)
+  if not LOOT then return nodeSource(slot) end
+  local out = {}
+  for k = 2, #LOOT[slot] do out[#out + 1] = LOOT[slot][k]; out[#out + 1] = 1 end
+  return unpack(out)
+end
+C_TradeSkillUI = {
+  GetAllRecipeIDs = function() return { 8324, 6848, 6599 } end,  -- Smelt Copper, Tin (known) and Silver
+  GetRecipeInfo = function(id) return { recipeID = id, learned = id ~= 6599 } end,
+  GetBaseProfessionInfo = function() return { professionID = 186 } end,
+  IsTradeSkillLinked = function() return LINKED end,
+}
+-- a mining trainer: the window shows only what you can learn now (the filter you left it on)
+TRAINER = { { "Smelt Silver", "unavailable", 100, 500, 2842 }, { "Smelt Tin", "used", 50, 50, 3576 },
+            { "Journeyman Mining", "available", 50, 500 } }
+SERVICE_FILTER = { available = true, unavailable = false, used = false }
+local function shown()
+  local out = {}
+  for _, s in ipairs(TRAINER) do if SERVICE_FILTER[s[2]] then out[#out + 1] = s end end
+  return out
+end
+IsTradeskillTrainer = function() return true end
+GetNumTrainerServices = function() return #shown() end
+GetTrainerServiceInfo = function(i) local s = shown()[i]; return s[1], s[2] end
+GetTrainerServiceSkillReq = function(i) return "Mining", shown()[i][3], true end
+GetTrainerServiceCost = function(i) return shown()[i][4], true end
+GetTrainerServiceItemLink = function(i) local s = shown()[i]; return s[5] and ("|Hitem:" .. s[5] .. "::|h[x]|h") or nil end
+GetTrainerServiceTypeFilter = function(f) return SERVICE_FILTER[f] end
+SetTrainerServiceTypeFilter = function(f, on) SERVICE_FILTER[f] = on and true or false end
+-- an innkeeper's goods: water, thread (5 left) and something bought with tokens
+MERCHANT = { { 159, 25, 1, -1 }, { 2320, 10, 1, 5 }, { 4470, 0, 1, -1, true } }
+GetMerchantNumItems = function() return #MERCHANT end
+GetMerchantItemID = function(i) return MERCHANT[i][1] end
+C_MerchantFrame = { GetItemInfo = function(i)
+  local m = MERCHANT[i]
+  return { price = m[2], stackCount = m[3], numAvailable = m[4], hasExtendedCost = m[5] or false }
+end }
+
+step("what the game's windows show, and what enemies drop", function()
+  local c = ns.Char()
+  c.recipes = nil
+  fire("TRADE_SKILL_SHOW")
+  if not (c.recipes and c.recipes[186] and #c.recipes[186] == 2) then error("the recipes you know weren't read") end
+  LINKED = true  -- someone's linked profession: not your recipes
+  C_TradeSkillUI.GetRecipeInfo = function(id) return { recipeID = id, learned = true } end
+  fire("TRADE_SKILL_SHOW")
+  LINKED = nil
+  if #c.recipes[186] ~= 2 then error("a linked profession's recipes were taken as yours") end
+  C_TradeSkillUI.GetRecipeInfo = function(id) return { recipeID = id, learned = id ~= 6599 } end
+  -- the trainer's whole list, not only what its window shows; the window's filter put back
+  NPC_GUID = "Creature-0-1-2-3-2008-0001"
+  fire("TRAINER_SHOW")
+  local t = ns.db.trainers and ns.db.trainers[2008]
+  if not t or #t.s ~= 3 or t.s[1][1] ~= "Smelt Silver" or t.s[1][2] ~= "Mining" or t.s[1][3] ~= 100 or t.s[1][5] ~= 2842 then
+    error("trainer list not recorded") end
+  if t.s[3][5] ~= 0 then error("a service without an item should save 0") end
+  if not SERVICE_FILTER.available or SERVICE_FILTER.unavailable or SERVICE_FILTER.used then error("trainer filter not put back") end
+  -- the merchant: what it sells for gold
+  NPC_GUID = "Creature-0-1-2-3-2007-0001"
+  fire("MERCHANT_SHOW")
+  NPC_GUID = nil
+  local v = ns.db.vendors and ns.db.vendors[2007]
+  if not v or #v.i ~= 2 or v.i[1][1] ~= 159 or v.i[1][2] ~= 25 or v.i[2][4] ~= 5 then error("merchant list not recorded") end
+  -- three Young Wolves looted (one had only money), one skinned, one corpse opened twice
+  ns.db.loot = nil
+  local wolf = function(n) return "Creature-0-1-2-3-1000-000" .. n end
+  LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", wolf(1) }, { nil, wolf(1) } }
+  fire("LOOT_OPENED")
+  LOOT = { { nil, wolf(2) } }
+  fire("LOOT_OPENED")
+  LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", wolf(3) }, { "|Hitem:2770::|h[Copper Ore]|h", wolf(3) } }
+  fire("LOOT_OPENED")
+  fire("LOOT_OPENED")                                        -- the same corpse again
+  fire("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-skin", 8613)  -- skinning it: not its drops
+  LOOT = { { "|Hitem:2318::|h[Light Leather]|h", wolf(3) }, { "|Hitem:2318::|h[Light Leather]|h", wolf(4) } }
+  fire("LOOT_OPENED")
+  NOW = NOW + 5
+  LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", "Player-1-00000002" } }  -- not a creature
+  fire("LOOT_OPENED")
+  LOOT = nil
+  local w = ns.db.loot and ns.db.loot[1000]
+  if not w or w.k ~= 3 or w.i[2589] ~= 2 or w.i[2770] ~= 1 or w.i[2318] then
+    error("wolf loot: " .. (w and (w.k .. " corpses, " .. tostring(w.i[2589]) .. " cloth, " .. tostring(w.i[2318]) .. " leather") or "none"))
+  end
 end)
 
 step("item names", function()
@@ -2685,6 +3276,27 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
       detailCheck("creature view", bp.detailFrame, "model")
       checkMain(where .. " bestiary creature view")
       states = states + 1
+      -- the model box while it loads (the spinner), with no model (the note) and drawn: all in the box
+      local m = bp.detailFrame.model
+      local function modelBox(state)
+        if m.state ~= state then error("the model box isn't " .. state .. ": " .. tostring(m.state)) end
+        local mw, mh = m:GetWidth(), m:GetHeight()
+        layoutCheck(where .. " creature model (" .. state .. ")", m, mw, mh)
+        if m.spinner.shown ~= false then
+          local L, R, T, B = boxer(m, mw, mh)(m.spinner)
+          if L < 0 or R > mw or T > 0 or B < -mh then layoutFail(where, "the model's spinner is outside its box") end
+        end
+        checkMain(where .. " bestiary creature view (model " .. state .. ")")
+        states = states + 1
+      end
+      m.scripts.OnHide(m)
+      ns.ShowCreatureModel(m, bp.current)
+      modelBox("loading")
+      for _ = 1, 12 do m.scripts.OnUpdate(m, 0.5) end
+      modelBox("none")
+      m._file = 1
+      m.scripts.OnModelLoaded(m)
+      modelBox("shown")
       bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
     end
     -- the pager under a list with pages (page 2 of 3: both arrows on)
@@ -2718,26 +3330,75 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
   sizeMain(SIZES[2])
   ns.SetFullscreen(false)
   UIParent:SetSize(keepUI[1], keepUI[2])
-  -- the item view (the chart window): with a chart, without one, each range and house, the alert editor
-  local C = (WoWGoldFinderData.charts or {}).items or {}
-  local key = next(C)
-  if key then
+  -- the item view at each size, windowed and fullscreen: each timeframe, the sections (side by side,
+  -- or one at a time when narrow), a row's details, the alert editor, a short history with gaps,
+  -- prices from long ago only, nothing to chart (with and without where it comes from)
+  local CD = WoWGoldFinderData.charts or {}
+  local C = CD.items or {}
+  if next(C) then
+    local key = ns.ChartKey(2589)
+    C["990001"] = "!!!!!!!!!" .. string.rep("\t", 6) .. "\n\n" .. E2.daily({ { CD.ed - 40, 5000, 5200, 4900, 4800, 30, 2 },
+      { CD.ed - 39, 5100, 5300, 5000, 4900, 28, 0 } }, CD.ed)
+    C["990002"] = "!!!!!!!!!" .. string.rep("\t", 6) .. E2.hourly({ { CD.eh - 70, 1000, 990, 5 }, { CD.eh - 60, 1100, 1000, 4 },
+      { CD.eh - 59, 1050, 1000, 4 }, { CD.eh - 10, 900, 880, 2 } }, CD.eh)
+    WoWGoldFinderData.iteminfo = WoWGoldFinderData.iteminfo or {}
+    WoWGoldFinderData.iteminfo[424242] = "1700000000,12000,11000;;|Bob the Vendor,1500|Tailoring,75,2500|20|2589,550|The Quest;Another Quest|p"
     ns.OpenChart(key)
     local cf = _G.WoWGoldFinderChart
     local function checkChart(what)
       states = states + 1
-      return layoutCheck("item view " .. what, cf, cf:GetWidth(), cf:GetHeight())
+      return layoutCheck(string.format("item view %s%dx%d %s", cf.fullscreen and "fullscreen " or "", cf:GetWidth(), cf:GetHeight(), what),
+        cf, cf:GetWidth(), cf:GetHeight())
     end
-    checkChart("")
-    for _, b in ipairs(cf.range.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
-    for _, b in ipairs(cf.bookChoice.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
-    cf.alert.scripts.OnClick(cf.alert)
-    checkChart("(alert editor open)")
-    for _, b in ipairs(cf.editor.kind.buttons) do b.scripts.OnClick(b) checkChart("(alert editor: " .. plainText(b.text) .. ")") end
-    cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
-    ns.OpenChart("424243")
-    checkChart("(no price history)")
-    ns.OpenChart(key)
+    local narrow, wide = 0, 0
+    for i, s in ipairs(SIZES) do
+      if s.full then
+        UIParent:SetSize(s[1], s[2])
+        ns.ChartFullscreen(true)
+      else
+        ns.ChartFullscreen(false)
+        cf:SetSize(s[1], s[2])
+        cf.scripts.OnSizeChanged(cf)
+      end
+      ns.db.settings.chartTF = nil
+      ns.OpenChart(key)
+      if math.abs(cf:GetWidth() - (s.full and s[1] - 24 or s[1])) > 1 then fail(string.format("the item view is %d wide on %dx%d", cf:GetWidth(), s[1], s[2])) end
+      checkChart("")
+      if cf.canvas:GetHeight() < 100 or cf.canvas:GetWidth() < 500 then
+        fail(string.format("the chart is only %dx%d in a %dx%d item view", cf.canvas:GetWidth(), cf.canvas:GetHeight(), cf:GetWidth(), cf:GetHeight()))
+      end
+      for _, b in ipairs(cf.tf.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
+      if cf.secChoice.shown ~= false then
+        narrow = narrow + 1
+        for _, b in ipairs(cf.secChoice.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
+        cf.secChoice.buttons[1].scripts.OnClick(cf.secChoice.buttons[1])
+      else
+        wide = wide + 1
+      end
+      for _, row in ipairs(cf.secs[1].list.rows) do
+        if row.shown ~= false and row.data and not row.data.header and not row.data.opens then
+          row.scripts.OnClick(row, "LeftButton")
+          checkChart("(a listing's details)")
+          cf.sections.details.back.scripts.OnClick(cf.sections.details.back)
+          break
+        end
+      end
+      cf.alert.scripts.OnClick(cf.alert)
+      checkChart("(alert editor open)")
+      if i == 1 or i == #SIZES then
+        for _, b in ipairs(cf.editor.kind.buttons) do b.scripts.OnClick(b) checkChart("(alert editor: " .. plainText(b.text) .. ")") end
+      end
+      cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
+      for _, k in ipairs({ "990002", "990001", "424242", "424243" }) do
+        ns.OpenChart(k)
+        checkChart("(" .. k .. ")")
+      end
+    end
+    if narrow == 0 or wide == 0 then fail("the sweep should see the sections both side by side and one at a time") end
+    ns.ChartFullscreen(false)
+    UIParent:SetSize(keepUI[1], keepUI[2])
+    C["990001"], C["990002"], WoWGoldFinderData.iteminfo[424242] = nil, nil, nil
+    ns.db.settings.chartTF = nil
     cf:Hide()
   end
   -- the auction house panel: each view
@@ -2878,19 +3539,27 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   if label(b) ~= "Checking price..." or b.enabled ~= false then error("while the price comes: " .. label(b)) end
   press(b)
   if count("StartCommoditiesPurchase") ~= 1 then error("a second click asked for the price again") end
+  local q0 = count("SendSearchQuery")
   fire("COMMODITY_PRICE_UPDATED", 120, 1800)
   if count("CancelCommoditiesPurchase") ~= 1 or count("ConfirmCommoditiesPurchase") ~= 0 then error("a price over the limit wasn't refused and cancelled") end
   if not said(n, "over your") then error("no message for a price over the limit") end
-  if label(b) ~= "Buy 15" then error("after a refusal Buy should be back: " .. label(b)) end
-  -- an average under the limit with a total over it is refused too
+  -- (H5) the listings are looked up again (as for a total over what was listed, below)
+  if count("SendSearchQuery") ~= q0 + 1 or label(b) ~= "Searching..." then
+    error("after a price over the limit the listings should be looked up again: " .. label(b))
+  end
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 990001)
+  if label(b) ~= "Buy 15" then error("after a refusal and fresh listings Buy should be back: " .. label(b)) end
+  -- an average under the limit with a total over it is refused too (and looked up again)
   press(b)
   fire("COMMODITY_PRICE_UPDATED", 100, 1600)
   if count("CancelCommoditiesPurchase") ~= 2 then error("a total over 15 x the limit wasn't refused") end
+  if count("SendSearchQuery") ~= q0 + 2 then error("after a total over 15 x the limit the listings should be looked up again") end
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 990001)
   -- (H2) a total over what the listed 15 came to (10 at 80c and 5 at 1s: 13s) is refused, though
   -- its average (93c) and total (14s) are under the limit: cheaper ones went first, so some of these
   -- cost over 1s each. The listings are looked up again.
   n = #printed
-  local q0 = count("SendSearchQuery")
+  q0 = count("SendSearchQuery")
   press(b)
   fire("COMMODITY_PRICE_UPDATED", 93, 1400)
   if count("CancelCommoditiesPurchase") ~= 3 or count("ConfirmCommoditiesPurchase") ~= 0 then
@@ -3046,6 +3715,53 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   -- a warning while nothing of ours is posting is Blizzard's: its popup stays
   fire("AUCTION_HOUSE_POST_WARNING")
   if #nextFrame > 0 or #hidden > 0 then error("Blizzard's own post warning was hidden") end
+
+  -- (H5) an error after our post: we say "Not posted.", and Blizzard's popup for it is hidden on the
+  -- next frame; Post is back
+  ah.PostItem = keepPostItem
+  d, b = open(gear)
+  n = #printed
+  press(b)
+  fire("AUCTION_HOUSE_POST_ERROR")
+  if not said(n, "Not posted%.") then error("no message for a post error") end
+  if #hidden > 0 or #nextFrame == 0 then error("Blizzard's post error popup should be hidden on the next frame") end
+  for _, fn in ipairs(nextFrame) do fn() end
+  nextFrame = {}
+  if hidden[1] ~= "AUCTION_HOUSE_POST_ERROR" or #hidden ~= 1 then error("Blizzard's post error popup wasn't hidden: " .. tostring(hidden[1])) end
+  hidden = {}
+  if label(b) ~= "Post 1 at " .. plainText(ns.Money(2500)) or b.enabled == false then error("after a post error Post should be back: " .. label(b)) end
+  -- an error while nothing of ours is posting is Blizzard's: its popup stays
+  fire("AUCTION_HOUSE_POST_ERROR")
+  if #nextFrame > 0 or #hidden > 0 then error("Blizzard's own post error was hidden") end
+
+  -- (H5) a Confirm post nobody clicks runs out after 10 seconds: said in one short line, and Post is
+  -- back. The warning comes with the post (needsConfirmation) or after it (the event)
+  local timers = {}
+  C_Timer.After = function(delay, fn) if delay == 0 then nextFrame[#nextFrame + 1] = fn else timers[#timers + 1] = fn end end
+  for _, how in ipairs({ "needsConfirmation", "event" }) do
+    ah.PostItem = function(...)
+      keepPostItem(...)
+      return how == "needsConfirmation"
+    end
+    d, b = open(gear)
+    local c0 = count("ConfirmPostItem")
+    press(b)
+    if how == "event" then fire("AUCTION_HOUSE_POST_WARNING") end
+    if label(b) ~= "Confirm post" then error("a post to confirm (" .. how .. ") should offer Confirm post: " .. label(b)) end
+    nextFrame, hidden = {}, {}
+    n = #printed
+    NOW = NOW + 10
+    local due = timers
+    timers = {}
+    for _, fn in ipairs(due) do fn() end
+    if #printed ~= n + 1 or not plainText(printed[n + 1]):find("Confirm post timed out: nothing posted%.$") then
+      error("a Confirm post that ran out should be said in one line (" .. how .. "): " .. tostring(printed[n + 1]))
+    end
+    if label(b) ~= "Post 1 at " .. plainText(ns.Money(2500)) or b.enabled == false then
+      error("after Confirm post ran out, Post should be back (" .. how .. "): " .. label(b))
+    end
+    if count("ConfirmPostItem") ~= c0 then error("a Confirm post that ran out was confirmed (" .. how .. ")") end
+  end
   ah.PostItem, C_Timer.After, StaticPopup_Hide = keepPostItem, keepAfter2, keepHide
 
   -- (H1) auction lengths come from the game's own names for them: with 12, 24 and 48 hours, a
@@ -3543,6 +4259,59 @@ step("old prices: the header note says Update and one click loads the newest", f
   ns.ShowTab("market")
 end)
 
+step("party (H5): a half-received quest is dropped after a minute; an empty realm keeps a member's surname", function()
+  -- a quest whose parts stopped coming is dropped after 60 seconds: a part that comes later doesn't
+  -- finish it
+  local q = { id = "route:half", title = "Half loop", map = 1436, waypoints = {} }
+  for i = 1, 120 do q.waypoints[i] = { 300 + i, 400 + i } end
+  local parts = ns.Chunk(ns.EncodeQuest(q), 240)
+  if #parts < 3 then error("the probe route should take 3 parts or more: " .. #parts) end
+  local function send(i) fire("CHAT_MSG_ADDON", "WGF", parts[i], "PARTY", "Tessa-Ironbrook") end
+  ns.incoming[q.id] = nil
+  NOW = NOW + 120
+  for i = 1, #parts - 1 do send(i) end
+  NOW = NOW + 61
+  send(#parts)
+  if ns.incoming[q.id] then error("a quest's last part finished parts that came more than a minute before it") end
+  -- sent again whole, it arrives
+  NOW = NOW + 61
+  for i = 1, #parts do send(i) end
+  local got = ns.incoming[q.id]
+  if not got or #got.waypoints ~= 120 then error("a quest sent again whole should arrive") end
+  ns.incoming[q.id] = nil
+  -- parts that keep coming (under a minute apart) make the quest, however long it takes in all
+  for i = 1, #parts do
+    send(i)
+    NOW = NOW + 40
+  end
+  if not ns.incoming[q.id] then error("a quest whose parts came under a minute apart was dropped") end
+  ns.incoming[q.id] = nil
+
+  -- party surnames: an empty or missing realm from the game keeps the surname saved for them (as
+  -- your character's key does); someone never saved gets none, never ""
+  local keepFull = UnitFullName
+  local function surnameOf(name)
+    for _, m in ipairs(ns.Char().party or {}) do if m.name == name then return m.surname, true end end
+    return nil, false
+  end
+  if ns.KnownMember("Tessa") then error("the probe member should be one the app doesn't know") end
+  fire("GROUP_ROSTER_UPDATE")
+  if surnameOf("Tessa") ~= "Ironbrook" then error("Tessa's surname should be saved: " .. tostring(surnameOf("Tessa"))) end
+  for _, realm in ipairs({ { "" }, {} }) do
+    UnitFullName = function(u) if u == "party1" then return "Tessa", realm[1] end return keepFull(u) end
+    fire("GROUP_ROSTER_UPDATE")
+    local s, there = surnameOf("Tessa")
+    if not there or s ~= "Ironbrook" then error(string.format("realm %q should keep Tessa's saved surname, got %q", tostring(realm[1]), tostring(s))) end
+  end
+  UnitFullName = function(u) if u == "party1" then return "Quill", "" end return keepFull(u) end
+  fire("GROUP_ROSTER_UPDATE")
+  local s, there = surnameOf("Quill")
+  if not there or s ~= nil then error(string.format("someone never saved, with no realm, should have no surname, not %q", tostring(s))) end
+  UnitFullName = keepFull
+  fire("GROUP_ROSTER_UPDATE")
+  if surnameOf("Tessa") ~= "Ironbrook" or select(2, surnameOf("Quill")) then error("the roster didn't come back") end
+end)
+
 step("party sync: the button says it reloads; step 2 of 2 counts down (UX 5.2)", function()
   ns.ShowTab("party")
   local page = ns.main.pages.party
@@ -3823,7 +4592,10 @@ step("every switch in Settings turns its feature off and on again", function()
     end,
     hideMinimap = function() return ns.minimap.shown ~= false end,
     tipBuyers = function() local t = tip(anyId) return t:find("Buyers pay") ~= nil or t:find("Asking price") ~= nil end,
-    tipMarket = function() local t = tip(mvId) return t:find("Market value") ~= nil or t:find("Cheapest listed") ~= nil end,
+    tipMarket = function()
+      local t = tip(mvId)
+      return t:find("Market value") ~= nil or t:find("Cheapest listed") ~= nil or tip(424242):find("Not sold on the AH") ~= nil
+    end,
     tipSold = function() return tip(spdId):find("Sells per day") ~= nil end,
     tipLive = function()
       local keep = ns.scan
@@ -3949,6 +4721,56 @@ step("every switch in Settings turns its feature off and on again", function()
       TARGET_GUID, TARGET_LEVEL = nil, nil
       local recorded = ns.db.mobFacts[2000] == "0.12.12"
       ns.db.mobFacts[2000] = keep  -- leave the record as it was
+      return recorded
+    end,
+    recordModels = function()
+      local npc = modelless()[1]  -- (the first one's model was noted above)
+      local facts = ns.db.mobFacts and ns.db.mobFacts[npc]
+      ns.db.mobModels = ns.db.mobModels or {}
+      ns.db.mobModels[npc] = nil
+      TARGET_GUID, UNIT_DISPLAYS.target = "Creature-0-1-2-3-" .. npc .. "-0007", 6200
+      fire("PLAYER_TARGET_CHANGED")
+      TARGET_GUID, UNIT_DISPLAYS.target = nil, nil
+      local noted = ns.db.mobModels[npc] == 6200
+      ns.db.mobModels[npc] = nil  -- leave the records as they were
+      if ns.db.mobFacts then ns.db.mobFacts[npc] = facts end
+      return noted
+    end,
+    recordLoot = function()
+      ns.db.loot = ns.db.loot or {}
+      local keep = ns.db.loot[1001]
+      ns.db.loot[1001] = nil
+      NOW = NOW + 1
+      LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", "Creature-0-1-2-3-1001-" .. NOW } }  -- a fresh Coyote
+      fire("LOOT_OPENED")
+      LOOT = nil
+      local recorded = ns.db.loot[1001] ~= nil
+      ns.db.loot[1001] = keep  -- leave the records as they were
+      return recorded
+    end,
+    recordRecipes = function()
+      local c = ns.Char()
+      local keep = c.recipes
+      c.recipes = nil
+      fire("TRADE_SKILL_SHOW")
+      local recorded = c.recipes ~= nil
+      c.recipes = keep
+      return recorded
+    end,
+    recordTrainers = function()
+      local keep = ns.db.trainers
+      ns.db.trainers, NPC_GUID = nil, "Creature-0-1-2-3-2008-0001"
+      fire("TRAINER_SHOW")
+      local recorded = ns.db.trainers ~= nil
+      ns.db.trainers, NPC_GUID = keep, nil
+      return recorded
+    end,
+    recordVendors = function()
+      local keep = ns.db.vendors
+      ns.db.vendors, NPC_GUID = nil, "Creature-0-1-2-3-2007-0001"
+      fire("MERCHANT_SHOW")
+      local recorded = ns.db.vendors ~= nil
+      ns.db.vendors, NPC_GUID = keep, nil
       return recorded
     end,
     recordNodes = function()

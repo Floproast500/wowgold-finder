@@ -191,7 +191,7 @@ class Valuer:
             it = self.items.get(iid) or {}
             if kind == "world":  # a random world drop: one creature's rate for one piece says nothing
                 continue
-            if src in ("rec", "few") and k:
+            if src in ("rec", "few", "own") and k:  # (own: looted in game, recorded by the addon)
                 ch = (n or 0) / (k + farming.PRIOR_KILLS)  # shrunk like the Farming tab
             v = ch * unit
             total += v

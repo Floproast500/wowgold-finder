@@ -184,6 +184,11 @@ class BundledSnapshot(unittest.TestCase):
         db.kv_set("addon", {"characters": ["Brumboldt-Doomlet"]})
         db.kv_set("alert_state:local:a1", {"hit": True})
         db.kv_set("xp_state", {"level": 10})
+        db.kv_set("update_check", {"latest": "9.9.9"})                   # the app's own update check
+        db.kv_set("update_result", {"from": "1.10.0", "to": "1.11.0"})   # "Updated from ..." for a week
+        db.kv_set("flights", {"Sentinel Hill, Westfall": True})
+        db.kv_set("prof_caps", {"caps": {"186": 150}})
+        db.kv_set("party_roster_tried", {"ghostone stone": 1})          # other players' names
         db.x("INSERT INTO node_seen VALUES (1429, 10, 10, 1731, 1)")
         db.conn.close()
 
@@ -204,8 +209,9 @@ class BundledSnapshot(unittest.TestCase):
         self.assertEqual(db.kv_get("feed:us:113:commodities"), {"keep": 1})        # state kept
         self.assertEqual(db.scalar("SELECT COUNT(*) FROM profiles"), 0)            # nothing of yours
         self.assertEqual(db.scalar("SELECT COUNT(*) FROM node_seen"), 0)
-        for k in ("addon", "alert_state:local:a1", "xp_state"):
-            self.assertIsNone(db.kv_get(k))
+        for k in ("addon", "alert_state:local:a1", "xp_state", "update_check", "update_result", "flights", "prof_caps",
+                  "party_roster_tried"):
+            self.assertIsNone(db.kv_get(k), k)
         self.assertIn("price_history_idx", {r[0] for r in db.q("SELECT name FROM sqlite_master WHERE type='index'")})
         # price history keeps its (house, item, time) order: the table is its own per-item index
         self.assertIn("WITHOUT ROWID", db.scalar("SELECT sql FROM sqlite_master WHERE name='price_history'").upper())
@@ -229,6 +235,89 @@ class BundledSnapshot(unittest.TestCase):
         out = self.tmp / "snap"
         snapshot.make(self.src, out, log=lambda *_: None)
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["manifest.json", "wowgold.db.xz.001"])
+
+
+class KvKeysClassified(unittest.TestCase):
+    """Every key the code writes to the kv table is classed as market (kept in a shipped snapshot),
+    cache or personal (both stripped), so a new key can't leak your data into a snapshot unseen."""
+
+    @staticmethod
+    def _like(pattern, key):
+        import re
+        return re.fullmatch(".*".join(re.escape(p) for p in pattern.split("%")), key) is not None
+
+    def written_keys(self):
+        """{key pattern ('%' for a part filled in at run time): where} from every kv_set call and
+        INSERT INTO kv statement in the app's code."""
+        import ast
+        import re
+
+        def pattern(node, scope):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value
+            if isinstance(node, ast.JoinedStr):
+                return "".join(v.value if isinstance(v, ast.Constant) else "%" for v in node.values)
+            if isinstance(node, ast.Name):  # a variable: what it was set to in the same function
+                for n in ast.walk(scope):
+                    if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == node.id for t in n.targets):
+                        got = pattern(n.value, scope)
+                        if got:
+                            return got
+                for n in module[0].body:  # or a constant of the module, e.g. feed.K_STATE
+                    if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == node.id for t in n.targets):
+                        got = pattern(n.value, scope)
+                        if got:
+                            return got
+            if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+                # a helper that makes the key, e.g. auctions.listings_key(): what it returns
+                name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+                for fn in helpers.get(name, ()):
+                    for r in ast.walk(fn):
+                        if isinstance(r, ast.Return) and r.value is not None:
+                            got = pattern(r.value, fn)
+                            if got:
+                                return got
+            return None
+
+        out = {}
+        root = Path(snapshot.__file__).resolve().parent
+        helpers = {}
+        for path in sorted(root.glob("*.py")):
+            for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(n, ast.FunctionDef) and n.name.endswith("_key"):
+                    helpers.setdefault(n.name, []).append(n)
+        module = [None]
+        for path in sorted(root.glob("*.py")):
+            tree = module[0] = ast.parse(path.read_text(encoding="utf-8"))
+            for scope in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+                for n in ast.walk(scope):
+                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "kv_set" and n.args:
+                        if path.name == "db.py" and scope.name == "kv_set":
+                            continue  # the helper itself
+                        key = pattern(n.args[0], scope)
+                        self.assertIsNotNone(key, f"{path.name}:{n.lineno}: can't tell which kv key this writes")
+                        out.setdefault(key, f"{path.name}:{n.lineno}")
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str) and "INTO kv" in n.value:
+                    for key in re.findall(r"VALUES \('([^']+)'", n.value):
+                        out.setdefault(key, f"{path.name}:{n.lineno}")
+        return out
+
+    def test_every_kv_key_is_market_cache_or_personal(self):
+        keys = self.written_keys()
+        for k in ("update_check", "alert_state:%:%", "daily_sold_recounted", "feed:%:%:%", "listings_ts:%:%:%",
+                  "shared:state"):
+            self.assertIn(k, keys)  # the scan finds them: plain, f-string, raw SQL and through a variable
+        classes = {"market": snapshot.MARKET_KV, "cache": snapshot.CACHE_KV, "personal": snapshot.PERSONAL_KV}
+        for key, where in sorted(keys.items()):
+            sample = key.replace("%", "x")
+            hits = [c for c, pats in classes.items() if any(self._like(p, sample) for p in pats)]
+            self.assertEqual(len(hits), 1, f"kv key {key!r} ({where}) is in {hits or 'no class'}: add it to exactly "
+                                           "one of snapshot.MARKET_KV, CACHE_KV or PERSONAL_KV")
+
+    def test_the_new_personal_keys_are_stripped(self):
+        for k in ("update_check", "update_result", "flights", "prof_caps", "party_roster_tried"):
+            self.assertIn(k, snapshot.PERSONAL_KV)
 
 
 if __name__ == "__main__":

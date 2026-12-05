@@ -541,7 +541,7 @@ function renderStatus() {
     $('#job-msg').textContent = job.message || job.name;
     $('#job-bar').style.width = job.total ? `${Math.round((100 * job.done) / job.total)}%` : '15%';
   }
-  $('#btn-refresh').disabled = !st.has_credentials;
+  $('#btn-refresh').disabled = !st.has_credentials && !(st.feed && st.feed.on);
   if (st.data_range) renderDataRange(st.data_range);
   else renderBanners();
   renderWarnings(st);
@@ -554,6 +554,7 @@ function renderStatus() {
     $('#key-steps').open = !st.has_credentials;
   }
   renderBackground(st.background);
+  renderFeed(st.mode === 'server' ? null : st.feed);
   renderAddon(st.addon);
   renderUpdate(st.update);
   document.body.classList.toggle('remote', !!st.remote_session);
@@ -572,6 +573,7 @@ function renderStatus() {
       <tr><td>Recipe skill data</td><td colspan="2">${thr ? `client build ${esc(thr.version)} (${num(thr.rows)} rows)` : 'not loaded'}</td></tr>
       <tr><td>Community game data (forever-db)</td><td colspan="2">${fdbText(st.foreverdb)}</td></tr>
       <tr><td>Auto refresh</td><td colspan="2">${st.refresh_minutes ? `checks about a minute after Blizzard publishes each auction house (and at least every ${st.refresh_minutes} min)${st.next_check_at ? `; next check ${fmtTime(st.next_check_at)}` : ''}` : 'off'}</td></tr>
+      ${st.feed && st.feed.available ? `<tr><td>Shared prices</td><td colspan="2">${feedLine(st.feed)}</td></tr>` : ''}
       <tr><td>Blizzard access token</td><td colspan="2">${st.token ? `renewed automatically ${ago(st.token.issued_at)}, valid until ${new Date(st.token.expires_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : 'requested on the next download'}</td></tr>
     </tbody></table></div>`;
 
@@ -801,6 +803,8 @@ function provenOnly(name, rows, searchText) {
 function noData() {
   const st = state.status;
   if (st.houses.home.last_ts) return null; // old or bundled data still shows, under the not-live banner
+  const fb = feedBanner(st);
+  if (fb) return stateBlock(fb.kind, fb.title, fb.body, fb.action);
   if (!st.has_credentials) {
     return stateBlock('setup', 'Add your Blizzard API key', `The app needs it to download auction snapshots (about 2 minutes to set up).${st.remote_session ? ' Add it in Settings on your PC.' : ''}`,
       st.remote_session ? null : { act: 'setup', label: 'Open Settings', icon: 'settings', primary: true });
@@ -1276,7 +1280,7 @@ async function loadFarming(force) {
     table('farming', d.rows, [
       { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? badge('later', `${icon('time')}at level ${r.min_level}`) : ''}<span class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${mapPos(r.giver.x, r.giver.y)})${zoneFlag(r.giver.flag)}` : 'started from an object or item'}</span>${r.ender && r.ender.npc && (!r.giver || r.ender.npc !== r.giver.npc) ? `<span class="sub">turn in: ${esc(r.ender.name)} · ${esc(r.ender.zone || '')}</span>` : ''}${questStopsText(r) ? `<span class="sub">${esc(questStopsText(r))}</span>` : ''}` },
       { k: 'level', label: 'Level', minor: true, num: true, fmt: (r) => `${r.level}<span class="sub">from ${r.min_level}</span>` },
-      { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b class="xp">${num(r.xp)}</b>${r.xp < r.xp_full ? `<span class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</span>` : ''}` },
+      { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b class="xp">${num(r.xp)}</b>${r.repeat ? '<span class="sub" title="Pays money and no XP: a turn-in you can repeat">repeatable</span>' : r.xp < r.xp_full ? `<span class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</span>` : ''}` },
       { k: 'gold', label: 'Gold', num: true, hideEmpty: true, title: 'Money plus reward items, estimated: vendor price, or what buyers pay on the auction house for items you can sell there; with a choice of items, the best one', fmt: (r) => r.gold ? `${money(r.gold)}${r.items_value ? `<span class="sub">${r.money ? `${money(r.money)} + ` : ''}items ${money(r.items_value)} (estimate)</span>` : ''}` : '—' },
       { k: 'minutes', label: 'Time', minor: true, num: true, hideEmpty: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? (r.est ? `~${r.minutes} min<span class="sub" title="${esc(questStopsText(r))}">estimate${r.travel_min >= 1 ? `, ${r.travel_min} min of it getting around` : ''}</span>` : `${r.minutes} min<span class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</span>`) : '<span class="muted">no estimate</span>' },
       { k: 'xp_h', label: 'XP / hour', minor: true, num: true, hideEmpty: true, fmt: (r) => r.xp_h ? `${r.est ? '~' : ''}${num(r.xp_h)}` : '—' },
@@ -1363,7 +1367,7 @@ async function loadBestiary(force) {
     empty: d.has_data === false ? 'No creature data from forever-db.' : stateBlock('filtered', 'No creature matches these filters.', '', { act: 'clear-bestiary', label: 'Clear filters' }),
   });
 }
-const SRC_LABEL = { rec: ['recorded', 'WoW: Forever kill recordings (20+ kills)'], few: ['few kills', 'WoW: Forever recordings of fewer than 20 kills'], db: ['classic', '1.12 server databases (no Forever recordings yet)'] };
+const SRC_LABEL = { rec: ['recorded', 'WoW: Forever kill recordings (20+ kills)'], few: ['few kills', 'WoW: Forever recordings of fewer than 20 kills'], db: ['classic', '1.12 server databases (no Forever recordings yet)'], own: ['addon', 'Looted in WoW: Forever, recorded by the Gold Finder addon'] };
 /* ---------- arbitrage ---------- */
 async function loadArbitrage(force) {
   const d = await cached('arbitrage', 'arbitrage', force);
@@ -1610,7 +1614,10 @@ function fillProfile(p) {
   state.ownMaterials = { ...(p.own_materials || {}) };
   renderOwnMaterials();
   const c = p.character;
-  $('#import-info').innerHTML = c ? `Imported <b>${esc(c.name)} ${esc(c.surname)}</b>${c.level ? `, level ${c.level}` : ''}, with ${c.known_recipes.length} known recipes (${ago(c.imported_at)}).` : '';
+  // imported from the Armory (needs a key), or filled in by the in-game addon (no import)
+  $('#import-info').innerHTML = c && c.imported_at ? `Imported <b>${esc(c.name)} ${esc(c.surname)}</b>${c.level ? `, level ${c.level}` : ''}, with ${c.known_recipes.length} known recipes (${ago(c.imported_at)}).`
+    : c && c.name ? `From the in-game addon: <b>${esc(`${c.name} ${c.surname || ''}`.trim())}</b>${c.level ? `, level ${c.level}` : ''}.`
+    : !st.has_credentials ? 'Import needs an API key. Without one, the in-game addon fills in your faction, level, class, race and professions.' : '';
   if (c) { $('#imp-name').value = c.name; $('#imp-surname').value = c.surname; }
   state.formFilled = true;
 }
@@ -1726,6 +1733,43 @@ function renderBackground(bg, note) {
   if (bg.error) msg += ` <span class="error">${esc(bg.error)}</span>`;
   $('#bg-meta').innerHTML = bg.supported ? (bg.enabled ? badge('live', `${icon('live')}on`) : badge('kind', 'off')) : '';
   $('#bg-msg').innerHTML = (note ? note + ' ' : '') + msg;
+}
+
+// the shared prices (Settings): on or off, the newest hour, what went wrong
+function feedLine(f) {
+  if (!f.on) return 'off';
+  const next = f.next_at ? ` · next check ${fmtTime(f.next_at)}` : '';
+  if (f.error) return `can't reach them (${esc(f.error)})${next}`;
+  if (f.covered === false) return 'not shared for your ruleset yet';
+  if (f.newest) return `last hour ${fmtTime(f.newest)}${next}`;
+  if (f.waiting) return `waiting for ${esc(f.waiting)}${next}`;
+  return f.checked_at ? `nothing yet${next}` : 'checking in a moment';
+}
+function renderFeed(f, note) {
+  $('#feed-card').hidden = !(f && f.available);
+  if (!f || !f.available) return;
+  $('#f-feed').checked = !!f.on;
+  $('#feed-meta').innerHTML = f.on ? badge('live', `${icon('live')}on`) : badge('kind', 'off');
+  const line = feedLine(f);
+  let msg = f.on ? line.charAt(0).toUpperCase() + line.slice(1) : '<span class="muted">Only your own checks fill your prices.</span>';
+  if (f.on && f.filled && Date.now() / 1000 - f.filled.at < 86400) msg += `<br><span class="muted">Filled ${num(f.filled.snapshots)} snapshots ${ago(f.filled.at)}.</span>`;
+  $('#feed-msg').innerHTML = (note ? note + ' ' : '') + msg;
+}
+
+async function toggleFeed() {
+  const box = $('#f-feed');
+  box.disabled = true;
+  try {
+    const res = await api('feed', { on: box.checked });
+    state.status.feed = res.feed;
+    renderFeed(res.feed);
+    if (box.checked) poll(true);
+  } catch (err) {
+    box.checked = !box.checked;
+    renderFeed(state.status.feed, `<span class="error">${esc(err.message)}</span>`);
+  } finally {
+    box.disabled = false;
+  }
 }
 
 function renderUpdate(u) {
@@ -1884,6 +1928,118 @@ async function saveCredentials(e) {
   }
 }
 
+/* ---------- first-start setup: ruleset, faction, then an optional API key ---------- */
+const RULESET_TIPS = {
+  1: 'Player versus player: in contested zones the other faction can attack you.',
+  2: 'You choose when to fight other players.',
+  3: 'Like Normal, for players who stay in character.',
+  15: 'Roleplay with player versus player.',
+  4: 'One life: a character that dies stays dead.',
+};
+
+async function openSetup() {
+  const st = state.status;
+  let info = {};
+  try { info = await api('setup'); } catch { /* no prefill: the player picks */ }
+  const rulesets = info.rulesets && info.rulesets.length ? info.rulesets : rulesetList(st);
+  state.setup = {
+    step: 1, steps: st.mode !== 'server' && !st.remote_session ? 3 : 2, keyOk: false,
+    ruleset: Number(info.ruleset) || 1, faction: info.faction || null, character: info.character || null,
+    rulesets: rulesets.map(([id, name]) => [Number(id), name]), shared: info.shared || [1],
+  };
+  $('#first-setup').hidden = false;
+  renderSetup();
+}
+
+// "Shared prices cover PvP. Add your key to get prices for Normal." (or nothing on a shared ruleset)
+function setupNote(s) {
+  if (s.shared.includes(s.ruleset)) return '';
+  const name = (s.rulesets.find(([id]) => id === s.ruleset) || [])[1] || 'your ruleset';
+  return `Shared prices cover PvP. Add your key to get prices for ${esc(name)}.`;
+}
+
+function renderSetup() {
+  const s = state.setup;
+  const choice = (v, label, on, tip) => `<button type="button" class="btn toggle" data-v="${esc(String(v))}" aria-pressed="${on}" title="${esc(tip)}">${esc(label)}</button>`;
+  const btn = (act, label, primary = false, disabled = false) => `<button type="button" class="btn${primary ? ' primary' : ''}" data-fs="${act}"${disabled ? ' disabled' : ''}>${label}</button>`;
+  const note = setupNote(s);
+  let title, body, actions;
+  if (s.step === 1) {
+    title = 'Your ruleset';
+    body = `<p class="muted small">The ruleset you play on. Its auction houses give your prices.</p>
+      <div class="choices" data-pick="ruleset">${s.rulesets.map(([id, name]) => choice(id, name, id === s.ruleset, RULESET_TIPS[id] || name)).join('')}</div>
+      ${note ? `<p class="small">${note}</p>` : ''}`;
+    actions = btn('next', 'Next', true);
+  } else if (s.step === 2) {
+    title = 'Your faction';
+    body = `<p class="muted small">You buy and sell at your faction's auction house.</p>
+      <div class="choices" data-pick="faction">${[['alliance', 'Alliance'], ['horde', 'Horde']].map(([v, label]) => choice(v, label, s.faction === v, `Prices from the ${label} auction house.`)).join('')}</div>
+      ${s.character ? `<p class="small muted">${badge('kind', 'From your addon', 'The character the addon saw last in game.')} ${esc(s.character)}</p>` : ''}`;
+    actions = btn('back', 'Back') + btn('next', s.steps === 2 ? 'Done' : 'Next', true, !s.faction);
+  } else if (s.keyOk) {
+    title = 'Blizzard API key';
+    body = `<p class="ok">${icon('done')} Key works. Your own prices start downloading.</p>`;
+    actions = btn('done', 'Done', true);
+  } else {
+    title = 'Blizzard API key (optional)';
+    body = `${($('#key-guide') || {}).innerHTML || ''}
+      ${note ? `<p class="small caution">${note}</p>` : ''}
+      <div class="grid2"><label>Client ID<input id="fs-cid" spellcheck="false" autocomplete="off"></label>
+      <label>Client Secret<input id="fs-secret" type="password" spellcheck="false" autocomplete="off"></label></div>`;
+    actions = btn('back', 'Back') + btn('skip', 'Skip') + btn('save', 'Save &amp; test', true);
+  }
+  $('#fs-title').textContent = title;
+  $('#fs-step').textContent = `${s.step} of ${s.steps}`;
+  $('#fs-body').innerHTML = body;
+  $('#fs-msg').innerHTML = '';
+  $('#fs-actions').innerHTML = actions;
+}
+
+async function setupAction(act) {
+  const s = state.setup;
+  const msg = $('#fs-msg');
+  if (!s) return;
+  try {
+    if (act === 'back') { s.step = Math.max(1, s.step - 1); s.keyOk = false; }
+    else if (act === 'next' && s.step === 1) s.step = 2;
+    else if (act === 'next' && s.step === 2) {
+      if (!s.faction) return;
+      msg.innerHTML = '<span class="spinner"></span> Saving…';
+      await api('settings', { region: 'us', ruleset: s.ruleset, faction: s.faction });
+      if (s.steps === 2) { await finishSetup(); return; }
+      s.step = 3;
+    } else if (act === 'save') { await saveSetupKey(); return; }
+    else if (act === 'skip' || act === 'done') { await finishSetup(); return; }
+    renderSetup();
+  } catch (err) {
+    msg.innerHTML = `<span class="error">${esc(err.message)}</span>`;
+  }
+}
+
+async function saveSetupKey() {
+  const cid = $('#fs-cid').value.trim(), secret = $('#fs-secret').value.trim();
+  const msg = $('#fs-msg');
+  if (!cid || !secret) { msg.innerHTML = '<span class="error">Fill in both boxes, or Skip.</span>'; return; }
+  msg.innerHTML = '<span class="spinner"></span> Testing the key…';
+  const r = await api('credentials', { client_id: cid, client_secret: secret });
+  if (!r.ok) { msg.innerHTML = `<span class="error">${esc(r.error)}</span>`; return; }
+  $('#fs-secret').value = '';
+  state.setup.keyOk = true;
+  renderSetup();
+}
+
+// done or skipped: never shown again; the Plan opens
+async function finishSetup() {
+  await api('settings', { setup_done: true });
+  $('#first-setup').hidden = true;
+  state.setup = null;
+  state.formFilled = false;
+  state.data = {};
+  await loadStatus();
+  showTab('plan');
+  poll(true);
+}
+
 async function toggleStar(key) {
   const on = !state.status.profile.watchlist.includes(key);
   let res;
@@ -1900,7 +2056,8 @@ const tzShift = (t) => t - new Date(t * 1000).getTimezoneOffset() * 60;
 
 async function openItem(key, house = 'home') {
   const houses = [house, house === 'blackwater' ? 'home' : 'blackwater'];
-  state.drawer = { key, house, houses, bookHouse: house, interval: store('wowgold.interval') || '6h', data: null, req: 0 };
+  const tf = store('wowgold.tf');
+  state.drawer = { key, house, houses, bookHouse: house, tf: TF_KEYS.includes(tf) ? tf : 'auto', data: null, chart: null, req: 0 };
   $('#drawer').hidden = false;
   $('#drawer-backdrop').hidden = false;
   document.body.style.overflow = 'hidden';
@@ -1916,7 +2073,7 @@ function clearDrawer(title) {
     $('#d-name').textContent = title;
     $('#d-sub').innerHTML = '';
   }
-  ['#d-range', '#d-price', '#d-change', '#d-stats', '#d-stats-more', '#d-signals', '#d-chart', '#d-legend', '#d-alert-list', '#d-book', '#d-book-house', '#d-profile', '#d-alert-msg']
+  ['#d-range', '#d-price', '#d-change', '#d-lines', '#d-stats-more', '#d-signals', '#d-chart', '#d-hover', '#d-legend', '#d-alert-list', '#d-book', '#d-book-house', '#d-profile', '#d-alert-msg', '#d-sources', '#d-interval', '#d-where-body']
     .forEach((s) => { $(s).innerHTML = ''; });
   $('#d-book-ts').textContent = '';
   $('#d-where').hidden = true;
@@ -1953,7 +2110,7 @@ function renderDrawer() {
   const hn = d.house_names || {};
   $('#d-name').className = `d-name q-${esc(d.item.quality || 'COMMON')}`;
   $('#d-name').textContent = d.item.name;
-  $('#d-sub').textContent = `Item ${d.item.id}${d.variant ? ' · variant ' + d.key.split(':').slice(1).join(':') : ''}${d.item.item_class ? ' · ' + d.item.item_class : ''}${d.item.sell_price ? ' · vendor ' + moneyText(d.item.sell_price) : ''} · numbers for ${hn[dr.house] || houseName(dr.house)}`;
+  $('#d-sub').innerHTML = itemFactsLine(d);
   const watched = state.status.profile.watchlist.includes(d.key);
   $('#d-star').setAttribute('aria-pressed', String(watched));
   $('#d-star').title = watched ? 'Stop watching' : 'Watch';
@@ -1961,13 +2118,8 @@ function renderDrawer() {
   $('#d-range').innerHTML = dra ? `<span class="muted">${rangeText(dra, true)}</span>${dra.newest && !dra.live ? badge('warn', 'not live', `Newest snapshot ${fmtWhen(dra.newest)} (${ago(dra.newest)})`) : ''}${dra.filter && dra.filter.preset !== 'all' ? badge('kind', 'date range on') : ''}` : '';
   $('#d-price').innerHTML = cur.price != null ? money(cur.price) : '<span class="muted">not listed</span>';
   $('#d-change').innerHTML = `${pct(st.change_24h)} <span class="muted small">24h</span> &nbsp; ${pct(st.change_7d)} <span class="muted small">7 days</span>`;
+  renderLines(d);
   const stat = (label, v) => `<div><small>${label}</small><b>${v}</b></div>`;
-  $('#d-stats').innerHTML = [
-    stat('Cheapest now', money(cur.min_price)),
-    stat('Listed', `${num(cur.qty)} <span class="muted small">in ${cur.listings}</span>`),
-    stat('Sold / day', perDay(cur.sold_per_day)),
-    stat('Average sold', cur.sold_price ? `${money(cur.sold_price)}${cur.recent_sold && Math.abs(cur.recent_sold / cur.sold_price - 1) > 0.05 ? ` <span class="muted small" title="Last 24 hours">(24h: ${moneyText(cur.recent_sold)})</span>` : ''}` : (cur.exposure_h ? `<span class="muted small">0 sales in ${Math.round(cur.exposure_h)}h</span>` : '—')),
-  ].join('');
   $('#d-stats-more').innerHTML = [
     stat(`${st.window_days || 7}-day median`, money(st.median)),
     stat('High / low', st.high ? `${money(st.high)} / ${money(st.low)}` : '—'),
@@ -1980,28 +2132,14 @@ function renderDrawer() {
     if (s.type === 'dip' && s.units) extra = ` Buy ${num(s.units)} for ${money(s.cost)}, relist near ${money(s.target)}: <b>+${money(s.profit)}</b>.`;
     return `<div>${sigBadge(s)} ${esc(s.text)}.${extra}</div>`;
   }).join('') || (st.points ? '<div class="muted">No patterns right now.</div>' : '<div class="muted">Not enough history for pattern detection yet.</div>');
-  $$('#d-interval button').forEach((b) => b.classList.toggle('on', b.dataset.v === dr.interval));
   renderHouseToggles();
   renderWhere(d);
   renderChart();
   dr.bookHouse = dr.houses.includes(dr.bookHouse) && d.compare?.[dr.bookHouse] ? dr.bookHouse : dr.house;
   renderBookFor(d, dr.bookHouse);
+  renderSources(d);
   renderItemAlerts();
   hourProfile($('#d-profile'), d.profile, '');
-}
-
-function bucketize(points, size) {
-  // points: [ts, min, mv, qty] -> [{time, open, high, low, close, min, qty}]
-  const map = new Map();
-  for (const [ts, mn, mv, qty] of points) {
-    if (mv == null) continue;
-    const t = size ? Math.floor(tzShift(ts) / size) * size : tzShift(ts);
-    let b = map.get(t);
-    if (!b) { b = { time: t, open: mv, high: mv, low: mv, close: mv, min: mn, qtySum: 0, n: 0 }; map.set(t, b); }
-    b.high = Math.max(b.high, mv); b.low = Math.min(b.low, mv); b.close = mv;
-    b.min = Math.min(b.min ?? mn, mn); b.qtySum += qty || 0; b.n += 1;
-  }
-  return [...map.values()].sort((a, b) => a.time - b.time);
 }
 
 function sma(bars, n) {
@@ -2015,37 +2153,88 @@ function sma(bars, n) {
   return out;
 }
 
+// the chart: candles of a timeframe from the app (/api/chart: built like the addon's item view),
+// with Auto, greyed timeframes that say when the item was last listed, and a true time axis
+const TF_KEYS = ['auto', '1h', '3h', '12h', '1d', '3d', '1w'];
+const TF_LABEL = { '1h': 'Candles of 1 hour', '3h': 'Candles of 3 hours', '12h': 'Candles of 12 hours', '1d': 'Candles of a day (24h, UTC)', '3d': 'Candles of 3 days', '1w': 'Candles of a week, from the Tuesday reset' };
+
+function spanText(secs) {
+  const d = secs / 86400;
+  return d >= 14 && d % 7 === 0 ? `${d / 7} weeks` : d >= 1 ? `${d} days` : `${secs / 3600} hours`;
+}
+
+function lastListedText(last) {
+  if (!last) return '';
+  const when = last[0] % 86400 === 0 ? new Date(last[0] * 1000).toLocaleDateString([], { day: 'numeric', month: 'short', timeZone: 'UTC' }) : fmtWhen(last[0]);
+  return `last listed ${when} at ${moneyText(last[1])}`;
+}
+
+// the timeframe buttons: Auto first; one with nothing in its window greyed, with when it last was listed
+function tfButtons(c) {
+  const lastHome = c.houses?.[c.house]?.last;
+  return TF_KEYS.map((k) => {
+    if (k === 'auto') {
+      return `<button type="button" data-v="auto" class="${c.auto ? 'on' : ''}" title="${esc(`The finest candles that show this item's moves${c.auto && c.tf ? `: ${c.tf} now` : ''}.`)}">Auto</button>`;
+    }
+    const t = c.timeframes.find((x) => x.key === k) || { has: false, span: 0 };
+    const tip = t.has ? `${TF_LABEL[k]}: ${t.shown} in view, the last ${spanText(t.span)}. Scroll left for older ones.`
+      : `Not listed in the last ${spanText(t.span)}${lastHome ? `; ${lastListedText(lastHome)}` : ''}.`;
+    return `<button type="button" data-v="${k}" class="${!c.auto && c.tf === k ? 'on' : ''}${t.has ? '' : ' greyed'}"${t.has ? '' : ' aria-disabled="true"'} title="${esc(tip)}">${k}</button>`;
+  }).join('');
+}
+
+function pickTimeframe(v) {
+  const dr = state.drawer;
+  if (!dr || !TF_KEYS.includes(v)) return;
+  const t = dr.chart?.timeframes?.find((x) => x.key === v);
+  if (v !== 'auto' && t && !t.has) return; // greyed: nothing in its window
+  dr.tf = v;
+  store('wowgold.tf', v);
+  renderChart();
+}
+
 function renderChart() {
-  if (!state.drawer?.data) return;
-  const dr = state.drawer, d = dr.data, el = $('#d-chart');
+  const dr = state.drawer;
+  if (!dr?.data) return;
+  const c = dr.chart;
+  if (c && c.key === dr.key && c.house === dr.house && c.ask === dr.tf) { drawChart(); return; }
+  loadChart();
+}
+
+async function loadChart() {
+  const dr = state.drawer;
+  const req = dr.chartReq = (dr.chartReq || 0) + 1;
+  let c;
+  try {
+    c = await api(`chart?key=${encodeURIComponent(dr.key)}&house=${dr.house}&tf=${dr.tf}`);
+  } catch (e) {
+    if (state.drawer === dr && dr.chartReq === req) $('#d-chart').innerHTML = stateBlock('error', "Couldn't load the chart", esc(e.message));
+    return;
+  }
+  if (state.drawer !== dr || dr.chartReq !== req) return; // closed, or another item, house or timeframe since
+  c.ask = dr.tf;
+  dr.chart = c;
+  drawChart();
+  if (dr.data) renderLines(dr.data); // houses not listed now say when they last were
+}
+
+function drawChart() {
+  const dr = state.drawer, c = dr.chart, el = $('#d-chart');
   if (chart) { chart.remove(); chart = null; }
   el.innerHTML = '';
-  const iv = dr.interval;
-  let bars;
-  const sold = new Map(), paid = new Map();
-  if (iv === '1d') {
-    bars = d.daily.filter((r) => r.close != null).map((r) => ({
-      time: r.day, open: r.open, high: r.high, low: r.low, close: r.close, min: r.min_low,
-      qtySum: r.qty_sum, n: r.points,
-    }));
-    d.daily.forEach((r) => sold.set(r.day, r.sold));
-    for (const [ts, units, value] of d.sales) {
-      const t = ts - (ts % 86400);
-      const a = paid.get(t) || [0, 0];
-      paid.set(t, [a[0] + units, a[1] + (value || 0)]);
-    }
-  } else {
-    const size = iv === '6h' ? 21600 : 0;
-    bars = bucketize(d.points, size);
-    for (const [ts, units, value] of d.sales) {
-      const t = size ? Math.floor(tzShift(ts) / size) * size : tzShift(ts);
-      sold.set(t, (sold.get(t) || 0) + units);
-      const a = paid.get(t) || [0, 0];
-      paid.set(t, [a[0] + units, a[1] + (value || 0)]);
-    }
-  }
-  if (bars.length < 2) {
-    el.innerHTML = stateBlock('empty', 'Not enough history to chart yet', 'Each hourly snapshot adds a point, so check back in a few hours.');
+  $('#d-hover').innerHTML = '';
+  $('#d-interval').innerHTML = tfButtons(c);
+  const hn = c.house_names || {};
+  const shown = dr.houses.filter((h) => c.houses[h]?.bars?.length);
+  el.classList.toggle('empty', !c.tf || !shown.length);
+  if (!c.tf || !shown.length) {
+    // nothing to chart: when each house last listed it, or since when it never was
+    const lasts = ['home', 'other', 'blackwater'].filter((h) => c.houses[h]?.last)
+      .map((h) => `${esc(hn[h] || houseName(h))}: ${esc(lastListedText(c.houses[h].last))}`);
+    const since = c.since ? ` since ${new Date(c.since * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' })}` : '';
+    el.innerHTML = lasts.length
+      ? stateBlock('empty', 'Not listed at any auction house in the last 60 days', lasts.join('<br>'))
+      : stateBlock('empty', `Never listed at an auction house${since}`, dr.data?.sources?.bop ? 'Binds when picked up: it can’t be sold at the auction house.' : '');
     $('#d-legend').innerHTML = '';
     return;
   }
@@ -2053,59 +2242,56 @@ function renderChart() {
     el.innerHTML = stateBlock('error', 'The chart library failed to load');
     return;
   }
+  const unit = c.base === 'h' ? 3600 : 86400;
+  const timeOf = (s) => { const t = (s * c.k + c.off) * unit; return c.base === 'h' ? tzShift(t) : t; };
   chart = LightweightCharts.createChart(el, {
     autoSize: true,
     layout: { background: { type: 'solid', color: '#0d0f13' }, textColor: '#8a909c', fontFamily: 'system-ui, sans-serif' },
     grid: { vertLines: { color: '#171b22' }, horzLines: { color: '#171b22' } },
     rightPriceScale: { borderColor: '#262b35', scaleMargins: { top: 0.08, bottom: 0.26 } },
-    timeScale: { borderColor: '#262b35', timeVisible: iv !== '1d', secondsVisible: false },
+    timeScale: { borderColor: '#262b35', timeVisible: c.base === 'h', secondsVisible: false },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
   });
   const priceFormat = { type: 'custom', formatter: moneyText, minMove: 1 };
   const legend = [];
-
+  const mainH = shown[0];
+  const bars = c.houses[mainH].bars;
+  const bySlot = new Map(bars.map((b) => [b[0], b]));
+  // every slot from the first candle to the end: a gap keeps its place on the time axis
+  const slots = [];
+  for (let s = Math.min(...shown.map((h) => c.houses[h].bars[0][0])); s <= c.end; s++) slots.push(s);
   const vol = chart.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' }, color: '#2b3546', lastValueVisible: false, priceLineVisible: false });
   chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
   const volMode = store('wowgold.vol') || 'sold';
   $$('#d-vol button').forEach((b) => b.classList.toggle('on', b.dataset.v === volMode));
-  if (volMode === 'sold') {
-    const times = [...new Set([...bars.map((b) => b.time), ...sold.keys()])].sort((a, b) => a - b);
-    vol.setData(times.map((t) => ({ time: t, value: sold.get(t) || 0 })));
-  } else {
-    vol.setData(bars.map((b) => ({ time: b.time, value: Math.round(b.qtySum / Math.max(1, b.n)) })));
+  vol.setData(slots.map((s) => { const b = bySlot.get(s); return b ? { time: timeOf(s), value: volMode === 'sold' ? b[7] : Math.round(b[6]) } : { time: timeOf(s) }; }));
+  legend.push(['#2b3546', volMode === 'sold' ? 'Units sold' : 'Units listed']);
+  const main = chart.addCandlestickSeries({ upColor: '#22c55e', downColor: '#ef4444', borderVisible: false, wickUpColor: '#22c55e', wickDownColor: '#ef4444', priceFormat });
+  main.setData(slots.map((s) => { const b = bySlot.get(s); return b ? { time: timeOf(s), open: b[1], high: b[2], low: b[3], close: b[4] } : { time: timeOf(s) }; }));
+  legend.push(['#22c55e', `${hn[mainH] || houseName(mainH)} (candles)`]);
+  // a stretch with no listing: a faint dotted line carrying the last close forward from the candle before it
+  const carry = carryLine(slots, bySlot).map((v, i) => (v == null ? { time: timeOf(slots[i]) } : { time: timeOf(slots[i]), value: v }));
+  if (carry.some((p) => p.value != null)) {
+    chart.addLineSeries({ color: 'rgba(255,255,255,.35)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, priceFormat, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false })
+      .setData(carry);
+    legend.push(['rgba(255,255,255,.35)', 'Not listed: last price carried']);
   }
-  legend.push(['#2b3546', volMode === 'sold' ? 'Estimated units sold' : 'Units listed']);
-
-  let main;
-  const mainName = (d.house_names || {})[dr.house] || houseName(dr.house);
-  if (iv === '1h') {
-    main = chart.addAreaSeries({ lineColor: '#e8b923', topColor: 'rgba(232,185,35,.25)', bottomColor: 'rgba(232,185,35,0)', lineWidth: 2, priceFormat });
-    main.setData(bars.map((b) => ({ time: b.time, value: b.close })));
-    legend.push(['#e8b923', `Market value, ${mainName}`]);
-  } else {
-    main = chart.addCandlestickSeries({ upColor: '#22c55e', downColor: '#ef4444', borderVisible: false, wickUpColor: '#22c55e', wickDownColor: '#ef4444', priceFormat });
-    main.setData(bars.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
-    legend.push(['#22c55e', `Market value, ${mainName} (candles)`]);
-  }
-  const median = d.current.hist_value ?? d.stats.median;
-  if (median) {
-    main.createPriceLine({ price: median, color: '#a3a3a3', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'median' });
-  }
+  const median = dr.data.current?.hist_value ?? dr.data.stats?.median;
+  if (median && mainH === dr.house) main.createPriceLine({ price: median, color: '#a3a3a3', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'median' });
   if ($('#d-min').getAttribute('aria-pressed') === 'true') {
-    const s = chart.addLineSeries({ color: '#94a3b8', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, priceFormat, lastValueVisible: false, priceLineVisible: false });
-    s.setData(bars.filter((b) => b.min != null).map((b) => ({ time: b.time, value: b.min })));
+    chart.addLineSeries({ color: '#94a3b8', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, priceFormat, lastValueVisible: false, priceLineVisible: false })
+      .setData(bars.filter((b) => b[5] > 0).map((b) => ({ time: timeOf(b[0]), value: b[5] })));
   }
-  const paidLine = [...paid.entries()].filter(([, [u, v]]) => u && v).sort((a, b) => a[0] - b[0]).map(([t, [u, v]]) => ({ time: t, value: v / u }));
-  if (paidLine.length > 1) {
+  const paid = bars.filter((b) => b[7] > 0 && b[8] > 0).map((b) => ({ time: timeOf(b[0]), value: b[8] }));
+  if (paid.length) {
     chart.addLineSeries({ color: '#34d399', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, priceFormat, lastValueVisible: false, priceLineVisible: false, pointMarkersVisible: true })
-      .setData(paidLine);
+      .setData(paid);
     legend.push(['#34d399', 'Average price buyers paid']);
   }
   if ($('#d-ma').getAttribute('aria-pressed') === 'true') {
-    const [a, b] = iv === '1h' ? [6, 24] : iv === '6h' ? [4, 12] : [7, 30];
-    const labels = iv === '1h' ? ['6 hour average', '24 hour average'] : iv === '6h' ? ['1 day average', '3 day average'] : ['7 day average', '30 day average'];
-    [[a, '#60a5fa', labels[0]], [b, '#c084fc', labels[1]]].forEach(([n, color, label]) => {
-      const data = sma(bars, n);
+    const closes = bars.map((b) => ({ time: timeOf(b[0]), close: b[4] }));
+    [[8, '#60a5fa', '8-candle average'], [24, '#c084fc', '24-candle average']].forEach(([n, color, label]) => {
+      const data = sma(closes, n);
       if (data.length > 1) {
         chart.addLineSeries({ color, lineWidth: 1.5, priceFormat, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false }).setData(data);
         legend.push([color, label]);
@@ -2114,17 +2300,59 @@ function renderChart() {
   }
   const HOUSE_COLOR = { home: '#fb923c', other: '#38bdf8', blackwater: '#f472b6' };
   if (state.status.profile.faction === 'alliance') { HOUSE_COLOR.home = '#38bdf8'; HOUSE_COLOR.other = '#fb923c'; }
-  dr.houses.slice(1).forEach((h) => {
-    if (!d.compare?.[h]) return;
-    const other = bucketize(d.compare[h].points, iv === '6h' ? 21600 : iv === '1d' ? 86400 : 0);
-    if (other.length > 1) {
-      chart.addLineSeries({ color: HOUSE_COLOR[h], lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Dashed, priceFormat, lastValueVisible: false, priceLineVisible: false })
-        .setData(other.map((b) => ({ time: b.time, value: b.close })));
-      legend.push([HOUSE_COLOR[h], d.compare[h].label]);
-    }
+  shown.slice(1).forEach((h) => {
+    chart.addLineSeries({ color: HOUSE_COLOR[h], lineWidth: 1.5, priceFormat, lastValueVisible: false, priceLineVisible: false })
+      .setData(c.houses[h].bars.map((b) => ({ time: timeOf(b[0]), value: b[4] })));
+    legend.push([HOUSE_COLOR[h], `${hn[h] || houseName(h)} (close)`]);
   });
-  chart.timeScale().fitContent();
-  $('#d-legend').innerHTML = legend.map(([c, l]) => `<span><i style="background:${c}"></i>${esc(l)}</span>`).join('');
+  // the window the addon shows; scroll left for the rest (14 days of hours, 400 days of days)
+  const visible = (c.timeframes.find((t) => t.key === c.tf) || {}).shown || slots.length;
+  chart.timeScale().setVisibleLogicalRange({ from: slots.length - visible - 0.5, to: slots.length - 0.5 }); // (fewer candles: room on the left)
+  // hover: the candle under the mouse, like the addon's
+  const others = new Map(shown.slice(1).map((h) => [h, new Map(c.houses[h].bars.map((b) => [timeOf(b[0]), b[4]]))]));
+  const bt = new Map(bars.map((b) => [timeOf(b[0]), b]));
+  chart.subscribeCrosshairMove((param) => {
+    const b = param && param.time != null ? bt.get(param.time) : null;
+    $('#d-hover').innerHTML = b ? candleText(c, b, [...others].filter(([, m]) => m.has(param.time)).map(([h, m]) => [hn[h] || houseName(h), m.get(param.time)])) : '';
+  });
+  $('#d-legend').innerHTML = legend.map(([col, l]) => `<span><i style="background:${col}"></i>${esc(l)}</span>`).join('');
+}
+
+// slots with no candle after one: the close carried forward (null elsewhere). A stretch starts at
+// the candle before it, unless that candle sits right after another stretch (one line can't jump).
+function carryLine(slots, bySlot) {
+  const out = slots.map(() => null);
+  let prev = null;
+  slots.forEach((s, i) => {
+    const b = bySlot.get(s);
+    if (b) { prev = b; return; }
+    if (!prev) return;
+    out[i] = prev[4];
+    if (i > 0 && bySlot.get(slots[i - 1]) && !(i > 1 && out[i - 2] != null)) out[i - 1] = prev[4];
+  });
+  return out;
+}
+
+// the hover line of one candle: its span, open and close, high and low, cheapest, sold, paid, listed
+function candleText(c, b, others = []) {
+  const parts = [`<b>${esc(candleSpan(c, b[0]))}</b>`, `Open / close ${money(b[1])} / ${money(b[4])}`, `High / low ${money(b[2])} / ${money(b[3])}`];
+  if (b[5] > 0) parts.push(`Cheapest ${money(b[5])}`);
+  parts.push(`Units sold ${num(b[7])}`);
+  if (b[8] > 0) parts.push(`Buyers paid (avg) ${money(b[8])}`);
+  if (b[6] > 0) parts.push(`Listed (avg) ${num(Math.round(b[6]))}`);
+  others.forEach(([name, v]) => parts.push(`${esc(name)} close ${money(v)}`));
+  return parts.join(' · ');
+}
+
+// a candle's time span in its timeframe's terms ("3 Dec 14:00–17:00", "3–5 Dec", "week of 3 Dec")
+function candleSpan(c, s) {
+  const unit = c.base === 'h' ? 3600 : 86400;
+  const t = (s * c.k + c.off) * unit;
+  const day = (x) => new Date(x * 1000).toLocaleDateString([], { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  if (c.base === 'h') return `${fmtWhen(t)}–${fmtTime(t + c.k * 3600)}`;
+  if (c.k === 1) return day(t);
+  if (c.k === 7) return `week of ${day(t)}`;
+  return `${day(t)} – ${day(t + (c.k - 1) * 86400)}`;
 }
 
 function renderBookFor(d, house) {
@@ -2138,17 +2366,81 @@ function renderBookFor(d, house) {
 }
 
 function renderWhere(d) {
-  const w = d.sell_where, el = $('#d-where');
-  if (!w) { el.hidden = true; return; }
-  el.hidden = false;
+  const w = d.sell_where, el = $('#d-where-body');
+  $('#d-where').hidden = !w;
+  if (!w) return;
   el.className = `d-where ${w.tone || ''}`;
   const hn = d.house_names || {};
   const row = (label, x) => !x ? '' : `<tr><td>${esc(label)}</td><td>${x.price ? money(x.price) : '—'}</td><td>${x.sold_per_day != null ? perDay(x.sold_per_day) : '<span class="muted">not watched yet</span>'}</td><td class="minor">${x.sales != null ? num(x.sales) : '—'}</td><td class="minor">${x.expected_sold != null ? `${Math.round(100 * (x.sell_through || 0))}%` : '—'}</td><td>${x.value != null ? money(x.value) : '—'}</td><td class="minor">${num(x.listed || 0)}</td></tr>`;
   const o = w.other;
   const otherNote = o && (o.price || o.sold_per_day) ? infoButton(`${hn.other || 'Other faction'}`, `<p>${esc(hn.other || 'Other faction')}: ${o.price ? money(o.price) : 'not listed'}${o.sold_per_day ? `, ${perDay(o.sold_per_day)} sold a day` : ''}. Blackwater buyers are mostly the other faction, so its prices cap what Blackwater pays. Shown for comparison only.</p>`) : '';
-  el.innerHTML = `<b>Where to sell${w.units > 1 ? ` your ${num(w.units)}` : ''}:</b> ${esc(w.verdict)} ${otherNote}
+  el.innerHTML = `${w.units > 1 ? `<b>Your ${num(w.units)}:</b> ` : ''}${esc(w.verdict)} ${otherNote}
     <table><thead><tr><th></th><th>List at</th><th>Sold / day</th><th class="minor" title="Hours with sales in the date range">Sales seen</th><th class="minor" title="Chance a posting sells within ${w.hours}h (cautious sales rate, cheaper listings go first)">Sells in ${w.hours}h</th><th title="Expected net within ${w.hours}h after the cut and lost deposits">Expected</th><th class="minor">Listed now</th></tr></thead>
     <tbody>${row(hn.home || 'Your faction', w.home)}${row(hn.blackwater || 'Blackwater', w.blackwater)}</tbody></table>`;
+}
+
+// the drawer's top, in the order of the addon's item view: the item's facts on one line, then a
+// line a house (value, cheapest, buyers paid, sold a day, listed), then how sure the numbers are
+const BIND_TEXT = { ON_ACQUIRE: 'binds when picked up', ON_EQUIP: 'binds when equipped', ON_USE: 'binds when used', TO_BNETACCOUNT: 'binds to your account' };
+const grey = (s) => `<span class="muted">${s}</span>`;
+
+function itemFactsLine(d) {
+  const it = d.item || {};
+  const parts = [];
+  if (it.quality) parts.push(`<span class="q-${esc(it.quality)}">${esc(it.quality[0] + it.quality.slice(1).toLowerCase())}</span>`);
+  if (it.item_class) parts.push(grey(esc(it.item_subclass && it.item_subclass !== it.item_class ? `${it.item_class}, ${it.item_subclass}` : it.item_class)));
+  if (it.level) parts.push(`${grey('item level')} ${it.level}`);
+  if (BIND_TEXT[it.binding]) parts.push(grey(BIND_TEXT[it.binding]));
+  if (it.stackable) parts.push(grey('stacks'));
+  if (it.sell_price) parts.push(`${grey('a merchant pays')} ${money(it.sell_price)}`);
+  else if (it.sell_price === 0) parts.push(grey('no merchant buys it'));
+  if (d.variant) parts.push(grey(`variant ${esc(d.key.split(':').slice(1).join(':'))}`));
+  parts.push(grey(`item ${esc(it.id)}`));
+  return parts.join(grey(' · '));
+}
+
+function renderLines(d) {
+  const dr = state.drawer, hn = d.house_names || {};
+  const lines = ['home', 'other', 'blackwater'].filter((h) => d.compare?.[h]).map((h) => {
+    const c = d.compare[h].current || {};
+    const name = `${houseSwatch(h)}<b>${esc(hn[h] || houseName(h))}</b>`;
+    const tip = [hn[h] || houseName(h)];
+    let parts;
+    if (c.price != null || c.min_price != null || c.qty) {
+      parts = [`${grey('value')} ${money(c.price)}`, `${grey('cheapest')} ${money(c.min_price)}`];
+      if (c.sold_price) parts.push(`${grey('buyers paid')} ${money(c.sold_price)}`);
+      parts.push(c.sold_per_day ? `${perDay(c.sold_per_day)} ${grey('sold a day')}` : grey(c.exposure_h ? `no sales in ${Math.round(c.exposure_h)}h` : 'no sales seen'));
+      if (c.qty) parts.push(`${num(c.qty)} ${grey('listed')}`);
+      if (c.listings) tip.push(`${c.listings} prices listed`);
+      if (h === dr?.house && d.current?.recent_sold) tip.push(`Buyers paid in the last 24 hours: ${moneyText(d.current.recent_sold)}`);
+      if (c.exposure_h) tip.push(`Watched for ${Math.round(c.exposure_h)} hours`);
+    } else {
+      const last = dr?.chart?.houses?.[h]?.last;
+      parts = [grey(last ? `not listed now; ${esc(lastListedText(last))}` : 'not listed now')];
+    }
+    return `<div class="d-line${h === dr?.house ? ' main' : ''}" title="${esc(tip.join('\n'))}">${name} ${parts.join(grey(' · '))}</div>`;
+  });
+  const ev = d.current?.evidence, here = esc(hn[dr?.house] || houseName(dr?.house || 'home'));
+  const sure = ev === 'sold' ? `<span class="up">Proven</span>${grey(`: sales seen at ${here}`)}`
+    : ev === 'no-sales' ? `<span class="down">Nobody bought it</span>${grey(' at the prices listed')}`
+      : d.current?.price != null ? `<span class="caution">Unproven</span>${grey(': priced from what sellers ask')}` : '';
+  if (sure) lines.push(`<div class="d-line" title="Proven: the app saw units bought (not cancelled) between its hourly snapshots.&#10;Unproven: priced from what sellers ask; nobody may buy at that price.">${sure}</div>`);
+  $('#d-lines').innerHTML = lines.join('');
+}
+
+// Sources: where the item comes from, as rows (name left, number right, more on hover)
+function renderSources(d) {
+  const s = d.sources || {};
+  const row = (left, right, tip) => `<div class="row-item"${tip ? ` title="${esc(tip)}"` : ''}><div class="row-main"><span>${left}</span></div><span class="row-num">${right}</span></div>`;
+  const chance = (x) => `${(x * 100).toFixed(x < 0.01 ? 2 : 1)}%`;
+  const rows = [];
+  if (s.vendor) rows.push(row(`${esc(s.vendor.name)} ${grey('sells it')}`, money(s.vendor.price), 'A merchant sells it for this'));
+  if (s.craft) rows.push(row(`${esc(s.craft.profession)}${s.craft.skill ? ` ${s.craft.skill}` : ''} ${grey('crafts it')}`, money(s.craft.cost), 'What the materials cost now: bought, from a merchant or crafted, the cheapest'));
+  (s.drops || []).forEach((x) => rows.push(row(`<span class="item" data-creature="${esc(x.npc)}" data-creature-name="${esc(x.name)}">${esc(x.name)}</span> ${grey('drops it')}`, chance(x.chance), 'Chance a kill. Click for its drops, spawns and more')));
+  if (s.world) rows.push(row(`World drop ${grey(`from creatures of level ${s.world} and up`)}`, '', 'A random drop from any creature of about this level'));
+  (s.containers || []).forEach((x) => rows.push(row(`<span class="item" data-item="${esc(x.id)}">${esc(x.name)}</span> ${grey('holds it')}`, chance(x.chance), 'Chance an opened one has it. Click to open its view')));
+  (s.quests || []).forEach((q) => rows.push(row(`${esc(q)} ${grey('quest reward')}`, '', '')));
+  $('#d-sources').innerHTML = rows.join('') || `<p class="muted small">${s.bop ? 'Binds when picked up; no known source.' : 'No known source: not sold by merchants, crafted or dropped.'}</p>`;
 }
 
 function renderBook(book, total) {
@@ -2359,6 +2651,7 @@ function wire() {
   $('#cred-form').onsubmit = saveCredentials;
   $('#f-region').onchange = saveRegion;
   $('#f-bg').onchange = toggleBackground;
+  $('#f-feed').onchange = toggleFeed;
 
   $('#d-close').onclick = closeDrawer;
   $('#c-close').onclick = closeCreature;
@@ -2368,10 +2661,7 @@ function wire() {
     if (state.drawer) closeDrawer(); else if (state.creature) closeCreature();
   });
   $('#d-star').onclick = () => state.drawer && toggleStar(state.drawer.key);
-  $('#d-interval').onclick = (e) => {
-    const b = e.target.closest('button'); if (!b || !state.drawer) return;
-    state.drawer.interval = b.dataset.v; store('wowgold.interval', b.dataset.v); renderDrawer();
-  };
+  $('#d-interval').onclick = (e) => { const b = e.target.closest('button'); if (b) pickTimeframe(b.dataset.v); };
   $('#d-houses').onclick = (e) => { const b = e.target.closest('[data-dhouse]'); if (b) toggleDrawerHouse(b.dataset.dhouse); };
   $('#d-book-house').onclick = (e) => {
     const b = e.target.closest('button'); if (!b || !state.drawer?.data) return;
@@ -2405,6 +2695,18 @@ function wire() {
     setDateRange({ preset: 'custom', from: f ? Math.floor(new Date(f) / 1000) : null, to: t ? Math.floor(new Date(t) / 1000) + 59 : null });
   };
   $('#date-cancel').onclick = () => { $('#date-panel').hidden = true; $('#date-custom').hidden = true; };
+  // the first-start setup: a pick re-draws its step, the buttons move between steps
+  $('#first-setup').onclick = (e) => {
+    const pick = e.target.closest('[data-pick] button');
+    if (pick && state.setup) {
+      const k = pick.parentElement.dataset.pick;
+      state.setup[k] = k === 'ruleset' ? Number(pick.dataset.v) : pick.dataset.v;
+      renderSetup();
+      return;
+    }
+    const b = e.target.closest('[data-fs]');
+    if (b && !b.disabled) setupAction(b.dataset.fs);
+  };
 }
 
 async function appAction(action) {
@@ -2455,6 +2757,7 @@ async function init() {
   const [hashTab, hashItem] = decodeURIComponent(location.hash.slice(1)).split('/item:');
   showTab(landingTab(st, hashTab));
   if (hashItem) openItem(hashItem);
+  if (st.setup_needed) openSetup(); // a new profile: ruleset, faction, then the API key
   window.addEventListener('hashchange', () => {
     const [t, item] = decodeURIComponent(location.hash.slice(1)).split('/item:');
     if (t && t !== state.tab && (TABS.includes(t) || OLD_TABS[t])) showTab(t);
@@ -2513,7 +2816,8 @@ function rangeDetails(dr) {
     .map(([k, h]) => `<li>${houseSwatch(k)}${esc(houseName(k))}: ${num(h.snapshots)} snapshots${h.from ? `, ${fmtWhen(h.from)} → ${fmtWhen(h.to)}` : ''}</li>`).join('');
   return `<p>Prices are pulled from the ${esc(dr.source || 'Blizzard auction house API')}, one snapshot an hour per auction house.</p>`
     + (per ? `<ul>${per}</ul>` : '<p>No snapshots in your date range.</p>')
-    + (dr.newest ? `<p>Newest snapshot: ${fmtWhen(dr.newest)} (${ago(dr.newest)}). Prices count as live for 2 hours.</p>` : '');
+    + (dr.newest ? `<p>Newest snapshot: ${fmtWhen(dr.newest)} (${ago(dr.newest)}). Prices count as live for 2 hours.</p>` : '')
+    + (dr.shared ? `<p>Shared prices: last hour ${fmtTime(dr.shared)}. They fill the hours this PC missed.</p>` : '');
 }
 
 function rangeChip(dr) {
@@ -2523,20 +2827,39 @@ function rangeChip(dr) {
   return `${badge('warn', `Showing ${fmtDay(dr.from)} to ${fmtDay(dr.to)}, not today`, 'Your date range is on: every view uses only those snapshots.')} <button type="button" class="btn ghost small" data-act="all-dates">Show all dates</button>`;
 }
 
+// no key and no prices yet, with the shared prices on: what they are doing
+function feedBanner(st) {
+  const f = st.feed;
+  if (st.has_credentials || !f || !f.on || f.covered === false) return null;
+  const at = f.next_at ? fmtTime(f.next_at) : null;
+  if (st.job && st.job.running) return { kind: 'loading', title: 'Downloading the past 7 days of prices', body: esc(st.job.message || '') };
+  if (f.error) return { kind: 'stale', title: "Can't reach the shared prices", body: `Check your internet connection: the app tries again${at ? ` at ${at}` : ' soon'}.`, action: st.remote_session ? null : { act: 'refresh', label: 'Try again', icon: 'refresh' } };
+  return { kind: 'loading', title: 'Getting the shared prices', body: `The app checks${at && f.checked_at ? ` again at ${at}` : ' in a moment'}.` };
+}
+
 function bannerFor(st, dr) {
   const remote = !!st.remote_session;
   const setup = remote ? null : { act: 'setup', label: 'Open Settings', icon: 'settings', primary: true };
+  const shared = !st.has_credentials && st.feed && st.feed.on && st.feed.covered !== false;
   if (!dr || !dr.newest) {
+    if (st.houses && shared) return feedBanner(st);
     if (st.houses && !st.has_credentials) return { kind: 'setup', title: 'Add your Blizzard API key', body: `The app needs it to download auction snapshots (about 2 minutes to set up).${remote ? ' Add it in Settings on your PC.' : ''}`, action: setup };
     if (st.job && st.job.running) return { kind: 'loading', title: 'Downloading the first auction snapshot', body: `${esc(st.job.message || '')} The first one takes a few minutes.` };
     return null;
   }
   if (dr.live) {
-    if (!st.has_credentials) return { kind: 'setup', title: 'Add your Blizzard API key', body: `These prices come with the app and stop at ${fmtWhen(dr.newest)}: the app needs a key to download newer snapshots (about 2 minutes to set up).${remote ? ' Add it in Settings on your PC.' : ''}`, action: setup };
+    if (!st.has_credentials && !dr.shared) return { kind: 'setup', title: 'Add your Blizzard API key', body: `These prices come with the app and stop at ${fmtWhen(dr.newest)}: the app needs a key to download newer snapshots (about 2 minutes to set up).${remote ? ' Add it in Settings on your PC.' : ''}`, action: setup };
     return state.liveAgain ? { kind: 'live', title: 'Live again', body: `Prices are current: newest snapshot ${ago(dr.newest)}.`, close: 'live-ok' } : null;
   }
   // the dates are in the data bar above: the banner says why, in a few words
   const span = dr.from ? '' : 'Your date range has no snapshots in it.';
+  if (shared) {
+    const f = st.feed, at = f.next_at ? fmtTime(f.next_at) : null;
+    const title = `Not live: newest snapshot ${fmtWhen(dr.newest)} (${ago(dr.newest)})`;
+    if (st.job && st.job.running) return { kind: 'loading', title, body: `${span} Catching up now: ${esc(st.job.message || 'downloading')}.`.trim() };
+    if (f.error) return { kind: 'stale', title, body: `${span} Can't reach the shared prices; the app tries again${at ? ` at ${at}` : ' soon'}.`.trim() };
+    return { kind: 'stale', title, body: `${span} The shared prices have no newer hour yet; the app checks again${at ? ` at ${at}` : ' soon'}.`.trim() };
+  }
   if (!st.has_credentials) {
     return { kind: 'setup', title: 'Prices from the snapshot that came with the app', body: `${dr.from ? `From ${fmtDay(dr.from)} to ${fmtDay(dr.to)}, not today.` : 'Your date range has no snapshots in it.'} ${remote ? 'Add your API key in Settings on your PC for current prices.' : 'Add your API key for current prices.'}`, action: setup };
   }
@@ -2760,7 +3083,8 @@ function craftReagents(r) {
 function craftExpand(r) {
   const notes = [
     r.raw_value ? `<div class="note-line">${icon('gold')}<span>Selling these materials raw would net about ${money(r.raw_value)} per craft; crafting turns them into ${money(r.value)} (${r.vs_raw >= 0 ? `<span class="up">${money(r.vs_raw)} more</span>` : `<span class="down">${money(-r.vs_raw)} less</span>`}).</span></div>` : '',
-    r.teach_item ? `<div class="note-line">${icon('learn')}<span>Learned from <span class="item q-${esc(r.teach_item.quality)}" data-item="${esc(String(r.teach_item.item_id))}">${esc(r.teach_item.name)}</span>${r.teach_item.price ? ` (on the auction house from ${money(r.teach_item.price)})` : ''}. Check you know this recipe before buying reagents.</span></div>` : '',
+    r.teach_item ? `<div class="note-line">${icon('learn')}<span>Learned from <span class="item q-${esc(r.teach_item.quality)}" data-item="${esc(String(r.teach_item.item_id))}">${esc(r.teach_item.name)}</span>${r.teach_item.price ? ` (on the auction house from ${money(r.teach_item.price)})` : ''}.${r.teach_item.where ? ` ${esc(r.teach_item.where)}.` : ''} Check you know this recipe before buying reagents.</span></div>`
+      : r.learn ? `<div class="note-line">${icon('learn')}<span>${esc(r.learn)}.${r.learn === 'Not on Forever' ? ' No trainer or recipe teaches it on WoW: Forever.' : ''}</span></div>` : '',
     r.station ? `<div class="note-line">${icon('craft')}<span>Needs a <b>${esc(r.station)}</b> nearby.</span></div>` : '',
     r.cooldown_h ? `<div class="note-line">${icon('time')}<span>${r.cooldown_h}h cooldown${r.cooldown_group ? `, shared with other ${esc(r.cooldown_group)} recipes` : ''}: one craft per cooldown.</span></div>` : '',
   ].join('');

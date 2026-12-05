@@ -86,13 +86,13 @@ def _fields(s):
     return out
 
 
-def read_tables(lines):
+def read_tables(lines, tables=TABLES):
     """{table: (columns, rows)} for the tables needed, from the dump's lines."""
     cols, rows, cur = {}, defaultdict(list), None
     for line in lines:
         m = re.match(r"CREATE TABLE `(\w+)`", line)
         if m:
-            cur = m.group(1) if m.group(1) in TABLES else None
+            cur = m.group(1) if m.group(1) in tables else None
             if cur:
                 cols[cur] = []
             continue
@@ -100,12 +100,12 @@ def read_tables(lines):
             cols[cur].append(line.split("`")[1])
             continue
         m = re.match(r"INSERT INTO `(\w+)` VALUES (.*)", line)
-        if m and m.group(1) in TABLES:
+        if m and m.group(1) in tables:
             rows[m.group(1)] += _values(m.group(2).rstrip().rstrip(";"))
-    missing = [t for t in TABLES if t not in cols]
+    missing = [t for t in tables if t not in cols]
     if missing:
         raise SystemExit(f"the dump has no {', '.join(missing)} table (format changed?)")
-    return {t: (cols[t], rows[t]) for t in TABLES}
+    return {t: (cols[t], rows[t]) for t in tables}
 
 
 def stock(tables):

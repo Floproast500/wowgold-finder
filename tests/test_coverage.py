@@ -130,6 +130,30 @@ class SeenInGame(unittest.TestCase):
         marks = gaps["no elite or rare mark in any source (the addon records it in game)"]["examples"]
         self.assertEqual(marks, [200003])  # 200001 was seen in game
 
+    def test_creatures_with_no_3d_model(self):
+        """The encyclopedia's creatures: a model shipped, noted in game or a classic look-alike's counts;
+        the rest are a named gap. (A creature placed nowhere isn't in the encyclopedia.)"""
+        db = fresh_db("m.db")
+        db.many("INSERT INTO creatures (id, name, min_lv, max_lv, rank) VALUES (?,?,?,?,?)",
+                [(n, f"Creature {n}", 30, 30, 0) for n in (200001, 200002, 200003, 200004)])
+        db.many("INSERT INTO creature_spawns VALUES (?, 1429, 400, 300)", [(n,) for n in (200001, 200002, 200003)])
+        db.x("INSERT INTO creature_models VALUES (200001, 6100, 1)")
+        keep = staticdata._DISPLAYS, staticdata._LOOKALIKES
+        staticdata._DISPLAYS, staticdata._LOOKALIKES = {2000: [4500]}, {200002: 7700}
+        try:
+            conn = sqlite3.connect(db.path)
+            self.addCleanup(conn.close)
+            rep = coverage.audit_creatures(conn).to_dict(examples=100)
+        finally:
+            staticdata._DISPLAYS, staticdata._LOOKALIKES = keep
+        none = rep["exceptions"]["no 3D model in any source (the addon records it in game)"]
+        self.assertIn(200003, none["examples"])
+        self.assertFalse({2000, 200001, 200002, 200004} & set(none["examples"]))
+        self.assertTrue(none["why"])
+        models = next(n for n in rep["notes"] if "3D models of the encyclopedia's creatures" in n)["3D models of the encyclopedia's creatures"]
+        self.assertEqual((models["shipped"], models["noted in game"], models["classic look-alike"]), (1, 1, 1))
+        self.assertEqual(models["none"], none["n"])
+
 
 class QuestsStartedByItems(unittest.TestCase):
     def test_objects_containers_and_quest_rewards_place_the_start(self):

@@ -23,13 +23,28 @@ SNAPSHOT_DIR = Path(os.environ.get("WOWGOLD_SNAPSHOT_DIR", config.ROOT / "snapsh
 MANIFEST = "manifest.json"
 PART_BYTES = 90 * 1024 * 1024        # GitHub refuses files over 100 MB
 CACHE_TABLES = ("terrain_tiles",)    # rebuilt or shipped separately: not worth the space
-CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_error", "thresholds_error")
+# Every key the app writes to the kv table is in exactly one of these three lists (a test checks the
+# code for new keys): kept in the snapshot (the market and the game data it goes with), a cache
+# (rebuilt, or an error worth retrying), or yours.
+MARKET_KV = ("rulesets:%", "house_index:%", "last_refresh", "last_refresh:%", "feed:%", "vanished:%",
+             "listings_ts:%",
+             "daily_sold_recounted", "signal_scoring_version", "thresholds_meta", "no_vendor_checked", "quest_api_at",
+             "foreverdb_meta", "nav")
+# (learned_pack: which pack of in-game facts was merged; a fresh install merges the shipped one again)
+CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_error", "thresholds_error",
+            "nav_error", "recipe_meta_error", "bonus_names_error", "item_sparse_error", "papertrade_error",
+            "learned_pack",
+            "shared:%")  # this copy's shared-prices state (switch, downloads, checks)
 # yours, not the market's: your profile (character, gold, where you are, party), alerts, quest
-# results, kill speed, XP, bags, the spots you gathered and your Plan's paper trades. A fresh
-# install starts without them.
-PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan_log", "own_buys")
+# results, kill speed, XP, bags, the spots you gathered and your Plan's paper trades, the app's own
+# update checks, the flight paths you know, your skill caps and the names of players in your party
+# or raid. A fresh install starts without them. What your addon recorded at trainers, merchants and
+# corpses (with when) is yours too: the shipped pack (learned.json.gz) carries the same facts, timeless.
+PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan_log", "own_buys",
+                   "loot_seen", "trainer_services", "vendor_seen")
 PERSONAL_KV = ("addon", "alert_state:%", "alerts_stamp", "alerts_error", "quest_results", "combat_stats", "xp_state",
-               "xp_calibration", "bag_items", "chart_wanted")
+               "xp_calibration", "bag_items", "chart_wanted", "update_check", "update_result", "flights", "prof_caps",
+               "party_roster_tried")
 
 
 def _summary(conn):

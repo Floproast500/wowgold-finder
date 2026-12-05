@@ -105,6 +105,7 @@ function ns.RangeLines(now)
   local lines = { "Where these prices come from" }
   lines[#lines + 1] = string.format("%s: hourly snapshots from %s to %s.", r.source or "Blizzard auction house API",
     date("%d %b %Y %H:%M", r.from), date("%d %b %Y %H:%M", r.to))
+  if r.shared then lines[#lines + 1] = "Shared prices: last hour " .. date("%H:%M", r.shared) end
   for _, h in ipairs({ "home", "other", "blackwater" }) do
     if r.snaps and r.snaps[h] then lines[#lines + 1] = string.format("%s: %d snapshots", labels[h] or h, r.snaps[h]) end
   end

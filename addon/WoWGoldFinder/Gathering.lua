@@ -430,6 +430,59 @@ ns.On("LOOT_OPENED", function()
   if ns.GatheredAt then ns.GatheredAt(map, mx, my) end
 end)
 
+-- what creatures drop (a corpse's loot window): {[npc] = {k = corpses looted, i = {[item] = corpses
+-- that had it}}}. WoW: Forever's own creatures have no loot in any database; the app fills them in.
+-- Skinning and pick pocket open the same window on a creature: those aren't its drops.
+local NOT_DROPS = { [8613] = true, [8617] = true, [8618] = true, [10768] = true, [921] = true,
+  [2575] = true, [2576] = true, [3564] = true, [10248] = true, [2366] = true, [2368] = true, [3570] = true, [11993] = true }
+local lootedCorpses, nLooted, notDropsAt, nCreatures = {}, 0, -100, nil
+ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spell)
+  if unit == "player" and NOT_DROPS[ns.Plain(spell)] then notDropsAt = GetTime() end
+end)
+ns.On("LOOT_OPENED", function()
+  if not ns.db or not ns.FeatureOn("recordLoot") or not GetNumLootItems or not GetLootSourceInfo then return end
+  if GetTime() - notDropsAt < 3 then return end
+  local corpses = {}
+  for slot = 1, (ns.Plain(GetNumLootItems()) or 0) do
+    local link = GetLootSlotLink and ns.Plain(GetLootSlotLink(slot))
+    local item = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil  -- nil: money
+    local src = { pcall(GetLootSourceInfo, slot) }  -- guid, count, guid, count... (one per corpse)
+    for k = 2, #src, 2 do
+      local guid = src[1] and ns.Plain(src[k])
+      local npc = ns.NpcOf(guid)
+      if npc and not lootedCorpses[guid] then
+        corpses[guid] = corpses[guid] or { npc = npc, i = {} }
+        if item then corpses[guid].i[item] = true end
+      end
+    end
+  end
+  ns.db.loot = ns.db.loot or {}
+  for guid, corpse in pairs(corpses) do
+    lootedCorpses[guid], nLooted = true, nLooted + 1  -- the same corpse opened again counts once
+    if nLooted > 500 then lootedCorpses, nLooted = { [guid] = true }, 1 end
+    local rec = ns.db.loot[corpse.npc]
+    if not rec and not nCreatures then
+      nCreatures = 0
+      for _ in pairs(ns.db.loot) do nCreatures = nCreatures + 1 end
+    end
+    if not rec and nCreatures < 3000 then  -- (at most 3000 kinds of creature)
+      rec, nCreatures = { k = 0, i = {} }, nCreatures + 1
+      ns.db.loot[corpse.npc] = rec
+    end
+    if rec then
+      rec.k = rec.k + 1
+      local kinds = 0
+      for _ in pairs(rec.i) do kinds = kinds + 1 end
+      for item in pairs(corpse.i) do
+        if rec.i[item] or kinds < 80 then
+          if not rec.i[item] then kinds = kinds + 1 end
+          rec.i[item] = (rec.i[item] or 0) + 1
+        end
+      end
+    end
+  end
+end)
+
 ns.AddTab("gathering", "Gathering", build, refresh, 2)
 ns.On("WGF_ZONE", ns.RefreshOpen)
 ns.On("WGF_SKILLS", ns.RefreshOpen)

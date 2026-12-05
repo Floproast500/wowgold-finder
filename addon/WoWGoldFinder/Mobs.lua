@@ -158,6 +158,31 @@ function ns.MobMoves(m)
   return out
 end
 
+-- the app's models in a packed creature string (its last field, "id.id...~look-alike"): the IDs, and
+-- the look-alike's; nil for an older Bestiary.lua, which has none there
+local function packedModels(s)
+  if type(s) ~= "string" then return nil end
+  local ids, alike = s:match("|([%d%.]*)~?(%d*)$")
+  return ids, alike
+end
+ns.PackedModels = packedModels
+
+-- its 3D models (display IDs, for SetDisplayInfo): {the one the addon saw in game, then the app's},
+-- and the model of the classic creature a WoW: Forever creature is named after (or nil): the last
+-- resort when the game draws nothing for it. Read without decoding the rest of the creature.
+function ns.MobDisplays(npc)
+  local out = {}
+  local seen = ns.db and ns.db.mobModels and ns.db.mobModels[npc]
+  if type(seen) == "number" and seen > 0 then out[1] = seen end
+  local b = ns.Bestiary()
+  local ids, alike = packedModels(b and b.mobs[npc])
+  for id in (ids or ""):gmatch("%d+") do
+    id = tonumber(id)
+    if id ~= out[1] then out[#out + 1] = id end
+  end
+  return out, tonumber(alike or "")
+end
+
 function ns.MobLevelText(m)
   if not m.min then return "?" end
   if m.max and m.max ~= m.min then return m.min .. "-" .. m.max end
@@ -575,6 +600,235 @@ ns.RecordUnit = recordUnit
 ns.On("PLAYER_TARGET_CHANGED", function() recordUnit("target") end)
 ns.On("UPDATE_MOUSEOVER_UNIT", function() recordUnit("mouseover") end)
 ns.On("NAME_PLATE_UNIT_ADDED", recordUnit)
+
+-------------------------------------------------------------------------------
+-- creatures' 3D models. The app ships the display ID of every classic creature; WoW: Forever's own
+-- creatures have none, so the model of one you target or mouse over is noted here (Settings: Record
+-- creature models) and the app adds it to the encyclopedia. Kept as {npc = display ID}.
+-------------------------------------------------------------------------------
+local MAX_MOB_MODELS = 3000
+local mobModelCount
+local probe        -- a hidden model that reads a unit's display ID
+local probed = {}  -- creatures whose unit had no model this session: not tried again
+
+-- the display ID on a unit; or nil, and true when the game hides it just now (in combat, instances)
+local function unitDisplay(unit)
+  if not probe then
+    probe = CreateFrame("PlayerModel", nil, UIParent)
+    probe:SetSize(1, 1)
+    probe:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 0)
+    probe:SetAlpha(0)
+    if probe.EnableMouse then probe:EnableMouse(false) end
+  end
+  local hidden = false
+  -- hidden first; shown (invisible) if a hidden model doesn't load the unit
+  for _, shown in ipairs({ false, true }) do
+    probe:SetShown(shown)
+    local ok, set = pcall(probe.SetUnit, probe, unit)
+    local okd, id = pcall(probe.GetDisplayInfo, probe)
+    pcall(probe.ClearModel, probe)
+    hidden = hidden or not ok or (okd and issecretvalue and issecretvalue(id)) or false
+    id = okd and ns.Plain(id) or nil
+    if ok and ns.Plain(set) ~= false and type(id) == "number" and id > 0 then
+      probe:Hide()
+      return id
+    end
+  end
+  probe:Hide()
+  return nil, hidden
+end
+
+local function learnModel(unit)
+  if not ns.db or not ns.FeatureOn("recordModels") then return end
+  unit = ns.Plain(unit)
+  if type(unit) ~= "string" then return end
+  local okp, isPlayer = pcall(UnitIsPlayer, unit)
+  if not okp or ns.Plain(isPlayer) ~= false then return end
+  local okg, guid = pcall(UnitGUID, unit)
+  local npc = okg and ns.NpcOf(ns.Plain(guid))
+  local b = ns.Bestiary()
+  -- only the encyclopedia's creatures it has no model for
+  if not npc or probed[npc] or not (b and b.mobs[npc]) or #ns.MobDisplays(npc) > 0 then return end
+  local all = ns.db.mobModels or {}
+  ns.db.mobModels = all
+  if not mobModelCount then
+    mobModelCount = 0
+    for k in pairs(all) do
+      local s = b.mobs[k]
+      -- the app has it now: no need to keep it
+      if (packedModels(s) or "") ~= "" then all[k] = nil else mobModelCount = mobModelCount + 1 end
+    end
+  end
+  if mobModelCount >= MAX_MOB_MODELS then return end
+  local id, hidden = unitDisplay(unit)
+  if not id then
+    if not hidden then probed[npc] = true end  -- (a hidden one is tried again later)
+    return
+  end
+  all[npc] = id
+  mobModelCount = mobModelCount + 1
+end
+ns.LearnModel = learnModel
+ns.On("PLAYER_TARGET_CHANGED", function() learnModel("target") end)
+ns.On("UPDATE_MOUSEOVER_UNIT", function() learnModel("mouseover") end)
+
+-------------------------------------------------------------------------------
+-- a creature's 3D model in a box (drag to turn it, wheel to zoom). Drawn by its display ID
+-- (SetDisplayInfo, as Blizzard's own UI does: any creature, seen nearby or not), the next ID when
+-- one doesn't draw. With none known, the game is asked about the creature (a tooltip query) and
+-- SetCreature tried again until it draws. A spinner shows while it loads. If nothing has loaded
+-- after a few seconds, a WoW: Forever creature named after a classic one gets that one's model
+-- (its hover says so); otherwise the box says there's no model: never an empty box.
+-------------------------------------------------------------------------------
+local MODEL_WAIT = 5        -- seconds before the box says there's no model
+local DISPLAY_WAIT = 1.5    -- seconds a display ID gets before the next one is tried
+local MODEL_RETRY = 0.5     -- seconds between SetCreature tries
+ns.MODEL_WAIT = MODEL_WAIT
+
+-- the game's own loading spinner, or a turning icon when this client has no such template
+local function spinner(parent)
+  local ok, s = pcall(CreateFrame, "Frame", nil, parent, "LoadingSpinnerTemplate")
+  if ok and s and type(s.Anim) == "table" then return s end
+  if ok and s then s:Hide() end
+  s = CreateFrame("Frame", nil, parent)
+  s:SetSize(32, 32)
+  s.tex = s:CreateTexture(nil, "OVERLAY")
+  s.tex:SetAllPoints()
+  ns.SetIcon(s.tex, "loading")
+  s.angle = 0
+  s:SetScript("OnUpdate", function(self, elapsed)
+    self.angle = (self.angle - (elapsed or 0) * 2 * math.pi) % (2 * math.pi)  -- a turn a second
+    if self.tex.SetRotation then self.tex:SetRotation(self.angle) end
+  end)
+  s.fallback = true
+  return s
+end
+
+-- the game asks the server about a creature it hasn't seen, so SetCreature can draw it
+local askTip
+local function askGame(npc)
+  local link = "unit:Creature-0-0-0-0-" .. npc .. "-0000000000"
+  if C_TooltipInfo and C_TooltipInfo.GetHyperlink then
+    pcall(C_TooltipInfo.GetHyperlink, link)
+    return
+  end
+  askTip = askTip or CreateFrame("GameTooltip", "WoWGoldFinderAskTip", UIParent, "GameTooltipTemplate")
+  pcall(askTip.SetOwner, askTip, UIParent, "ANCHOR_NONE")
+  pcall(askTip.SetHyperlink, askTip, link)
+end
+
+local function hasModel(m)
+  if not m.GetModelFileID then return false end
+  local ok, id = pcall(m.GetModelFileID, m)
+  id = ok and ns.Plain(id) or nil
+  return type(id) == "number" and id > 0
+end
+
+-- done loading: "shown" (the model) or "none" (the box says so)
+local function settle(m, state)
+  m.state = state
+  m.spinner:Hide()
+  m.note:SetShown(state == "none")
+  if state == "shown" then
+    pcall(m.SetFacing, m, m.facing or 0)
+    if m.zoom then pcall(m.SetCamDistanceScale, m, m.zoom) end
+  end
+end
+
+-- the current try: a display ID while any is left, then the creature itself, then (last) the classic
+-- creature it's named after
+local function request(m)
+  if m.classic then pcall(m.SetDisplayInfo, m, m.alike)
+  elseif m.which <= #m.ids then pcall(m.SetDisplayInfo, m, m.ids[m.which])
+  else pcall(m.SetCreature, m, m.npc) end
+  pcall(m.SetFacing, m, m.facing or 0)
+end
+
+-- while it loads (OnUpdate): drawn yet? if not, the next try, until the wait is over
+local function loadTick(m, elapsed)
+  m.waited, m.since = m.waited + elapsed, m.since + elapsed
+  if hasModel(m) then settle(m, "shown") return end
+  if m.classic then
+    -- the look-alike had its time too: the box says there's no model
+    if m.since >= DISPLAY_WAIT then settle(m, "none") end
+    return
+  end
+  if m.waited >= MODEL_WAIT then
+    if not m.alike then settle(m, "none") return end
+    -- nothing of its own drew: the model of the classic creature it's named after (its hover says so)
+    m.classic, m.since = true, 0
+  elseif m.which <= #m.ids then
+    if m.since < DISPLAY_WAIT then return end
+    m.which, m.since = m.which + 1, 0
+    if m.which > #m.ids then askGame(m.npc) end
+  elseif m.since >= MODEL_RETRY then
+    m.since = 0
+  else
+    return
+  end
+  request(m)
+  if hasModel(m) then settle(m, "shown") end
+end
+
+-- show a creature in the box (the same creature again keeps it as it is)
+function ns.ShowCreatureModel(m, npc)
+  if not npc or (m.npc == npc and m.state) then return end
+  m.npc, m.state, m.waited, m.since, m.facing, m.classic = npc, "loading", 0, 0, 0, nil
+  local ids, alike = ns.MobDisplays(npc)
+  m.ids, m.which, m.alike = ids, 1, alike
+  pcall(m.ClearModel, m)
+  m.note:Hide()
+  m.spinner:Show()
+  if #m.ids == 0 then askGame(npc) end
+  request(m)
+  if hasModel(m) then settle(m, "shown") end
+end
+
+function ns.CreatureModel(parent)
+  local m = CreateFrame("PlayerModel", nil, parent)
+  m.bg = m:CreateTexture(nil, "BACKGROUND")
+  m.bg:SetAllPoints()
+  m.bg:SetColorTexture(1, 1, 1, 0.04)
+  m.spinner = spinner(m)
+  m.spinner:SetPoint("CENTER")
+  m.spinner:Hide()
+  m.note = ns.Wrap(ns.Text(m, "GameFontDisableSmall"), 2)
+  m.note:SetPoint("LEFT", 8, 0)
+  m.note:SetPoint("RIGHT", -8, 0)
+  m.note:SetJustifyH("CENTER")
+  m.note:SetText("No model for this creature.")
+  m.note:Hide()
+  m:EnableMouse(true)
+  if m.EnableMouseWheel then m:EnableMouseWheel(true) end
+  m:SetScript("OnMouseDown", function(self) self.dragX = GetCursorPosition() end)
+  m:SetScript("OnMouseUp", function(self) self.dragX = nil end)
+  m:SetScript("OnUpdate", function(self, elapsed)
+    if self.state == "loading" then loadTick(self, elapsed or 0) end
+    if not self.dragX then return end
+    local x = GetCursorPosition()
+    self.facing = (self.facing or 0) + (x - self.dragX) * 0.015
+    self.dragX = x
+    pcall(self.SetFacing, self, self.facing)
+  end)
+  m:SetScript("OnMouseWheel", function(self, delta)
+    self.zoom = math.min(2.5, math.max(0.5, (self.zoom or 1) - delta * 0.1))
+    pcall(self.SetCamDistanceScale, self, self.zoom)
+  end)
+  -- (a model that turns up after the wait still replaces the note)
+  m:SetScript("OnModelLoaded", function(self) if self.npc and self.state ~= "shown" then settle(self, "shown") end end)
+  -- opened again later: loaded afresh
+  m:SetScript("OnHide", function(self) self.npc, self.state = nil, nil end)
+  m:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText("Model", 1, 0.82, 0)
+    GameTooltip:AddLine("Drag to turn it, mouse wheel to zoom.", 1, 1, 1, true)
+    local mob = self.classic and self.state == "shown" and self.npc and ns.Mob(self.npc)
+    if mob then GameTooltip:AddLine("Model of the classic " .. mob.name .. ".", 1, 1, 1, true) end
+    GameTooltip:Show()
+  end)
+  m:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  return m
+end
 
 -------------------------------------------------------------------------------
 -- your XP: level, XP, rested pool (for the app), and what your kills really give

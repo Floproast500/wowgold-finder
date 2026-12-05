@@ -289,11 +289,16 @@ local function craftTip(e, active)
                   green = "sometimes gives a skill point", grey = "no more skill points" }
     lines[#lines + 1] = colorize("Skill-up: " .. say[e.color], e.color)
   end
+  if t.known ~= true and t.how then
+    -- from a trainer, a quest, with the profession... or not on Forever
+    lines[#lines + 1] = ns.Tone("neutral", t.how .. (t.how == "Not on Forever" and ": no trainer or recipe teaches it here." or "."))
+  end
   if t.known == false then
     if t.learn then
       lines[#lines + 1] = string.format("|cffff9933You don't know this recipe.|r Recipe: %s%s", ns.ItemName(t.learn.item),
         (t.learn.price or 0) > 0 and (" (on the auction house for " .. ns.Money(t.learn.price) .. ")") or "")
-    else
+      if t.learn.where then lines[#lines + 1] = "  " .. t.learn.where end
+    elseif not t.how then
       lines[#lines + 1] = "|cffff9933You don't know this recipe: learn it from your trainer.|r"
     end
   end

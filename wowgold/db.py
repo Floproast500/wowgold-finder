@@ -98,6 +98,8 @@ CREATE TABLE IF NOT EXISTS sales (
     region TEXT, house_id INTEGER, feed TEXT, item_key TEXT, ts INTEGER, units INTEGER, value INTEGER,
     auctions INTEGER);
 CREATE INDEX IF NOT EXISTS sales_idx ON sales(region, house_id, ts);
+-- one item's sales (its chart, the item view) without reading every item's
+CREATE INDEX IF NOT EXISTS sales_item ON sales(region, house_id, item_key, ts);
 
 -- how often listings at a given discount to market value are gone by the next snapshot
 -- (bought or pulled): one row per house, feed, discount bucket and UTC day
@@ -186,6 +188,9 @@ CREATE TABLE IF NOT EXISTS holidays (id INTEGER PRIMARY KEY, name TEXT, hours TE
 CREATE TABLE IF NOT EXISTS creature_facts (npc_id INTEGER PRIMARY KEY, rank INTEGER, min_lv INTEGER, max_lv INTEGER,
     ts INTEGER);
 CREATE TABLE IF NOT EXISTS mob_spells (npc_id INTEGER, spell TEXT, n INTEGER, ts INTEGER, PRIMARY KEY (npc_id, spell));
+-- the 3D model (display ID) the addon saw on creatures you targeted or moused over, for the ones the
+-- shipped table (creature_displays.json.gz) has none for: WoW: Forever's own creatures
+CREATE TABLE IF NOT EXISTS creature_models (npc_id INTEGER PRIMARY KEY, display_id INTEGER, ts INTEGER);
 -- what a quest asks for (quest time estimates): enders and objectives ([kind c/o/i, id, count]) as
 -- JSON, objective spots {map: [[x, y]]}, the item the giver hands you (not an objective)
 CREATE TABLE IF NOT EXISTS quest_objectives (quest_id INTEGER PRIMARY KEY, enders TEXT, objectives TEXT, spots TEXT,
@@ -213,6 +218,20 @@ CREATE TABLE IF NOT EXISTS travel_nodes (id INTEGER PRIMARY KEY, kind TEXT, name
     faction TEXT, class TEXT);
 CREATE TABLE IF NOT EXISTS travel_links (a INTEGER, b INTEGER, kind TEXT, seconds REAL, wait REAL, measured INTEGER,
     faction TEXT);
+-- where recipe items come from beyond the usual drops: every creature drop however rare (kind 'c')
+-- and chests and other objects (kind 'o'), from forever-db; chance 0 = rate unknown
+CREATE TABLE IF NOT EXISTS recipe_sources (item_id INTEGER, kind TEXT, source_id INTEGER, chance REAL);
+CREATE INDEX IF NOT EXISTS recipe_sources_item ON recipe_sources(item_id);
+-- learned in game by the addon (src 'mine') or shipped with the app (src 'pack', made from the same
+-- recordings): a forever-db download never wipes these. Loot: item n times in `kills` looted corpses
+-- (item 0 holds the kills of a creature that only dropped money); what trainers teach and merchants
+-- sell, as the game showed them
+CREATE TABLE IF NOT EXISTS loot_seen (npc_id INTEGER, item_id INTEGER, n INTEGER, kills INTEGER, src TEXT,
+    PRIMARY KEY (npc_id, item_id, src));
+CREATE TABLE IF NOT EXISTS trainer_services (npc_id INTEGER, profession_id INTEGER, name TEXT, skill INTEGER,
+    cost INTEGER, item_id INTEGER, ts INTEGER, PRIMARY KEY (npc_id, name));
+CREATE TABLE IF NOT EXISTS vendor_seen (npc_id INTEGER, item_id INTEGER, price INTEGER, stack INTEGER,
+    limited INTEGER, ts INTEGER, PRIMARY KEY (npc_id, item_id));
 """
 
 
@@ -268,6 +287,19 @@ class DB:
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='price_history'").fetchone()
         if sql and "WITHOUT ROWID" not in sql[0].upper():
             self._compact_price_history()
+        # 1.12: every item that teaches a recipe, not only the first (filled by the next client-table load)
+        if "teach_items" not in {r[1] for r in conn.execute("PRAGMA table_info(recipe_meta)")}:
+            conn.execute("ALTER TABLE recipe_meta ADD COLUMN teach_items TEXT")
+        # 1.12: the first-start setup is for new profiles only. Every profile saved before it existed
+        # is set up (a profile saved since always carries the flag, so this touches old ones only).
+        for user, data in conn.execute("SELECT user, data FROM profiles WHERE data NOT LIKE '%\"setup_done\"%'").fetchall():
+            try:
+                p = json.loads(data)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(p, dict):
+                p["setup_done"] = True
+                conn.execute("UPDATE profiles SET data=? WHERE user=?", (json.dumps(p), user))
 
     def _compact_price_history(self):
         """Once (1.11.1): price history in (house, item, time) order, without the separate

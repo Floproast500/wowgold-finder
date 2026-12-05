@@ -70,6 +70,15 @@
   </form>
 </div>
 
+<div class="first-setup" id="first-setup" hidden>
+  <section class="card" role="dialog" aria-modal="true" aria-labelledby="fs-title">
+    <div class="section-head"><span class="coin"></span><h3 id="fs-title">Welcome</h3><span class="section-meta muted small" id="fs-step"></span></div>
+    <div id="fs-body"></div>
+    <div id="fs-msg" class="small"></div>
+    <div class="actions" id="fs-actions"></div>
+  </section>
+</div>
+
 <header class="topbar">
   <div class="brand"><span class="coin"></span>WoW Gold Finder <small>Forever</small></div>
   <div class="context" id="context"></div>
@@ -351,7 +360,7 @@
     <form id="profile-form" autocomplete="off" novalidate>
       <section class="card">
         <div class="section-head"><h3>Character</h3><button class="info" popovertarget="pop-import" aria-label="About: Import"></button><span class="section-meta"><span class="badge kind">Import saves at once</span></span></div>
-        <div popover id="pop-import" class="info-pop"><h4>Import from the Armory</h4><p>Optional: fills in your faction, professions and known recipes. Characters appear in Blizzard's API from level 10, a little while after you log out.</p><p>The shard or layer you're on doesn't matter: every shard on your ruleset shares your faction's auction house and the neutral Blackwater one.</p></div>
+        <div popover id="pop-import" class="info-pop"><h4>Import from the Armory</h4><p>Optional, and needs an API key: fills in your faction, professions and known recipes. Characters appear in Blizzard's API from level 10, a little while after you log out.</p><p>No key? The in-game addon fills in your faction, level, class, race and professions.</p><p>The shard or layer you're on doesn't matter: every shard on your ruleset shares your faction's auction house and the neutral Blackwater one.</p></div>
         <div class="grid3" data-instant>
           <label>Name<input id="imp-name" placeholder="Brumboldt"></label>
           <label>Surname<input id="imp-surname" placeholder="Doomlet"></label>
@@ -435,17 +444,16 @@
       <div popover id="pop-key" class="info-pop"><h4>Blizzard API key</h4><p>The app reads auction data from Blizzard's official API with a free API client. The key is saved only on this computer, in <code>data/config.json</code> inside the app folder. Don't share that file; when you share the app, share the original zip, not your folder.</p><p>Once a key is saved, the boxes stay empty for safety. Fill them in only to replace the key.</p></div>
       <details id="key-steps" open>
         <summary>How to get a key (about 2 minutes)</summary>
-        <ol>
-          <li>Open <code>https://develop.battle.net/access/clients</code> and log in with your Battle.net account.</li>
-          <li>Click <b>Create Client</b> and fill in:
-            <ul>
-              <li><b>Client Name</b>: names must be unique across all of Battle.net, so add something personal, e.g. "yourname-gold-finder-4821". If Save shows <b>500 INTERNAL_SERVER_ERROR</b>, the name is already taken; pick another.</li>
-              <li><b>Redirect URLs</b>: leave empty. <b>Service URL</b>: leave empty and tick "I do not have a service URL for this client".</li>
-              <li><b>Intended Use</b>: e.g. "Personal desktop app running on my own PC. Reads WoW auction house, item and recipe data with the Game Data API (client credentials) to find crafting and trading opportunities for my characters. Not a public website."</li>
-            </ul>
-          </li>
-          <li>Copy the <b>Client ID</b> and <b>Client Secret</b> into the boxes below.</li>
-        </ol>
+        <div id="key-guide">
+          <p class="small">Your own price check every hour; without it, the shared prices fill in. The key stays on this PC.</p>
+          <ol>
+            <li>Open <a href="https://develop.battle.net/access/clients" target="_blank" rel="noopener">develop.battle.net</a>, log in, then <b>API Access</b> → <b>Create New Client</b>. Your account needs the Battle.net Authenticator.</li>
+            <li><b>Client Name</b>: any name, e.g. "gold-finder-4821". Names are unique across Battle.net: if Create fails, add a few digits.</li>
+            <li><b>Redirect URIs</b> and <b>Service URL</b>: leave them empty, they aren't needed. Tick the box that says you have no service URL.</li>
+            <li><b>Intended Use</b>: anything short, e.g. "personal price tracking". Click <b>Create</b>.</li>
+            <li>Copy the <b>Client ID</b> and the <b>Client Secret</b> into the two boxes.</li>
+          </ol>
+        </div>
       </details>
       <form id="cred-form" autocomplete="off">
         <div class="grid2">
@@ -503,6 +511,14 @@
       <div popover id="pop-bg" class="info-pop"><h4>Collect prices in the background</h4><p>Starts silently (no window) whenever you log in to your PC and saves every new hourly auction snapshot, so your price history, patterns and sales numbers keep growing even when this page is closed. Open the app any time with WoWGold.sh or WoWGold.bat; it connects to the background copy instantly.</p></div>
       <div id="bg-msg" class="small"></div>
     </section>
+    <section class="card pc-only" id="feed-card" hidden>
+      <div class="switch-row">
+        <div class="section-head"><h3>Shared prices</h3><button class="info" popovertarget="pop-feed" aria-label="About: shared prices"></button><span class="section-meta" id="feed-meta"></span></div>
+        <label class="switch" title="Shared prices"><input type="checkbox" id="f-feed"><span></span></label>
+      </div>
+      <div popover id="pop-feed" class="info-pop"><h4>Shared prices</h4><p>Every hour the app's own collector saves the auction snapshot to GitHub and keeps the past 7 days. The app fills the hours this PC missed from them; with no API key, they are where all your prices come from.</p><p>It only downloads: your key, characters and settings never leave this PC.</p></div>
+      <div id="feed-msg" class="small"></div>
+    </section>
     <section class="card">
       <div class="section-head"><h3>Data</h3></div>
       <div id="data-status"></div>
@@ -538,6 +554,8 @@
       </div>
     </details>
   </section>
+  <footer class="app-foot">Auction data: Blizzard Entertainment <button class="info" popovertarget="pop-privacy" aria-label="About: your data"></button></footer>
+  <div popover id="pop-privacy" class="info-pop"><h4>Your data</h4><p>Your API key goes only to Blizzard. Your characters, settings and price history stay on this PC. The shared prices are downloads only: the app uploads nothing.</p><p>Sites the app downloads from (Blizzard, GitHub, wago.tools) see your IP address, like any download.</p><p>Auction data and World of Warcraft belong to Blizzard Entertainment. This app is not made or endorsed by Blizzard.</p></div>
 </main>
 
 <!-- ITEM DRAWER -->
@@ -547,7 +565,7 @@
     <button type="button" class="icon-btn back" id="d-close" title="Back" aria-label="Back"><svg class="i lg" aria-hidden="true"><use href="#i-back"/></svg></button>
     <div class="d-title">
       <div id="d-name" class="d-name"></div>
-      <div id="d-sub" class="muted small"></div>
+      <div id="d-sub" class="small"></div>
       <div id="d-range" class="small"></div>
     </div>
     <span class="d-actions">
@@ -559,24 +577,32 @@
     <div class="d-price" id="d-price"></div>
     <div id="d-change"></div>
   </div>
-  <div class="d-stats" id="d-stats"></div>
-  <div id="d-where" class="d-where" hidden></div>
+  <div class="d-lines" id="d-lines"></div>
   <section class="d-section">
     <div class="section-head"><svg class="i lg" aria-hidden="true"><use href="#i-chart"/></svg><h3>Chart</h3><button class="info" popovertarget="pop-chart" aria-label="About: the chart"></button></div>
-    <div popover id="pop-chart" class="info-pop"><h4>Chart</h4><p><b>Houses</b>: the first one you pick draws the candles and all the numbers in this panel; the others are drawn as lines to compare.</p><p>Candles show the market value (the typical cheapest price) per 1 hour, 6 hours or day. Times are your local time; daily candles use UTC days and are kept for a year. Volume shows the estimated units sold, or the units listed.</p></div>
+    <div popover id="pop-chart" class="info-pop"><h4>Chart</h4><p><b>Timeframes</b>: each candle is 1 hour, 3 hours, 12 hours, a day (24h), 3 days or a week. Auto picks the finest one where this item moves or sells. A greyed one had no listing in its window: hover it to see when the item was last listed.</p><p>Candles show the market value (the typical cheapest price); each opens at the close before it. A dotted line carries the price through hours with no listing. Scroll left for older candles: 14 days of hourly ones, 400 days of daily ones. Hours are your local time; days are UTC days and weeks start at the Tuesday reset.</p><p><b>Houses</b>: the first one you pick draws the candles and the numbers in this panel; the others are drawn as lines to compare. Volume shows the units sold, or the units listed.</p></div>
     <div class="toolbar d-controls">
       <div class="toolbar-group"><span class="seg-label">Houses</span><div class="house-toggles" id="d-houses"></div></div>
-      <div class="seg" id="d-interval"><button data-v="1h">1H</button><button data-v="6h" class="on">6H</button><button data-v="1d">1D</button></div>
+      <div class="toolbar-group"><span class="seg-label">Candles</span><div class="seg" id="d-interval"></div></div>
       <div class="toolbar-group"><span class="seg-label">Lines</span><button type="button" class="btn toggle small" id="d-ma" aria-pressed="true"><i class="sw" style="background:#60a5fa"></i>Moving averages</button><button type="button" class="btn toggle small" id="d-min" aria-pressed="true"><i class="sw" style="background:#94a3b8"></i>Cheapest</button></div>
       <div class="toolbar-group"><span class="seg-label">Volume</span><div class="seg" id="d-vol"><button data-v="sold" class="on">Sold</button><button data-v="listed">Listed</button></div></div>
     </div>
     <div class="chart" id="d-chart"></div>
+    <div class="chart-hover small" id="d-hover"></div>
     <div class="chart-legend" id="d-legend"></div>
   </section>
   <section class="d-section">
     <div class="section-head"><h3>Listings now</h3><span class="section-meta" id="d-book-ts">cheapest 25 prices</span></div>
     <div class="seg small" id="d-book-house"></div>
     <div id="d-book"></div>
+  </section>
+  <section class="d-section" id="d-where" hidden>
+    <div class="section-head"><h3>Where to sell</h3></div>
+    <div id="d-where-body" class="d-where"></div>
+  </section>
+  <section class="d-section">
+    <div class="section-head"><h3>Sources</h3><span class="section-meta">where it comes from</span></div>
+    <div id="d-sources" class="d-sources"></div>
   </section>
   <details class="d-section fold" id="d-more">
     <summary class="section-head"><svg class="i turn-open" aria-hidden="true"><use href="#i-expand"/></svg><h3>More numbers</h3><span class="section-meta">median, high and low, trend, patterns, time of day</span></summary>

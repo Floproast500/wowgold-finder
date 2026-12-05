@@ -299,6 +299,32 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(d["order_book"])
         self.assertGreater(d["stats"]["trend_per_day"], 0.03)
 
+    def test_chart_data(self):
+        """GET /api/chart (G2): the candles of a timeframe built like the addon's (charts.build),
+        every house, scrolling back 14 days of hours or 400 days of days; Auto when the pick is
+        unknown or has nothing in its window; an item never listed says since when."""
+        from wowgold import charts
+        c = self.app.chart_data(self.p, "2842", "home", "1h")
+        self.assertEqual((c["tf"], c["auto"], c["base"], c["k"]), ("1h", False, "h", 1))
+        self.assertEqual([t["key"] for t in c["timeframes"]], [t[0] for t in charts.TIMEFRAMES])
+        self.assertEqual(c["first"], c["end"] - charts.WEB_HOURS + 1)
+        home = c["houses"]["home"]["bars"]
+        self.assertEqual(len(home), 72)  # the fixture: 72 hours of snapshots, all in the 14 days
+        self.assertTrue(all(c["first"] <= b[0] <= c["end"] and len(b) == 9 for b in home))
+        self.assertTrue(all(b[2] >= max(b[1], b[4]) and b[3] <= min(b[1], b[4]) for b in home))
+        self.assertTrue(c["houses"]["blackwater"]["bars"])
+        self.assertEqual(c["houses"]["home"]["last"][1], home[-1][4])
+        auto = self.app.chart_data(self.p, "2842", "home", "nope")
+        self.assertTrue(auto["auto"])
+        self.assertEqual(auto["tf"], auto["picked"])
+        d = self.app.chart_data(self.p, "2842", "blackwater", "1w")
+        self.assertEqual((d["house"], d["base"], d["k"], d["first"]), ("blackwater", "d", 7, d["end"] - charts.WEB_DAYS // 7 + 1))
+        never = self.app.chart_data(self.p, "424242", "home", "auto")
+        self.assertIsNone(never["tf"])
+        self.assertFalse(any(t["has"] for t in never["timeframes"]))
+        self.assertEqual({h: x["bars"] for h, x in never["houses"].items()}, {"home": [], "other": [], "blackwater": []})
+        self.assertIsNotNone(never["since"])
+
     def test_farming_and_xp_tell_no_data_from_nothing_at_this_level(self):
         """Gold and XP lists with no rows say why: no creature data at all (has_data false), or
         nothing around the level asked for (has_data true): level 80 has no creatures here."""
@@ -388,10 +414,17 @@ class Pipeline(unittest.TestCase):
         import shutil
         import subprocess
         import fdb_fixture
-        from wowgold import addon, foreverdb
+        from wowgold import addon, foreverdb, staticdata
         lua = shutil.which("lua5.1")
         if not lua:
             self.skipTest("lua5.1 not installed")
+        # the shipped model table: two display IDs for the Defias Thug, none for the rest, and a classic
+        # look-alike for the Harvest Golem (the harness checks SetDisplayInfo, the next ID, SetCreature for
+        # creatures without one, and the look-alike last of all)
+        keep_displays, keep_alike = staticdata._DISPLAYS, staticdata._LOOKALIKES
+        staticdata._DISPLAYS, staticdata._LOOKALIKES = {2000: [4500, 4501]}, {2001: 7700}
+        self.addCleanup(setattr, staticdata, "_DISPLAYS", keep_displays)
+        self.addCleanup(setattr, staticdata, "_LOOKALIKES", keep_alike)
         if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):
             foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
             self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
@@ -485,6 +518,13 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(data["charts"]["items"])
             first = next(iter(data["charts"]["items"].values()))
             self.assertTrue({"home", "w"} <= set(first))
+            self.assertEqual(data["charts"]["fmt"], addon.CHART_FORMAT)
+            self.assertTrue(data["charts"]["since"] and "seen" not in data["charts"])
+            # G3: where every item comes from (Linen Cloth: in two containers, a quest reward)
+            linen = data["iteminfo"][2589].split("|")
+            self.assertIn("The Defias Brotherhood", linen[5])
+            self.assertTrue(linen[4].startswith("900030,"))
+            self.assertTrue(any(v.split("|")[2:3] and v.split("|")[2] for v in data["iteminfo"].values()))  # crafting costs
             bestiary_file = data_file.with_name("Bestiary.lua")
             self.assertTrue(bestiary_file.exists())
             r = subprocess.run([shutil.which("luac5.1") or "luac", "-p", str(bestiary_file)], capture_output=True, text=True)
@@ -523,6 +563,23 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.app.db.kv_get("combat_stats")["kills"], 13)  # measured kill speed reached the app
             self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (1, 2))  # your class and race in game
             self.assertEqual(self.app.db.scalar("SELECT object_id FROM node_seen"), 1732)  # a node you mined
+            # I5: the recipes you know (a profession window), a trainer's and a merchant's lists
+            self.assertEqual(summary["recipes"], 2)
+            self.assertTrue({3324, 1848} <= set(p["character"]["known_recipes"]))  # Smelt Copper and Tin
+            self.assertNotIn(1599, p["character"]["known_recipes"])                # Smelt Silver: not learned
+            self.assertEqual(tuple(self.app.db.one("SELECT profession_id, skill, cost, item_id FROM trainer_services "
+                                                   "WHERE npc_id=2008 AND name='Smelt Silver'")), (186, 100, 500, 2842))
+            from wowgold import staticdata
+            learn = staticdata.learn_info(self.app.db)[1599]
+            self.assertEqual((learn["how"], learn["skill"], learn["src"]), ("trainer", 100, "game"))
+            self.assertEqual(sorted(tuple(r) for r in self.app.db.q("SELECT item_id, price, limited FROM vendor_seen "
+                                                                    "WHERE npc_id=2007")),
+                             [(159, 25, 0), (2320, 10, 1)])
+            # I7: what Young Wolves dropped (forever-db has no loot for them): 2 cloth and 1 ore in 3 corpses
+            self.assertEqual(sorted(tuple(r) for r in self.app.db.q("SELECT item_id, chance, src, n, kills FROM creature_drops "
+                                                                    "WHERE npc_id=1000")),
+                             [(2589, 0.66667, "own", 2, 3), (2770, 0.33333, "own", 1, 3)])
+            self.assertEqual(self.app.db.scalar("SELECT kills FROM mobs WHERE id=1000"), 3)  # the Farming tab lists it
             # the flight paths you know, read from your flight map
             self.assertEqual(self.app.db.kv_get("flights"), {"Sentinel Hill, Westfall": True, "Stormwind, Elwynn": False,
                                                              "Lakeshire, Redridge": True, "Darkshire, Duskwood": False})
@@ -539,6 +596,14 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.app.db.kv_get("xp_calibration")["kills"], 1)
             self.assertEqual(tuple(self.app.db.one("SELECT spell, n FROM mob_spells WHERE npc_id=2000")), ("Fireball", 1))
             self.assertEqual(self.app.db.scalar("SELECT rank FROM creature_facts WHERE npc_id=2000"), 0)  # seen in game
+            # the model of a creature with none (the first such one, targeted in game) reaches the
+            # encyclopedia, ahead of any shipped one
+            bare = min(n for n, s in luaparse.loads(ours)["WoWGoldFinderBestiary"]["mobs"].items() if s.endswith("|"))
+            self.assertEqual(list(self.app.db.rows("SELECT npc_id, display_id FROM creature_models")), [(bare, 6100)])
+            self.assertEqual(summary["models"], 1)
+            mobs = addon.bestiary_lua(self.app, p)["mobs"]
+            self.assertTrue(mobs[bare].endswith("|6100") and mobs[2000].endswith("|4500.4501"))
+            self.assertTrue(mobs[2001].endswith("|~7700"))  # no models of its own, the classic look-alike
             self.assertIn(2770, self.app.db.kv_get("bag_items")["items"])
             # your own auction house buys reached the app (they're taken out of the sales: not demand)
             self.assertEqual(sorted(r[0] for r in self.app.db.q("SELECT item_id FROM own_buys")), [2589, 15215])
@@ -570,7 +635,58 @@ class Pipeline(unittest.TestCase):
                 os.environ["WOWGOLD_WOW_DIR"] = old
             self.app.db.kv_set("addon", None)
             self.app.db.x("DELETE FROM profiles WHERE user=?", (user,))
+            self.app.db.x("DELETE FROM creature_models")
             self.app.__dict__.pop("request_update", None)
+
+    def test_learned_models_import(self):
+        """Models the addon saw in game (mobModels) reach the app's table, bad entries left out, and
+        the encyclopedia is written again with them first."""
+        from wowgold import addon, staticdata
+        keep_displays, keep_alike = staticdata._DISPLAYS, staticdata._LOOKALIKES
+        # (no shipped models: the fixture's creatures are WoW: Forever's own here)
+        staticdata._DISPLAYS, staticdata._LOOKALIKES = {}, {}
+        self.addCleanup(setattr, staticdata, "_DISPLAYS", keep_displays)
+        self.addCleanup(setattr, staticdata, "_LOOKALIKES", keep_alike)
+        import fdb_fixture
+        from wowgold import foreverdb
+        if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):
+            foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+            self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
+        wow = Path(tempfile.mkdtemp(prefix="wowgold-wow-")) / "_forever_"
+        (wow / "Interface" / "AddOns" / "WoWGoldFinder").mkdir(parents=True)
+        sv = wow / "WTF" / "Account" / "1#1" / "SavedVariables"
+        sv.mkdir(parents=True)
+        old = os.environ.get("WOWGOLD_WOW_DIR")
+        os.environ["WOWGOLD_WOW_DIR"] = str(wow)
+        user = "models"
+        self.app.db.x("DELETE FROM creature_models")
+        try:
+            base = self.app.profile("local")
+            self.app.save_profile(user, dict(base, character={"name": "Brumboldt", "surname": "Doomlet", "imported_at": 1}))
+            p = self.app.profile(user)
+            self.assertTrue(addon.write_bestiary(self.app, p, force=True))
+            self.assertIsNone(addon.write_bestiary(self.app, p))  # nothing new
+            npc = next(n for n, s in addon.bestiary_lua(self.app, p)["mobs"].items() if s.endswith("|"))
+            (sv / "WoWGoldFinder.lua").write_text(
+                'WoWGoldFinderDB = {chars = {["Brumboldt-Doomlet"] = {name = "Brumboldt", seen = %d}}, mobModels = '
+                '{[%d] = 7000, [200006] = true, [200007] = "x", [-1] = 5, [200008] = 0, [200009] = 99999999}}'
+                % (int(time.time()), npc))
+            summary = addon.import_saved(self.app, user, force=True)
+            self.assertEqual(summary["models"], 1)
+            self.assertEqual(list(self.app.db.rows("SELECT npc_id, display_id FROM creature_models")), [(npc, 7000)])
+            self.assertTrue(addon.write_bestiary(self.app, p))  # a new model: written again
+            text = (wow / "Interface" / "AddOns" / "WoWGoldFinder" / addon.BESTIARY_FILE).read_text()
+            self.assertTrue(luaparse.loads(text)["WoWGoldFinderBestiary"]["mobs"][npc].endswith("|7000"))
+            addon.import_saved(self.app, user, force=True)
+            self.assertIsNone(addon.write_bestiary(self.app, p))  # the same model again: nothing new
+        finally:
+            if old is None:
+                os.environ.pop("WOWGOLD_WOW_DIR", None)
+            else:
+                os.environ["WOWGOLD_WOW_DIR"] = old
+            self.app.db.x("DELETE FROM creature_models")
+            self.app.db.kv_set("addon", None)
+            self.app.db.x("DELETE FROM profiles WHERE user=?", (user,))
 
     def test_raid_roster_import(self):
         """A raid's roster reaches the app: up to config.PARTY_MAX names (not 4), only names the app
@@ -694,8 +810,12 @@ class Pipeline(unittest.TestCase):
             for path in ("/api/crafting", "/api/flips", "/api/vendor", "/api/arbitrage",
                          "/api/trends?house=blackwater", "/api/item?key=2840", "/api/search?q=bar",
                          "/api/gathering", "/api/gathering?party=1", "/api/plan?mode=hour", "/api/plan?mode=quick&unproven=1",
-                         "/api/containers", "/api/quests"):
+                         "/api/containers", "/api/quests", "/api/chart?key=2840&house=blackwater&tf=3h"):
                 self.assertIsInstance(get(path), dict, path)
+            self.assertEqual(get("/api/chart?key=2840&house=nowhere&tf=bogus")["house"], "home")
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(base + "/api/chart")
+            self.assertEqual(cm.exception.code, 400)
             self.assertEqual(get("/api/quests?sort=gold&level=10")["sort"], "gold")  # most gold, reward items included
             with urllib.request.urlopen(base + "/") as r:
                 self.assertIn(b"<title>", r.read())

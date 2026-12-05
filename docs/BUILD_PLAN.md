@@ -405,7 +405,7 @@ the big tables.
   - Warn on `SAVED_VARIABLES_TOO_LARGE`.
 
 - ☑ H1–H4 merged 5 Dec (9f0ca1c).
-- H5 Follow-ups the H builder proposed (best practice, so taken):
+- ☑ H5 (merged 6 Dec 03:50) Follow-ups the H builder proposed (best practice, so taken):
   - Hide Blizzard's post-error popup when the error is ours.
   - A Confirm post that times out says so.
   - An over-limit refusal searches again.
@@ -460,7 +460,8 @@ the big tables.
   - Ruleset and faction are prefilled from the addon when it has seen the character. Settings keeps the same guide.
   - Shared prices cover PvP (all current users). Other rulesets are told plainly that they need their own key.
 
-**L. Creature models always load** (your ask, 5 Dec)
+**L. Creature models always load** (your ask, 5 Dec) ☑ merged 6 Dec 03:50: 4,662 of 6,011 creatures have a
+model ID; Forever's own creatures load through the game and are learned as you meet them
 - L1 Every creature view shows its 3D model.
   - Load it by display ID (`SetDisplayInfo`, as Blizzard's own UI does), not by `SetCreature`, which only draws
     creatures the game has seen nearby.
@@ -471,6 +472,11 @@ the big tables.
   - With no ID known: `SetCreature` after asking the game to load the creature, with retries.
 - L2 A loading spinner (the game's own `LoadingSpinnerTemplate`) shows until the model has loaded. If none can load,
   the box says so in a few words: never an empty box.
+- L3 ☑ done 6 Dec: a last resort for Forever's own creatures named like classic creatures that all share one model
+  (665 ship; 146 in a Horde encyclopedia). Order: learned ID, then `SetCreature` with the query and retries, and only
+  if nothing has drawn by the timeout, that classic model instead of the "No model" note. Its hover says "Model of
+  the classic <name>". `tools/coverage.py` has a "no 3D model" line: 1,203 of 6,011 (1,158 Forever's own, 45 later
+  creatures classic-db lacks), until the addon learns them in game.
 
 **J. Bug batch**
 - J1 One "prices are old" rule (2 h) for the tooltip, Mobs and Core.

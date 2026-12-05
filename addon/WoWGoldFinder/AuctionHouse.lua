@@ -685,15 +685,21 @@ local function timeout(p, secs, msg)
   end)
 end
 
--- the auction house asks to confirm a post of ours: Confirm post. Blizzard's window shows its own
--- popup for it too, whose Accept confirms whatever its Sell tab last tried, so that popup is hidden
--- (on the next frame: Blizzard's window hears the warning after we do)
+-- Blizzard's window shows its own popup for our post's warning or error too; it hears the event
+-- after we do, so the popup is hidden on the next frame
+local function hidePopup(which)
+  if C_Timer and StaticPopup_Hide then
+    C_Timer.After(0, function() pcall(StaticPopup_Hide, which) end)
+  end
+end
+
+-- the auction house asks to confirm a post of ours: Confirm post (not clicked in time, it says so and
+-- Post is back). Blizzard's popup for it is hidden: its Accept confirms whatever its Sell tab last tried.
 local function warned(p)
   if pend ~= p or p.state ~= "posting" then return end
   p.state, p.at = "warn", GetTime()
-  if C_Timer and StaticPopup_Hide then
-    C_Timer.After(0, function() pcall(StaticPopup_Hide, "AUCTION_HOUSE_POST_WARNING") end)
-  end
+  hidePopup("AUCTION_HOUSE_POST_WARNING")
+  timeout(p, WAIT * 2, "Confirm post timed out: nothing posted.")
   repaintTrades()
 end
 
@@ -787,9 +793,10 @@ local function postClick(t)
   else
     needs = C_AuctionHouse.PostItem(p.loc, p.dur, p.qty, nil, p.price)
   end
-  -- the auction house wants a confirmation (the warning event may come too, or instead)
+  -- the auction house wants a confirmation (the warning event may come too, or instead); a post to
+  -- confirm has its own time (warned)
   if ns.Plain(needs) == true then warned(p) end
-  timeout(p, WAIT * 2, nil)
+  if p.state == "posting" then timeout(p, WAIT * 2, nil) end
   repaintTrades()
 end
 
@@ -867,6 +874,13 @@ ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
 end)
 ns.On("AUCTION_HOUSE_THROTTLED_SYSTEM_READY", function() repaintTrades() end)
 
+-- a price refused because the listings changed: cancelled, said, and the listings looked up again
+local function refused(p, msg)
+  stop(p, msg)
+  lookUp(p.item)
+  repaintTrades()
+end
+
 -- the price for Buy: over the limit, more than your gold or no price at all is refused and cancelled
 ns.On("COMMODITY_PRICE_UPDATED", function(unit, total)
   local p = pend
@@ -874,14 +888,12 @@ ns.On("COMMODITY_PRICE_UPDATED", function(unit, total)
   local name = ns.ItemName(p.item)
   if type(unit) ~= "number" or type(total) ~= "number" then return stop(p, "No price from the auction house: nothing bought.") end
   if unit > p.max or total > p.max * p.qty then
-    return stop(p, string.format("%s costs %s each now, over your %s: nothing bought.", name, ns.Money(unit), ns.Money(p.max)))
+    return refused(p, string.format("%s costs %s each now, over your %s: nothing bought.", name, ns.Money(unit), ns.Money(p.max)))
   end
   -- more than the listings Buy counted on (cheaper ones were bought first): some of these would cost
-  -- more than your limit, which an average under it can hide. Refused, and the listings looked up again.
+  -- more than your limit, which an average under it can hide
   if p.cost and total > p.cost then
-    stop(p, string.format("%d %s cost %s now, more than the %s listed: nothing bought.", p.qty, name, ns.Money(total), ns.Money(p.cost)))
-    lookUp(p.item)
-    return repaintTrades()
+    return refused(p, string.format("%d %s cost %s now, more than the %s listed: nothing bought.", p.qty, name, ns.Money(total), ns.Money(p.cost)))
   end
   if GetMoney() < total then
     return stop(p, string.format("Not enough gold: %d %s cost %s. Nothing bought.", p.qty, name, ns.Money(total)))
@@ -927,7 +939,10 @@ ns.On("WGF_READY", function()
   end)
   ns.On("AUCTION_HOUSE_POST_ERROR", function()
     local p = pend
-    if p and p.kind == "post" then done(p, "Not posted.") end
+    if not (p and p.kind == "post") then return end
+    -- the error follows our post: we say it, so Blizzard's popup for it is hidden
+    if p.state == "posting" then hidePopup("AUCTION_HOUSE_POST_ERROR") end
+    done(p, "Not posted.")
   end)
   ns.On("AUCTION_HOUSE_SHOW_ERROR", function()
     local p = pend

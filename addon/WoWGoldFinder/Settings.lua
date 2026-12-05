@@ -360,7 +360,7 @@ local INGAME_SWITCHES = {
 local ADVANCED_SWITCHES = {
   { "Tooltip lines", {
     feature("tipBuyers", "What buyers pay", "What buyers pay (or the asking price when nobody has bought at it)."),
-    feature("tipMarket", "Market value and cheapest", "The market value and the cheapest listing."),
+    feature("tipMarket", "Market value and cheapest", "The market value and the cheapest listing; for an item not listed now, when it last was."),
     feature("tipSold", "Sold a day", "How many sell a day."),
     feature("tipLive", "Live price", "What a scan at the auction house just found."),
     feature("tipVendor", "Vendor price", "What a vendor pays for it."),
@@ -392,8 +392,13 @@ local ADVANCED_SWITCHES = {
     feature("killTiming", "Time your fights", "Measures your kill speed for the farming estimates."),
     own("recordMoves", "Record enemy moves", "Remembers the moves enemies use (for their tooltips).", true),
     feature("recordCreatures", "Record enemy levels", "Remembers each enemy's level and elite or rare mark, for the ones the app has no data on."),
+    feature("recordModels", "Record creature models", "Notes the 3D model of creatures you target or hover, for the Enemies tab."),
     feature("recordNodes", "Record nodes you gather", "Remembers where you gathered and the stops you found empty, so routes skip empty spots."),
     feature("recordXP", "Measure XP a kill", "Compares the XP your kills give with the formula, for the XP estimates."),
+    feature("recordLoot", "Record what enemies drop", "Counts what enemies drop, for the ones the app has no loot data on."),
+    feature("recordRecipes", "Read the recipes you know", "Reads them when a profession window opens, so Crafting lists only those."),
+    feature("recordTrainers", "Record trainer lists", "Remembers what profession trainers teach, at what skill and cost."),
+    feature("recordVendors", "Record merchant lists", "Remembers what merchants sell and for how much."),
   } },
 }
 -- every switch, for the harness and /wgf: {key, label, hover, get, set, page}
