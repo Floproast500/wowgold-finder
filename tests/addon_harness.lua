@@ -558,6 +558,33 @@ step("crafting tab", function()
   ns.RefreshOpen()
 end)
 
+step("crafting: Max crafts over the app's uses its numbers for up to 100 crafts", function()
+  -- worked out by the app at 20 crafts, and for up to 50 (where they stop selling): each makes less
+  local r = { crafts = 20, each = 100, total = 1999, roi = 0.5, cost = 4000, profit = 2000, ev = 1500, ev24 = 1000, dep = 40,
+              limit = "max crafts setting", steps = { { ["do"] = "buy", qty = 60 }, { ["do"] = "craft", qty = 20 } },
+              up = { crafts = 50, each = 80, total = 3990, roi = 0.4, cost = 10000, profit = 4000, ev = 3000, ev24 = 2000, dep = 100, limit = "sells" } }
+  local keepApp = ns.db.appSettings
+  local function at(n)
+    ns.db.appSettings = { max_crafts = n, own_value = "market", ts = time() + 1 }
+    ns.CraftAdjust(r)
+    return string.format("%d %d %d %.2f %d %d %d %s", r.crafts, r.each, r.total, r.roi, r.profit, r.steps[1].qty, r.steps[2].qty, r.limit)
+  end
+  local want = {
+    { 20, "20 100 1999 0.50 2000 60 20 max crafts setting" },  -- the app's own numbers (and total)
+    { 10, "10 100 1000 0.50 1000 30 10 max crafts setting" },  -- fewer: the same numbers a craft
+    { 100, "50 80 3990 0.40 4000 150 50 sells" },              -- more: the app's numbers for up to 100
+    { 30, "30 80 2400 0.40 2400 90 30 max crafts setting" },
+    { 20, "20 100 1999 0.50 2000 60 20 max crafts setting" },  -- and back
+  }
+  for _, w in ipairs(want) do
+    local got = at(w[1])
+    if got ~= w[2] then ns.db.appSettings = keepApp error("Max crafts " .. w[1] .. ": " .. got .. ", want " .. w[2]) end
+  end
+  r.up = nil  -- the app found no more would sell: Max crafts over 20 stays at 20
+  if at(100) ~= "20 100 1999 0.50 2000 60 20 max crafts setting" then ns.db.appSettings = keepApp error("no up: " .. at(100)) end
+  ns.db.appSettings = keepApp
+end)
+
 step("resizable window", function()
   local f = ns.Main()
   if not f.grip then error("no resize grip") end

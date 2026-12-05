@@ -59,20 +59,25 @@ function ns.CraftUnder(r, f)
   return (r.roi ~= nil and r.roi < f.roi) or (total < f.gold and (r.crafts or 1) > 0)
 end
 
--- a craft at your Max crafts and Own materials. The app sends each craft worked out for up to 100
--- crafts, your own materials at what selling them would make, and how many of each you have:
--- this scales the batch (the numbers per craft stay) and, with Own materials: Free, takes the
--- materials you have off the cost (up to as many crafts as they make). Changes show at once.
+-- a craft at your Max crafts and Own materials. The app sends each craft worked out at the Max
+-- crafts it has and, when more would sell, again for up to 100 crafts (r.up: each craft makes a
+-- little less, the materials coming from further up the listings), your own materials at what
+-- selling them would make, and how many of each you have: this scales the batch (the numbers per
+-- craft stay) and, with Own materials: Free, takes the materials you have off the cost (up to as
+-- many crafts as they make). Changes show at once.
 local function scaled(v, f) return v and math.floor(v * f + 0.5) or nil end
 function ns.CraftAdjust(r)
   local b = r.base
   if not b then
     b = { crafts = r.crafts or 1, each = r.each or 0, roi = r.roi, cost = r.cost or 0, profit = r.profit or 0,
-          ev = r.ev, ev24 = r.ev24, limit = r.limit, dep = r.dep, qty = {} }
+          ev = r.ev, ev24 = r.ev24, limit = r.limit, dep = r.dep, total = r.total, qty = {} }
     for i, st in ipairs(r.steps or {}) do b.qty[i] = st.qty end
     r.base = b
   end
   local get = ns.AppSetting or function() return nil end
+  local most = get("max_crafts") or 20
+  local qtyOf = b.crafts  -- the crafts the steps' amounts are for
+  if most > b.crafts and r.up and (r.up.crafts or 0) > b.crafts then b = r.up end
   local crafts, limit = b.crafts, b.limit
   local saved = 0  -- copper a craft saves when your own materials are free
   if get("own_value") == "free" then
@@ -85,24 +90,27 @@ function ns.CraftAdjust(r)
       end
     end
   end
-  local most = get("max_crafts") or 20
   if most < crafts then crafts, limit = most, "max crafts setting" end
   local f = crafts / math.max(b.crafts, 1)
   local costEach = (b.roi and b.roi > 0) and b.each / b.roi or nil
   r.crafts, r.limit = crafts, limit
-  r.each = b.each + saved
-  r.total = r.each * crafts
+  r.each = (b.each or 0) + saved
+  -- the app's own total when nothing changed (its pennies per craft add up exactly)
+  r.total = (saved == 0 and crafts == b.crafts and b.total) or r.each * crafts
   if costEach then
     local c = costEach - saved
     r.roi = c > 0 and r.each / c or nil
+  else
+    r.roi = b.roi
   end
-  r.cost = math.max(0, scaled(b.cost, f) - saved * crafts)
-  r.profit = scaled(b.profit, f) + saved * crafts
+  r.cost = math.max(0, scaled(b.cost or 0, f) - saved * crafts)
+  r.profit = scaled(b.profit or 0, f) + saved * crafts
   r.ev = b.ev and scaled(b.ev, f) + math.floor(saved * crafts * (r.fill or 1)) or nil
   r.ev24 = b.ev24 and scaled(b.ev24, f) or nil
   r.dep = scaled(b.dep, f)
+  local q = crafts / math.max(qtyOf, 1)
   for i, st in ipairs(r.steps or {}) do
-    if b.qty[i] then st.qty = math.max(1, math.ceil(b.qty[i] * f - 1e-9)) end
+    if r.base.qty[i] then st.qty = math.max(1, math.ceil(r.base.qty[i] * q - 1e-9)) end
   end
   return r
 end

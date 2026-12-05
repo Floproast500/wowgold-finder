@@ -428,6 +428,22 @@ class Pipeline(unittest.TestCase):
                 self.assertLessEqual(c["skill"], skills[c["pid"]] + addon.CRAFT_LOOKAHEAD)
                 self.assertEqual(c["have"], skills[c["pid"]])
                 self.assertTrue(c["id"].startswith("craft:") and c["steps"] and c["reagents"])
+            # worked out at your Max crafts: the app's own numbers (with the ones under your
+            # minimums); "up": the same craft for up to CRAFTS_SENT crafts, where more would sell
+            pc = config.for_tab(self.app.profile(user), "crafting")
+            at, _ = self.app.run_crafting(dict(addon.lookahead(pc), min_profit_gold=0, min_roi=0, own_value="market"))
+            at = {f"craft:{r['recipe_id']}": r for r in at}
+            more, _ = self.app.run_crafting(dict(addon.lookahead(pc), min_profit_gold=0, min_roi=0, own_value="market",
+                                                 max_crafts=addon.CRAFTS_SENT))
+            more = {f"craft:{r['recipe_id']}": r for r in more}
+            for c in crafting:
+                self.assertEqual((c["each"], c["crafts"]), (int(at[c["id"]]["profit"]), at[c["id"]]["crafts"]))
+                self.assertLessEqual(c["crafts"], pc["max_crafts"])
+                if c["id"] in more and more[c["id"]]["crafts"] > c["crafts"]:
+                    self.assertEqual((c["up"]["each"], c["up"]["crafts"]), (int(more[c["id"]]["profit"]), more[c["id"]]["crafts"]))
+                else:
+                    self.assertNotIn("up", c)
+            self.assertTrue(any(c.get("up") for c in crafting))
             self.assertTrue(set(data["deals"]) >= {"flips", "vendor", "cross", "disenchant", "crates", "writs"})
             self.assertTrue(data["market"]["rows"] and data["names"])
             self.assertEqual(set(data["settings"]), set(addon.ADDON_SETTINGS) | {"date_range", "date_from", "date_to"})

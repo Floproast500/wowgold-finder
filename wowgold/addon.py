@@ -326,17 +326,28 @@ def crafting_tab(app, p):
     """Profitable crafts for the in-game Crafting tab: everything you can craft now and what
     unlocks in the next CRAFT_LOOKAHEAD points (the addon filters by your live skill), each as
     a quest the addon can start, with the skill-up colours of the recipe. The crafts under your
-    minimum profit and return come too, worked out for up to CRAFTS_SENT crafts with your own
-    materials at their market value (each reagent says how many you have): the tab applies your
-    minimums, Max crafts and Own materials itself, so changing them in game shows at once."""
+    minimum profit and return come too, worked out at your Max crafts (the app's own numbers) with
+    your own materials at their market value (each reagent says how many you have), and each craft
+    that could go further again for up to CRAFTS_SENT crafts ("up": materials bought further up the
+    listings cost more, so each craft makes a little less): the tab applies your minimums, Max
+    crafts and Own materials itself, so changing them in game shows at once."""
     if not p["professions"]:
         return []
     p = config.for_tab(p, "crafting")
-    rows, _meta = app.run_crafting(dict(lookahead(p), min_profit_gold=0, min_roi=0, own_value="market",
-                                        max_crafts=max(p["max_crafts"], CRAFTS_SENT)))
+    look = dict(lookahead(p), min_profit_gold=0, min_roi=0, own_value="market")
+    rows, _meta = app.run_crafting(look)
     markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
+    cal = planner.calibration(quest_stats(app.db))
     tasks = {t["id"]: t for t in planner.tasks_from({"crafting": rows}, markets, time.time())}
-    planner.calibrate(list(tasks.values()), planner.calibration(quest_stats(app.db)))
+    planner.calibrate(list(tasks.values()), cal)
+    more = {}  # recipe -> (row, task) for up to CRAFTS_SENT crafts, where that's more than at your Max crafts
+    if p["max_crafts"] < CRAFTS_SENT:
+        at = {r["recipe_id"]: r["crafts"] for r in rows}
+        up = [r for r in app.run_crafting(dict(look, max_crafts=CRAFTS_SENT))[0]
+              if r["recipe_id"] in at and r["crafts"] > at[r["recipe_id"]]]
+        up_tasks = {t["id"]: t for t in planner.tasks_from({"crafting": up}, markets, time.time())}
+        planner.calibrate(list(up_tasks.values()), cal)
+        more = {r["recipe_id"]: (r, up_tasks[f"craft:{r['recipe_id']}"]) for r in up if f"craft:{r['recipe_id']}" in up_tasks}
     thresholds = app.cached(("thresholds", json.dumps(app.db.kv_get("thresholds_meta"))),
                             lambda: staticdata.load_thresholds(app.db))
     prof_ids = {x["name"]: x["id"] for x in app.professions_by_id().values()}
@@ -351,6 +362,15 @@ def crafting_tab(app, p):
         c.update(recipe=r["recipe"], prof=r.get("profession"), pid=prof_ids.get(r.get("profession")),
                  skill=r.get("required_skill") or 1, each=int(r["profit"]), crafts=int(r["crafts"]),
                  to=r["sell_to"], limit=r.get("limited_by"))
+        if r["recipe_id"] in more:  # for a higher Max crafts in game
+            ur, ut = more[r["recipe_id"]]
+            c["up"] = {"crafts": int(ur["crafts"]), "each": int(ur["profit"]), "total": int(ur["total_profit"]), "cost": int(ut["cost"]),
+                       "profit": int(ut["profit"]), "ev": int(ut["expected"]), "ev24": int(ut["profit_24h"]),
+                       "dep": int(ut.get("dep") or 0)}
+            if ur.get("roi") is not None:
+                c["up"]["roi"] = round(ur["roi"], 3)
+            if ur.get("limited_by"):
+                c["up"]["limit"] = ur["limited_by"]
         if have.get(c["pid"]) is not None:
             c["have"] = have[c["pid"]]  # your skill as of your last logout (the addon reads it live)
         if r.get("known") is not None:
