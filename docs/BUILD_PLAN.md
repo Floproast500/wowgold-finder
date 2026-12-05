@@ -182,11 +182,19 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
   profit everywhere.
 
 **C. 1.12: easier to use**
-- ☐ C1 UX top 10 (bundled history shown before a key; likely-gone rows sorted lower).
-- ☐ C2 UX open questions as recommended (same default plan mode; Train now and Coming up crafts in the app; right-click
+- ◐ C1 UX top 10 (bundled history shown before a key; likely-gone rows sorted lower). *App done: plan order, one
+  Houses toggle in the item view, freshness said once (data bar + one banner worded by its cause, Live again),
+  helper text in ⓘ, no NaN%, one name per thing, core columns with the rest in each row's drill-down, likely-gone
+  rows last, bundled history before a key. Addon half (#6 detail views, #8 quest board header) still to do.*
+- ◐ C2 UX open questions as recommended (same default plan mode; Train now and Coming up crafts in the app; right-click
   to forget; the chart window is the addon's item view; ease and moves in the enemy tooltip; the AH panel stops
-  auto-switching; the Farming XP kill-time bug; party chat stays short).
-- ☐ C3 UI decisions B1–B8 (names: Plan, Enemies, Patterns).
+  auto-switching; the Farming XP kill-time bug; party chat stays short). *App done: Return on gold by default, Coming up
+  crafts and Where to train with Train now (Crafting and Gathering each list their own professions), the kill-time
+  bug (each creature's walk from its own spawns; the addon's Farming and Enemies still use the old formula). The
+  addon items are still to do.*
+- ◐ C3 UI decisions B1–B8 (names: Plan, Enemies, Patterns). *App done: the names, Deals' seven groups, Rank by,
+  Include unproven, XP quests, one Houses toggle (the first one picked draws the candles), Save bar on My Character.
+  Addon still to do.*
 - ☐ C4 Session tracker; undercut watch.
 - ☑ C5 forever-db #7, 9, 11, 12, 13, 15, 18, 23: quest reward items in quest gold and a Most gold order (#7); open or
   sell for containers, and dropped containers at the better of the two in Farming (#9); contested / other faction's
@@ -195,7 +203,10 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
   towns left out (#18); the forever-db build in Setup and the addon's Settings (#23). *In-game check still to do.*
 
 **D. 1.13: bigger pieces**
-- ☐ D1 UI kit and the views rebuilt on it (steps 22, 24), app then addon.
+- ◐ D1 UI kit and the views rebuilt on it (steps 22, 24), app then addon. *App done: one kit (badges, state panels,
+  ⓘ popups, icon buttons, facts) and every tab rebuilt on it, checked at 1440 and 390 px; every table follows glance,
+  hover, click (a cell shows its value, the detail is on hover, a click opens the row's drill-down with the rest and
+  its actions). Addon half still to do.*
 - ◐ D2 Quest times for unmeasured quests (#3); fishing pools (#8); travel times (#19).
   *All built and tested (app and addon); waits for an in-game check: flight map names and known paths, the line to
   the flight master and on after landing, quest stops moving on as objectives complete, pool loops. Quest estimates
