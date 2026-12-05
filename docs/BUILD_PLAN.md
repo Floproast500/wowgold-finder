@@ -587,7 +587,7 @@ Seven read-only audits compared every number across the web app, the API, Data.l
 mismatches come from a few numbers worked out twice with different rules. Each fix gives a number one source, and a
 test fails if two places disagree. Notes per area: `scratchpad/consistency/findings/<area>/` (session scratchpad).
 
-**Decisions (recommendation first; ☐ until you answer):**
+**Decisions (recommendation first). Approved 6 Dec ("Build all as recommended"); being built, ☐ until merged:**
 - ☐ D1 Profit: expected profit (what sells in 48 h) is the number everywhere, the minimums included; "if it all
   sells" on hover. Today the web Deals and Crafting show if-it-all-sells and the game and Plans show expected (18 of 35
   crafts differ, some flip sign; 9 cross deals over the minimums expect a loss).
@@ -676,6 +676,11 @@ test fails if two places disagree. Notes per area: `scratchpad/consistency/findi
   - "measured" from 10 kills on the web too;
   - the quest record text says what the calibration uses;
   - one time format ("1h 60m" gone).
+
+**Also fixed on 6 Dec, from your in-game reports:** the map line ends when its pin goes or when you get there; a
+drop's details stay on their own through a loading screen (the Enemies list came back under them).
+**Open:** map lines in towns built on models (Booty Bay's tunnel and docks) loop over the ridge, because the walkable
+ground has no buildings, tunnels, docks or bridges. Research is under way into reading them from the game files.
 
 **Build:** six builders by area: creatures and XP; prices; deals and Plan; crafting; gathering; character, quests
 and travel. Then the kill-time model, then one release (1.13.0). Each builder adds the cross-surface test for its
