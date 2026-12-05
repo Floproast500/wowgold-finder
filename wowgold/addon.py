@@ -98,9 +98,18 @@ def candidates():
             found.append(Path(chosen))
     except OSError:
         pass
-    home = Path.home()
+    return _usable(found + _search(Path.home()))
+
+
+def _search(home):
+    """Where WoW: Forever may be: Battle.net's own install records (product.db,
+    Battle.net.config), the registry and the usual folders on Windows; Wine, Proton, Lutris and
+    Bottles prefixes under your home folder elsewhere (each prefix's own Battle.net records too)."""
+    from . import battlenet
+    found = []
     if sys.platform == "win32":
         found += _registry_dirs()
+        found += battlenet.install_dirs()
         for drive in "CDEFG":
             found += _forever_dirs(f"{drive}:/")
             d = Path(f"{drive}:/World of Warcraft/_forever_")
@@ -115,7 +124,13 @@ def candidates():
                         ".local/share/Steam/steamapps/compatdata/*/pfx/drive_c"):
             prefixes += sorted(home.glob(pattern))
         for pre in prefixes:
+            found += battlenet.install_dirs(drive_c=pre)
             found += _forever_dirs(pre)
+    return found
+
+
+def _usable(found):
+    """The folders that exist and look like WoW, each once, in order."""
     seen, out = set(), []
     for d in found:
         d = Path(d)
