@@ -75,8 +75,9 @@ function ns.Movable(f, key)
   f:EnableMouse(true)
   f:RegisterForDrag("LeftButton")
   f:SetClampedToScreen(true)
-  f:SetScript("OnDragStart", f.StartMoving)
+  f:SetScript("OnDragStart", function(self) if not self.fullscreen then self:StartMoving() end end)
   f:SetScript("OnDragStop", function(self)
+    if self.fullscreen then return end
     self:StopMovingOrSizing()
     savePos(self, key)
   end)
@@ -192,6 +193,8 @@ ns.ICONS = {
   remove = { file = "Interface\\Buttons\\UI-MinusButton-Up" },
   read = { file = "Interface\\RaidFrame\\ReadyCheck-Ready" },
   expand = { file = "Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up" },
+  fullscreen = { file = "Interface\\Buttons\\UI-Panel-BiggerButton-Up", word = "Full" },
+  window = { file = "Interface\\Buttons\\UI-Panel-SmallerButton-Up", word = "Window" },
   back = { file = "Interface\\Buttons\\UI-SpellbookIcon-PrevPage-Up" },
   refresh = { file = "Interface\\Buttons\\UI-RefreshButton" },
   sync = { word = "Sync" },
@@ -318,13 +321,21 @@ local LOOKS = {
 ns.FLAT = FLAT
 
 -- how wide a button's label is
+-- how wide a text is on one line: the unbounded width where the game has it (a squeezed or cut-short
+-- label still reports its whole width)
+local function unbounded(fs)
+  local w = fs and fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth()
+  if type(w) == "number" and w > 0 then return w end
+end
 local function textWidth(b)
-  local w = b.GetTextWidth and b:GetTextWidth()
+  local w = unbounded(rawget(b, "fs") or (b.GetFontString and b:GetFontString()))
+  if w then return w end
+  w = b.GetTextWidth and b:GetTextWidth()
   if type(w) == "number" and w > 0 then return w end
   return #(b:GetText() or "") * 7
 end
 local function stringWidth(fs)
-  local w = fs and fs.GetStringWidth and fs:GetStringWidth()
+  local w = unbounded(fs) or (fs and fs.GetStringWidth and fs:GetStringWidth())
   if type(w) == "number" then return w end
   return #(fs and fs:GetText() or "") * 6
 end
@@ -658,12 +669,18 @@ function ns.List(parent, rowHeight)
       row.line:SetShown(it.header and true or false)
       row.hl:SetShown(not it.header)
       row.stripe:SetColorTexture(1, 1, 1, (not it.header and i % 2 == 0) and 0.03 or 0)
-      local lw = w - AMOUNT_W - 18 - (hasIcon and 20 or 0)
+      -- the right-hand column is as wide as its amount (and the badges under it), at least AMOUNT_W
+      -- and at most a third of the row; the title and the second line get the rest
+      local function column(fs, text)
+        fs:SetWidth(AMOUNT_W)
+        fs:SetText(text)
+        return math.floor(math.min(math.max(AMOUNT_W, stringWidth(fs) + 2), math.max(AMOUNT_W, w / 3)))
+      end
+      local rw = column(row.right, it.right or "")
+      row.right:SetWidth(rw)
+      local lw = w - rw - 18 - (hasIcon and 20 or 0)
       row.left:SetWidth(lw)
       row.left:SetText(it.header or it.left or "")
-      row.right:SetWidth(AMOUNT_W)
-      row.right:SetText(it.right or "")
-      row.badge:SetWidth(AMOUNT_W)
       local badge = it.badge
       if it.badges then
         local shown = {}
@@ -673,8 +690,9 @@ function ns.List(parent, rowHeight)
         end
         badge = table.concat(shown, " ")
       end
-      row.badge:SetText(it.header and "" or (badge or ""))
-      row.sub:SetWidth(lw)
+      local bw = column(row.badge, it.header and "" or (badge or ""))
+      row.badge:SetWidth(bw)
+      row.sub:SetWidth(w - bw - 18 - (hasIcon and 20 or 0))
       row.sub:SetText(it.header and "" or (it.sub or ""))
       local c = it.color
       if it.header then row.left:SetTextColor(1, 0.82, 0)
@@ -769,14 +787,7 @@ function ns.Choice(parent, caption, options, get, set, buttonWidth)
       total, tightTotal = total + nat[i], tightTotal + tight[i]
     end
     local widths = nat
-    if maxW and total > maxW then
-      widths = tight
-      if tightTotal > maxW and #self.buttons > 0 then
-        local even = math.floor((maxW - self.capW - 2) / #self.buttons)
-        widths = {}
-        for i = 1, #self.buttons do widths[i] = even end
-      end
-    end
+    if maxW and total > maxW then widths = tight end
     local x = 1
     for i, b in ipairs(self.buttons) do
       b:SetWidth(widths[i])
@@ -900,6 +911,35 @@ function ns.Cycle(parent, caption, options, get, set, width)
 end
 
 -- Hovering a region shows more: getLines() -> {"Title", "line", ...} (or nil: no tooltip).
+-- a text that takes a second (or third) line when it doesn't fit, instead of being cut short
+function ns.Wrap(fs, maxLines)
+  if fs.SetWordWrap then fs:SetWordWrap(true) end
+  if fs.SetMaxLines then fs:SetMaxLines(maxLines or 3) end
+  return fs
+end
+
+-- the lines of text under a page's toolbar (y = its bottom), each under the one before, then the
+-- list under the last: a line that takes two lines in a narrow window moves what's below it down
+function ns.Stack(parent, y, lines, list)
+  local prev
+  for _, fs in ipairs(lines) do
+    fs:ClearAllPoints()
+    if prev then
+      fs:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, -4)
+      fs:SetPoint("TOPRIGHT", prev, "BOTTOMRIGHT", 0, -4)
+    else
+      fs:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, y - 4)
+      fs:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, y - 4)
+    end
+    prev = fs
+  end
+  if list then
+    if prev then list:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", -2, -4)
+    else list:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, y - 2) end
+  end
+  return prev
+end
+
 function ns.HoverTip(region, getLines)
   local h = CreateFrame("Frame", nil, region:GetParent())
   h:SetPoint("TOPLEFT", region, "TOPLEFT", 0, 2)
@@ -931,9 +971,11 @@ end
 -- a grey hint line at the bottom of a page; hovering it shows all of it (it's cut short in a
 -- narrow window), plus more lines from more() when given
 function ns.Hint(parent, text, more)
-  local fs = oneLine(parent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"))
+  local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  if fs.SetWordWrap then fs:SetWordWrap(true) end
+  if fs.SetMaxLines then fs:SetMaxLines(3) end
   fs:SetPoint("BOTTOMLEFT", 2, 0)
-  fs:SetPoint("BOTTOMRIGHT", -2, 0)
+  fs:SetPoint("BOTTOMRIGHT", -10, 0)  -- (clear of the window's resize grip)
   fs:SetJustifyH("LEFT")
   fs:SetText(text or "")
   fs.hover = ns.HoverTip(fs, function()
@@ -1011,7 +1053,8 @@ function ns.Toolbar(parent, top)
     for _, o in ipairs(self.items) do
       local w = o.widget
       if shown(o) then
-        if w.FitWidth then w:FitWidth(W) end
+        local fit = rawget(w, "FitWidth")  -- (a choice; plain frames have none)
+        if fit then fit(w, W) end
         local ww = width(o)
         if (o.newLine and used) then line, left, right, used = line + 1, 0, W, false end
         if o.right then
@@ -1019,10 +1062,18 @@ function ns.Toolbar(parent, top)
           o.x = right - ww
           right = o.x - self.gap
         else
+          -- a column to line up with (o.at), when there's room for it
+          if o.at and used and left < o.at and o.at + ww <= right then left = o.at end
           if used and left + ww > right then
-            -- a choice can squeeze onto what's left of the line before it wraps
-            if w.FitWidth and right - left >= ww * 0.75 then ww = w:FitWidth(right - left) end
-            if left + ww > right then line, left, right = line + 1, 0, W end
+            -- a choice can squeeze onto what's left of the line (its labels still whole); if not, it
+            -- wraps to a line of its own, at its full width
+            local squeezed = fit and right - left >= ww * 0.75 and fit(w, right - left)
+            if squeezed and squeezed <= right - left then
+              ww = squeezed
+            else
+              if fit then ww = fit(w, W) end
+              line, left, right = line + 1, 0, W
+            end
           end
           o.x = left
           left = o.x + ww + self.gap
@@ -1168,6 +1219,8 @@ local function tabButton(parent, label)
   return b
 end
 
+local MIN_W, MIN_H, MAX_W, MAX_H = 620, 480, 1400, 1100
+
 function ns.Main()
   if ns.main then return ns.main end
   local f = ns.Panel("WoWGoldFinderMain", UIParent, 700, 580, "WoW Gold Finder")
@@ -1200,8 +1253,14 @@ function ns.Main()
     GameTooltip:Show()
   end)
   f.refresh:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- fullscreen: the window fills the screen and back (also /wgf full); remembered across /reload
+  f.full = ns.IconButton(f, "fullscreen", function()
+    return f.fullscreen and { "Back to the window", "The window goes back to the size and place it had. (/wgf full)" }
+      or { "Fullscreen", "The window fills the screen; everything lays itself out again. Click again (or /wgf full) to go back." }
+  end, function() ns.SetFullscreen(not f.fullscreen) end, 22)
+  f.full:SetPoint("RIGHT", f.refresh, "LEFT", -6, 0)
   f.age = ns.OneLine(ns.Text(f, "GameFontDisableSmall"))
-  f.age:SetPoint("RIGHT", f.refresh, "LEFT", -8, 0)
+  f.age:SetPoint("RIGHT", f.full, "LEFT", -8, 0)
   f.age:SetJustifyH("RIGHT")
   -- hover the dates: where the prices come from, which days, how many snapshots
   f.ageHover = CreateFrame("Frame", nil, f)
@@ -1230,6 +1289,7 @@ function ns.Main()
       if icon:find("^|") then label = icon .. " " .. label end
     end
     local b = tabButton(f, label)
+    b.labels = { label, tab.label }  -- with its icon, and without (for a narrow tab)
     b:SetScript("OnClick", function() ns.ShowTab(tab.key) end)
     f.buttons[tab.key] = b
     local page = CreateFrame("Frame", nil, f)
@@ -1237,6 +1297,8 @@ function ns.Main()
     page:SetPoint("BOTTOMRIGHT", -12, 12)
     page:Hide()
     tab.build(page)
+    -- the list ends above the hint (which takes a second line in a narrow window)
+    if page.hint and page.list then page.list:SetPoint("BOTTOMRIGHT", page.hint, "TOPRIGHT", -22, 4) end
     f.pages[tab.key] = page
   end
   -- tabs share the width (they shrink when the window is narrow)
@@ -1246,6 +1308,8 @@ function ns.Main()
     for i, tab in ipairs(ns.tabs) do
       local b = self.buttons[tab.key]
       b:SetWidth(bw)
+      b:SetText(b.labels[1])
+      if stringWidth(b.fs) > bw - 4 then b:SetText(b.labels[2]) end
       b:ClearAllPoints()
       b:SetPoint("TOPLEFT", 12 + (i - 1) * (bw + 2), -32)
     end
@@ -1258,12 +1322,54 @@ function ns.Main()
       if page.Layout then page:Layout(pw) end
     end
   end
-  ns.Resizable(f, "main", 620, 480, 1400, 1100)
-  f:Layout()
-  f:Hide()
+  ns.Resizable(f, "main", 620, 480, MAX_W, MAX_H)
   ns.main = f
+  if ns.db.settings.fullscreen then ns.SetFullscreen(true) else f:Layout() end
+  f:Hide()
   return f
 end
+
+-- fullscreen: the main window fills the screen (a small margin round it) and goes back to the size
+-- and place it had; remembered across /reload. The resize grip is hidden and dragging does nothing
+-- while it fills the screen; Esc still closes it.
+local FULL_MARGIN = 12
+function ns.SetFullscreen(on)
+  local f = ns.Main()
+  on = on and true or false
+  ns.db.settings.fullscreen = on or nil
+  f.fullscreen = on
+  if on then
+    if not f.windowed then f.windowed = { f:GetWidth(), f:GetHeight() } end
+    local w = math.max(MIN_W, math.floor((UIParent:GetWidth() or 0) - 2 * FULL_MARGIN))
+    local h = math.max(MIN_H, math.floor((UIParent:GetHeight() or 0) - 2 * FULL_MARGIN))
+    if f.SetResizeBounds then f:SetResizeBounds(MIN_W, MIN_H, math.max(w, MAX_W), math.max(h, MAX_H)) end
+    f:ClearAllPoints()
+    f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    f:SetSize(w, h)
+    if f.grip then f.grip:Hide() end
+  else
+    if f.SetResizeBounds then f:SetResizeBounds(MIN_W, MIN_H, MAX_W, MAX_H) end
+    -- the size it had (or the one you saved by dragging, or the normal size)
+    local size = f.windowed or ns.db.settings.size_main
+    f.windowed = nil
+    local w, h = f.defaultW, f.defaultH
+    if type(size) == "table" and size[1] and size[2] then
+      w, h = math.min(MAX_W, math.max(MIN_W, size[1])), math.min(MAX_H, math.max(MIN_H, size[2]))
+    end
+    f:ClearAllPoints()
+    local pos = ns.db.settings.pos_main
+    if pos then f:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4]) else f:SetPoint("CENTER") end
+    f:SetSize(w, h)
+    if f.grip then f.grip:Show() end
+  end
+  f.full:SetAction(on and "window" or "fullscreen")
+  f:Layout()
+  ns.RefreshOpen()
+end
+-- a new screen size or UI scale: fill the new screen
+local function refit() if ns.main and ns.main.fullscreen then ns.SetFullscreen(true) end end
+ns.On("DISPLAY_SIZE_CHANGED", refit)
+ns.On("UI_SCALE_CHANGED", refit)
 
 function ns.ShowTab(key)
   local f = ns.Main()
@@ -1366,7 +1472,8 @@ ns.TAB_COMMANDS = TAB_COMMANDS
 function ns.HelpText()
   return "/wgf opens the window. Tabs: /wgf plan, deals, crafting, gather, farming, enemies, market, party, settings "
     .. "(or their first letter). Also: /wgf chart <item> (or Alt-click any item), /wgf ah (AH panel on/off), "
-    .. "/wgf tooltip (prices in tooltips on/off), /wgf minimap (button on/off), /wgf sync (save for the app: reloads)."
+    .. "/wgf tooltip (prices in tooltips on/off), /wgf minimap (button on/off), /wgf full (fullscreen on/off), "
+    .. "/wgf sync (save for the app: reloads)."
 end
 
 SLASH_WOWGOLDFINDER1 = "/wgf"
@@ -1391,6 +1498,9 @@ SlashCmdList.WOWGOLDFINDER = function(msg)
     local arg = msg:gsub("^chart%s*", "")
     local id = tonumber(arg:match("item:(%d+)") or arg:match("^(%d+)$") or "")
     if id and ns.OpenChart then ns.OpenChart(ns.ChartKey(id)) else ns.Print("/wgf chart <item id or shift-clicked link>, or Alt-click any item.") end
+  elseif msg == "full" or msg == "fullscreen" then
+    ns.SetFullscreen(not ns.Main().fullscreen)
+    ns.ShowTab(ns.db.settings.tab or "quests")
   elseif msg == "sync" then
     ns.Print("saving for the app...")
     ReloadUI()

@@ -108,6 +108,16 @@ class TerrainTest(unittest.TestCase):
         try:
             self.assertTrue(addon.write_terrain(db))
             self.assertIsNone(addon.write_terrain(db))  # unchanged: not written again
+            # something else replaced the file (5 Dec: a demo copy of the app): the next write
+            # puts ours back, though nothing it's made from changed
+            nav = wow / "Interface" / "AddOns" / "WoWGoldFinder" / addon.NAV_FILE
+            ours = nav.read_text()
+            nav.write_text("WoWGoldFinderNav = nil\n")
+            self.assertTrue(addon.write_terrain(db))
+            self.assertEqual(nav.read_text(), ours)
+            self.assertIsNone(addon.write_terrain(db))
+            nav.unlink()
+            self.assertTrue(addon.write_terrain(db))
         finally:
             if old is None:
                 _os.environ.pop("WOWGOLD_WOW_DIR", None)

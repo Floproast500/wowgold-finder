@@ -90,20 +90,13 @@ local function build(page)
   page.toolbar = ns.Toolbar(page, 0)
   page.toolbar:Add(page.view)
   page.toolbar:Add(page.who, { right = true })
-  page.skills = ns.OneLine(ns.Text(page, "GameFontHighlight"))
-  page.here = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
-  page.next = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
+  page.skills = ns.Wrap(ns.Text(page, "GameFontHighlight"))
+  page.here = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
+  page.next = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   function page:Layout(w)
-    local y = self.toolbar:Layout(w)
-    for i, fs in ipairs({ self.skills, self.here, self.next }) do
-      local top = y - ({ 2, 20, 34 })[i]
-      fs:ClearAllPoints()
-      fs:SetPoint("TOPLEFT", 2, top)
-      fs:SetPoint("TOPRIGHT", -2, top)
-    end
-    self.list:SetPoint("TOPLEFT", 0, y - 52)
+    ns.Stack(self, self.toolbar:Layout(w), { self.skills, self.here, self.next }, self.list)
   end
   -- the hint's hover also says what the estimates assume
   page.hint = ns.Hint(page, "Click a zone to start its gathering route as a quest, with waypoints on your map.", function()

@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 ns = ns or {}
 ns.name = ADDON or "WoWGoldFinder"
-ns.version = "1.11.0"
+ns.version = "1.11.1"
 
 local floor, max, min = math.floor, math.max, math.min
 

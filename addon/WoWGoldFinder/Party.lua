@@ -241,7 +241,8 @@ local function build(page)
   page.toolbar = ns.Toolbar(page, 0)
   page.toolbar:Add(page.section)
   page.toolbar:Add(page.who, { right = true })
-  -- row 2: who's here (hover for more), and the sync button (it says it reloads)
+  -- the sync button (it says it reloads) on the right of row 1; under the toolbar, who's here
+  -- (hover for more)
   page.sync = ns.Button(page, "Sync with app (reloads)", nil, function()
     if ns.PartySyncLeft() then
       ReloadUI()
@@ -259,7 +260,8 @@ local function build(page)
     return { "Sync with app (reloads)", "Step 1 of 2: saves who's in your party for the app and reloads your interface. "
       .. "The app looks up their professions; about 30 seconds later, reload once more (step 2) to load them." }
   end })
-  page.info = ns.OneLine(ns.Text(page, "GameFontHighlight"))
+  page.toolbar:Add(page.sync, { right = true })
+  page.info = ns.Wrap(ns.Text(page, "GameFontHighlight"))
   page.infoHover = ns.HoverTip(page.info, function() return page.infoLines or {} end)
   -- row 3 (People): add someone by name (they don't have to be in your party now)
   local function addTyped()
@@ -288,21 +290,17 @@ local function build(page)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   page.hint = ns.Hint(page, HINTS.people)
   function page:Layout(w)
-    local y = self.toolbar:Layout(w)
-    self.sync:ClearAllPoints()
-    self.sync:SetPoint("TOPRIGHT", self, "TOPRIGHT", 0, y - 4)
-    self.info:ClearAllPoints()
-    self.info:SetPoint("LEFT", self, "TOPLEFT", 2, y - 14)
-    self.info:SetPoint("RIGHT", self.sync, "LEFT", -8, 0)
-    y = y - 28
     local people = view() == "people"
     for _, r in ipairs({ self.addName, self.addName.label, self.addSurname, self.addSurname.label, self.add }) do r:SetShown(people) end
+    local last = ns.Stack(self, self.toolbar:Layout(w), { self.info })
+    -- People: add by name under the line, then the list; Shared quests: the list
     if people then
       self.addName.label:ClearAllPoints()
-      self.addName.label:SetPoint("LEFT", self, "TOPLEFT", 2, y - 12)
-      y = y - 28
+      self.addName.label:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -10)
+      self.list:SetPoint("TOPLEFT", self.addName.label, "BOTTOMLEFT", -2, -10)
+    else
+      self.list:SetPoint("TOPLEFT", last, "BOTTOMLEFT", -2, -4)
     end
-    self.list:SetPoint("TOPLEFT", 0, y - 2)
   end
   -- the info line and the sync button, with the step-2 countdown while a sync is waiting
   function page:syncShow()

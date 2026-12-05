@@ -96,7 +96,8 @@ end
 local function profileLines()
   local pr = market().profile
   if not pr or not pr.hours then return nil end
-  local lo, hi, lov, hiv = ns.HourExtremes and ns.HourExtremes(pr.hours)
+  local lo, hi, lov, hiv
+  if ns.HourExtremes then lo, hi, lov, hiv = ns.HourExtremes(pr.hours) end
   if not lo then return nil end
   local lines = { "When is the auction house cheapest? (your local time)" }
   lines[#lines + 1] = pr.meaningful and string.format("Cheapest around %02d:00 (%+.1f%%), dearest around %02d:00 (%+.1f%%).", lo, lov / 10, hi, hiv / 10)
@@ -483,7 +484,7 @@ local function build(page)
   page.toolbar:Add(page.thin)
   page.toolbar:Add(page.alertView)
   page.toolbar:Add(page.markRead)
-  page.detail = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
+  page.detail = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
   page.detailHover = ns.HoverTip(page.detail, function()
     local m = market()
     local lines = profileLines() or { "Prices" }
@@ -500,11 +501,7 @@ local function build(page)
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   function page:Layout(w)
-    local y = self.toolbar:Layout(w)
-    self.detail:ClearAllPoints()
-    self.detail:SetPoint("TOPLEFT", 2, y - 4)
-    self.detail:SetPoint("TOPRIGHT", -2, y - 4)
-    self.list:SetPoint("TOPLEFT", 0, y - 20)
+    ns.Stack(self, self.toolbar:Layout(w), { self.detail }, self.list)
   end
   page.hint = ns.Hint(page, "Click an item: its price chart, patterns, watch and alerts. Shift-click: add it to (or remove it from) your watchlist.")
 end
@@ -560,7 +557,8 @@ local function refresh(page)
   else
     list = chipRows(chip)
     local pr = market().profile
-    local lo, hi = pr and pr.meaningful and ns.HourExtremes and ns.HourExtremes(pr.hours)
+    local lo
+    if pr and pr.meaningful and ns.HourExtremes then lo = ns.HourExtremes(pr.hours) end
     local hol = ns.HolidaySoon()
     page.detail:SetText(string.format("%d item%s at %s. Prices from the app's data%s.%s%s", #list, #list == 1 and "" or "s",
       ns.HouseName(house()),

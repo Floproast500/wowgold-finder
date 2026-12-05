@@ -19,6 +19,7 @@ local LINES = {
   { key = "sma", label = "Average", color = { 0.85, 0.6, 1 }, tip = "Moving average of the closing value (8 bars)." },
 }
 local BOOK_ROWS = 12
+local STAT_LINES = 6  -- the lines under the chart (the rest are in "More numbers")
 
 local function charts() return (ns.Data() or {}).charts or {} end
 
@@ -301,12 +302,12 @@ local function bookText(c)
   local x = c and c[h]
   local label = ns.HouseName(h)
   if not x or not x.b or x.b == "" then return string.format("%s: nothing listed", label) end
-  local lines = { string.format("Listed now at %s:", label), "|cffaaaaaaprice  x units  (units so far: cost)|r" }
+  local lines = { string.format("Listed now at %s:", label), ns.Tone("neutral", "price x units (so far: cost)") }
   local cum, cost = 0, 0
   for i, l in ipairs(ns.DecodeBook(x.b)) do
     if i > BOOK_ROWS then break end
     cum, cost = cum + l[2], cost + l[1] * l[2]
-    lines[#lines + 1] = string.format("%s  x%d  |cffaaaaaa(%d: %s)|r", ns.Money(l[1]), l[2], cum, ns.Money(cost))
+    lines[#lines + 1] = string.format("%s x%d %s", ns.Money(l[1]), l[2], ns.Tone("neutral", string.format("(%d: %s)", cum, ns.Money(cost))))
   end
   if (x.n or 0) > BOOK_ROWS then lines[#lines + 1] = string.format("|cffaaaaaa+%d more prices, %d units in all|r", x.n - BOOK_ROWS, x.u or 0) end
   lines[#lines + 1] = string.format("|cffaaaaaasnapshot %s|r", when(charts().listings_ts))
@@ -442,6 +443,7 @@ local function update()
       if p then stats[#stats + 1] = string.format("%s: value %s, cheapest %s, %s sold a day", ns.FactionAH(), ns.Money(p.mv), ns.Money(p.min), p.spd or 0) end
     end
   end
+  while #stats > STAT_LINES do table.remove(stats) end
   f.stats:SetText(table.concat(stats, "\n"))
   local w = c and c.w
   local tone = w and w.tone
@@ -508,13 +510,14 @@ local function build()
     function(v) ns.db.settings.chartRange = v update() end)
   f.range:SetPoint("LEFT", f, "TOPRIGHT", -14 - f.range:GetWidth(), -43)
   -- what it costs now (hover "More numbers" for the rest)
-  f.now = ns.OneLine(ns.Text(f, "GameFontHighlightSmall"))
+  -- (two lines when it doesn't fit on one)
+  f.now = ns.Wrap(ns.Text(f, "GameFontHighlightSmall"), 2)
   f.more = ns.Button(f, "More numbers", nil, nil, { kind = "ghost", tip = function() return ns.ChartMoreLines() end })
-  f.more:SetPoint("RIGHT", f, "TOPRIGHT", -12, -66)
-  f.now:SetPoint("LEFT", f, "TOPLEFT", 12, -66)
-  f.now:SetPoint("RIGHT", f.more, "LEFT", -8, 0)
+  f.more:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -58)
+  f.now:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -58)
+  f.now:SetPoint("TOPRIGHT", f.more, "TOPLEFT", -8, 0)
   f.canvas = CreateFrame("Frame", nil, f)
-  f.canvas:SetPoint("TOPLEFT", 12, -80)
+  f.canvas:SetPoint("TOPLEFT", 12, -88)
   f.canvas:SetPoint("BOTTOMRIGHT", -232, 250)
   f.canvas.bg = f.canvas:CreateTexture(nil, "BACKGROUND")
   f.canvas.bg:SetAllPoints()
@@ -564,7 +567,7 @@ local function build()
   f.bookChoice:SetPoint("TOPLEFT", f.canvas, "TOPRIGHT", 8, 0)
   f.book = ns.Text(f, "GameFontHighlightSmall")
   f.book:SetPoint("TOPLEFT", f.canvas, "TOPRIGHT", 14, -28)
-  f.book:SetPoint("TOPRIGHT", -12, -108)
+  f.book:SetWidth(206)
   f.book:SetSpacing(2)
   -- under the chart: the lines (each toggle is its own legend) and the volume bars
   f.lineButtons = {}
@@ -591,21 +594,22 @@ local function build()
     { value = "listed", label = "Listed", tip = "Units listed on average in each bar." },
   }, function() return ns.db.settings.chartVol or "sold" end, function(v) ns.db.settings.chartVol = v update() end)
   f.vol:SetPoint("LEFT", prevLine, "RIGHT", 16, 0)
-  f.stats = ns.Text(f, "GameFontHighlightSmall")
+  -- under the chart: the patterns (at most STAT_LINES lines); at the bottom, from the bottom up: where
+  -- the dates are from, the verdict (two lines at most) and where to sell (a line per house)
+  f.stats = ns.Wrap(ns.Text(f, "GameFontHighlightSmall"), STAT_LINES)
   f.stats:SetPoint("TOPLEFT", f.canvas, "BOTTOMLEFT", 0, -46)
-  f.stats:SetPoint("RIGHT", f, "RIGHT", -12, 0)
+  f.stats:SetPoint("TOPRIGHT", f.canvas, "BOTTOMRIGHT", 220, -46)
   f.stats:SetSpacing(2)
-  if f.stats.SetMaxLines then f.stats:SetMaxLines(8) end
-  f.where = ns.Text(f, "GameFontHighlightSmall")
-  f.where:SetPoint("BOTTOMLEFT", 12, 48)
-  f.where:SetPoint("BOTTOMRIGHT", -12, 48)
-  f.where:SetSpacing(2)
-  f.verdict = ns.Text(f, "GameFontHighlight")
-  f.verdict:SetPoint("BOTTOMLEFT", 12, 24)
-  f.verdict:SetPoint("BOTTOMRIGHT", -12, 24)
   f.when = ns.OneLine(ns.Text(f, "GameFontDisableSmall"))
   f.when:SetPoint("BOTTOMLEFT", 12, 8)
   f.when:SetPoint("BOTTOMRIGHT", -12, 8)
+  f.verdict = ns.Wrap(ns.Text(f, "GameFontHighlight"), 2)
+  f.verdict:SetPoint("BOTTOMLEFT", f.when, "TOPLEFT", 0, 4)
+  f.verdict:SetPoint("BOTTOMRIGHT", f.when, "TOPRIGHT", 0, 4)
+  f.where = ns.Wrap(ns.Text(f, "GameFontHighlightSmall"), 4)
+  f.where:SetPoint("BOTTOMLEFT", f.verdict, "TOPLEFT", 0, 6)
+  f.where:SetPoint("BOTTOMRIGHT", f.verdict, "TOPRIGHT", 0, 6)
+  f.where:SetSpacing(2)
   -- the alert editor opens here, over the bottom of the window (M9)
   f.editor = ns.AlertEditor(f, function()
     if not f.itemID then return nil end

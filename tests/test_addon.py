@@ -4,6 +4,7 @@ import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import _isolate  # noqa: F401,E402  (must come first: keeps tests away from your real data/)
 import os  # noqa: E402
+import re  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import unittest  # noqa: E402
@@ -74,6 +75,30 @@ class AddonFilesTest(unittest.TestCase):
             text = f.read_text()
             for name in ("CombatLogGetCurrentEventInfo", "COMBAT_LOG_EVENT"):
                 self.assertNotIn(name, text, f"{f.name} uses {name}")
+
+    def test_no_values_lost_to_and(self):
+        """`local a, b = x and f()` keeps only f()'s first value (an `and` gives one value): b
+        was always nil. It hid a crash on the Market tab, a full scan stuck at 0% and route dots
+        missing on other maps. Assign under an `if` instead."""
+        def top_level(s):
+            """the expression with everything inside brackets left out"""
+            out, depth = [], 0
+            for ch in s:
+                depth -= ch in ")}]"
+                out.append(ch if depth == 0 else " ")
+                depth += ch in "({["
+            return "".join(out)
+        pat = re.compile(r"^\s*local\s+\w+\s*,[\w\s,]*=\s*(.+?)\s*(--.*)?$")
+        bad = []
+        for f in ADDON.glob("*.lua"):
+            for i, line in enumerate(f.read_text().splitlines(), 1):
+                m = pat.match(line)
+                if not m:
+                    continue
+                top = top_level(m.group(1))
+                if "," not in top and re.search(r"\b(and|or)\b", top) and m.group(1).endswith(")"):
+                    bad.append(f"{f.name}:{i}: {line.strip()}")
+        self.assertEqual(bad, [])
 
     def test_tocs_list_existing_files_and_match(self):
         tocs = sorted(ADDON.glob("*.toc"))

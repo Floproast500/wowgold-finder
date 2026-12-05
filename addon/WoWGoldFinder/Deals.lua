@@ -93,7 +93,7 @@ local function build(page)
   page.toolbar:Add(page.show)
   page.toolbar:Add(page.sort)
   page.toolbar:Add(page.search, { right = true })
-  page.detail = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
+  page.detail = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
   page.detailHover = ns.HoverTip(page.detail, function()
     local t = page.detail:GetText()
     if not t or t == "" then return nil end
@@ -103,11 +103,7 @@ local function build(page)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   page.hint = ns.Hint(page, "Click a deal to start it as a quest. Shift-click: post it to party chat. At an auction house, Scan checks them live.")
   function page:Layout(w)
-    local y = self.toolbar:Layout(w)
-    self.detail:ClearAllPoints()
-    self.detail:SetPoint("TOPLEFT", 2, y - 4)
-    self.detail:SetPoint("TOPRIGHT", -2, y - 4)
-    self.list:SetPoint("TOPLEFT", 0, y - 20)
+    ns.Stack(self, self.toolbar:Layout(w), { self.detail }, self.list)
   end
 end
 

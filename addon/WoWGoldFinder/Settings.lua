@@ -137,6 +137,7 @@ local function numberBox(page, label, x, y, width, get, set, tip)
   end
   box.Update = function(self) if not self:HasFocus() then self:SetText(tostring(get() or "")) end end
   box.label = fs
+  box.isSearch = true  -- (a toolbar places it by its label)
   return box, fs
 end
 
@@ -189,7 +190,7 @@ local function buildAdvanced(page, add)
     function(v) setApp("deposit_blackwater", math.min(1000, math.max(0, v)) / 100) end, "Blackwater's 24-hour deposit (Forever: 300% of the vendor price)."))
   add(ns.Choice(a, "Auction length you post:", {
     { value = 2, label = "2 hours" }, { value = 8, label = "8 hours" }, { value = 24, label = "24 hours" },
-  }, function() return appSettings().post_hours or 24 end, function(v) setApp("post_hours", v) end, 76)):SetPoint("TOPLEFT", 14, -130)
+  }, function() return appSettings().post_hours or 24 end, function(v) setApp("post_hours", v) end)):SetPoint("TOPLEFT", 14, -130)
   heading(a, "Estimates", -164)
   add(numberBox(a, "Price memory (days):", 14, -186, 40,
     function() return appSettings().history_days end, function(v) setApp("history_days", math.min(14, math.max(1, math.floor(v)))) end,
@@ -247,6 +248,7 @@ local function buildAdvanced(page, add)
 end
 
 local function build(page)
+  local tab = page  -- (the tab's page: "page" means the General page further down)
   local controls = {}
   page.controls = controls
   local function add(c) controls[#controls + 1] = c return c end
@@ -255,7 +257,7 @@ local function build(page)
     { value = "general", label = "General", tip = "What you spend, the app's main settings, sending them to the app, updates." },
     { value = "ingame", label = "In game", tip = "Tooltips, the auction house panel, the line to follow, the minimap button, the price chart key." },
     { value = "advanced", label = "Advanced", tip = "Auction house cuts and deposits, auction length, estimates, your own dates." },
-  }, function() return page.sub or "general" end, function(v) page.sub = v ns.RefreshOpen() end)
+  }, function() return tab.sub or "general" end, function(v) tab.sub = v ns.RefreshOpen() end)
   page.toolbar = ns.Toolbar(page, 0)
   page.toolbar:Add(page.pageChoice)
   page.general = CreateFrame("Frame", nil, page)
@@ -265,13 +267,13 @@ local function build(page)
   page.ingame:Hide()
   local outer = page
   page = page.general
-  heading(page, "Spending (used by your plan right away)", -30)
+  local spending = heading(page, "Spending (used by your plan right away)", -30)
   add(ns.Choice(page, "Spend up to:", {
     { value = "all", label = "All my gold", tip = "Plan with all the gold in your bags." },
     { value = "keep", label = "Keep 25% back", tip = "Plan with three quarters of your gold; the rest stays untouched." },
     { value = "fixed", label = "A fixed amount", tip = "Plan with at most the amount you type (never more than you have)." },
   }, function() return ns.db.settings.budget or "all" end,
-     function(v) ns.db.settings.budget = v ns.RefreshOpen() end, 112)):SetPoint("TOPLEFT", 14, -48)
+     function(v) ns.db.settings.budget = v ns.RefreshOpen() end)):SetPoint("TOPLEFT", 14, -48)
   page.fixed = add(numberBox(page, "Fixed amount (gold):", 14, -78, 70,
     function() return ns.db.settings.budgetGold or 100 end,
     function(v) ns.db.settings.budgetGold = math.max(0, math.floor(v)) ns.RefreshOpen() end,
@@ -280,7 +282,7 @@ local function build(page)
   page.budgetNow:SetPoint("TOPLEFT", 260, -82)
   page.budgetNow:SetPoint("TOPRIGHT", -2, -82)
 
-  heading(page, "The app's settings (sent to the app with \"Send to the app\")", -106)
+  local appHead = heading(page, "The app's settings (sent to the app with \"Send to the app\")", -106)
   add(numberBox(page, "Smallest profit worth it (gold):", 14, -128, 60,
     function() return appSettings().min_profit_gold end, function(v) setApp("min_profit_gold", math.max(0, v)) end,
     "Deals, crafts and quests making less than this are left out."))
@@ -298,18 +300,16 @@ local function build(page)
   add(ns.Choice(page, "Your own materials:", {
     { value = "market", label = "Worth market price", tip = "Materials you already have count at what selling them would make (the real cost of using them)." },
     { value = "free", label = "Free", tip = "Materials you already have count as free (more crafts look profitable)." },
-  }, function() return appSettings().own_value or "market" end, function(v) setApp("own_value", v) end, 132)):SetPoint("TOPLEFT", 14, -182)
+  }, function() return appSettings().own_value or "market" end, function(v) setApp("own_value", v) end)):SetPoint("TOPLEFT", 14, -182)
   add(ns.Choice(page, "Recipes:", {
     { value = true, label = "Ones I know", tip = "The app's Crafting tab only shows recipes your character knows." },
     { value = false, label = "All I could learn", tip = "Also recipes you could learn (from a trainer or a recipe on the auction house)." },
-  }, function() return appSettings().use_known_recipes ~= false end, function(v) setApp("use_known_recipes", v) end, 132)):SetPoint("TOPLEFT", 14, -208)
-  page.status = ns.Text(page, "GameFontHighlightSmall")
-  page.status:SetPoint("TOPLEFT", 14, -264)
-  page.status:SetPoint("TOPRIGHT", -2, -264)
+  }, function() return appSettings().use_known_recipes ~= false end, function(v) setApp("use_known_recipes", v) end)):SetPoint("TOPLEFT", 14, -208)
+  page.status = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
   page.reload = ns.Button(page, "Send to the app (reloads)", nil, function() ReloadUI() end, { kind = "primary", tip = {
     "Send to the app (reloads)", "Reloads your interface so the app reads your changes. About a minute later, Reload prices "
     .. "loads its lists with the new settings." } })
-  page.reload:SetPoint("TOPLEFT", 14, -294)
+
   page.updateBtn = ns.Button(page, "Update app + addon (reloads)", nil, function() ns.RequestUpdate() end, { tip = {
     "Update the app and this addon", "Reloads your interface so the app sees the request. Within a minute or two it downloads the "
     .. "new version, checks it, installs it (your settings and price history stay), installs the new addon and restarts.",
@@ -347,23 +347,44 @@ local function build(page)
       if not s.date_from and not s.date_to then outer.sub = "advanced" ns.RefreshOpen() return end
     end
     setApp("date_range", v)
-  end, 84)):SetPoint("TOPLEFT", 14, -234)
+  end)):SetPoint("TOPLEFT", 14, -234)
   local chart = add(ns.Choice(g, "Price chart:", {
     { value = "alt", label = "Alt-click", tip = "Alt-click any item (bags, chat links, lists) for its price chart." },
     { value = "ctrlalt", label = "Ctrl-Alt-click", tip = "Ctrl and Alt held while clicking an item: its price chart." },
     { value = "off", label = "Off", tip = "No price chart on clicks (/wgf chart <item> still works)." },
-  }, function() return ns.db.settings.chartKey or "alt" end, function(v) ns.db.settings.chartKey = v end, 92))
+  }, function() return ns.db.settings.chartKey or "alt" end, function(v) ns.db.settings.chartKey = v end))
   chart:SetPoint("TOPLEFT", 14, -130)
   add(ns.Switch(g, "Enemy tooltips:", function() return ns.db.settings.mobTooltip ~= false end,
     function(v) ns.db.settings.mobTooltip = v end, "Hovering an enemy shows what it drops, gold and XP an hour at your level, how easy it is for you and the moves it has used.")):SetPoint("TOPLEFT", 300, -78)
   -- in a narrow window the choices' buttons get narrower so they stop at the edge
+  page.about = ns.Wrap(ns.Text(page, "GameFontDisableSmall"), 2)
+  -- the General page flows like a toolbar (a pair goes on one line when it fits, else on two), then
+  -- the status, the buttons and the about line, each under the one before
+  local general = page
+  local flow = ns.Toolbar(general, -26)
+  flow:Add(spending, { text = true, newLine = true })
+  flow:Add(controls[1], { newLine = true })
+  flow:Add(controls[2], { newLine = true })
+  flow:Add(general.budgetNow, { text = true, at = 260 })
+  flow:Add(appHead, { text = true, newLine = true })
+  flow:Add(controls[3], { newLine = true })
+  flow:Add(controls[4], { at = 300 })
+  flow:Add(controls[5], { newLine = true })
+  flow:Add(controls[6], { at = 300 })
+  flow:Add(controls[7], { newLine = true })
+  flow:Add(controls[8], { newLine = true })
+  flow:Add(controls[13], { newLine = true })
   function outer:Layout(w)
+    w = w or 600
     self.toolbar:Layout(w)
+    local last = ns.Stack(general, flow:Layout(w), { general.status })
+    general.reload:ClearAllPoints()
+    general.reload:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 12, -8)
+    general.about:ClearAllPoints()
+    general.about:SetPoint("TOPLEFT", general.reload, "BOTTOMLEFT", 0, -10)
+    general.about:SetWidth(w - 16)
     chart:FitWidth(w - 14)
   end
-  page.about = ns.OneLine(ns.Text(page, "GameFontDisableSmall"))
-  page.about:SetPoint("TOPLEFT", 14, -326)
-  page.about:SetPoint("TOPRIGHT", -2, -326)
   -- the general page's widgets are reached through the tab's page (as before)
   for _, k in ipairs({ "fixed", "budgetNow", "status", "reload", "updateBtn", "about" }) do outer[k] = page[k] end
   buildAdvanced(outer, add)
@@ -375,12 +396,12 @@ local function refresh(page)
   page.general:SetShown(sub == "general")
   page.ingame:SetShown(sub == "ingame")
   page.advanced:SetShown(sub == "advanced")
-  page:Layout(ns.PageWidth(page))
   for _, c in ipairs(page.controls) do if c.Update then c:Update() end end
   local fixed = (ns.db.settings.budget or "all") == "fixed"
   page.fixed:SetShown(fixed)
   page.fixed.label:SetShown(fixed)
   page.budgetNow:SetText(string.format("Plans with %s of your %s.", ns.Money(ns.Budget()), ns.Money(GetMoney())))
+  page:Layout(ns.PageWidth(page))
   if not ns.HasData() then
     page.status:SetText(ns.Tone("caution", "No data from the app yet: these settings reach the app once it's connected (Setup -> In-game addon)."))
   elseif pending() then

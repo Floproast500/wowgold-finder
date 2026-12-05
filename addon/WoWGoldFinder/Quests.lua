@@ -321,7 +321,8 @@ function ns.DrawRouteDots()
       if ok and cx then return cx, cy end
       return nil
     end
-    local mx, my, mc = ns.WorldToMap and ns.WorldToMap(mapID, x, y)
+    if not ns.WorldToMap then return nil end
+    local mx, my, mc = ns.WorldToMap(mapID, x, y)
     if mx and mc == c and mx >= 0 and mx <= 1 and my >= 0 and my <= 1 then return mx, my end
     return nil
   end
@@ -340,7 +341,8 @@ function ns.DrawRouteDots()
   end
   local function mapDot(map, mx, my, s, r, g, b)
     if not om and map == mapID then dot(mx, my, s, r, g, b) return end
-    local c, x, y = ns.MapToWorld and ns.MapToWorld(map, mx, my)
+    if not ns.MapToWorld then return end
+    local c, x, y = ns.MapToWorld(map, mx, my)
     if not c then return end
     local cx, cy = place(c, x, y)
     if cx then dot(cx, cy, s, r, g, b) end
@@ -743,12 +745,8 @@ local function build(page)
   page.show = ns.ToggleButton(page, "Include unproven", function() return ns.db.settings.unproven end,
     function(v) ns.db.settings.unproven = v and true or false ns.RefreshOpen() end,
     "Also tasks priced from what sellers ask. Riskier: nobody may buy at that price.")
-  page.toolbar = ns.Toolbar(page, 0)
-  page.toolbar:Add(page.section)
-  page.toolbar:Add(page.rank, { newLine = true })
-  page.toolbar:Add(page.who)
-  page.toolbar:Add(page.show)
-  -- the summary (hover: the totals and the choices behind them), with the list's sort at its right
+  -- the list's sort (row 1, right); under the toolbar the summary (hover: the totals and the choices
+  -- behind them) and the status line, each taking a second line when it doesn't fit
   page.sort = ns.Cycle(page, "Sort:", {
     { value = "profit", label = "Profit" },
     { value = "hour", label = "Per hour" },
@@ -756,24 +754,21 @@ local function build(page)
     { value = "soon", label = "Sells soonest" },
   }, function() return ns.db.settings.sort or "profit" end,
      function(v) ns.db.settings.sort = v ns.RefreshOpen() end)
-  page.summary = ns.OneLine(ns.Text(page, "GameFontHighlight"))
+  page.toolbar = ns.Toolbar(page, 0)
+  page.toolbar:Add(page.section)
+  page.toolbar:Add(page.sort, { right = true })
+  page.toolbar:Add(page.rank, { newLine = true })
+  page.toolbar:Add(page.who)
+  page.toolbar:Add(page.show)
+  page.summary = ns.Wrap(ns.Text(page, "GameFontHighlight"))
   page.summaryHover = ns.HoverTip(page.summary, function() return summaryLines(page) end)
   -- the status line: only the live check (or that the prices are old)
-  page.status = ns.OneLine(ns.Text(page, "GameFontDisableSmall"))
+  page.status = ns.Wrap(ns.Text(page, "GameFontDisableSmall"))
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   page.hint = ns.Hint(page, "Click a task to start it as a quest (it appears in your tracker). Shift-click: post it to party chat.")
   function page:Layout(w)
-    local y = self.toolbar:Layout(w)
-    self.sort:ClearAllPoints()
-    self.sort:SetPoint("RIGHT", self, "TOPRIGHT", 0, y - 13)
-    self.summary:ClearAllPoints()
-    self.summary:SetPoint("LEFT", self, "TOPLEFT", 2, y - 13)
-    self.summary:SetPoint("RIGHT", self.sort, "LEFT", -8, 0)
-    self.status:ClearAllPoints()
-    self.status:SetPoint("TOPLEFT", 2, y - 28)
-    self.status:SetPoint("TOPRIGHT", -2, y - 28)
-    self.list:SetPoint("TOPLEFT", 0, y - 46)
+    ns.Stack(self, self.toolbar:Layout(w), { self.summary, self.status }, self.list)
   end
 end
 
@@ -814,7 +809,8 @@ ns.TaskTip = taskTip
 local function statusText(livecount, gone)
   local running, left = false, 0
   if ns.LiveBusy then running, left = ns.LiveBusy() end
-  local fstate, fpct = ns.FullScanState and ns.FullScanState()
+  local fstate, fpct
+  if ns.FullScanState then fstate, fpct = ns.FullScanState() end
   local atAH = ns.AtAH and ns.AtAH()
   if fstate == "waiting" then
     return ns.Tone("caution", "Asking the auction house for a full scan...")

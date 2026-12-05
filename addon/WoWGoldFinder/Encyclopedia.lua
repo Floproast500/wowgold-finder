@@ -212,15 +212,11 @@ local function build(page)
     return ns.StringWidth(page.lo.label) + 10 + page.lo:GetWidth() + 6 + ns.StringWidth(page.hi.label) + 8 + page.hi:GetWidth()
   end })
   page.toolbar:Add(page.sort)
-  page.detail = ns.OneLine(ns.Text(lv, "GameFontHighlightSmall"))
+  page.detail = ns.Wrap(ns.Text(lv, "GameFontHighlightSmall"))
   page.list = ns.List(lv, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   function page:Layout(w)
-    local y = self.toolbar:Layout(w)
-    self.detail:ClearAllPoints()
-    self.detail:SetPoint("TOPLEFT", 2, y - 4)
-    self.detail:SetPoint("TOPRIGHT", -2, y - 4)
-    self.list:SetPoint("TOPLEFT", 0, y - 20)
+    ns.Stack(self.listView, self.toolbar:Layout(w), { self.detail }, self.list)
   end
 
   -- one creature: the whole page, with "Back · name · Farm it · Track" at the top

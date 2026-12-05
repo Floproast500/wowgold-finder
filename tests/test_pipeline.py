@@ -408,6 +408,11 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(bestiary_file.exists())
             r = subprocess.run([shutil.which("luac5.1") or "luac", "-p", str(bestiary_file)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
+            ours, bp = bestiary_file.read_text(), self.app.profile(user)
+            self.assertIsNone(addon.write_bestiary(self.app, bp))  # nothing changed: not written again
+            bestiary_file.write_text("WoWGoldFinderBestiary = nil\n")  # replaced by something else
+            self.assertTrue(addon.write_bestiary(self.app, bp))
+            self.assertEqual(bestiary_file.read_text(), ours)
             harness = Path(__file__).with_name("addon_harness.lua")
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
                                capture_output=True, text=True, timeout=60)

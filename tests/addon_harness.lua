@@ -47,19 +47,51 @@ function Frame:SetShown(v) self.shown = v and true or false end
 function Frame:IsShown() return self.shown ~= false end
 function Frame:SetText(t) self.text = t end
 function Frame:GetText() return self.text end
--- sizes and anchors are remembered (and text is about 6 px a character), so layoutCheck can work out
+-- sizes and anchors are remembered (and text is measured by its font), so layoutCheck can work out
 -- where each control ends up on a page
 function Frame:SetWidth(w) self._w = w end
 function Frame:SetHeight(h) self._h = h end
 function Frame:SetSize(w, h) self._w, self._h = w, h end
-function Frame:GetWidth() return self._w or 400 end
-function Frame:GetHeight() return self._h or 300 end
+-- a region anchored by its sides is as wide (tall) as its anchors make it, like in the game
+local absBox  -- (set further down: where a region sits on the screen)
+function Frame:GetWidth()
+  local w = rawget(self, "_w")
+  if w then return w end
+  if absBox and rawget(self, "_points") and next(self._points) then
+    local ok, L, R = pcall(absBox, self)
+    if ok and R and R - L > 0 then return R - L end
+  end
+  return 400
+end
+function Frame:GetHeight()
+  local h = rawget(self, "_h")
+  if h then return h end
+  if absBox and rawget(self, "_points") and next(self._points) then
+    local ok, _, _, T, B = pcall(absBox, self)
+    if ok and T and T - B > 0 then return T - B end
+  end
+  return 300
+end
 function Frame:GetPoint() return "CENTER", nil, "CENTER", 0, 0 end
 function Frame:ClearAllPoints() self._points = {} end
+-- does `region` hang off `target`, directly or through the regions it's anchored to?
+local function anchoredTo(region, target, seen)
+  if region == target then return true end
+  if type(region) ~= "table" or seen[region] then return false end
+  seen[region] = true
+  for _, p in pairs(rawget(region, "_points") or {}) do
+    if anchoredTo(p.rel, target, seen) then return true end
+  end
+  return false
+end
 function Frame:SetPoint(point, rel, relPoint, x, y)
   if type(rel) == "number" then rel, relPoint, x, y = nil, nil, rel, relPoint
   elseif type(relPoint) == "number" then relPoint, x, y = nil, relPoint, x end
   if type(rel) == "string" then rel = _G[rel] end
+  -- the game refuses an anchor loop (5 Dec: Deals' search box and its label; the window stayed blank)
+  if rel and anchoredTo(rel, self, {}) then
+    error("Action[SetPoint] failed because[Cannot anchor to a region dependent on it]", 2)
+  end
   self._points = self._points or {}
   self._points[point] = { rel = rel or self.parent, relPoint = relPoint or point, x = x or 0, y = y or 0 }
 end
@@ -69,10 +101,56 @@ function Frame:SetAllPoints(rel)
     BOTTOMRIGHT = { rel = rel or self.parent, relPoint = "BOTTOMRIGHT", x = 0, y = 0 },
   }
 end
-local function plainText(t) return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
-function Frame:GetStringWidth() return #plainText(self.text) * 6 end
-function Frame:GetTextWidth() return #plainText(self.text) * 6 end
-function Frame:CreateFontString() return setmetatable({ kind = "fs", parent = self }, Frame) end
+-- text is measured on the wide side of the game's fonts (Friz Quadrata): about 7.5 px a character at
+-- the normal size, 6.2 small, 9.5 large, so a control that fits here fits in the game. An icon in the
+-- text (|T..|t, |A..|a) counts as two characters.
+local FONT_W = { normal = 7.5, small = 6.2, large = 9.5, huge = 12 }
+local FONT_H = { normal = 14, small = 12, large = 17, huge = 22 }
+local function fontSize(font)
+  font = tostring(font or "")
+  if font:find("Huge") then return "huge" end
+  if font:find("Large") then return "large" end
+  if font:find("Small") or font:find("Tiny") then return "small" end
+  return "normal"
+end
+local function plainText(t)
+  return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "xx"):gsub("|A.-|a", "xx"))
+end
+-- the widest line of a text, in pixels
+local function measure(t, font)
+  local w = 0
+  for line in (plainText(t) .. "\n"):gmatch("(.-)\n") do w = math.max(w, #line) end
+  return w * FONT_W[fontSize(font)]
+end
+local function addKid(parent, r)
+  if type(parent) ~= "table" then return end
+  local k = rawget(parent, "_kids")
+  if not k then k = {} rawset(parent, "_kids", k) end
+  k[#k + 1] = r
+end
+function Frame:SetText(t)
+  self.text = t
+  local fs = rawget(self, "_fs")
+  if fs then fs.text = t end
+end
+function Frame:SetFontString(fs) self._fs = fs end
+function Frame:GetFontString() return rawget(self, "_fs") end
+function Frame:SetFontObject(f) self.font = f end
+function Frame:SetJustifyH(j) self._justH = j end
+function Frame:SetWordWrap(v) self._wrap = v end
+function Frame:SetMaxLines(n) self._maxLines = n end
+function Frame:SetSpacing(s) self._spacing = s end
+function Frame:GetStringWidth() return measure(self.text, self.font) end
+function Frame:GetTextWidth()
+  local fs = rawget(self, "_fs")
+  if fs then return measure(fs.text, fs.font) end
+  return measure(self.text, self.font or "GameFontNormal")
+end
+function Frame:CreateFontString(_, _, template)
+  local fs = setmetatable({ kind = "fs", parent = self, font = template }, Frame)
+  addKid(self, fs)
+  return fs
+end
 local textures = 0
 function Frame:CreateTexture() textures = textures + 1 return setmetatable({ kind = "tex", parent = self }, Frame) end
 function Frame:CreateLine() return setmetatable({ kind = "line" }, Frame) end
@@ -89,6 +167,8 @@ function Frame:StopMovingOrSizing() end
 function CreateFrame(kind, name, parent, template)
   local f = setmetatable({ kind = kind, name = name, parent = parent, template = template, shown = true }, Frame)
   frames[#frames + 1] = f
+  addKid(parent, f)
+  if template == "UIPanelCloseButton" then f._w, f._h = 32, 32 end
   if name then _G[name] = f end
   if template == "UIPanelScrollFrameTemplate" then f.ScrollBar = setmetatable({}, Frame) end
   return f
@@ -447,144 +527,6 @@ step("resizable window", function()
   if ns.db.settings.size_main then error("right-click should reset the size") end
 end)
 
--- where a region sits on a page, from the anchors and sizes the stubs recorded:
--- left, right, top, bottom with the page's top-left at 0, 0 (y is negative going down)
-local HPART = { TOPLEFT = "L", LEFT = "L", BOTTOMLEFT = "L", TOPRIGHT = "R", RIGHT = "R", BOTTOMRIGHT = "R" }
-local VPART = { TOPLEFT = "T", TOP = "T", TOPRIGHT = "T", BOTTOMLEFT = "B", BOTTOM = "B", BOTTOMRIGHT = "B" }
-local function boxer(root, W, H)
-  local function box(r)
-    if r == root then return 0, W, 0, -H end
-    local L, R, C, T, B, M
-    for point, a in pairs(r._points or {}) do
-      if not a.rel then error("anchored to nothing: " .. tostring(r.text or r.kind)) end
-      local l, rr, t, b = box(a.rel)
-      local hp, vp = HPART[a.relPoint], VPART[a.relPoint]
-      local x = (hp == "L" and l or hp == "R" and rr or (l + rr) / 2) + a.x
-      local y = (vp == "T" and t or vp == "B" and b or (t + b) / 2) + a.y
-      local mh, mv = HPART[point], VPART[point]
-      if mh == "L" then L = x elseif mh == "R" then R = x else C = x end
-      if mv == "T" then T = y elseif mv == "B" then B = y else M = y end
-    end
-    local w = r._w or (r.kind == "fs" and r:GetStringWidth()) or r:GetWidth()
-    local h = r._h or (r.kind == "fs" and 12) or r:GetHeight()
-    if not (L or R or C) or not (T or B or M) then error("not placed: " .. tostring(r.text or r.kind)) end
-    L = L or (R and R - w) or (C - w / 2)
-    R = R or L + w
-    T = T or (B and B + h) or (M + h / 2)
-    B = B or T - h
-    return L, R, T, B
-  end
-  return box
-end
-
--- the parts of a control you see: a choice's caption and buttons, a cycle's caption and button,
--- a text box and its label
-local function parts(name, c)
-  local out = {}
-  local function add(r, what) out[#out + 1] = { r, name .. (what and (" " .. what) or "") } end
-  if c.buttons then
-    add(c.caption, "caption")
-    for _, b in ipairs(c.buttons) do add(b, "[" .. tostring(b.text) .. "]") end
-  elseif c.button and c.caption then
-    add(c.caption, "caption") add(c.button, "button")
-  else
-    if c.kind == "EditBox" and c.label then add(c.label, "label") end
-    add(c)
-  end
-  return out
-end
-
-local function visible(r, root)
-  while r and r ~= root do
-    if r.shown == false then return false end
-    r = r.parent
-  end
-  return true
-end
-
--- fails when two of a page's controls overlap or one runs past the page's left or right edge
-local function layoutCheck(where, root, W, H, controls)
-  local box = boxer(root, W, H)
-  local seen = {}
-  for _, nc in ipairs(controls) do
-    for _, p in ipairs(parts(nc[1], nc[2])) do
-      local r, label = p[1], p[2]
-      if visible(r, root) then
-        local l, rr, t, b = box(r)
-        if rr - l > 0.5 then
-          if l < -0.5 or rr > W + 0.5 then
-            fail(string.format("%s: %s runs past the page (%d to %d, page is %d wide)", where, label, l, rr, W))
-          end
-          seen[#seen + 1] = { l, rr, t, b, label }
-        end
-      end
-    end
-  end
-  for i = 1, #seen do
-    for j = i + 1, #seen do
-      local a, b = seen[i], seen[j]
-      if a[1] < b[2] - 0.5 and b[1] < a[2] - 0.5 and a[4] < b[3] - 0.5 and b[4] < a[3] - 0.5 then
-        fail(string.format("%s: %s (%d to %d, %d to %d) overlaps %s (%d to %d, %d to %d)", where,
-          a[5], a[1], a[2], a[3], a[4], b[5], b[1], b[2], b[3], b[4]))
-      end
-    end
-  end
-end
-
-step("controls don't overlap at the smallest window size", function()
-  local f = ns.Main()
-  local keep = { ns.db.settings.marketChip, ns.db.settings.tab }
-  local pagesChecked = {
-    gathering = function(p) return { { "skills", p.skills }, { "here", p.here }, { "next", p.next }, { "plan for", p.who },
-      { "view", p.view }, { "list", p.list }, { "hint", p.hint } } end,
-    market = function(p) return { { "chips", p.chips }, { "find label", p.searchLabel }, { "find", p.search },
-      { "thin", p.thin }, { "pattern", p.pattern }, { "house", p.house }, { "alert view", p.alertView },
-      { "mark read", p.markRead }, { "detail", p.detail }, { "list", p.list }, { "hint", p.hint } } end,
-    bestiary = function(p) return { { "find label", p.findLabel }, { "find", p.search }, { "show", p.show },
-      { "as level", p.asLevel }, { "kind", p.rank }, { "type", p.type }, { "drops", p.drops }, { "sort", p.sort },
-      { "levels from", p.lo }, { "levels to", p.hi }, { "detail", p.detail }, { "list", p.list }, { "hint", p.hint } } end,
-    settings = function(p)
-      local out = { { "page", p.pageChoice }, { "budget now", p.budgetNow }, { "status", p.status },
-        { "reload", p.reload }, { "update", p.updateBtn }, { "about", p.about } }
-      for i, c in ipairs(p.controls) do out[#out + 1] = { "setting " .. i, c } end
-      return out
-    end,
-  }
-  local function checkAll(W, H)
-    f:SetSize(W, H)
-    f.scripts.OnSizeChanged(f)
-    for key, controls in pairs(pagesChecked) do
-      local variants = { { "" } }
-      if key == "market" then variants = { { " (signals)", "signals" }, { " (alerts)", "alerts" } } end
-      if key == "settings" then variants = { { " (general)", "general" }, { " (advanced)", "advanced" } } end
-      for _, v in ipairs(variants) do
-        if key == "market" and v[2] then ns.db.settings.marketChip = v[2] end
-        if key == "settings" then f.pages.settings.sub = v[2] end
-        ns.ShowTab(key)
-        local p = f.pages[key]
-        layoutCheck(string.format("%s%s at %dx%d", key, v[1], W, H), p, W - 24, H - 74, controls(p))
-      end
-    end
-  end
-  local before = #errors
-  checkAll(620, 480)
-  checkAll(700, 580)
-  checkAll(1000, 760)
-  if #errors > before then error("controls overlap (see above)") end
-  -- the narrow layout really moved things: Gathering's view choice and Enemies' type picker get their own line
-  checkAll(620, 480)
-  local _, _, gt = boxer(f.pages.gathering, 596, 406)(f.pages.gathering.view)
-  if gt ~= -80 then error("Gathering's view choice should move under \"Plan for\" at 620 wide, top is " .. gt) end
-  local _, _, et = boxer(f.pages.bestiary, 596, 406)(f.pages.bestiary.type)
-  if et ~= -80 then error("Enemies' type picker should get its own line at 620 wide, top is " .. et) end
-  checkAll(700, 580)
-  _, _, gt = boxer(f.pages.gathering, 676, 506)(f.pages.gathering.view)
-  if gt ~= -54 then error("Gathering's view choice should stay beside \"Plan for\" at 700 wide, top is " .. gt) end
-  f.pages.settings.sub = nil
-  ns.db.settings.marketChip, ns.db.settings.tab = keep[1], keep[2]
-  f:Hide()
-end)
-
 step("route quest with waypoints", function()
   local _, skills = ns.Professions()
   local zones = ns.RankZones(skills)
@@ -647,6 +589,17 @@ step("route quest with waypoints", function()
     local t0 = textures
     ns.DrawRouteDots()
     if textures - t0 < #q.spots then error("route spots not drawn on the world map") end
+    -- looking at another map (the continent): each spot goes through its world position
+    local drawn, keptM, keptW = 0, ns.MapToWorld, ns.WorldToMap
+    ns.MapToWorld = function(_, mx, my) return "1", mx * 1000, my * 1000 end
+    ns.WorldToMap = function(_, x, y) return x / 1000, y / 1000, "1" end
+    Frame.SetColorTexture = function() drawn = drawn + 1 end
+    WorldMapFrame.GetMapID = function() return q.map + 100000 end
+    local ok, e = pcall(ns.DrawRouteDots)
+    Frame.SetColorTexture = nil
+    ns.MapToWorld, ns.WorldToMap = keptM, keptW
+    if not ok then error("route dots on another map: " .. tostring(e)) end
+    if drawn < #q.spots then error("route spots not drawn on another map: " .. drawn .. " of " .. #q.spots) end
     WorldMapFrame = nil
   end
   -- you mine a node: the addon notes where and which (from the loot window)
@@ -896,20 +849,14 @@ step("market tab", function()
   ns.RefreshOpen()
   if shownRows(page.list) == 0 then error("search found nothing for '" .. name:sub(2, 6) .. "'") end
   if ns.ItemName(287013) == "item 287013" and d.names[287013] then error("names from the app not used") end
-  -- an item's detail and price chart
-  page.list.rows[1].scripts.OnClick(page.list.rows[1])
-  if not page.detailFrame.shown then error("detail view didn't open") end
-  ns.RefreshOpen()
-  page.detailFrame.back.scripts.OnClick(page.detailFrame.back)
+  -- a row opens the item view: the chart window (M9), with what it costs now
+  page.list.rows[1].scripts.OnClick(page.list.rows[1], "LeftButton")
+  local cf = _G.WoWGoldFinderChart
+  if not cf or not cf.shown then error("a Market row didn't open the item view (the chart window)") end
+  if not (cf.now.text or ""):find("cheapest") then error("the item view has no 'now' line: " .. tostring(cf.now.text)) end
+  if not ns.ChartMoreLines or #ns.ChartMoreLines() < 2 then error("no 'More numbers' in the item view") end
+  cf:Hide()
   page.search:SetText("")
-  for _, r in ipairs(d.market.rows) do
-    if r.spark and #r.spark > 1 then
-      ns.db.settings.marketChip = "signals"
-      local f = page.detailFrame
-      f.spark:Set(r.spark)
-      break
-    end
-  end
   -- watchlist: star, unstar, star another; the app gets the changes
   ns.ToggleWatch("2589")
   if not ns.Watched("2589") then error("star didn't stick") end
@@ -947,18 +894,21 @@ step("market tab", function()
   page.search:SetText("Copper")
   ns.RefreshOpen()
   page.list.rows[1].scripts.OnClick(page.list.rows[1], "LeftButton")
-  local f = page.detailFrame
+  local f = _G.WoWGoldFinderChart
   f.alert.scripts.OnClick(f.alert)
-  if not f.editor.shown then error("alert editor didn't open") end
+  if not f.editor.shown then error("the alert editor didn't open in the item view") end
+  if f.stats.shown ~= false then error("the alert editor should cover the bottom of the item view") end
   f.editor.kind.buttons[2].scripts.OnClick(f.editor.kind.buttons[2])   -- market value over
   f.editor.value:SetText("2g 50s")
   f.editor.save.scripts.OnClick(f.editor.save)
   local added = ns.db.alertOps[#ns.db.alertOps]
   if not (added.op == "add" and added.kind == "above" and added.value == 25000 and added.house == "home") then error("alert not saved for the app") end
+  if not tostring(added.name):find("^Copper") then error("the alert should carry the item's name: " .. tostring(added.name)) end
+  if f.editor.shown or f.stats.shown == false then error("saving should close the editor and show the item again") end
   local pending = 0
   for _, a in ipairs(ns.Alerts()) do if a.pending then pending = pending + 1 end end
   if pending ~= 1 then error("a new alert should show (pending) before the app has it") end
-  f.back.scripts.OnClick(f.back)
+  f:Hide()
   page.search:SetText("")
   ns.db.settings.marketChip = "alerts"
   ns.db.settings.alertView = "mine"
@@ -1027,6 +977,29 @@ step("market tab", function()
   page.thin.scripts.OnClick(page.thin)
   page.detailHover.scripts.OnEnter(page.detailHover)
   if d.market.profile and not d.market.profile.hours then error("time-of-day profile malformed") end
+  -- once the time-of-day pattern is meaningful (3 days of real data did it): both ends, with percents
+  local kept, hours = d.market.profile, {}
+  for h = 1, 24 do hours[h] = (h - 12) * 3 end
+  d.market.profile = { meaningful = true, hours = hours, items = 40 }
+  ns.db.settings.marketChip = "signals"
+  ns.RefreshOpen()
+  GameTooltip.lines = {}
+  local ok, e = pcall(page.detailHover.scripts.OnEnter, page.detailHover)
+  d.market.profile = kept
+  if not ok then error("hovering the time-of-day line: " .. tostring(e)) end
+  local said = table.concat(GameTooltip.lines or {}, "\n")
+  if not said:find("Cheapest around 00:00 %(%-3%.3%%%), dearest around 23:00 %(%+3%.6%%%)") then
+    error("time-of-day line: " .. said)
+  end
+end)
+
+step("full scan: the quest board shows how far it got", function()
+  local kept = ns.FullScanState
+  ns.FullScanState = function() return "reading", 42 end
+  ns.ShowTab("quests")
+  local said = ns.main.pages.quests.status:GetText() or ""
+  ns.FullScanState = kept
+  if not said:find("42%%") then error("scan percent not shown: " .. said) end
 end)
 
 step("settings tab", function()
@@ -1062,13 +1035,32 @@ step("settings tab", function()
   ns.db.settings.chartKey, ns.db.settings.mobTooltip = nil, nil
   if ns.AppSettings().date_range ~= "7d" then error("date range choice not kept for the app") end
   -- the Advanced page: AH cut, auction length, the other faction's AH, your own dates
-  page.pageChoice.buttons[2].scripts.OnClick(page.pageChoice.buttons[2])
+  local function pageButton(v) for _, b in ipairs(page.pageChoice.buttons) do if b.value == v then return b end end end
+  local names = {}
+  for _, b in ipairs(page.pageChoice.buttons) do names[#names + 1] = b.text end
+  if table.concat(names, ",") ~= "General,In game,Advanced" then error("Settings pages: " .. table.concat(names, ",")) end
+  if (page.pageChoice.caption.text or "") ~= "" then error("the Settings page switch shouldn't have a caption") end
+  -- In game: switches, saved right away
+  pageButton("ingame").scripts.OnClick(pageButton("ingame"))
+  if not page.ingame.shown or page.general.shown then error("In game page didn't open") end
+  local tip = page.controls[9]
+  if not (tip.button and tip.button.knob) then error("Price lines in tooltips should be a switch") end
+  local was = ns.db.settings.tooltip
+  tip.button.scripts.OnClick(tip.button)
+  if ns.db.settings.tooltip == was or (tip.button.text ~= "On" and tip.button.text ~= "Off") then error("the tooltip switch") end
+  tip.button.scripts.OnClick(tip.button)
+  pageButton("advanced").scripts.OnClick(pageButton("advanced"))
   if not page.advanced.shown or page.general.shown then error("advanced page didn't open") end
   local cut = page.controls[16]
   cut:SetText("6")
   cut.scripts.OnEnterPressed(cut)
   if math.abs(ns.AppSettings().faction_cut - 0.06) > 1e-9 then error("faction cut not set") end
-  page.controls[23].buttons[1].scripts.OnClick(page.controls[23].buttons[1])   -- keep collecting the other faction
+  -- keep collecting the other faction (a switch: off, then on again, so the app gets it)
+  local other = page.controls[23]
+  if not (other.button and other.button.knob) then error("Collect the other faction's AH should be a switch") end
+  other.button.scripts.OnClick(other.button)
+  if ns.AppSettings().track_other_faction ~= false then error("the other-faction switch didn't turn it off") end
+  other.button.scripts.OnClick(other.button)
   if ns.AppSettings().post_hours ~= 24 or ns.AppSettings().track_other_faction ~= true then error("advanced choices") end
   local d3 = ns.ParseDate("3 Dec", NOW)
   if not d3 or date("%d %m %H", d3) ~= "03 12 00" then error("ParseDate 3 Dec") end
@@ -1079,8 +1071,9 @@ step("settings tab", function()
   page.advanced.useDates.scripts.OnClick(page.advanced.useDates)
   if ns.AppSettings().date_range ~= "custom" or ns.AppSettings().date_from ~= d3 then error("own dates not kept") end
   ns.RefreshOpen()
-  page.pageChoice.buttons[1].scripts.OnClick(page.pageChoice.buttons[1])
+  pageButton("general").scripts.OnClick(pageButton("general"))
   page.controls[13].buttons[4].scripts.OnClick(page.controls[13].buttons[4])  -- back to the last 7 days
+  if not (page.reload.text or ""):find("reloads") then error("Send to the app should say it reloads: " .. tostring(page.reload.text)) end
   if ns.AppSettings().date_range ~= "7d" then error("date range not back to 7d") end
 end)
 
@@ -1303,6 +1296,8 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   unitCallback(GameTooltip, { guid = "Creature-0-1-2-3-2000-0001" })
   local tip = table.concat(GameTooltip.lines, "\n")
   if not tip:find("Gold an hour") or not tip:find("XP") or not tip:find("/h") then error("enemy tooltip incomplete:\n" .. tip) end
+  if not tip:find("For you = ") or not (tip:find("Easy") or tip:find("Fair") or tip:find("Hard")) then error("enemy tooltip has no ease (M12):\n" .. tip) end
+  if not tip:find("Moves seen: none yet") then error("enemy tooltip should say no moves seen yet:\n" .. tip) end
   GameTooltip.lines = {}
   unitCallback(GameTooltip, { guid = "Player-1-00000002" })
   if #GameTooltip.lines > 0 then error("players got creature lines") end
@@ -1315,6 +1310,9 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   if not ns.db.mobSpells or not ns.db.mobSpells[2000] or ns.db.mobSpells[2000].Fireball ~= 1 then error("cast not recorded once") end
   local moves = ns.MobMoves(ns.Mob(2000))
   if not moves[1] or moves[1][1] ~= "Fireball" then error("recorded move not listed") end
+  GameTooltip.lines = {}
+  unitCallback(GameTooltip, { guid = "Creature-0-1-2-3-2000-0001" })
+  if not table.concat(GameTooltip.lines, "\n"):find("Moves seen: Fireball") then error("the enemy tooltip doesn't list the moves seen") end
   -- XP: what a kill really gave (alone, not rested), against the formula
   IN_GROUP = false
   TARGET_LEVEL, TARGET_DEAD = 10, true
@@ -1406,7 +1404,7 @@ step("price chart", function()
   for k, x in pairs(C.items) do if x.home and x.home.st then withStats = k end end
   if not withStats then error("no chart has the app's stats (median, RSI...)") end
   ns.OpenChart(withStats)
-  if not (cf.stats.text or ""):find("median") then error("stats block missing") end
+  if not table.concat(ns.ChartMoreLines(), "\n"):find("median") then error("the indicators (median...) are missing from More numbers") end
   local withDaily
   for k, x in pairs(C.items) do if x.home and x.home.d then withDaily = k end end
   if not withDaily then error("no daily candles from the app") end
@@ -1421,8 +1419,13 @@ step("price chart", function()
   if ns.Watched(withDaily) == watched then error("watch button in the chart did nothing") end
   cf.watch.scripts.OnClick(cf.watch)
   cf.alert.scripts.OnClick(cf.alert)
-  if not ns.main.pages.market.detailFrame.editor.shown then error("chart's Alert didn't open the alert editor") end
-  ns.main.pages.market.detailFrame.editor.cancel.scripts.OnClick(ns.main.pages.market.detailFrame.editor.cancel)
+  if not cf.editor.shown then error("the chart's alert button didn't open the alert editor") end
+  cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
+  if cf.editor.shown or cf.stats.shown == false then error("Cancel should close the editor") end
+  -- Market's alert shortcut opens the same editor
+  ns.ShowMarketItem(tonumber(withDaily:match("^%d+")), withDaily, true)
+  if not cf.editor.shown then error("ShowMarketItem(..., true) didn't open the alert editor in the item view") end
+  cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
   ns.OpenChart(key)
   cf.canvas.IsMouseOver = function() return true end
   cf.canvas.GetEffectiveScale = function() return 1 end
@@ -1526,11 +1529,30 @@ step("party: remembered, forget, add by name", function()
   local g = rowWith("Gerni")
   if not g then error("remembered member not listed") end
   if not (g.sub.text or ""):find("read ") then error("no 'read ... ago' for a remembered member") end
-  SHIFT_DOWN = true
-  g.scripts.OnClick(g)
-  SHIFT_DOWN = false
+  g.scripts.OnClick(g, "LeftButton")
+  ns.RefreshOpen()
+  if not rowWith("Gerni") then error("a plain click shouldn't forget anyone") end
+  g = rowWith("Gerni")
+  g.scripts.OnClick(g, "RightButton")
   ns.RefreshOpen()
   if rowWith("Gerni") then error("forgotten member still listed") end
+  if not table.concat(page.list.rows[1].tip or {}, "\n"):find("") then error("row tip") end
+  -- Shift+click still forgets (tried on Tessa, then undone so the app's list stays as it was)
+  local keepOps, keepHidden = #ns.db.partyOps, ns.db.partyHidden.tessa
+  local t = rowWith("Tessa")
+  if not t then error("Tessa not listed") end
+  if not table.concat(t.tip, "\n"):find("Right%-click: forget Tessa") then error("the tooltip should say right-click forgets: " .. table.concat(t.tip, " / ")) end
+  SHIFT_DOWN = true
+  t.scripts.OnClick(t, "LeftButton")
+  SHIFT_DOWN = false
+  if #ns.db.partyOps ~= keepOps + 1 then error("Shift+click no longer forgets") end
+  table.remove(ns.db.partyOps)
+  ns.db.partyHidden.tessa = keepHidden
+  ns.RefreshOpen()
+  -- the sections: People (with you, remembered, waiting) and Shared quests
+  local heads = {}
+  for _, r in ipairs(page.list.rows) do if r.shown and r.isHeader then heads[#heads + 1] = r.left.text end end
+  if heads[1] ~= "With you" then error("People should start with 'With you': " .. table.concat(heads, ",")) end
   if ns.KnownMember("Gerni") then error("forgotten member still planned with") end
   page.addName:SetText("Brumboldt")
   page.addSurname:SetText("Doomlet")
@@ -1630,6 +1652,451 @@ step("your own auction house buys are saved for the app (not demand)", function(
   if #b ~= 2 then error("saved " .. #b .. " buys, wanted 2") end
   if b[1].item ~= 2589 or b[1].qty ~= 20 or not b[1].ts or not b[1].house then error("commodity buy saved wrong") end
   if b[2].item ~= 15215 or b[2].qty ~= 1 then error("gear buy saved wrong") end
+end)
+
+-- where a region sits, from the anchors and sizes the stubs recorded: left, right, top, bottom with
+-- the root's top-left at 0, 0 (y is negative going down). A text is as wide as its words (or its
+-- anchors) and as tall as its lines, wrapped to its width unless it's a one-line text.
+local HPART = { TOPLEFT = "L", LEFT = "L", BOTTOMLEFT = "L", TOPRIGHT = "R", RIGHT = "R", BOTTOMRIGHT = "R" }
+local VPART = { TOPLEFT = "T", TOP = "T", TOPRIGHT = "T", BOTTOMLEFT = "B", BOTTOM = "B", BOTTOMRIGHT = "B" }
+local function oneLineText(fs) return fs._wrap == false or fs._maxLines == 1 end
+local function lineHeight(fs) return FONT_H[fontSize(fs.font)] + (fs._spacing or 0) end
+-- the lines a text needs at a width (wrapped unless it's a one-line text), and the lines it shows
+local function neededLines(fs, width)
+  local text = plainText(fs.text)
+  if text == "" then return 1 end
+  local n = 0
+  for line in (text .. "\n"):gmatch("(.-)\n") do
+    local lw = #line * FONT_W[fontSize(fs.font)]
+    n = n + ((oneLineText(fs) or not width or width <= 0) and 1 or math.max(1, math.ceil(lw / width)))
+  end
+  return n
+end
+local function textLines(fs, width)
+  if oneLineText(fs) then return 1 end
+  local n = neededLines(fs, width)
+  if fs._maxLines and fs._maxLines > 0 then n = math.min(n, fs._maxLines) end
+  return n
+end
+local fixedHeight = setmetatable({}, { __mode = "k" })  -- texts whose height is set (not their lines')
+local function boxer(root, W, H)
+  local cache = {}
+  local function box(r)
+    if r == root then return 0, W, 0, -H end
+    local c = cache[r]
+    if c then return c[1], c[2], c[3], c[4] end
+    local L, R, C, T, B, M
+    for point, a in pairs(r._points or {}) do
+      if not a.rel then error("anchored to nothing: " .. tostring(r.text or r.kind)) end
+      local l, rr, t, b = box(a.rel)
+      local hp, vp = HPART[a.relPoint], VPART[a.relPoint]
+      local x = (hp == "L" and l or hp == "R" and rr or (l + rr) / 2) + a.x
+      local y = (vp == "T" and t or vp == "B" and b or (t + b) / 2) + a.y
+      local mh, mv = HPART[point], VPART[point]
+      if mh == "L" then L = x elseif mh == "R" then R = x else C = x end
+      if mv == "T" then T = y elseif mv == "B" then B = y else M = y end
+    end
+    if not (L or R or C) or not (T or B or M) then error("not placed: " .. tostring(r.text or r.kind)) end
+    local isText = r.kind == "fs"
+    local w = r._w
+    if not w then
+      if L and R then w = R - L elseif isText then w = r:GetStringWidth() else w = 400 end
+    end
+    L = L or (R and R - w) or (C - w / 2)
+    R = R or L + w
+    local h = r._h
+    if h or (T and B) then fixedHeight[r] = true end
+    if not h then
+      if T and B then h = T - B
+      elseif isText then h = textLines(r, R - L) * lineHeight(r)
+      else h = 300 end
+    end
+    T = T or (B and B + h) or (M + h / 2)
+    B = B or T - h
+    cache[r] = { L, R, T, B }
+    return L, R, T, B
+  end
+  return box
+end
+
+absBox = function(r)
+  return boxer(UIParent, rawget(UIParent, "_w") or 1920, rawget(UIParent, "_h") or 1080)(r)
+end
+
+local function visible(r, root)
+  while r and r ~= root do
+    if r.shown == false then return false end
+    r = r.parent
+  end
+  return true
+end
+
+-------------------------------------------------------------------------------
+-- the layout check: every visible control, text line, model and list in a window or page.
+-- Fails when two of them overlap, one sits outside its page or the window, or a text doesn't fit
+-- (a button's label, a one-line text cut short, a fixed-height text with more lines than room).
+-------------------------------------------------------------------------------
+local MODEL = { PlayerModel = true, DressUpModel = true, ModelScene = true, CinematicModel = true }
+local BUTTON = { Button = true, CheckButton = true }
+local function isList(r) return r.kind == "ScrollFrame" and r.rows ~= nil end
+local function isHover(r) return r.getLines ~= nil end
+local function name(r)
+  local t = plainText(r.text or (rawget(r, "_fs") and r._fs.text) or "")
+  if #t > 40 then t = t:sub(1, 37) .. "..." end
+  return string.format("%s%s", r.kind or "?", t ~= "" and (" '" .. t .. "'") or "")
+end
+
+-- the leaves under a region: buttons, edit boxes, texts, models and lists (a list is one area)
+local function leaves(r, out)
+  out = out or {}
+  for _, k in ipairs(rawget(r, "_kids") or {}) do
+    if k.shown ~= false and not isHover(k) then
+      if BUTTON[k.kind] or k.kind == "EditBox" or MODEL[k.kind] or isList(k) or k.kind == "fs" then
+        out[#out + 1] = k
+      else
+        leaves(k, out)
+      end
+    end
+  end
+  return out
+end
+
+-- the part of a text's box its words take up (by its justification)
+local function inked(fs, L, R, T, B)
+  local tw = fs:GetStringWidth()
+  if tw >= R - L or textLines(fs, R - L) > 1 then return L, R, T, B end
+  local j = fs._justH or "CENTER"
+  if j == "LEFT" then return L, L + tw, T, B end
+  if j == "RIGHT" then return R - tw, R, T, B end
+  local c = (L + R) / 2
+  return c - tw / 2, c + tw / 2, T, B
+end
+
+local layoutFailures = {}
+local function layoutFail(where, msg)
+  local key = msg:gsub("%-?%d+", "#")  -- the same problem at another size or in another state: said once
+  if layoutFailures[key] then return end
+  layoutFailures[key] = true
+  fail(where .. ": " .. msg)
+end
+
+-- a list's rows: the amount and the badges fit their column, and no text runs into another (a long
+-- title or second line ends in "..." by design: the row's tooltip has it all)
+local function rowCheck(where, list)
+  for _, row in ipairs(list.rows or {}) do
+    if row.shown ~= false and row._w then
+      local box = boxer(row, row._w, row._h or 38)
+      local seen = {}
+      for _, fs in ipairs({ row.left, row.right, row.badge, row.sub }) do
+        local text = plainText(fs.text)
+        if fs.shown ~= false and text ~= "" then
+          local ok, L, R, T, B = pcall(box, fs)
+          if ok then
+            if (fs == row.right or fs == row.badge) and fs:GetStringWidth() > R - L + 1 then
+              layoutFail(where, string.format("list row %s: %s is cut short (%d px of text in %d)", name(row.left), name(fs),
+                fs:GetStringWidth(), R - L))
+            end
+            L, R, T, B = inked(fs, L, R, T, B)
+            for _, o in ipairs(seen) do
+              if L < o[2] - 0.5 and o[1] < R - 0.5 and B < o[3] - 0.5 and o[4] < T - 0.5 then
+                layoutFail(where, string.format("list row %s: %s overlaps %s", name(row.left), name(fs), name(o[5])))
+              end
+            end
+            seen[#seen + 1] = { L, R, T, B, fs }
+          end
+        end
+      end
+    end
+  end
+end
+
+-- check(where, root, W, H, area): area(r) gives the box a leaf must stay in (default: the root)
+local function layoutCheck(where, root, W, H, area)
+  local box = boxer(root, W, H)
+  local seen = {}
+  for _, r in ipairs(leaves(root)) do
+    local ok, L, R, T, B = pcall(box, r)
+    if not ok then
+      layoutFail(where, name(r) .. ": " .. tostring(L))
+    elseif R - L > 0.5 and T - B > 0.5 then
+      local text = r.kind == "fs" and plainText(r.text) or nil
+      if not (text and text:match("^%s*$")) then
+        local al, ar, at, ab = 0, W, 0, -H
+        if area then al, ar, at, ab = area(r, box) end
+        if text then
+          -- a one-line text longer than its box is cut short; a fixed-height one can lose lines
+          local anchoredW = r._points and ((r._points.LEFT or r._points.TOPLEFT or r._points.BOTTOMLEFT)
+            and (r._points.RIGHT or r._points.TOPRIGHT or r._points.BOTTOMRIGHT))
+          if (anchoredW or r._w) and oneLineText(r) and r:GetStringWidth() > R - L + 1 then
+            layoutFail(where, string.format("%s is cut short (%d px of text in %d)", name(r), r:GetStringWidth(), R - L))
+          end
+          if not oneLineText(r) and r._maxLines and r._maxLines > 0 and neededLines(r, R - L) > r._maxLines then
+            layoutFail(where, string.format("%s is cut short (needs %d lines, shows %d)", name(r), neededLines(r, R - L), r._maxLines))
+          end
+          if not oneLineText(r) and fixedHeight[r] and textLines(r, R - L) * lineHeight(r) > T - B + 1 then
+            layoutFail(where, string.format("%s has more lines than room (%d lines in %d px)", name(r), textLines(r, R - L), T - B))
+          end
+          L, R, T, B = inked(r, L, R, T, B)
+        elseif BUTTON[r.kind] then
+          local fs = rawget(r, "_fs")
+          local label = fs and fs.text or r.text
+          if label and plainText(label) ~= "" then
+            local tw = measure(label, fs and fs.font or "GameFontNormal")
+            local room = (R - L) - (fs and 4 or 16)
+            if fs and fs._points and (fs._points.LEFT or fs._points.TOPLEFT) and (fs._points.RIGHT or fs._points.TOPRIGHT) then
+              local okf, fl, fr = pcall(box, fs)
+              if okf then room = fr - fl end
+            end
+            if tw > room + 0.5 then
+              layoutFail(where, string.format("%s: its label doesn't fit (%d px of text, room for %d)", name(r), tw, room))
+            end
+          end
+        end
+        -- (the close button sits on the window's corner, like Blizzard's)
+        if r.template ~= "UIPanelCloseButton" and (L < al - 0.5 or R > ar + 0.5 or T > at + 0.5 or B < ab - 0.5) then
+          layoutFail(where, string.format("%s (%d to %d, %d to %d) is outside its area (%d to %d, %d to %d)",
+            name(r), L, R, T, B, al, ar, at, ab))
+        end
+        seen[#seen + 1] = { L, R, T, B, r }
+        if isList(r) then rowCheck(where, r) end
+      end
+    end
+  end
+  for i = 1, #seen do
+    for j = i + 1, #seen do
+      local a, b = seen[i], seen[j]
+      if a[1] < b[2] - 0.5 and b[1] < a[2] - 0.5 and a[4] < b[3] - 0.5 and b[4] < a[3] - 0.5 then
+        layoutFail(where, string.format("%s (%d to %d, %d to %d) overlaps %s (%d to %d, %d to %d)",
+          name(a[5]), a[1], a[2], a[3], a[4], name(b[5]), b[1], b[2], b[3], b[4]))
+      end
+    end
+  end
+  return #seen
+end
+
+-- the main window: the header and tabs stay in the window, a page's things stay in the page
+local function checkMain(where)
+  local f = ns.main
+  local W, H = f:GetWidth(), f:GetHeight()
+  local pageOf = {}
+  for key, p in pairs(f.pages) do pageOf[p] = key end
+  local function area(r, box)
+    local x = r
+    while x and x ~= f do
+      if pageOf[x] then return box(x) end
+      x = x.parent
+    end
+    return 0, W, 0, -H
+  end
+  return layoutCheck(string.format("%s at %dx%d", where, W, H), f, W, H, area)
+end
+
+-- the choices on a page you can switch between (views, chips, sorts, filters): each option is a
+-- state of the page to check
+local function stateControls(root, out)
+  out = out or {}
+  for _, k in ipairs(rawget(root, "_kids") or {}) do
+    if k.shown ~= false and not isHover(k) and not isList(k) then
+      if k.buttons and k.seg then out[#out + 1] = { kind = "choice", c = k }
+      elseif k.options and k.button then out[#out + 1] = { kind = "cycle", c = k }
+      elseif k.tick and k.Update then out[#out + 1] = { kind = "toggle", c = k }
+      elseif k.button and k.button.knob then out[#out + 1] = { kind = "switch", c = k }
+      elseif not BUTTON[k.kind] then stateControls(k, out) end
+    end
+  end
+  return out
+end
+
+local function deepCopy(v)
+  if type(v) ~= "table" then return v end
+  local o = {}
+  for k, x in pairs(v) do o[k] = deepCopy(x) end
+  return o
+end
+
+-- every state of the shown tab: each option of each choice, cycle, toggle and switch on it
+local function sweepTab(key, where)
+  local f = ns.main
+  local page = f.pages[key]
+  local keepS, keepA, keepSub = deepCopy(ns.db.settings), deepCopy(ns.db.appSettings), page.sub
+  local n = 0
+  local function check(what)
+    n = n + 1
+    local c = checkMain(where .. " " .. key .. what)
+    if what == "" and os.getenv("SWEEP_DEBUG") then real_print("DBG", where, key, ns.main:GetWidth(), c) end
+  end
+  check("")
+  local done = {}
+  local function sweep()
+    for _, sc in ipairs(stateControls(page)) do
+      local c = sc.c
+      if not done[c] and visible(c, page) then
+        done[c] = true
+        if sc.kind == "choice" then
+          for _, b in ipairs(c.buttons) do
+            if visible(c, page) then
+              b.scripts.OnClick(b, "LeftButton")
+              check(string.format(" [%s]", plainText(b.text)))
+              -- a choice that changes the page (Settings' pages) has states of its own
+              sweep()
+            end
+          end
+        elseif sc.kind == "cycle" then
+          for _ = 1, #c.options do
+            if visible(c, page) then
+              c.button.scripts.OnClick(c.button, "LeftButton")
+              check(string.format(" [%s]", plainText(c.button.text)))
+            end
+          end
+        elseif sc.kind == "toggle" then
+          for _ = 1, 2 do
+            c.scripts.OnClick(c, "LeftButton")
+            check(string.format(" [%s %s]", plainText(c.text), c.pressed and "on" or "off"))
+          end
+        elseif sc.kind == "switch" then
+          for _ = 1, 2 do
+            c.button.scripts.OnClick(c.button, "LeftButton")
+            check(string.format(" [%s %s]", plainText(c.caption.text), c.on and "on" or "off"))
+          end
+        end
+      end
+    end
+  end
+  sweep()
+  ns.db.settings, ns.db.appSettings, page.sub = keepS, keepA, keepSub
+  ns.RefreshOpen()
+  return n
+end
+
+local SIZES = { { 620, 480 }, { 800, 600 }, { 1000, 700 }, { 1400, 1100 }, { 1920, 1080, full = true }, { 2560, 1440, full = true } }
+
+-- sets the main window to a size (or fullscreen on a screen that size) and lays it out
+local function sizeMain(s)
+  local f = ns.Main()
+  if s.full then
+    UIParent:SetSize(s[1], s[2])
+    ns.SetFullscreen(true)
+  else
+    if f.fullscreen then ns.SetFullscreen(false) end
+    f:SetSize(s[1], s[2])
+    f.scripts.OnSizeChanged(f)
+  end
+  return f
+end
+
+step("layout: nothing overlaps, runs off or is cut short, in any state, at any size", function()
+  local f = ns.Main()
+  local keepTab = ns.db.settings.tab
+  local keepUI = { UIParent:GetWidth(), UIParent:GetHeight() }
+  local before = #errors
+  local states = 0
+  for _, s in ipairs(SIZES) do
+    sizeMain(s)
+    local where = s.full and string.format("fullscreen on %dx%d", s[1], s[2]) or "window"
+    for _, tab in ipairs(ns.tabs) do
+      ns.ShowTab(tab.key)
+      states = states + sweepTab(tab.key, where)
+    end
+    -- the creature view: only its own controls (Back first), none of the list's
+    ns.ShowTab("bestiary")
+    local bp = f.pages.bestiary
+    if bp.list.rows[1] and bp.list.rows[1].shown ~= false then
+      bp.list.rows[1].scripts.OnClick(bp.list.rows[1], "LeftButton")
+      if not bp.detailFrame.shown then error("creature view didn't open") end
+      if bp.listView.shown ~= false then fail("the creature view should hide the list's controls") end
+      checkMain(where .. " bestiary creature view")
+      states = states + 1
+      bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
+    end
+    -- the Party tab while a sync waits for step 2 (the button and the line count down)
+    ns.ShowTab("party")
+    ns.db.partySync = { ts = time() }
+    local gen = WoWGoldFinderData.generated
+    WoWGoldFinderData.generated = time() - 60
+    ns.RefreshOpen()
+    checkMain(where .. " party (sync step 2)")
+    WoWGoldFinderData.generated, ns.db.partySync = gen, nil
+    ns.RefreshOpen()
+    -- no data from the app yet: every tab says so without breaking its layout
+    local data = WoWGoldFinderData
+    WoWGoldFinderData = nil
+    for _, tab in ipairs(ns.tabs) do
+      local ok, e = pcall(ns.ShowTab, tab.key)
+      if not ok then fail(string.format("%s %s with no data: %s", where, tab.key, tostring(e)))
+      else checkMain(where .. " " .. tab.key .. " (no data)") end
+      states = states + 1
+    end
+    WoWGoldFinderData = data
+  end
+  sizeMain(SIZES[2])
+  ns.SetFullscreen(false)
+  UIParent:SetSize(keepUI[1], keepUI[2])
+  -- the item view (the chart window): with a chart, without one, each range and house, the alert editor
+  local C = (WoWGoldFinderData.charts or {}).items or {}
+  local key = next(C)
+  if key then
+    ns.OpenChart(key)
+    local cf = _G.WoWGoldFinderChart
+    local function checkChart(what)
+      states = states + 1
+      return layoutCheck("item view " .. what, cf, cf:GetWidth(), cf:GetHeight())
+    end
+    checkChart("")
+    for _, b in ipairs(cf.range.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
+    for _, b in ipairs(cf.bookChoice.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
+    cf.alert.scripts.OnClick(cf.alert)
+    checkChart("(alert editor open)")
+    for _, b in ipairs(cf.editor.kind.buttons) do b.scripts.OnClick(b) checkChart("(alert editor: " .. plainText(b.text) .. ")") end
+    cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
+    ns.OpenChart("424243")
+    checkChart("(no chart yet)")
+    ns.db.chartWanted["424243"] = nil
+    ns.OpenChart(key)
+    cf:Hide()
+  end
+  -- the auction house panel: each view
+  if _G.WoWGoldFinderAH then
+    local panel = _G.WoWGoldFinderAH
+    local shown = panel.shown
+    panel:Show()
+    for _, b in ipairs(panel.views.buttons) do
+      b.scripts.OnClick(b)
+      states = states + 1
+      layoutCheck("AH panel [" .. plainText(b.text) .. "]", panel, panel:GetWidth(), panel:GetHeight())
+    end
+    panel.views.buttons[1].scripts.OnClick(panel.views.buttons[1])
+    panel.shown = shown
+  end
+  real_print(string.format("layout sweep: %d states at %d sizes", states, #SIZES))
+  ns.db.settings.tab = keepTab
+  f:Hide()
+  if #errors > before then error("layout problems (see above)") end
+end)
+
+step("fullscreen: fills the screen, remembered, no resize grip, back to the window", function()
+  local f = ns.Main()
+  f:SetSize(760, 560)
+  f.scripts.OnSizeChanged(f)
+  UIParent:SetSize(1920, 1080)
+  f.full.scripts.OnClick(f.full)
+  if not f.fullscreen or not ns.db.settings.fullscreen then error("the fullscreen button didn't go fullscreen") end
+  local w, h = f:GetWidth(), f:GetHeight()
+  if w < 1880 or h < 1040 or w > 1920 or h > 1080 then error(string.format("fullscreen is %dx%d on a 1920x1080 screen", w, h)) end
+  if f.grip.shown ~= false then error("the resize grip should be hidden while fullscreen") end
+  if f.pages.quests.pw ~= w - 24 then error("pages weren't laid out again for fullscreen") end
+  f.full.scripts.OnClick(f.full)
+  if f.fullscreen or ns.db.settings.fullscreen then error("the button didn't go back to the window") end
+  if f:GetWidth() ~= 760 or f:GetHeight() ~= 560 then error(string.format("back to %dx%d, not the window's 760x560", f:GetWidth(), f:GetHeight())) end
+  if f.grip.shown == false then error("the resize grip should be back") end
+  -- /wgf full, and it's remembered across a reload
+  SlashCmdList.WOWGOLDFINDER("full")
+  if not f.fullscreen then error("/wgf full didn't go fullscreen") end
+  if not (ns.HelpText()):find("/wgf full") then error("/wgf help doesn't mention /wgf full") end
+  if not table.concat(UISpecialFrames, ","):find("WoWGoldFinderMain") then error("Esc wouldn't close the window") end
+  SlashCmdList.WOWGOLDFINDER("full")
+  if f.fullscreen then error("/wgf full again should go back to the window") end
+  UIParent:SetSize(400, 300)
+  f:Hide()
 end)
 
 step("slash commands", function()

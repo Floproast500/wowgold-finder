@@ -172,7 +172,8 @@ function ns.UpdateAHPanel()
   local age = ns.DataAgeHours()
   local running, left = false, 0
   if ns.LiveBusy then running, left = ns.LiveBusy() end
-  local fstate, fpct = ns.FullScanState and ns.FullScanState()
+  local fstate, fpct
+  if ns.FullScanState then fstate, fpct = ns.FullScanState() end
   if fstate then
     panel.age:SetText(ns.Tone("caution", fstate == "waiting" and "Asking for a full scan..."
       or string.format("Scanning the whole auction house... %d%%", fpct or 0)))
@@ -214,11 +215,11 @@ local function build()
     { value = "deals", label = "Deals", tip = "Listings under your price limit (or well under market value) as you search." },
   }, function() return view end, function(v) view = v ns.UpdateAHPanel() end)
   panel.views:SetPoint("TOPLEFT", 10, -40)
-  panel.caption = ns.OneLine(ns.Text(panel, "GameFontDisableSmall"))
+  panel.caption = ns.Wrap(ns.Text(panel, "GameFontDisableSmall"), 2)
   panel.caption:SetPoint("TOPLEFT", 12, -66)
   panel.caption:SetPoint("TOPRIGHT", -12, -66)
   panel.list = ns.List(panel, 38)
-  panel.list:SetPoint("TOPLEFT", 8, -82)
+  panel.list:SetPoint("TOPLEFT", panel.caption, "BOTTOMLEFT", -4, -4)
   panel.list:SetPoint("BOTTOMRIGHT", -28, 22)
   panel.hint = ns.Hint(panel, "Buying and posting stay your own clicks.")
   panel.hint:ClearAllPoints()

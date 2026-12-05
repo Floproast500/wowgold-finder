@@ -293,8 +293,8 @@ local function build(page)
   page.top = ns.Toolbar(page, 0)
   page.top:Add(page.goal)
   page.top:Add(page.atLevel, { right = true })
-  page.head = ns.OneLine(ns.Text(page, "GameFontHighlight"))
-  page.speed = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
+  page.head = ns.Wrap(ns.Text(page, "GameFontHighlight"))
+  page.speed = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
   page.speedHover = ns.HoverTip(page.speed, function()
     if not page.speedLines or #page.speedLines == 0 then return nil end
     return page.speedLines
@@ -317,24 +317,14 @@ local function build(page)
     { value = "gold", label = "Gold too" },
   }, function() return ns.db.settings.farmXpSort or "xp" end,
      function(v) ns.db.settings.farmXpSort = v ns.RefreshOpen() end)
-  page.filters = ns.Toolbar(page, 0)
-  page.filters:Add(page.band)
-  page.filters:Add(page.sort)
-  page.filters:Add(page.xpSort)
+  page.top:Add(page.band, { newLine = true })
+  page.top:Add(page.sort)
+  page.top:Add(page.xpSort)
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   page.hint = ns.Hint(page, HINTS.gold)
   function page:Layout(w)
-    local y = self.top:Layout(w)
-    self.head:ClearAllPoints()
-    self.head:SetPoint("TOPLEFT", 2, y - 2)
-    self.head:SetPoint("TOPRIGHT", -2, y - 2)
-    self.speed:ClearAllPoints()
-    self.speed:SetPoint("TOPLEFT", 2, y - 20)
-    self.speed:SetPoint("TOPRIGHT", -2, y - 20)
-    self.filters.top = y - 36
-    local y2 = self.filters:Layout(w)
-    self.list:SetPoint("TOPLEFT", 0, y2 - 2)
+    ns.Stack(self, self.top:Layout(w), { self.head, self.speed }, self.list)
   end
 end
 

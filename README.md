@@ -27,13 +27,13 @@ It reads the auction houses through Blizzard's official API, keeps its own price
 
 | Tab | What you get |
 |---|---|
-| **Plan** | The best mix of trades, crafts and gathering for your gold and time, three ways: **return on gold**, **profit per hour of play**, or **quickest gold** (what you'll have back within a day). Tasks never compete for the same listings or buyers, partial buys are scaled to fit your gold, and a shopping list goes to the in-game addon. **Solo or Party**: party plans use everyone's professions (gold stays private). |
+| **Plan** | The best mix of trades, crafts and gathering for your gold and time, three ways: **return on gold**, **profit per hour of play**, or **quickest gold** (what you'll have back within a day). Tasks never compete for the same listings or buyers, partial buys are scaled to fit your gold, and a shopping list goes to the in-game addon. **Solo or Party**: party plans use everyone's professions (gold stays private). Expected profit counts only what's likely to sell within 2 days, with "if it all sells" next to it. **Track record**: every hour the app writes down the Plan as if you'd followed it and, a day later, checks it against what buyers actually paid. |
 | **Crafting** | Recipes you can make, ranked by profit. Reagents are priced the cheapest way: buy on the auction house, buy from a vendor, or craft them yourself (e.g. smelt your own bars). Respects cooldowns (one Arcanite transmute per 47h), doesn't suggest more than the market can absorb, shows the recipe item and crafting station a recipe needs. |
 | **Gathering** | Where your Mining, Herbalism, Skinning and Fishing make the most gold at your skill, valued at what buyers pay on your auction house: gold per hour, nodes per hour, skill-ups per hour, a **route** through each zone's best spots, the fastest places to level, and what your next skill points unlock. Solo or with your party. |
 | **Farming** | The creatures around your level worth the most **gold** an hour (money plus everything they drop, at recorded drop rates and your prices) or **XP** an hour (rested XP and your own kill speed counted), plus the **quests** worth the most XP at your level and who gives them. Pick any level to plan ahead. |
 | **Encyclopedia** | Every hostile creature in WoW: Forever: level, where it lives, what it drops and how often, money, how hard it is at your level, gold and XP an hour, respawn times, rares. **Track in game** sends it to the addon. |
 | **Flips** | Underpriced listings you can buy and relist, sized to what actually sells in a few days. Cheap listings that usually vanish fast are marked **likely gone**. |
-| **Trends** | A stock-app-style pattern finder: dips, spikes, trends, breakouts, oversold/overbought, ranges, plus the time of day the market is cheapest. Each pattern builds a track record of how often it worked on *your* auction house. |
+| **Trends** | A stock-app-style pattern finder: dips, spikes, trends, breakouts, oversold/overbought, ranges, plus the time of day the market is cheapest. Each pattern builds a track record of how often it worked on *your* auction house: buy patterns count as worked only when a real buyer paid 3%+ more within a day, after the cut. |
 | **Market** | Every item with 24h/7d change, sparklines and a watchlist. Click any item for a chart: candles (1H/6H/1D), moving averages, the price buyers actually paid, sales volume and the order book. Set **price alerts** from here. |
 | **Vendor** | Listings cheaper than what a vendor pays for them (free money, if you're quick), and everyday goods a vendor sells for less than they fetch on the auction house. |
 | **Cross-AH** | Price gaps between your faction's auction house and the neutral Blackwater one (Booty Bay, Gadgetzan, Everlook). |
@@ -192,10 +192,14 @@ Each person creates their own free API key (step 2 above). It takes two minutes 
   - it still had hours left (it didn't just expire);
   - no cheaper identical listing was left untouched (buyers take the cheapest of identical goods or gear first);
   - it wasn't re-listed: the same odd quantity back, a big lot split into big stacks, or gear back on a thin market, in the same hour or the next (a sale booked one hour is taken back if the goods return the next);
-  - it wasn't priced far above the market here or at another auction house, and a lone gear listing with nothing to compare it against only counts if it's priced like gear really sells (up to 30× its vendor price).
-  **Sales ✓** needs at least 3 separate auctions sold across 2+ hours (single gear items: 5 across 3+ hours), and still needs that **without its biggest hour**, so one burst can't prove an item.
+  - it wasn't priced far above the market here or at another auction house, and a lone gear listing with nothing to compare it against only counts if it's priced like gear really sells (up to 30× its vendor price);
+  - on busy gear markets, pieces that vanish and come back at exactly the same price are one seller relisting;
+  - it wasn't you: what you buy at the auction house (the addon notes it) is taken back out, since your buying isn't other people's demand.
+  **Sales ✓** needs at least 3 separate auctions sold across 2+ hours (single gear items: 5 across 3+ hours), and still needs that **without its biggest hour**, so one burst can't prove an item. With no sale in the last 24 hours the mark goes and the price is capped at today's market value.
 - **Sell prices** use what buyers typically paid: the lower of the average and the typical hour's price, no higher than in the last 6 hours or than today's market value, lowered when prices are trending down, and never above what a vendor charges. Thin Blackwater evidence leans toward what the other faction pays on its own auction house. Items without proven sales are never valued above the most anyone has actually paid at any of your auction houses, and gear nobody has bought at all gets no price.
-- **Sizing.** Sold-per-day is measured over the hours each item was actually watched. Positions are sized from a cautious lower estimate of it that allows for sales coming in bursts (several auctions bought at once count for less than spread-out sales); gear is halved until there are two days of data.
+- **Market value** is the average of the cheapest 15–30% of units, but never more than 3× the cheapest listing for gear or 10× for goods: past that, buyers paid near the cheapest price (checked on real sales), so a wall of silly asks can't set it.
+- **Sizing.** Sold-per-day is measured over the hours each item was actually watched. Positions are sized to 2 days of a cautious lower estimate of it that allows for sales coming in bursts (several auctions bought at once count for less than spread-out sales). Gear and Blackwater rates count for 60%: the backtest showed them too optimistic.
+- **Crash guard.** Goods are never relisted above today's market value, even when buyers paid more before: when a price is falling, what buyers paid lags behind.
 - **Profit** subtracts the auction house cut (5% faction, 15% Blackwater) and the **deposits** you can expect to lose. Forever charges a share of the item's vendor price per posting (60% at faction houses, 300% at Blackwater, for 24 hours), refunded when it sells.
 - **Return / day** is profit per gold per day your gold is tied up: a quick 20% beats a slow 30%.
 - **Each row assumes you could spend your whole budget on it.** Pick the best few, not all of them.
@@ -255,6 +259,7 @@ wowgold/                   the app, Python standard library only
   auctions.py              snapshots, sales inference, price history, Market view
   analysis.py              crafting, flips, vendor, cross-AH, crates, disenchant, writs
   trends.py, alerts.py     indicators/patterns, alerts and the pattern track record
+  papertrade.py            the Plan's hourly paper trades, judged a day later on real sales
   staticdata.py            items, professions, recipes, client data from wago.tools
   app.py, server.py        jobs/caching and the local web server
   version.py               the version number (the app, the addon and the update check)
@@ -279,7 +284,7 @@ data/                      created on first run: wowgold.db, config.json, wowgol
 ```
 
 ```sh
-python3 -m unittest discover -s tests   # 193 tests: simulated market + fake API, the addon under
+python3 -m unittest discover -s tests   # 230 tests: simulated market + fake API, the addon under
                                         # Lua 5.1 with a stubbed WoW API (needs lua5.1/luac5.1)
 python3 tools/demo.py                   # the UI with 3 days of simulated data (no API key needed)
 python3 tools/build_portable.py         # build the Windows installer zip, the Linux .run installer,
