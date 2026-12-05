@@ -537,6 +537,11 @@ model ID; Forever's own creatures load through the game and are learned as you m
   - The web Market's Patterns get the addon's pattern picker (All patterns (n), then each pattern with its count);
     the app filters and pages by it.
   - Comments and docstrings say Settings, not Setup.
+- ☑ **1.12.2 (two follow-ups, 6 Dec):**
+  - The web's Patterns tab picks the pattern type with the Market's drop-down (the same helper, names, order, counts
+    and default) instead of chips.
+  - Crates and Craftsman's Writs leave out "Not on Forever" recipes you don't know, as Crafting does, in the app and
+    the addon. On your data no crate or writ row changed.
 - In-game checks are listed in each release's notes.
 
 ## Standing rules
