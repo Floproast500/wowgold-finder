@@ -388,7 +388,7 @@ end
 function ns.TrackCreature(npc, quiet)
   local m = ns.Mob(npc)
   if not m then
-    if not quiet then ns.Print("That creature isn't in the app's encyclopedia yet (/reload after the app's next update).") end
+    if not quiet then ns.Print("That creature isn't in the app's encyclopedia.") end
     return false
   end
   local map, spots = ns.MobSpots(m)
@@ -441,7 +441,7 @@ local function unitLines(tt, guid)
     for i = 1, math.min(4, #moves) do names[i] = moves[i][1] end
     tt:AddLine("Moves seen: " .. table.concat(names, ", ") .. (#moves > 4 and string.format(" (+%d more)", #moves - 4) or ""), 0.85, 0.85, 0.85, true)
   else
-    tt:AddLine("Moves seen: none yet", 0.6, 0.6, 0.6)
+    tt:AddLine("Moves seen: none", 0.6, 0.6, 0.6)
   end
   tt:AddDoubleLine("Each kill", ns.Money(m.value) .. (m.moneyEst and " (est.)" or ""), 0.85, 0.75, 0.45, 1, 1, 1)
   local drops = ns.MobDrops(m)

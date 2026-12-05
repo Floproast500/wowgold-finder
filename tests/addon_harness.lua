@@ -5,6 +5,23 @@ local ADDON_DIR, DATA_FILE, OUT_FILE = arg[1], arg[2], arg[3]
 local errors = {}
 local function fail(msg) errors[#errors + 1] = msg end
 
+-- every text a player reads (labels, lines, tooltips, chat) that the addon set: the text lint at
+-- the end fails "/reload", "Setup ->", "Settings ->", "check back", "restart WoW", "later" and "yet"
+-- (F4). Texts set with Chart.lua on the way are the chart builder's (block G) and not linted here.
+local readTexts = {}
+local function read(t)
+  if type(t) ~= "string" or t == "" or readTexts[t] ~= nil then return end
+  local first = debug.getinfo(3, "S")
+  if first and first.source:find("addon_harness%.lua$") then return end  -- (the harness's own)
+  local lint = true
+  for lvl = 3, 14 do
+    local info = debug.getinfo(lvl, "S")
+    if not info then break end
+    if info.source:find("Chart%.lua$") then lint = false break end
+  end
+  readTexts[t] = lint
+end
+
 -------------------------------------------------------------------------------
 -- a tiny fake WoW
 -------------------------------------------------------------------------------
@@ -18,6 +35,7 @@ function print(...)
   for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
   local line = table.concat(parts, " ")
   printed[#printed + 1] = line
+  read(line)
   if line:find("ff6060") then fail("addon error: " .. line) end
 end
 
@@ -130,6 +148,7 @@ local function addKid(parent, r)
 end
 function Frame:SetText(t)
   self.text = t
+  read(t)
   local fs = rawget(self, "_fs")
   if fs then fs.text = t end
 end
@@ -160,8 +179,8 @@ function Frame:GetParent() return self.parent end
 function Frame:IsEnabled() return self.enabled ~= false end
 function Frame:SetEnabled(v) self.enabled = v end
 function Frame:GetItem() return nil, nil end
-function Frame:AddDoubleLine(l, r) self.lines = self.lines or {}; self.lines[#self.lines + 1] = tostring(l) .. " = " .. tostring(r) end
-function Frame:AddLine(l) self.lines = self.lines or {}; self.lines[#self.lines + 1] = tostring(l) end
+function Frame:AddDoubleLine(l, r) read(l) read(r) self.lines = self.lines or {}; self.lines[#self.lines + 1] = tostring(l) .. " = " .. tostring(r) end
+function Frame:AddLine(l) read(l) self.lines = self.lines or {}; self.lines[#self.lines + 1] = tostring(l) end
 function Frame:StartMoving() end
 function Frame:StopMovingOrSizing() end
 
@@ -1378,7 +1397,7 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   local tip = table.concat(GameTooltip.lines, "\n")
   if not tip:find("Gold an hour") or not tip:find("XP") or not tip:find("/h") then error("enemy tooltip incomplete:\n" .. tip) end
   if not tip:find("For you = ") or not (tip:find("Easy") or tip:find("Fair") or tip:find("Hard")) then error("enemy tooltip has no ease (M12):\n" .. tip) end
-  if not tip:find("Moves seen: none yet") then error("enemy tooltip should say no moves seen yet:\n" .. tip) end
+  if not tip:find("Moves seen: none") then error("enemy tooltip should say no moves seen:\n" .. tip) end
   GameTooltip.lines = {}
   unitCallback(GameTooltip, { guid = "Player-1-00000002" })
   if #GameTooltip.lines > 0 then error("players got creature lines") end
@@ -3021,12 +3040,18 @@ step("names (UX 1.1, 6.1, H6): Plan, Enemies, Rank by, Include unproven, Pattern
   f:Hide()
 end)
 
-step("default ranking: Return on gold; a choice you made still wins (UX 1.3)", function()
+step("default ranking: Return on gold for new installs; upgraders keep Profit per hour (UX 1.3, J4)", function()
   local s = ns.db.settings
   local keepMode, keepChosen = s.mode, s.modeChosen
+  -- a new install: no settings saved yet
+  WoWGoldFinderDB.settings = nil
+  fire("ADDON_LOADED", "WoWGoldFinder")
+  if ns.db.settings.mode ~= "gold" then error("a new install should start on Return on gold, got " .. tostring(ns.db.settings.mode)) end
+  WoWGoldFinderDB.settings = s
+  -- an upgrade from before 1.12: the old default (per hour) stays
   s.mode, s.modeChosen = "hour", nil
   fire("ADDON_LOADED", "WoWGoldFinder")
-  if ns.db.settings.mode ~= "gold" then error("the old default (per hour) should become Return on gold, got " .. tostring(ns.db.settings.mode)) end
+  if ns.db.settings ~= s or ns.db.settings.mode ~= "hour" then error("an upgrader's Profit per hour should stay, got " .. tostring(ns.db.settings.mode)) end
   ns.db.settings.mode, ns.db.settings.modeChosen = "hour", true
   fire("ADDON_LOADED", "WoWGoldFinder")
   if ns.db.settings.mode ~= "hour" then error("a ranking you picked yourself must stay") end
@@ -3834,6 +3859,32 @@ local function ser(v, ind)
   parts[#parts + 1] = string.rep("\t", ind) .. "}"
   return table.concat(parts)
 end
+step("text lint: no /reload, Setup ->, Settings ->, check back, restart WoW, later or yet (F4)", function()
+  local BAD = { "/reload", "setup %->", "settings %->", "check back", "restart wow", "%f[%a]later%f[%A]", "%f[%a]yet%f[%A]" }
+  -- allowed: the install note (new addon files need a restart), the tooltip's price-age line (block
+  -- G's), the auction house's answers to Buy and Post (block H's), and "a day later" (what a price
+  -- did the day after)
+  local ALLOW = { "Restart WoW once to load the addon's new files", "/reload after the app updates", "a day later",
+                  "nothing bought yet", "nothing posted yet", "No answer from the auction house yet",
+                  "The game hasn't loaded this item yet", "Much Later" }  -- (the last: a quest name in the test data)
+  local bad, n = {}, 0
+  for t, lint in pairs(readTexts) do
+    n = n + 1
+    if lint then
+      local p = t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+      local allowed = false
+      for _, a in ipairs(ALLOW) do if p:find(a, 1, true) then allowed = true end end
+      if not allowed then
+        local low = p:lower()
+        for _, b in ipairs(BAD) do if low:find(b) then bad[#bad + 1] = p break end end
+      end
+    end
+  end
+  if n < 500 then error("only " .. n .. " texts recorded") end
+  table.sort(bad)
+  if #bad > 0 then error(#bad .. " texts a player reads break the rule:\n  " .. table.concat(bad, "\n  ")) end
+end)
+
 WoWGoldFinderDB.debug = nil
 local f = io.open(OUT_FILE, "w")
 f:write("\nWoWGoldFinderDB = " .. ser(WoWGoldFinderDB, 0) .. "\n")

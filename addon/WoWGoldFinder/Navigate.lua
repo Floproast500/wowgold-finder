@@ -634,8 +634,8 @@ function ns.WantTerrain(map)
   ns.db.terrainWanted[map] = time()
   if not asked[map] and ns.navState and ns.navState.map == map then
     asked[map] = true
-    ns.Say("chatRoute", "The line here follows mapped cliffs only for now: the app is reading this zone's ground. "
-      .. "Type /reload in a minute or two for a line that walks around every cliff.")
+    ns.Say("chatRoute", "The line here follows mapped cliffs only: the app is reading this zone's ground. "
+      .. "The addon loads a line around every cliff by itself when you're away.")
   end
 end
 

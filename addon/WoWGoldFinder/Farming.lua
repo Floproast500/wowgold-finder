@@ -684,7 +684,7 @@ local function questsRefresh(page)
   local list = ns.QuestRows(level, by)
   page.head:SetText(string.format("Quests for %s at level %d%s", by == "gold" and "gold" or "XP", level, ahead and " |cffaaaaaa(planning ahead)|r" or ""))
   setSpeed(page, ns.Tone("neutral", "For your faction, race and class (hover for more)"),
-    { "XP quests", "For your faction, race and class; the ones you've done or can't take yet are hidden.",
+    { "XP quests", "For your faction, race and class; the ones you've done or can't take are hidden.",
       "XP at your level: full until you're more than 5 levels above the quest, then less.",
       "Click a quest: pin where to go next (who gives it, each place to do it, then the hand-in).", "From forever-db's quest data." })
   local rows = {}
@@ -789,7 +789,7 @@ local function refresh(page)
     }
   end
   page.list:Set(rows, (ns.db.settings.farmBand or "level") == "easy" and "No easy creatures with recorded loot near your level."
-    or "No creatures with recorded loot around your level yet.")
+    or "No creatures with recorded loot around your level.")
 end
 
 ns.AddTab("farming", "Farming", build, refresh, 2.2)

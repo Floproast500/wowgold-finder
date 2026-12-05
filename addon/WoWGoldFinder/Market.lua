@@ -101,7 +101,7 @@ local function profileLines()
   if not lo then return nil end
   local lines = { "When is the auction house cheapest? (your local time)" }
   lines[#lines + 1] = pr.meaningful and string.format("Cheapest around %02d:00 (%+.1f%%), dearest around %02d:00 (%+.1f%%).", lo, lov / 10, hi, hiv / 10)
-    or "No meaningful time-of-day pattern yet: the differences are within normal noise."
+    or "No meaningful time-of-day pattern: the differences are within normal noise."
   for h = 1, 24 do
     local v = pr.hours[h]
     if v then lines[#lines + 1] = string.format("%02d:00  %+.1f%%", h - 1, v / 10) end
@@ -126,7 +126,7 @@ function ns.ToggleWatch(key)
   local on = not ns.Watched(key)
   table.insert(ns.db.watchOps, { key = key, on = on, ts = time() })
   while #ns.db.watchOps > 200 do table.remove(ns.db.watchOps, 1) end
-  ns.Print(on and (ns.ItemName(tonumber(key:match("^%d+"))) .. " added to your watchlist (the app gets it at your next /reload).")
+  ns.Print(on and (ns.ItemName(tonumber(key:match("^%d+"))) .. " added to your watchlist.")
     or (ns.ItemName(tonumber(key:match("^%d+"))) .. " removed from your watchlist."))
   ns.RefreshOpen()
 end
@@ -246,7 +246,7 @@ end
 function ns.AddAlert(key, name, kind, value, house)
   if not ALERT_TEXT[kind] then return false end
   alertOp({ op = "add", key = key, name = name, kind = kind, value = value or 0, house = house == "blackwater" and "blackwater" or "home" })
-  ns.Print(string.format("Alert set: %s when %s at %s. The app checks it every hour from your next /reload.", name or key,
+  ns.Print(string.format("Alert set: %s when %s at %s. The app checks it every hour.", name or key,
     string.format(ALERT_TEXT[kind], kind == "supply_below" and tostring(math.floor(value or 0)) or ns.Money(value or 0)),
     HOUSE_TEXT[house] or HOUSE_TEXT.home))
   ns.RefreshOpen()
@@ -310,7 +310,7 @@ local function alertRows()
       right = a.pending and ns.Badge("new") or (hit and ns.Tone("pos", "triggered") or (hit == false and ns.Tone("neutral", "waiting") or ns.Tone("neutral", "-"))),
       sub = string.format("when %s  -  now %s%s  -  %s", alertWant(a), nowText, live and " (live)" or "", HOUSE_TEXT[a.house] or HOUSE_TEXT.home),
       tip = ns.TipFooter({ a.name or ns.ItemName(id), "Alert when " .. alertWant(a) .. " at " .. (HOUSE_TEXT[a.house] or HOUSE_TEXT.home) .. ".",
-        a.pending and "Set here: the app starts checking it after your next /reload." or "The app checks it after every new snapshot." },
+        a.pending and "Set here: sent to the app at the next reload." or "The app checks it after every new snapshot." },
         { click = "the item (price chart)", right = "remove this alert" }),
       alert = true,
     }

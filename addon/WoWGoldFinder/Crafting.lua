@@ -222,7 +222,7 @@ local function build(page)
   page.known = ns.ToggleButton(page, "Known recipes only", function() return ns.AppSetting("use_known_recipes") ~= false end,
     function(v) ns.SetAppSetting("use_known_recipes", v and true or false) end, function()
       local n = page.left and page.left.known or 0
-      return "Leaves out recipes your character doesn't know yet." .. (n > 0 and string.format(" Now: %d left out.", n) or "")
+      return "Leaves out recipes your character doesn't know." .. (n > 0 and string.format(" Now: %d left out.", n) or "")
     end)
   page.own = ns.TabSetting(page, "own_value")
   page.toolbar = ns.Toolbar(page, 0)
@@ -247,7 +247,7 @@ local function build(page)
       out[#out + 1] = "Min profit and Min return show them."
     end
     if left.known > 0 then
-      out[#out + 1] = string.format("%d recipe%s you don't know yet: Known recipes only shows them.", left.known, left.known == 1 and "" or "s")
+      out[#out + 1] = string.format("%d recipe%s you don't know: Known recipes only: off shows them.", left.known, left.known == 1 and "" or "s")
     end
     return out
   end)
@@ -282,10 +282,10 @@ local function craftTip(e, active)
   end
   if t.known == false then
     if t.learn then
-      lines[#lines + 1] = string.format("|cffff9933You don't know this recipe yet.|r Recipe: %s%s", ns.ItemName(t.learn.item),
+      lines[#lines + 1] = string.format("|cffff9933You don't know this recipe.|r Recipe: %s%s", ns.ItemName(t.learn.item),
         (t.learn.price or 0) > 0 and (" (on the auction house for " .. ns.Money(t.learn.price) .. ")") or "")
     else
-      lines[#lines + 1] = "|cffff9933You don't know this recipe yet: learn it from your trainer.|r"
+      lines[#lines + 1] = "|cffff9933You don't know this recipe: learn it from your trainer.|r"
     end
   end
   lines[#lines + 1] = string.format("|cff40ff40Expected profit: +%s|r for %d craft%s (%s each)%s%s", ns.Money(ns.Expected(t)),

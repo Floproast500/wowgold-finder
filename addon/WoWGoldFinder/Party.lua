@@ -351,7 +351,7 @@ local function build(page)
       return
     end
     ns.db.partySync = { ts = time() }
-    ns.Print("Party sync, step 1 of 2: saving who's with you for the app and reloading. About 30 seconds later "
+    ns.Print("Party sync, step 1 of 2: saving who's with you for the app and reloading. In about 30 seconds "
       .. "the addon loads their professions by itself (step 2).")
     ReloadUI()
   end, { tip = function()
@@ -360,7 +360,7 @@ local function build(page)
         .. "when the countdown ends). If the app hasn't finished, the countdown starts again." }
     end
     return { "Sync with app (reloads)", "Step 1 of 2: saves who's in your party for the app and reloads your interface. "
-      .. "The app looks up their professions and the addon loads them by itself about 30 seconds later." }
+      .. "The app looks up their professions and the addon loads them by itself in about 30 seconds." }
   end })
   page.toolbar:Add(page.sync, { right = true })
   page.info = ns.Wrap(ns.Text(page, "GameFontHighlight"))
@@ -451,7 +451,7 @@ local function peopleRows(members)
     at = at and at.at
     local tip = m.known and { m.me and "You" or m.name, #skills > 0 and table.concat(skills, ", ") or "No professions" }
       or { m.name, "The app doesn't know this character's professions.",
-           "Sync with app looks them up; the addon loads them by itself about 30 seconds later. (Characters appear in Blizzard's data from level 10, after they log out once.)" }
+           "Sync with app looks them up; the addon loads them by itself in about 30 seconds. (Characters appear in Blizzard's data from level 10, after they log out once.)" }
     if at then tip[#tip + 1] = ns.Tone("neutral", "Professions as of their last logout, read " .. ns.Ago(at) .. ".") end
     if not m.me then forgetFooter(tip, m) end
     rows[#rows + 1] = {
@@ -557,7 +557,7 @@ local function refresh(page)
   page.infoLines = { "Your party", ns.db.settings.party and "Plan for: My party is on: quests and routes use everyone's professions, "
     .. "remembered people included." or "Plan for: Just me: quests and routes use only your professions.",
     "Only you need the app and this addon. The app looks up everyone's professions from Blizzard when you sync.",
-    "Sync with app saves who's here and reloads; about 30 seconds later the addon loads their professions by itself." }
+    "Sync with app saves who's here and reloads; in about 30 seconds the addon loads their professions by itself." }
   if view() == "shared" then
     page.list:Set(sharedRows(), { title = "No shared quests", body = "When someone in your party shares a quest (Shift-click a task), it shows here." })
   else

@@ -115,7 +115,7 @@ local function showDetail(page, npc)
     for i = 1, math.min(8, #moves) do names[#names + 1] = moves[i][1] end
     lines[#lines + 1] = "Moves seen: " .. table.concat(names, ", ") .. "."
   else
-    lines[#lines + 1] = ns.Tone("neutral", "Moves seen: none yet (the addon notes them when you fight it).")
+    lines[#lines + 1] = ns.Tone("neutral", "Moves seen: none (noted when you fight it).")
   end
   f.body:SetText(table.concat(lines, "\n"))
   local rows = {}

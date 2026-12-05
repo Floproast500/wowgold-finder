@@ -109,7 +109,7 @@ function ns.RangeLines(now)
     lines[#lines + 1] = string.format("History limited to %s (Prices from, in Settings).", PRESET_TEXT[r.preset])
   end
   if (now - (r.newest or r.to)) > LIVE_SECONDS then
-    lines[#lines + 1] = string.format("|cffff9933Not live: the newest snapshot is %s old.|r While the app runs it gets a new one every hour; type /reload to load it.",
+    lines[#lines + 1] = string.format("|cffff9933Not live: the newest snapshot is %s old.|r Click to load the app's newest.",
       (ns.Hours((now - (r.newest or r.to)) / 3600):gsub("~", "")))
   end
   lines[#lines + 1] = "What's listed right now always comes from the newest snapshot (or your last scan at an auction house)."
@@ -737,7 +737,7 @@ function ns.PinMailbox(mb)
   local map, x, y, yards
   if mb then map, x, y, yards = mb[1], mb[2], mb[3], mb[4] else map, x, y, yards = ns.NearestMailbox() end
   if not map or not ns.PinPlace then
-    ns.Print("No mailbox known near here (the app sends them with its data: /reload after it updates).")
+    ns.Print("No mailbox known near here.")
     return false
   end
   ns.PinPlace(map, x, y, "Mailbox")

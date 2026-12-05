@@ -51,9 +51,9 @@ ns.On("ADDON_LOADED", function(name)
   db.results = db.results or {}
   db.quests = db.quests or {}
   db.settings = db.settings or { ahPanel = true, tooltip = true, mode = "gold", party = false, share = true }
-  -- the quest board ranks by Return on gold unless you picked a ranking yourself ("Profit per hour"
-  -- was the default before 1.12, so a saved "hour" that was never picked is that old default)
-  if db.settings.mode == nil or (db.settings.mode == "hour" and not db.settings.modeChosen) then db.settings.mode = "gold" end
+  -- the quest board: new installs rank by Return on gold; a ranking already saved (Profit per hour,
+  -- the default before 1.12) stays as it is
+  if db.settings.mode == nil then db.settings.mode = "gold" end
   ns.db = db
   ns.Fire("WGF_READY")
 end)
@@ -628,7 +628,11 @@ local TAG_HELP = {
   ["vendor it"] = "a vendor pays more than the auction house nets",
   ["new"] = "new since the app's last data",
   ["waiting"] = "the app looks them up at your next sync",
-  ["not looked up"] = "their professions aren't known yet: Sync with app",
+  ["not looked up"] = "their professions aren't known: Sync with app",
+  ["quest"] = "a buy for a quest you're on",
+  ["plan"] = "the app's plan buys it",
+  ["-20%"] = "listed 20% or more under market value",
+  ["under limit"] = "under your plan's or quest's price limit",
 }
 local function colored(s) return type(s) == "string" and s:find("|c%x%x%x%x%x%x%x%x") ~= nil end
 local function plain(s) return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|A.-|a", "")) end
@@ -1746,7 +1750,7 @@ function ns.ShowTab(key)
   end
   if key == "quests" and ns.AutoLiveCheck and ns.FeatureOn("autoScan") then ns.AutoLiveCheck() end
   if not ns.HasData() then
-    f.age:SetText("|cffff6060No data from the app yet|r")
+    f.age:SetText("|cffff6060No data from the app|r")
   else
     f.age:SetText(ns.RangeText() or "")
   end

@@ -599,7 +599,7 @@ local function build(page)
   end)
   page.reload = ns.Button(page, "Send to the app now", nil, function() ReloadUI() end, { kind = "primary", tip = {
     "Send to the app now", "Reloads your interface so the app reads your changes at once (when you're away, the addon does this by itself): it "
-    .. "reloads your interface, and the app's new lists come about a minute later." } })
+    .. "reloads your interface, and the app's new lists come in about a minute." } })
 
   page.updateBtn = ns.Button(page, "Update app + addon (reloads)", nil, function() ns.RequestUpdate() end, { tip = {
     "Update the app and this addon", "Reloads your interface so the app sees the request. Within a minute or two it downloads the "
@@ -672,7 +672,7 @@ local function refresh(page)
   local u, asked = ns.UpdateInfo()
   page.updateBtn:SetShown(u.latest ~= nil and u.can ~= false and not asked)
   page.about:SetText(ns.UpdateText() or string.format("Addon %s.  App data for %s, %s.%s", ns.version or "?",
-    d.character or "your character", d.generated and ("written " .. ns.Hours((time() - d.generated) / 3600) .. " ago") or "not written yet",
+    d.character or "your character", d.generated and ("written " .. ns.Hours((time() - d.generated) / 3600) .. " ago") or "not written",
     (d.fdb and d.fdb.build) and ("  forever-db build " .. d.fdb.build .. ".") or ""))
 end
 
