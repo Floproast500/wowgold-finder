@@ -30,12 +30,15 @@ OUT = ROOT / "wowgold" / terrain.BUNDLE_NAME
 def zones_from(fdb_raw):
     t = foreverdb.tables(fdb_raw, names=("umap",), optional=("umaa",))
     names = {int(k): v[0] for k, v in t["umap"].items() if k.isdigit()}
-    out = []
+    kinds = {int(k): v[2] for k, v in t["umap"].items() if k.isdigit() and len(v) > 2}
+    out, seen = [], set()
     for v in t["umaa"].values():
         ui, cont = v[0], v[1]
         bounds = (v[7], v[8], v[10], v[11])
-        if cont not in (0, 1) or ui in CITIES:
-            continue
+        # the two continents, and zones on WoW: Forever's own maps (Zephras Isle); not dungeons
+        if (cont not in (0, 1) and kinds.get(ui) != 3) or ui in CITIES or ui in seen or (cont, bounds) in seen:
+            continue  # (a second map id with the same ground: Zephras Isle has two)
+        seen |= {ui, (cont, bounds)}
         if bounds[2] - bounds[0] > terrain.MAX_ZONE_YARDS or bounds[3] - bounds[1] > terrain.MAX_ZONE_YARDS:
             continue
         out.append((ui, names.get(ui, str(ui)), cont, bounds))
@@ -132,7 +135,7 @@ def main():
         def kv_set(self, k, v):
             self.kv[k] = v
     mem = Mem()
-    wdts = {c: terrain._wdt(mem, base, version, c) for c in (0, 1)}
+    wdts = {c: terrain._wdt(mem, base, version, c) for c in sorted({0, 1} | {z[2] for z in zones})}
     reuse = None
     if args.db:
         reuse = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)

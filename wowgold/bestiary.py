@@ -3,7 +3,10 @@ what it drops and how often, what a kill is worth to you, how long a kill takes 
 the XP it gives (rested or not) and where it lives.
 
 Drop rates: WoW: Forever kill recordings where 20+ kills were recorded ("recorded"), smaller
-recordings ("few kills"), else the 1.12 server databases ("classic"). Values use the same rules as
+recordings ("few kills"), else the 1.12 server databases ("classic"). A classic rate the creature's
+own recorded kills rule out (20+ kills, never seen, and that rate would have shown it with 99%
+odds) is left out: forever-db's 1.12 table has a few such rows (Torn Fin Oracle: eight gems, herbs
+and recipes at 45% each, none in 53 recorded kills). Values use the same rules as
 the Farming tab (auction prices with demand caps, merchants for greys, world drops at a
 discount). Kill time is a level-based model the addon replaces with your measured fights.
 
@@ -23,8 +26,9 @@ ELITE_HP = 3.0                 # an elite takes about three times as long to kil
 RESPAWN_SECONDS = farming.RESPAWN_SECONDS
 RARE_RESPAWN_SECONDS = 3 * 3600  # rares (and rare elites) come back after hours, not minutes
 RARE = {2, 4}
+DOUBT_KILLS = 20     # recorded kills enough to rule out a classic rate the item never showed up in
+DOUBT_ODDS = 0.01    # ...when that rate would have dropped it at least once with 99% odds
 MIN_SPACING, MAX_SPACING = 15.0, 150.0  # yards between spawns you fight
-MAX_LIST = 400
 SORTS = ("ease", "gold_h", "xp_h", "level", "name", "value_kill")
 
 
@@ -86,29 +90,49 @@ def ease(mob_level, level, rank, fight_s):
 
 def load(db):
     """Creatures, drops and spawns from the database: loaded once per forever-db download."""
-    creatures = {}
+    creatures, no_rank = {}, set()
     for r in db.rows("SELECT id, name, sub, min_lv, max_lv, rank, fac, type, family, gold_avg, gold_min, gold_max, "
                      "gold_n, kills, respawn_s, dungeon, note FROM creatures"):
         creatures[r[0]] = {"id": r[0], "name": r[1], "sub": r[2], "min": r[3], "max": r[4], "rank": r[5] or 0,
                            "fac": r[6], "type": r[7], "family": r[8], "gold": r[9], "gold_min": r[10],
                            "gold_max": r[11], "gold_n": r[12], "kills": r[13] or 0, "respawn": r[14],
                            "dungeon": r[15], "note": r[16]}
-    drops, looted = defaultdict(list), set()
+        if r[5] is None:
+            no_rank.add(r[0])
+    # rank and levels the addon saw in game, for creatures forever-db has none for
+    for nid, rank, lo, hi in db.rows("SELECT npc_id, rank, min_lv, max_lv FROM creature_facts"):
+        c = creatures.get(nid)
+        if c is None:
+            continue
+        if nid in no_rank:
+            c["rank"] = rank
+        if c["min"] is None and c["max"] is None:
+            c["min"], c["max"] = lo, hi
+    drops, looted, ruled_out = defaultdict(list), set(), {}
     quest_items = {r[0] for r in db.rows(farming.QUEST_ITEMS)}
     for nid, iid, ch, src, n, k in db.rows("SELECT npc_id, item_id, chance, src, n, kills FROM creature_drops"):
         looted.add(nid)
-        if iid not in quest_items:  # quest items only drop while you're on the quest: not loot
-            drops[nid].append((iid, ch, src, n, k))
+        if iid in quest_items:  # quest items only drop while you're on the quest: not loot
+            continue
+        kills = (creatures.get(nid) or {}).get("kills") or 0
+        if src == "db" and kills >= DOUBT_KILLS and (1 - min(1.0, ch or 0)) ** kills < DOUBT_ODDS:
+            ruled_out[(nid, iid)] = (ch, kills)  # the classic rate is wrong for this creature
+            continue
+        drops[nid].append((iid, ch, src, n, k))
     spawns = defaultdict(lambda: defaultdict(list))
     for nid, mid, x, y in db.rows("SELECT npc_id, map_id, x, y FROM creature_spawns"):
         spawns[nid][mid].append((x, y))
     spells = defaultdict(list)
     for nid, spell, n in db.rows("SELECT npc_id, spell, n FROM mob_spells ORDER BY n DESC"):
         spells[nid].append((spell, n))
-    dungeons = {r[0]: r[1] for r in db.rows("SELECT area_id, name FROM dungeons")}
+    dungeons, entrances = {}, {}
+    for aid, name, mid, x, y in db.rows("SELECT area_id, name, map_id, x, y FROM dungeons"):
+        dungeons[aid] = name
+        if mid and x is not None and y is not None:
+            entrances[aid] = (mid, x, y)
     zone_names = {r[0]: r[1] for r in db.rows("SELECT map_id, name FROM zones")}
     return {"creatures": creatures, "drops": drops, "looted": looted, "spawns": spawns, "spells": spells,
-            "dungeons": dungeons, "zone_names": zone_names}
+            "dungeons": dungeons, "entrances": entrances, "zone_names": zone_names, "ruled_out": ruled_out}
 
 
 def has_loot(data, nid):
@@ -226,6 +250,9 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
     respawn = c["respawn"] or (RARE_RESPAWN_SECONDS if c["rank"] in RARE else RESPAWN_SECONDS)
     by_spawns = len(pts) * 3600 / respawn * (1 - p.get("node_competition", 0.5)) if pts else 0
     kills_h = min(3600 / per_kill, by_spawns) if pts else 3600 / per_kill
+    shut_in = not data["spawns"].get(c["id"]) and bool(c["dungeon"])  # only inside a dungeon: not farmable
+    if shut_in:
+        kills_h = 0
     xp = int(round(kill_xp(lv, level, c["rank"]) * (xp_ratio or 1.0)))
     xp_h = xp * kills_h
     score, label = ease(lv, level, c["rank"], fight)
@@ -236,10 +263,12 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
            "reaction": reaction(c, p["faction"]),
            "money": round(money), "money_estimated": money_est, "item_value": round(item_value),
            "value_kill": round(value), "fight_s": round(fight, 1), "walk_s": round(walk, 1), "kill_s": round(per_kill, 1),
-           "kills_h": round(kills_h, 1), "limited_by": "respawns" if pts and by_spawns < 3600 / per_kill else "kill speed",
+           "kills_h": round(kills_h, 1),
+           "limited_by": "inside a dungeon" if shut_in else "respawns" if pts and by_spawns < 3600 / per_kill else "kill speed",
            "gold_h": round(value * kills_h), "xp": xp, "xp_h": round(xp_h),
            "xp_h_rested": round(xp_with_rest(xp_h, rested)), "ease": round(score, 1), "ease_label": label,
            "kills_recorded": c["kills"], "measured": bool(measured),
+           # (a list row previews its 4 best drops; the creature's page has them all)
            "drops": loot if full else loot[:4], "world_value": round(world, 1)}
     if full:
         row.update({"money_range": [c["gold_min"], c["gold_max"]] if not money_est else None,
@@ -247,13 +276,13 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
                     "zones": sorted(([m, (geo.get("zones") or {}).get(m, {}).get("name")
                                       or data.get("zone_names", {}).get(m) or f"Map {m}", len(xy)]
                                      for m, xy in (data["spawns"].get(c["id"]) or {}).items()), key=lambda z: -z[2]),
-                    "spots": {str(m): [[x, y] for x, y in xy[:120]] for m, xy in (data["spawns"].get(c["id"]) or {}).items()},
-                    "spells": [[s, n] for s, n in data["spells"].get(c["id"], [])[:20]]})
+                    "spots": {str(m): [[x, y] for x, y in xy] for m, xy in (data["spawns"].get(c["id"]) or {}).items()},
+                    "spells": [[s, n] for s, n in data["spells"].get(c["id"], [])]})
     return row
 
 
 def browse(data, valuer, geo, p, level, q="", lo=None, hi=None, rank=None, zone=None, kind=None, sort="ease",
-           then="gold_h", combat=None, xp_ratio=1.0, rested=0, limit=MAX_LIST, has_drops=False):
+           then="gold_h", combat=None, xp_ratio=1.0, rested=0, limit=None, has_drops=False):
     """The encyclopedia list: hostile creatures matching the filters, sorted by ease (then gold or
     XP an hour), by gold or XP an hour, by level or by name."""
     q = (q or "").strip().lower()

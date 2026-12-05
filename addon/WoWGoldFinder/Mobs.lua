@@ -51,7 +51,7 @@ function ns.Mob(npc)
     moneyEst = (f[9] or ""):find("e", 1, true) ~= nil, items = num(10) or 0, walk = num(11), cap = num(12),
     dungeon = str(16), reaction = ({ n = "neutral", A = "Alliance", H = "Horde" })[f[17] or ""] or "hostile",
     family = str(18), respawn = num(19), note = str(21), kills = num(22) or 0, world = num(23) or 0,
-    raw = { drops = f[13], spots = f[14], moves = f[15], zones = f[24] },
+    raw = { drops = f[13], spots = f[14], moves = f[15], zones = f[24], elsewhere = f[25] },
   }
   local lo, hi = (f[20] or ""):match("^(%d+)%.(%d+)$")
   if lo then m.coin = { tonumber(lo), tonumber(hi) } end
@@ -108,8 +108,23 @@ function ns.MobDrops(m)
   return out
 end
 
--- where it spawns (a sample of its spots, in thousandths of the map): map, {{x, y}}
-function ns.MobSpots(m)
+-- where it spawns (every spawn point, in thousandths of the map): map, {{x, y}}. With a map: its
+-- spawn points on that map (one of its other zones), or nil
+function ns.MobSpots(m, onMap)
+  if onMap and onMap ~= ns.MobSpots(m) then
+    for _, part in ipairs(split(m.raw.elsewhere, ";")) do
+      local map, coords = part:match("^(%d+):(.*)$")
+      if tonumber(map) == onMap then
+        local out, c = {}, split(coords, ".")
+        for i = 1, #c - 1, 2 do
+          local x, y = tonumber(c[i]), tonumber(c[i + 1])
+          if x and y then out[#out + 1] = { x, y } end
+        end
+        return onMap, out
+      end
+    end
+    return nil
+  end
   if m.spots then return m.spotMap, m.spots end
   local out = {}
   local map, coords = (m.raw.spots or ""):match("^(%d+):(.*)$")
@@ -219,6 +234,8 @@ function ns.MobRate(m, level)
   if c then perKill = fight + math.max(c.downtime or 0, between)
   else perKill = (fight + between) / (1 - (model.rest or 0.25)) end
   local bySpeed = 3600 / perKill
+  -- only ever inside a dungeon (no spawn point outside): not something to farm
+  if m.dungeon and (m.spawns or 0) == 0 and (m.raw.zones or "") == "" then return 0, fight, perKill, "dungeon" end
   local cap = (m.cap and m.cap > 0) and m.cap or nil
   local kills = cap and math.min(bySpeed, cap) or bySpeed
   return kills, fight, perKill, (cap and cap < bySpeed) and "respawns" or "kill speed"
@@ -516,6 +533,49 @@ end
 ns.RecordCast = recordCast
 ns.On("UNIT_SPELLCAST_SUCCEEDED", recordCast)
 ns.On("UNIT_SPELLCAST_CHANNEL_START", recordCast)
+
+-------------------------------------------------------------------------------
+-- enemies' level and elite / rare mark, seen on your target, mouseover and nameplates: the app
+-- has neither for many of WoW: Forever's own creatures. Kept as "rank.lowest.highest level".
+-------------------------------------------------------------------------------
+local MAX_MOB_FACTS = 5000
+local RANK_OF = { normal = 0, trivial = 0, minus = 0, elite = 1, rareelite = 2, worldboss = 3, rare = 4 }
+local mobFactCount
+
+local function recordUnit(unit)
+  if not ns.db or not ns.FeatureOn("recordCreatures") then return end
+  unit = ns.Plain(unit)
+  if type(unit) ~= "string" then return end
+  local okp, isPlayer = pcall(UnitIsPlayer, unit)
+  if not okp or ns.Plain(isPlayer) ~= false then return end
+  local okg, guid = pcall(UnitGUID, unit)
+  local npc = okg and ns.NpcOf(ns.Plain(guid))
+  if not npc then return end
+  local okc, cls = pcall(UnitClassification, unit)
+  local okl, lv = pcall(UnitLevel, unit)
+  local rank = okc and RANK_OF[ns.Plain(cls) or ""]
+  lv = okl and ns.Plain(lv) or nil
+  if not rank or type(lv) ~= "number" or lv < 1 then return end  -- (-1: a skull, level unknown)
+  local all = ns.db.mobFacts or {}
+  ns.db.mobFacts = all
+  if not mobFactCount then
+    mobFactCount = 0
+    for _ in pairs(all) do mobFactCount = mobFactCount + 1 end
+  end
+  local have = all[npc]
+  local r, lo, hi = (have or ""):match("^(%d+)%.(%d+)%.(%d+)$")
+  if not have then
+    if mobFactCount >= MAX_MOB_FACTS then return end
+    mobFactCount = mobFactCount + 1
+  end
+  lo, hi = tonumber(lo), tonumber(hi)
+  local fact = string.format("%d.%d.%d", rank, math.min(lo or lv, lv), math.max(hi or lv, lv))
+  if fact ~= have then all[npc] = fact end
+end
+ns.RecordUnit = recordUnit
+ns.On("PLAYER_TARGET_CHANGED", function() recordUnit("target") end)
+ns.On("UPDATE_MOUSEOVER_UNIT", function() recordUnit("mouseover") end)
+ns.On("NAME_PLATE_UNIT_ADDED", recordUnit)
 
 -------------------------------------------------------------------------------
 -- your XP: level, XP, rested pool (for the app), and what your kills really give
