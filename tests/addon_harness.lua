@@ -342,10 +342,13 @@ C_Map = {
   GetBestMapForUnit = function() return MAP end,
   GetPlayerMapPosition = function() return { GetXY = function() return PX, PY end } end,
   HasUserWaypoint = function() return HAS_PIN end,
+  GetUserWaypoint = function() return HAS_PIN and PIN_POINT or nil end,
   GetMapInfo = function(id) return { name = "Zone" .. id, mapType = 3, parentMapID = 1415 } end,
-  SetUserWaypoint = function() waypointsSet = waypointsSet + 1 end,
+  SetUserWaypoint = function(point) waypointsSet = waypointsSet + 1 PIN_POINT = point end,
 }
-UiMapPoint = { CreateFromCoordinates = function(m, x, y) return { m, x, y } end }
+UiMapPoint = { CreateFromCoordinates = function(m, x, y)
+  return { m, x, y, uiMapID = m, position = { GetXY = function() return x, y end } }
+end }
 C_SuperTrack = { SetSuperTrackedUserWaypoint = function() end }
 local askedLinks = {}
 C_TooltipInfo = { GetHyperlink = function(link) askedLinks[#askedLinks + 1] = link return {} end }
@@ -904,6 +907,73 @@ step("route line: the same dot size and gaps on screen at any zoom (world map, O
   ns.WorldToMap, ns.MapToWorld, ns.navState, ns.db.quests, ns.PlayerWorld = keep.w2m, keep.m2w, keep.nav, keep.quests, keep.pw
   WorldMapFrame, OpenMapAPI, Frame.SetColorTexture, Minimap.GetZoom = keep.wm, keep.om, keep.color, keep.zoom
   Minimap._w, Minimap._h = keep.mw, keep.mh
+  ns.UpdateNavLine()
+  if not ok then error(err, 0) end
+end)
+
+-- the line ends with its pin (6 Dec: "removing a pin should remove the dotted line too, as well as
+-- reaching the destination"): you remove the pin, set another one, or get there. A pin of your own
+-- elsewhere (with the addon's map pins off) leaves it be, and a flight master on the way isn't the end.
+step("route line: ends when its pin goes or you get there", function()
+  local keep = { nav = ns.navState, pw = ns.PlayerWorld, m2w = ns.MapToWorld, ride = ns.TravelRide, quests = ns.db.quests,
+                 point = PIN_POINT, has = HAS_PIN, pins = ns.FeatureOn("pins") }
+  local ok, err = pcall(function()
+    ns.db.quests = {}  -- (no quest of its own leading anywhere)
+    ns.MapToWorld = function(_, mx, my) return "1", mx * 2000, my * 1500 end
+    local at = { 100, 100 }
+    ns.PlayerWorld = function() return "1", at[1], at[2] end
+    ns.TravelRide = function() return nil end
+    local function pin()
+      HAS_PIN = true
+      ns.PinPlace(MAP, 400, 300, "Shop")
+      if not (ns.navState and ns.navState.pinned) then error("the line didn't take the pin as its own") end
+    end
+    -- you remove the pin
+    pin()
+    runTickers(1)
+    if not ns.navState then error("the line ended while its pin was still there") end
+    HAS_PIN = false
+    fire("USER_WAYPOINT_UPDATED")
+    if ns.navState then error("removing the pin left the line") end
+    -- ...also when the game doesn't say so (the ticker sees it)
+    pin()
+    HAS_PIN = false
+    runTickers(1)
+    if ns.navState then error("the line stayed with its pin gone (no event)") end
+    -- you pin somewhere else
+    pin()
+    PIN_POINT = UiMapPoint.CreateFromCoordinates(MAP, 0.9, 0.9)
+    fire("USER_WAYPOINT_UPDATED")
+    if ns.navState then error("a pin somewhere else left the old line") end
+    -- you get there (the pin still up)
+    pin()
+    at[1], at[2] = ns.navState.gx + 10, ns.navState.gy
+    runTickers(1)
+    if ns.navState then error("the line stayed after you got there") end
+    at[1], at[2] = 100, 100
+    -- map pins off: your own pin elsewhere isn't the line's, and removing it leaves the line
+    ns.SetFeature("pins", false)
+    HAS_PIN, PIN_POINT = true, UiMapPoint.CreateFromCoordinates(MAP, 0.9, 0.9)
+    ns.PinPlace(MAP, 400, 300, "Shop")
+    if not ns.navState or ns.navState.pinned then error("with map pins off the line took someone else's pin") end
+    HAS_PIN = false
+    fire("USER_WAYPOINT_UPDATED")
+    if not ns.navState then error("removing a pin that isn't the line's ended it") end
+    ns.SetFeature("pins", keep.pins)
+    -- a flight first: standing at the flight master isn't the end of the way
+    ns.TravelRide = function()
+      return { at = { cont = 1, x = 500, y = 500 }, dest = { cont = 1, x = 1500, y = 1200 },
+               leg = { ["do"] = "fly", from = "Flight master" }, text = "Fly" }
+    end
+    pin()
+    at[1], at[2] = 500, 500
+    runTickers(1)
+    if not ns.navState then error("the line ended at the flight master on the way") end
+    ns.NavigateStop()
+  end)
+  ns.navState, ns.PlayerWorld, ns.MapToWorld, ns.TravelRide, ns.db.quests = keep.nav, keep.pw, keep.m2w, keep.ride, keep.quests
+  PIN_POINT, HAS_PIN = keep.point, keep.has
+  ns.SetFeature("pins", keep.pins)
   ns.UpdateNavLine()
   if not ok then error(err, 0) end
 end)

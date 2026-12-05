@@ -653,6 +653,35 @@ function ns.TravelRide(map, x, y)
   return nil
 end
 
+-- the map pin that goes with the line: Blizzard's map pin (user waypoint) on the line's place (after
+-- any flight). Removing it, setting another one or Blizzard clearing it when you get there ends the line.
+local PIN_YARDS = 10
+local function pinOn(f)
+  if not (f and C_Map and C_Map.HasUserWaypoint and C_Map.GetUserWaypoint) then return false end
+  local ok, has = pcall(C_Map.HasUserWaypoint)
+  if not ok or not ns.Plain(has) then return false end
+  local ok2, p = pcall(C_Map.GetUserWaypoint)
+  if not ok2 or type(p) ~= "table" or not p.position then return false end
+  local map, x, y = ns.Plain(p.uiMapID), ns.XY(p.position)
+  if not map or not x then return false end
+  if map == f.map then return math.abs(x - f.mx) < 0.002 and math.abs(y - f.my) < 0.002 end
+  -- (a pin on a city's map for a place on its zone's map, or the other way round)
+  local c1, x1, y1 = ns.MapToWorld(map, x, y)
+  local c2, x2, y2 = ns.MapToWorld(f.map, f.mx, f.my)
+  return c1 ~= nil and c1 == c2 and (x1 - x2) ^ 2 + (y1 - y2) ^ 2 < PIN_YARDS * PIN_YARDS
+end
+
+-- the line's pin is gone: so is the line. true when it ended it
+local function pinGone()
+  local st = ns.navState
+  if st and st.pinned and not pinOn(st.final) then
+    ns.NavigateStop()
+    return true
+  end
+  return false
+end
+ns.On("USER_WAYPOINT_UPDATED", pinGone)
+
 local lastRide, lastRideAt = nil, 0
 function ns.NavigateTo(map, mx, my, label, quest)
   if ns.db and ns.db.settings.routeLine == false then return end
@@ -672,6 +701,7 @@ function ns.NavigateTo(map, mx, my, label, quest)
   else
     ns.navState = { cont = c, gx = gx, gy = gy, label = label, map = map, quest = quest, final = final }
   end
+  ns.navState.pinned = pinOn(final)  -- (the callers set the pin first, when map pins are on)
   c = ns.navState.cont
   local pc, px, py = ns.PlayerWorld()
   if pc == c then reroute(ns.navState, px, py) end
@@ -682,6 +712,7 @@ end
 function ns.NavigateStop()
   ns.navState = nil
   ns.UpdateNavLine()
+  if ns.DrawRouteDots then ns.DrawRouteDots() end  -- (off the world map too, if it's open)
 end
 
 -------------------------------------------------------------------------------
@@ -896,7 +927,7 @@ ns.On("WGF_READY", function()
   if not C_Timer then return end
   ticker = C_Timer.NewTicker(0.5, function()
     local st = ns.navState
-    if not st then return end
+    if not st or pinGone() then return end
     if st.ride then
       -- on a flight: nothing to work out until you land
       if UnitOnTaxi and ns.Plain(UnitOnTaxi("player")) then st.flying = true return end
@@ -914,7 +945,11 @@ ns.On("WGF_READY", function()
     local c, px, py = ns.PlayerWorld()
     if c ~= st.cont then return end
     local now = GetTime and GetTime() or time()
-    if (px - st.gx) ^ 2 + (py - st.gy) ^ 2 < ARRIVED * ARRIVED then return end
+    if (px - st.gx) ^ 2 + (py - st.gy) ^ 2 < ARRIVED * ARRIVED then
+      -- there: the line's done (at a flight master or a dock it goes on once you're on your way)
+      if not st.ride then ns.NavigateStop() end
+      return
+    end
     if worker then return end  -- still working it out
     if not st.path then reroute(st, px, py) return end
     local off = onRoute(st.path, px, py)
