@@ -223,27 +223,25 @@ ns.EASE_COLOR = { Easy = "40ff40", Fair = "ffff40", Hard = "ff9933", ["Very hard
 -------------------------------------------------------------------------------
 -- a creature at your level: kills an hour, gold an hour, XP an hour
 -------------------------------------------------------------------------------
-function ns.MobRate(m, level)
+function ns.MobRate(m, level, comp)
   local model = (ns.Bestiary() or {}).model or {}
   local c = ns.Combat and ns.Combat()
   local lv = m.max or m.min or level
   local fight = (ns.FightSeconds and ns.FightSeconds(lv, level, c and c.ratio or 1) or 15)
     * (ELITE[m.rank] and (model.elite_hp or 3) or 1)
-  local between = (model.loot_s or 3) + (m.walk or 5)
-  local perKill
-  if c then perKill = fight + math.max(c.downtime or 0, between)
-  else perKill = (fight + between) / (1 - (model.rest or 0.25)) end
+  -- (the app's kill time: looting, then this creature's own walk to the next one)
+  local perKill = ns.KillSeconds(fight, model.loot_s or 3, m.walk or 5, c, model.rest, model.measured_walk)
   local bySpeed = 3600 / perKill
   -- only ever inside a dungeon (no spawn point outside): not something to farm
   if m.dungeon and (m.spawns or 0) == 0 and (m.raw.zones or "") == "" then return 0, fight, perKill, "dungeon" end
   -- (respawns at your Competition: the Enemies and Farming tabs change it)
-  local cap = (m.cap and m.cap > 0) and ns.SpawnCap(m.cap, (ns.Bestiary() or {}).comp) or nil
+  local cap = (m.cap and m.cap > 0) and ns.SpawnCap(m.cap, (ns.Bestiary() or {}).comp, comp or "enemies_competition") or nil
   local kills = cap and math.min(bySpeed, cap) or bySpeed
   return kills, fight, perKill, (cap and cap < bySpeed) and "respawns" or "kill speed"
 end
 
-function ns.MobRow(m, level, rested)
-  local kills, fight, perKill, limit = ns.MobRate(m, level)
+function ns.MobRow(m, level, rested, comp)
+  local kills, fight, perKill, limit = ns.MobRate(m, level, comp)
   local lv = m.max or m.min or level
   local xp = math.floor(ns.KillXP(lv, level, m.rank) * ns.XPRatio() + 0.5)
   local score, label = ns.Ease(lv, level, m.rank, fight)
@@ -284,7 +282,7 @@ function ns.MobRows(level, f)
         ok = hay:find(q, 1, true) ~= nil
       end
       if ok then
-        local r = ns.MobRow(m, level, rested)
+        local r = ns.MobRow(m, level, rested, f.comp)
         if not f.xp or r.xp > 0 then out[#out + 1] = r end
       end
     end
@@ -465,8 +463,8 @@ local function unitLines(tt, guid)
   else
     tt:AddLine("No XP at your level", 0.5, 0.5, 0.5)
   end
-  local age = ns.DataAgeHours and ns.DataAgeHours()
-  if age and age > 24 then tt:AddLine(string.format("values from prices %s old", ns.Hours(age)), 0.6, 0.6, 0.6) end
+  local age = ns.PricesOld and ns.PricesOld()
+  if age then tt:AddLine(string.format("values from prices %s old", ns.Hours(age)), 0.6, 0.6, 0.6) end
   tt:Show()
 end
 ns.UnitTooltipLines = unitLines

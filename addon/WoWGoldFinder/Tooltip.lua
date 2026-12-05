@@ -66,7 +66,7 @@ local function addLines(tt, id)
     for _, k in ipairs(LINE_SWITCHES) do if not on(k) then return end end
   end
   local age = ns.DataAgeHours()
-  if age and age > 3 and on("tipAge") then tt:AddLine(string.format("prices %s old - /reload after the app updates", ns.Hours(age)), 0.6, 0.6, 0.6) end
+  if ns.PricesOld() and on("tipAge") then tt:AddLine(string.format("prices %s old - /reload after the app updates", ns.Hours(age)), 0.6, 0.6, 0.6) end
   if ns.ChartKey and (ns.db.settings.chartKey or "alt") ~= "off" and on("tipChart") then
     local charts = (d.charts or {}).items or {}
     tt:AddLine((charts[ns.ChartKey(id)] and "" or "(no price history) ") .. ((ns.db.settings.chartKey == "ctrlalt") and "Ctrl-Alt-click" or "Alt-click")

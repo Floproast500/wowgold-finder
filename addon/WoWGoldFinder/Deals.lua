@@ -7,8 +7,8 @@ if not CreateFrame then return end
 local VIEWS = {
   { value = "flips", label = "Flips", tip = "Buy below the usual price and relist on the same auction house." },
   { value = "cross", label = "Cross-AH", tip = "Buy on one auction house (yours or Blackwater) and sell on the other." },
-  { value = "vendor", label = "Vendor", tip = "Buy on the auction house for less than a merchant pays, then sell to the merchant." },
-  { value = "vendorbuy", label = "From vendor", tip = "Buy everyday goods from an NPC vendor and post them where buyers pay more (proven sales only)." },
+  { value = "vendor", label = "Sell to vendor", tip = "Buy on the auction house for less than a merchant pays, then sell to the merchant." },
+  { value = "vendorbuy", label = "Buy from vendor", tip ="Buy everyday goods from an NPC vendor and post them where buyers pay more (proven sales only)." },
   { value = "disenchant", label = "Disenchant", tip = "Buy gear, disenchant it, sell the materials (needs Enchanting)." },
   { value = "crates", label = "Crates", tip = "The cheapest Merchant's Favor: what each Waylaid Crate costs to fill, per Favor point." },
   { value = "writs", label = "Writs", tip = "Craftsman's Writs on your auction house: what they cost and what they pay." },
@@ -87,10 +87,9 @@ local function build(page)
      function(v) ns.db.settings.dealSort = v ns.RefreshOpen() end)
   page.sort.tipTitle = "Sort the deals"
   page.search = ns.SearchBox(page, "Find:", 110, function(text) ns.db.settings.dealQuery = text ns.RefreshOpen() end)
-  -- your minimums (the same as Crafting's): a higher one hides deals here at once
-  local higher = "Higher: deals under it hide here at once."
-  page.minProfit = ns.TabSetting(page, "min_profit_gold", { tip = higher })
-  page.minRoi = ns.TabSetting(page, "min_roi", { tip = higher })
+  -- the Deals tab's own minimums: the app sends deals under them too, so both ways show at once
+  page.minProfit = ns.TabSetting(page, "deals_min_profit")
+  page.minRoi = ns.TabSetting(page, "deals_min_roi")
   page.toolbar = ns.Toolbar(page, 0)
   page.toolbar:Add(page.view)
   page.toolbar:Add(page.where, { newLine = true })
@@ -136,21 +135,54 @@ local function dealSub(t, view)
   return table.concat(sub, "  -  ")
 end
 
--- is a deal under your minimum profit or return? (the app sends the ones over the minimums it had;
--- a higher minimum set here hides more at once)
+-- is a deal under the Deals tab's minimum profit or return? (the app sends deals under them too,
+-- after the others, so a lower minimum shows more at once as well)
 function ns.DealUnder(t)
-  local g, r = (ns.AppSetting("min_profit_gold") or 0) * 10000, ns.AppSetting("min_roi") or 0
-  return (t.profit or 0) < g or (t.roi ~= nil and t.roi < r)
+  return ns.UnderMinimums("deals", t.profit, t.cost, t.roi)
+end
+
+-- "1g / 15% minimums" (the ones that are set)
+local function minimumsText()
+  local m = ns.Minimums("deals")
+  local parts = {}
+  if m.gold > 0 then parts[#parts + 1] = ns.Money(m.gold) end
+  if m.roi > 0 then parts[#parts + 1] = ns.PctText(m.roi) end
+  return table.concat(parts, " / ") .. (#parts > 1 and " minimums" or " minimum")
+end
+local function clearMinimums() ns.SetAppSetting("deals_min_profit", 0) ns.SetAppSetting("deals_min_roi", 0) end
+
+-- the empty list's words and fix: what left every deal out (Find, the minimums, unproven, the house)
+local function emptyFor(q, under, hiddenUnproven, elsewhere)
+  if q ~= "" then
+    return { tone = "neutral", title = string.format("No deals match \"%s\".", q),
+             fix = { "Clear Find", function() ns.db.settings.dealQuery = "" end } }
+  elseif under > 0 then
+    return { tone = "caution", title = string.format("%d deal%s under your %s.", under, under == 1 and "" or "s", minimumsText()),
+             fix = { "Minimums: none", clearMinimums } }
+  elseif hiddenUnproven > 0 then
+    return { tone = "neutral", title = string.format("%d unproven deal%s hidden.", hiddenUnproven, hiddenUnproven == 1 and "" or "s"),
+             fix = { "Include unproven", function() ns.db.settings.unproven = true end } }
+  elseif elsewhere > 0 then
+    return { tone = "neutral", title = string.format("%d deal%s on the other auction house.", elsewhere, elsewhere == 1 and "" or "s"),
+             fix = { "Auction house: Both", function() ns.db.settings.dealWhere = "all" end } }
+  end
+  return { tone = "neutral", title = "No deals in this snapshot." }
 end
 
 local function taskRows(page, view)
-  local where = ns.db.settings.dealWhere or "all"
+  -- (disenchanting is always on your faction's house: the house choice is hidden there)
+  local where = view == "disenchant" and "all" or (ns.db.settings.dealWhere or "all")
   local house = ns.House and ns.House() or "home"
-  local list, gone, live, under = {}, 0, 0, 0
+  local list, gone, live, under, hiddenUnproven, elsewhere = {}, 0, 0, 0, 0, 0
   local q = (ns.db.settings.dealQuery or ""):lower()
   for _, t in ipairs(deals(view)) do
     local name = (t.name or (t.item and ns.ItemName(t.item)) or t.title or ""):lower()
-    local shown = (ns.db.settings.unproven or t.verified) and (where == "all" or t.house == where) and (q == "" or name:find(q, 1, true))
+    local found = q == "" or name:find(q, 1, true)
+    local proven = ns.db.settings.unproven or t.verified
+    local here = where == "all" or t.house == where
+    local shown = proven and here and found
+    if found and here and not proven and not ns.DealUnder(t) then hiddenUnproven = hiddenUnproven + 1 end
+    if found and proven and not here and not ns.DealUnder(t) then elsewhere = elsewhere + 1 end
     if shown and ns.DealUnder(t) then
       under = under + 1
     elseif shown then
@@ -209,15 +241,13 @@ local function taskRows(page, view)
       color = active and { 0.6, 0.9, 0.6 } or nil,
       tip = tip, chartItem = t.item, share = t,
       onClick = function()
-        if IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
+        if IsShiftKeyDown() and ns.ShareQuest and ns.FeatureOn("shareSend") then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
       end,
     }
   end
-  local empty = ns.db.settings.unproven and { title = "Nothing here right now.", body = "Check back after the next auction snapshot." }
-    or { title = "No proven deals here right now.", body = "Try \"Include unproven\", or check back after the next auction snapshot." }
-  if #list == 0 and under > 0 then
-    empty = { tone = "caution", title = string.format("%d deal%s under your minimums.", under, under == 1 and "" or "s"),
-              body = "Min profit and Min return are above." }
+  local empty = emptyFor(ns.db.settings.dealQuery or "", under, hiddenUnproven, elsewhere)
+  if view == "disenchant" and not (ns.Data().deals or {}).enchanter and #(deals(view)) == 0 then
+    empty = { tone = "neutral", title = "Disenchanting needs Enchanting." }
   end
   return rows, empty
 end
@@ -278,7 +308,7 @@ local function crateRows(page)
     for _, f in ipairs(d.favor_buys) do tip[#tip + 1] = string.format("%s: %s Favor", f.what, f.favor) end
     rows[#rows + 1] = { header = "What Merchant's Favor buys (hover)", tip = tip }
   end
-  return rows, "No Waylaid Crate prices yet."
+  return rows, { tone = "neutral", title = "No Waylaid Crates priced in this snapshot." }
 end
 
 local function writRows(page)
@@ -308,7 +338,7 @@ local function writRows(page)
       onClick = function() searchAH(w.item) end,
     }
   end
-  return rows, "No Craftsman's Writs listed right now."
+  return rows, { tone = "neutral", title = "No Craftsman's Writs listed." }
 end
 
 -- buy from an NPC vendor, post on the auction house where buyers pay more
@@ -318,10 +348,14 @@ local function vendorBuyRows(page)
   local q = (ns.db.settings.dealQuery or ""):lower()
   page.detail:SetText("Everyday vendor goods that buyers pay more for.")
   page.detailMore = { "Sold by 3+ vendors without a limit; no herbs, recipes or goods sold a few at a time.", "About two days of demand each." }
-  local rows = {}
+  local rows, under, elsewhere = {}, 0, 0
   for _, r in ipairs(d.vendor_buy or {}) do
     local name = r.name or ns.ItemName(r.item)
-    if (where == "all" or r.house == where) and (q == "" or name:lower():find(q, 1, true)) then
+    local found, here = q == "" or name:lower():find(q, 1, true), where == "all" or r.house == where
+    local low = ns.UnderMinimums("deals", r.profit, r.cost)
+    if found and here and low then under = under + 1 end
+    if found and not here and not low then elsewhere = elsewhere + 1 end
+    if here and found and not low then
       local at = r.at and r.at[1]
       local tip = { name, string.format("Buy %d from a vendor at %s each (%s in all), post at %s on %s.", r.units or 0, ns.Money(r.vendor),
         ns.Money(r.cost or 0), ns.Money(r.sell), HOUSE_NAME[r.house] or r.house),
@@ -343,7 +377,8 @@ local function vendorBuyRows(page)
       }
     end
   end
-  return rows, "Nothing to buy from vendors and resell right now."
+  if under > 0 then page.detail:SetText(page.detail:GetText() .. "  " .. ns.Tone(#rows == 0 and "caution" or "neutral", string.format("%d under your minimums.", under))) end
+  return rows, emptyFor(ns.db.settings.dealQuery or "", under, 0, elsewhere)
 end
 
 local function refresh(page)
@@ -353,19 +388,23 @@ local function refresh(page)
   page.sort:Update()
   local view = ns.db.settings.dealView or "flips"
   local taskView = view == "flips" or view == "vendor" or view == "cross" or view == "disenchant"
-  page.where:SetShown(view == "flips" or view == "vendor" or view == "vendorbuy")
+  -- each control shows where it filters: the house everywhere but Disenchant (always your
+  -- faction's) and Crates and Writs (one list each); the minimums where deals have a profit
+  local listed = taskView or view == "vendorbuy"
+  page.where:SetShown(listed and view ~= "disenchant")
   page.show:SetShown(taskView)
   page.sort:SetShown(taskView)
-  page.minProfit:SetShown(taskView)
-  page.minRoi:SetShown(taskView)
+  page.search:SetShown(listed)
+  page.minProfit:SetShown(listed)
+  page.minRoi:SetShown(listed)
   page.minProfit:Update()
   page.minRoi:Update()
   page.detailMore = nil
   page:Layout(ns.PageWidth(page))
   if (page.search:GetText() or "") ~= (ns.db.settings.dealQuery or "") then page.search:SetText(ns.db.settings.dealQuery or "") end
   if not ns.HasData() or not ns.Data().deals then
-    page.detail:SetText("No deals from the app yet: in the app, Setup -> In-game addon -> Update, then type /reload.")
-    page.list:Set({}, "Once the app has sent its data, every deal it finds appears here.")
+    page.detail:SetText("")
+    page.list:Set({}, { title = "No deals from the app.", body = "Every deal it finds shows here." })
     return
   end
   local rows, empty

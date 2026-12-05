@@ -696,7 +696,7 @@ local function clickLines(out, it, actions)
     out[#out + 1] = grey .. "Click: " .. actions.click .. "|r"
   end
   if chartOf(it) and ns.OpenChart and actions.alt ~= false then out[#out + 1] = grey .. "Alt-click: " .. (actions.alt or "price chart") .. "|r" end
-  if it.share then
+  if it.share and ns.FeatureOn("shareSend") then
     out[#out + 1] = grey .. "Shift-click: post it to party chat|r"
   elseif actions.shift then
     out[#out + 1] = grey .. "Shift-click: " .. actions.shift .. "|r"
@@ -858,7 +858,7 @@ function ns.List(parent, rowHeight)
     local chartId = chartOf(it)
     if chartId and ns.OpenChart and ns.ChartModifierDown and ns.ChartModifierDown() then ns.OpenChart(ns.ChartKey(chartId)) return end
     local shift = IsShiftKeyDown and IsShiftKeyDown()
-    if shift and button ~= "RightButton" and it.share and ns.ShareQuest then ns.ShareQuest(it.share) return end
+    if shift and button ~= "RightButton" and it.share and ns.ShareQuest and ns.FeatureOn("shareSend") then ns.ShareQuest(it.share) return end
     local plainClick = button ~= "RightButton" and not shift and not (IsControlKeyDown and IsControlKeyDown())
     if plainClick and not it.opens then ns.OpenDetails(scroll, it, row) return end
     if it.onClick then it.onClick(row, button) end
@@ -877,11 +877,21 @@ function ns.List(parent, rowHeight)
     end
     GameTooltip:Show()
   end
+  -- the empty state's one-click fix ({fix = {label, onClick}}): a button under its words
+  scroll.fix = ns.Button(scroll, "", nil, function(b) if b.run then b.run() end end)
+  scroll.fix:SetPoint("TOPLEFT", scroll.empty, "BOTTOMLEFT", 0, -8)
+  scroll.fix:Hide()
   function scroll:Set(items, emptyText)
     local w = math.max(200, self:GetWidth() - 4)
     content:SetWidth(w)
     self.empty:SetText(#items == 0 and emptyString(emptyText) or "")
     self.empty:SetShown(#items == 0)
+    local fix = #items == 0 and type(emptyText) == "table" and emptyText.fix or nil
+    if fix then
+      self.fix:SetLabel(fix[1])
+      self.fix.run = function() fix[2]() ns.RefreshOpen() end
+    end
+    self.fix:SetShown(fix and true or false)
     local y = 0
     for i, it in ipairs(items) do
       local row = self.rows[i]
@@ -1224,6 +1234,22 @@ end
 
 -- a grey hint line at the bottom of a page; hovering it shows all of it (it's cut short in a
 -- narrow window), plus more lines from more() when given
+-- the "Shift-click: post to party" parts of a hint, only while posting to party is on
+local HINTS = {}
+local function shareless(t)
+  if not t or ns.FeatureOn("shareSend") then return t end
+  t = t:gsub(" ?Shift%-click: post to party%.", ""):gsub(" ?Shift%-click: post it to party chat%.", "")
+  return t
+end
+local function shareLines(m)
+  if ns.FeatureOn("shareSend") or type(m) ~= "table" then return m end
+  local out = {}
+  for _, l in ipairs(m) do
+    local s = shareless(l)
+    if s ~= "" then out[#out + 1] = s end
+  end
+  return out
+end
 function ns.Hint(parent, text, more)
   local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   if fs.SetWordWrap then fs:SetWordWrap(true) end
@@ -1231,22 +1257,28 @@ function ns.Hint(parent, text, more)
   fs:SetPoint("BOTTOMLEFT", 2, 0)
   fs:SetPoint("BOTTOMRIGHT", -10, 0)  -- (clear of the window's resize grip)
   fs:SetJustifyH("LEFT")
-  fs:SetText(text or "")
+  fs.raw = text or ""
+  fs:SetText(shareless(fs.raw))
   fs.more = more
   fs.hover = ns.HoverTip(fs, function()
     local out = { "How this tab works", fs:GetText() or "" }
     local m = fs.more
     if type(m) == "function" then m = m() end
-    for _, l in ipairs(m or {}) do out[#out + 1] = l end
+    for _, l in ipairs(shareLines(m) or {}) do out[#out + 1] = l end
     return out
   end)
   -- a short hint, and what its hover adds
   function fs:SetHint(t, m)
-    self:SetText(t or "")
+    self.raw = t or ""
+    self:SetText(shareless(self.raw))
     self.more = m
   end
+  -- (again, after a switch changed)
+  function fs:Sync() self:SetText(shareless(self.raw)) end
+  HINTS[#HINTS + 1] = fs
   return fs
 end
+function ns.SyncHints() for _, h in ipairs(HINTS) do h:Sync() end end
 
 -- A section header inside a page: title, a grey meta line and an optional info icon, with a thin line
 -- underneath (24 px). head:SetMeta(text); anchor what follows to head (BOTTOMLEFT).
@@ -1664,6 +1696,7 @@ end
 function ns.RefreshOpen()
   local f = ns.main
   if not f or not f:IsShown() then return end
+  ns.SyncHints()
   for _, tab in ipairs(ns.tabs) do
     if f.pages[tab.key]:IsShown() and tab.refresh then tab.refresh(f.pages[tab.key]) end
   end

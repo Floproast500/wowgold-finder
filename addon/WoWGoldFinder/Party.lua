@@ -138,7 +138,7 @@ end
 
 function ns.ShareQuest(t)
   if not ns.FeatureOn("shareSend") then
-    ns.Print("Posting quests to party chat is off (Settings -> In game).")
+    ns.Print("Posting quests to party chat is off.")
     return
   end
   if not IsInGroup() then

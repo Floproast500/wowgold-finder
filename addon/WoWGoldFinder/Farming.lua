@@ -118,24 +118,15 @@ function ns.FightSeconds(mobLevel, level, ratio)
   return ((m.base or 12) + (m.per_level or 0.25) * level) * rel * (ratio or 1)
 end
 
--- your Competition (the share of respawns other players take first): changed on a tab, else the app's
-local function competition(d)
-  local mine = ns.db and ns.db.appSettings
-  if mine and mine.ts and mine.ts > (d.generated or 0) and mine.node_competition ~= nil then return mine.node_competition end
-  local v = (d.settings or {}).node_competition
-  if v == nil then v = 0.5 end
-  return v
-end
-
--- kills an hour the respawns allow at your Competition: the app's figure (worked out at the
--- competition `was`, the Data's unless given) scaled to yours, so changing it on the Farming or
--- Enemies tab shows at once
-function ns.SpawnCap(cap, was)
+-- kills an hour the respawns allow at a tab's Competition (key: "farming_competition" or
+-- "enemies_competition"): the app's figure, worked out at the competition `was` (the Data's
+-- unless given), scaled to yours, so changing it on the tab shows at once
+function ns.SpawnCap(cap, was, key)
   if not cap or cap <= 0 then return cap end
   local d = ns.Data() or {}
-  if was == nil then was = (d.settings or {}).node_competition or 0.5 end
+  if was == nil then was = (d.settings or {})[key] or 0.5 end
   if was >= 1 then return cap end
-  return cap * (1 - competition(d)) / (1 - was)
+  return cap * (1 - (ns.AppSetting(key) or 0.5)) / (1 - was)
 end
 
 -- kills an hour for a farming row at your level -> kills/h, fight s, seconds per kill, limited by
@@ -143,15 +134,10 @@ function ns.FarmRate(r, level)
   local m = farm().model or {}
   local c = ns.Combat()
   local fight = ns.FightSeconds(r.max or r.min, level, c and c.ratio or 1)
-  local between = (r.handling or 3) + (r.walk or 5)
-  local perKill
-  if c then
-    perKill = fight + math.max(c.downtime or 0, between)
-  else
-    perKill = (fight + between) / (1 - (m.rest or 0.25))
-  end
+  -- (the app's kill time: looting and skinning, then this creature's own walk to the next one)
+  local perKill = ns.KillSeconds(fight, r.handling or 3, r.walk or 5, c, m.rest, m.measured_walk)
   local bySpeed = 3600 / perKill
-  local cap = ns.SpawnCap(r.cap)
+  local cap = ns.SpawnCap(r.cap, nil, "farming_competition")
   local kills = math.min(bySpeed, cap or bySpeed)
   return kills, fight, perKill, (cap and cap < bySpeed) and "respawns" or "kill speed"
 end
@@ -358,7 +344,7 @@ local function build(page)
   }, function() return ns.db.settings.farmQuestSort or "xp" end,
      function(v) ns.db.settings.farmQuestSort = v ns.RefreshOpen() end)
   -- how many respawns other players take first (gold and XP an hour follow at once)
-  page.competition = ns.TabSetting(page, "node_competition", { now = true })
+  page.competition = ns.TabSetting(page, "farming_competition")
   page.top:Add(page.band, { newLine = true })
   page.top:Add(page.sort)
   page.top:Add(page.xpSort)
@@ -408,7 +394,7 @@ local function farmTip(e, level)
   lines[#lines + 1] = string.format("A kill takes about %.0f s: %.0f s fighting%s, then looting and walking to the next one%s.",
     e.perKill, e.fight, c and " (measured from your fights)" or " (estimate for your level)", c and "" or ", plus resting")
   if e.limit == "respawns" then
-    lines[#lines + 1] = ns.Tone("caution", string.format("Limited by respawns: %d spawns on the loop, about %.0f kills an hour.", r.spawns or 0, ns.SpawnCap(r.cap) or 0))
+    lines[#lines + 1] = ns.Tone("caution", string.format("Limited by respawns: %d spawns on the loop, about %.0f kills an hour.", r.spawns or 0, ns.SpawnCap(r.cap, nil, "farming_competition") or 0))
   end
   if (r.kills or 0) < 15 then lines[#lines + 1] = ns.Tone("caution", "Few recorded kills: the drop rates are rough.") end
   local flag = ns.ZoneFlag(r.map)
@@ -441,7 +427,7 @@ local function xpRefresh(page)
     return
   end
   local easy = (ns.db.settings.farmBand or "level") == "easy"
-  local rows = ns.MobRows(level, { lo = easy and level - 10 or level - 6, hi = easy and level - 3 or level + 3, rank = "normal",
+  local rows = ns.MobRows(level, { comp = "farming_competition", lo = easy and level - 10 or level - 6, hi = easy and level - 3 or level + 3, rank = "normal",
                                     noDungeons = true, minSpawns = 4, xp = true })
   table.sort(rows, ns.XP_SORTS[ns.db.settings.farmXpSort or "xp"] or ns.XP_SORTS.xp)
   local xp = UnitXP and ns.Plain(UnitXP("player"))
@@ -487,7 +473,7 @@ local function xpRefresh(page)
       }, { click = not active and "farm it as a quest (spots on your map, a line to follow)" or nil, shift = "post it to party chat" }),
       share = q,
       onClick = function()
-        if IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(q) elseif not active and q.map then ns.Accept(q) end
+        if IsShiftKeyDown() and ns.ShareQuest and ns.FeatureOn("shareSend") then ns.ShareQuest(q) elseif not active and q.map then ns.Accept(q) end
       end,
     }
   end
@@ -738,7 +724,7 @@ local function refresh(page)
       more = r.mail and { { "Pin the nearest mailbox", function() ns.PinMailbox(r.mail) end } } or nil,
       onClick = function()
         if IsControlKeyDown and IsControlKeyDown() and r.mail then ns.PinMailbox(r.mail)
-        elseif IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(q) elseif not active then ns.Accept(q) end
+        elseif IsShiftKeyDown() and ns.ShareQuest and ns.FeatureOn("shareSend") then ns.ShareQuest(q) elseif not active then ns.Accept(q) end
       end,
     }
   end

@@ -629,7 +629,8 @@ def farming_tab(app, p, names):
             xp_routes[r["npc_id"]] = {"map": r["map_id"], "waypoints": [list(w) for w in r["waypoints"]]}
     return {"rows": rows, "level": level, "xp_routes": xp_routes,
             "model": {"base": farming.FIGHT_BASE, "per_level": farming.FIGHT_PER_LEVEL, "step": farming.LEVEL_STEP,
-                      "rest": farming.REST_SHARE, "respawn": farming.RESPAWN_SECONDS}}
+                      "rest": farming.REST_SHARE, "respawn": farming.RESPAWN_SECONDS,
+                      "measured_walk": farming.MEASURED_WALK_S}}
 
 
 def _mail(mb):

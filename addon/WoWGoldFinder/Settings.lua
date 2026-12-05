@@ -47,13 +47,14 @@ ns.SetAppSetting = setApp
 
 -------------------------------------------------------------------------------
 -- the app's settings that belong to one tab, on that tab: "Min profit: 1g" at a glance, what it
--- does on hover, a click steps to the next value (right-click: back). The tab either applies it
--- at once (o.now: from the numbers the app sent) or the app works its lists out again with it,
--- by itself, at your next login or /reload (the addon saves it for the app).
+-- does on hover, a click steps to the next value (right-click: back). Every tab applies its own
+-- at once, from the numbers the app sent; the app saves them for its own lists too.
 -------------------------------------------------------------------------------
 -- the app's defaults (config.PROFILE_DEFAULTS), for before the app has sent anything
-local APP_DEFAULTS = { min_profit_gold = 1, min_roi = 0.15, max_crafts = 20, own_value = "market",
-                       use_known_recipes = true, node_competition = 0.5, kill_rate = 40 }
+local APP_DEFAULTS = { crafting_min_profit = 1, crafting_min_roi = 0.15, deals_min_profit = 1, deals_min_roi = 0.15,
+                       plan_min_profit = 1, plan_min_roi = 0.15, max_crafts = 20, own_value = "market",
+                       use_known_recipes = true, gathering_competition = 0.5, farming_competition = 0.5,
+                       enemies_competition = 0.5, kill_rate = 0 }
 function ns.AppSetting(key)
   local v = appSettings()[key]
   if v == nil then v = APP_DEFAULTS[key] end
@@ -73,43 +74,47 @@ end
 local function pctText(v) return string.format("%d%%", math.floor((v or 0) * 100 + 0.5)) end
 ns.PctText = pctText
 
--- key -> caption, the values a click steps through (the one you have is added), its label, the hover
-local TAB_SETTINGS = {
-  min_profit_gold = { "Min profit:", { 0, 0.1, 0.25, 0.5, 1, 2, 5, 10, 25 }, ns.GoldText,
-    "Leaves out what makes less than this in all. The same minimum for crafts, deals and your plan." },
+-- a tab's minimums: {gold = copper, roi = share} (Crafting, Deals and the Plan each have their own)
+function ns.Minimums(tab)
+  return { gold = (ns.AppSetting(tab .. "_min_profit") or 0) * COPPER, roi = ns.AppSetting(tab .. "_min_roi") or 0 }
+end
+
+-- is a row under a tab's minimums? profit: its total profit (copper); cost: what it spends
+function ns.UnderMinimums(tab, profit, cost, roi)
+  local m = ns.Minimums(tab)
+  if roi == nil and (cost or 0) > 0 then roi = (profit or 0) / cost end
+  return (profit or 0) < m.gold or (roi ~= nil and roi < m.roi)
+end
+
+-- kind -> caption, the values a click steps through (the one you have is added), its label, the hover
+local SPECS = {
+  min_profit = { "Min profit:", { 0, 0.1, 0.25, 0.5, 1, 2, 5, 10, 25 }, ns.GoldText,
+    "Hides what makes less than this in all." },
   min_roi = { "Min return:", { 0, 0.05, 0.1, 0.15, 0.25, 0.5, 1 }, pctText,
-    "Profit as a share of what you spend: at 15%, spending 1g must make 15s. The same minimum for crafts, deals and your plan." },
+    "Profit as a share of what you spend: at 15%, spending 1g must make 15s." },
   max_crafts = { "Max crafts:", { 1, 3, 5, 10, 20, 50, 100 }, tostring,
-    "The most crafts of one recipe the app plans (it also stops at what sells)." },
+    "The most crafts of one recipe (it also stops at what sells)." },
   own_value = { "Own materials:", { "market", "free" }, function(v) return v == "free" and "Free" or "Market price" end,
     "Materials in your bags and bank. Market price: what selling them would make (their real cost). Free: they cost nothing, so more crafts look profitable." },
-  node_competition = { "Competition:", { 0, 0.25, 0.5, 0.75, 0.9 }, pctText,
-    "How much other players get to first: gathering nodes, and creatures when they respawn." },
-  kill_rate = { "Kills an hour:", { 20, 30, 40, 60, 80, 120 }, tostring,
-    "How many creatures you kill an hour, for skinning. (Farming times your own fights.)" },
+  competition = { "Competition:", { 0, 0.25, 0.5, 0.75, 0.9 }, pctText,
+    "How much other players get to first." },
+  kill_rate = { "Kills an hour:", { 0, 20, 30, 40, 60, 80, 120 },
+    function(v) return (v or 0) > 0 and tostring(v) or string.format("%d (yours)", ns.MeasuredKillRate and ns.MeasuredKillRate() or 40) end,
+    "Creatures you kill an hour, for skinning. Yours: timed from your fights (40 until ten are timed)." },
 }
-
--- changed in game since the app's data (the app hasn't worked its lists out with it yet)
-local function changedHere(key)
-  local d = ns.Data() or {}
-  local mine = ns.db and ns.db.appSettings
-  return mine and mine.ts and mine.ts > (d.generated or 0) and mine[key] ~= nil and mine[key] ~= (d.settings or {})[key] or false
+local function specOf(key)
+  return SPECS[key] or SPECS[key:match("_(min_profit)$") or key:match("_(min_roi)$") or key:match("_(competition)$") or ""]
 end
-ns.AppSettingChanged = changedHere
 
--- a cycle for one of TAB_SETTINGS on a tab. o.now: the tab applies it at once; o.tip: more to say
+-- a cycle for one tab setting (key: the app's setting, e.g. "deals_min_profit"); o.tip: more to say
 function ns.TabSetting(parent, key, o)
   o = o or {}
-  local spec = TAB_SETTINGS[key]
+  local spec = specOf(key)
   local c = ns.Cycle(parent, spec[1], {}, function() return ns.AppSetting(key) end, function(v) setApp(key, v) end)
   c.key = key
   c.tipLines = function()
     local out = { spec[4] }
     if o.tip then out[#out + 1] = type(o.tip) == "function" and o.tip() or o.tip end
-    if not o.now then
-      out[#out + 1] = changedHere(key) and ns.Tone("accent", "Saved: the app's next lists use it, by themselves.")
-        or ns.Tone("neutral", "The app works its lists out with it.")
-    end
     return out
   end
   -- the values to step through: the usual ones, plus the one you have (set in the app, say)
@@ -124,11 +129,13 @@ function ns.TabSetting(parent, key, o)
       opts[#opts + 1] = cur
       if type(cur) == "number" then table.sort(opts) end
     end
-    local sig = table.concat(opts, ",")
+    local labels = {}
+    for i, v in ipairs(opts) do labels[i] = spec[3](v) end
+    local sig = table.concat(labels, ",")
     if sig ~= self.sig then
       self.sig = sig
       local list = {}
-      for _, v in ipairs(opts) do list[#list + 1] = { value = v, label = spec[3](v) } end
+      for i, v in ipairs(opts) do list[#list + 1] = { value = v, label = labels[i] } end
       self:SetOptions(list)  -- (sizes the button for the widest value; it calls Update again)
       return
     end

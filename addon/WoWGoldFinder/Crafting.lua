@@ -47,7 +47,8 @@ end
 -- too, each with its numbers, so changing a minimum here shows at once.
 local function filters()
   local get = ns.AppSetting or function() return nil end
-  return { known = get("use_known_recipes") ~= false, gold = (get("min_profit_gold") or 0) * 10000, roi = get("min_roi") or 0 }
+  local m = ns.Minimums and ns.Minimums("crafting") or { gold = 0, roi = 0 }
+  return { known = get("use_known_recipes") ~= false, gold = m.gold, roi = m.roi }
 end
 
 -- is a craft under your minimums? The app's rule: its return is under the minimum, or the whole
@@ -56,6 +57,54 @@ function ns.CraftUnder(r, f)
   f = f or filters()
   local total = r.total or (r.each or 0) * (r.crafts or 1)
   return (r.roi ~= nil and r.roi < f.roi) or (total < f.gold and (r.crafts or 1) > 0)
+end
+
+-- a craft at your Max crafts and Own materials. The app sends each craft worked out for up to 100
+-- crafts, your own materials at what selling them would make, and how many of each you have:
+-- this scales the batch (the numbers per craft stay) and, with Own materials: Free, takes the
+-- materials you have off the cost (up to as many crafts as they make). Changes show at once.
+local function scaled(v, f) return v and math.floor(v * f + 0.5) or nil end
+function ns.CraftAdjust(r)
+  local b = r.base
+  if not b then
+    b = { crafts = r.crafts or 1, each = r.each or 0, roi = r.roi, cost = r.cost or 0, profit = r.profit or 0,
+          ev = r.ev, ev24 = r.ev24, limit = r.limit, dep = r.dep, qty = {} }
+    for i, st in ipairs(r.steps or {}) do b.qty[i] = st.qty end
+    r.base = b
+  end
+  local get = ns.AppSetting or function() return nil end
+  local crafts, limit = b.crafts, b.limit
+  local saved = 0  -- copper a craft saves when your own materials are free
+  if get("own_value") == "free" then
+    for _, g in ipairs(r.reagents or {}) do
+      local have, qty = g[6] or 0, g[2] or 1
+      if have > 0 and qty > 0 then
+        saved = saved + qty * (g[3] or 0)
+        local n = math.floor(have / qty)
+        if n >= 1 and n < crafts then crafts, limit = n, "your " .. ns.ItemName(g[1]) end
+      end
+    end
+  end
+  local most = get("max_crafts") or 20
+  if most < crafts then crafts, limit = most, "max crafts setting" end
+  local f = crafts / math.max(b.crafts, 1)
+  local costEach = (b.roi and b.roi > 0) and b.each / b.roi or nil
+  r.crafts, r.limit = crafts, limit
+  r.each = b.each + saved
+  r.total = r.each * crafts
+  if costEach then
+    local c = costEach - saved
+    r.roi = c > 0 and r.each / c or nil
+  end
+  r.cost = math.max(0, scaled(b.cost, f) - saved * crafts)
+  r.profit = scaled(b.profit, f) + saved * crafts
+  r.ev = b.ev and scaled(b.ev, f) + math.floor(saved * crafts * (r.fill or 1)) or nil
+  r.ev24 = b.ev24 and scaled(b.ev24, f) or nil
+  r.dep = scaled(b.dep, f)
+  for i, st in ipairs(r.steps or {}) do
+    if b.qty[i] then st.qty = math.max(1, math.ceil(b.qty[i] * f - 1e-9)) end
+  end
+  return r
 end
 
 -- crafting rows for these skills. show: "now" (you can craft them) or "soon" (unlock within the
@@ -67,6 +116,7 @@ function ns.CraftRows(show, byId, byName, unproven, q)
   local d = ns.Data() or {}
   local f = filters()
   for _, r in ipairs(d.crafting or {}) do
+    ns.CraftAdjust(r)
     local skill = ns.CraftSkill(r, byId, byName)
     if skill and (unproven or r.verified) and ns.CraftMatches(r, q) then
       local away = (r.skill or 1) - skill
@@ -117,7 +167,7 @@ end
 -- "1g / 15% minimums" (the ones that are set)
 local function minimumsText()
   local parts = {}
-  local g, r = ns.AppSetting("min_profit_gold") or 0, ns.AppSetting("min_roi") or 0
+  local g, r = ns.AppSetting("crafting_min_profit") or 0, ns.AppSetting("crafting_min_roi") or 0
   if g > 0 then parts[#parts + 1] = ns.GoldText(g) end
   if r > 0 then parts[#parts + 1] = ns.PctText(r) end
   return table.concat(parts, " / ") .. (#parts > 1 and " minimums" or " minimum")
@@ -166,8 +216,8 @@ local function build(page)
   }, function() return ns.db.settings.craftSort or "profit" end,
      function(v) ns.db.settings.craftSort = v ns.RefreshOpen() end)
   page.sort.tipTitle = "Sort the crafts"
-  page.minProfit = ns.TabSetting(page, "min_profit_gold", { now = true })
-  page.minRoi = ns.TabSetting(page, "min_roi", { now = true })
+  page.minProfit = ns.TabSetting(page, "crafting_min_profit")
+  page.minRoi = ns.TabSetting(page, "crafting_min_roi")
   page.maxCrafts = ns.TabSetting(page, "max_crafts")
   page.known = ns.ToggleButton(page, "Known recipes only", function() return ns.AppSetting("use_known_recipes") ~= false end,
     function(v) ns.SetAppSetting("use_known_recipes", v and true or false) end, function()
@@ -320,9 +370,9 @@ local function refresh(page)
   page:Layout(ns.PageWidth(page))
   local d = ns.Data()
   if not ns.HasData() or not d.crafting then
-    page.skills:SetText("No crafting data from the app yet.")
-    page.detail:SetText("In the app: Setup -> In-game addon -> Install addon (or Update), then type /reload here.")
-    page.list:Set({}, "Once the app has sent its data, the most profitable crafts for your skill appear here.")
+    page.skills:SetText("")
+    page.detail:SetText("")
+    page.list:Set({}, { title = "No crafting data from the app.", body = "The best crafts for your skill show here." })
     return
   end
   local byId, byName = liveSkills()
@@ -408,26 +458,32 @@ local function refresh(page)
       sub = table.concat(sub, "  -  "),
       tip = craftTip(e, active), share = t,
       onClick = function()
-        if IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(t)
+        if IsShiftKeyDown() and ns.ShareQuest and ns.FeatureOn("shareSend") then ns.ShareQuest(t)
         elseif not active and e.away <= 0 then ns.Accept(t) end
       end,
     }
   end
   local hidden = 0
   if not ns.db.settings.unproven then hidden = #ns.CraftRows(show, byId, byName, true, q) - #ns.CraftRows(show, byId, byName, false, q) end
+  -- empty: what left everything out, in a few words, and the one click that shows them
   local empty
   if q and q ~= "" and #entries == 0 then
-    empty = string.format("No crafts match \"%s\".", q)
-  elseif #found == 0 and (left.under > 0 or left.known > 0) then
-    -- (the line under the filters says what they left out)
-    empty = { tone = "caution", title = "Your filters leave every craft out.", body = "Min profit, Min return and Known recipes only are above." }
+    empty = { tone = "neutral", title = string.format("No crafts match \"%s\".", q),
+              fix = { "Clear Find", function() ns.db.settings.craftQuery = "" end } }
+  elseif #found == 0 and left.under > 0 then
+    empty = { tone = "caution", title = string.format("%d craft%s under your %s.", left.under, left.under == 1 and "" or "s", minimumsText()),
+              fix = { "Minimums: none", function() ns.SetAppSetting("crafting_min_profit", 0) ns.SetAppSetting("crafting_min_roi", 0) end } }
+  elseif #found == 0 and left.known > 0 then
+    empty = { tone = "caution", title = string.format("%d recipe%s you don't know.", left.known, left.known == 1 and "" or "s"),
+              fix = { "Known recipes only: off", function() ns.SetAppSetting("use_known_recipes", false) end } }
   elseif hidden > 0 then
-    empty = string.format("No proven crafts here, but %d unproven one%s: click \"Include unproven\" to see %s "
-      .. "(priced from asking prices, so riskier).", hidden, hidden == 1 and "" or "s", hidden == 1 and "it" or "them")
+    empty = { tone = "neutral", title = string.format("%d unproven craft%s hidden.", hidden, hidden == 1 and "" or "s"),
+              fix = { "Include unproven", function() ns.db.settings.unproven = true end } }
   elseif show == "now" then
-    empty = "Nothing profitable to craft at your skill right now. Try \"Coming up\"."
+    empty = { tone = "neutral", title = "Nothing profitable at your skill.",
+              fix = { "Coming up", function() ns.db.settings.craftShow = "soon" end } }
   else
-    empty = "No profitable crafts unlock in your next 50 skill points."
+    empty = { tone = "neutral", title = "Nothing profitable in your next 50 points." }
   end
   if #entries == 0 then page.detail:SetText("") end
   page.list:Set(rows, empty)

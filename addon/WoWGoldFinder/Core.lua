@@ -80,7 +80,7 @@ function ns.RangeText(now)
   if not r or not r.to then
     local age = ns.DataAgeHours(now)
     if not age then return nil end
-    if age > 3 then return string.format("|cffff9933prices %s old: /reload for newer|r", ns.Hours(age)) end
+    if ns.PricesOld(now) then return string.format("|cffff9933prices %s old|r", ns.Hours(age)) end
     return string.format("prices from %s ago", age < 1 and "under an hour" or (ns.Hours(age):gsub("~", "")))
   end
   local age = now - (r.newest or r.to)
@@ -106,7 +106,7 @@ function ns.RangeLines(now)
     if r.snaps and r.snaps[h] then lines[#lines + 1] = string.format("%s: %d snapshots", labels[h] or h, r.snaps[h]) end
   end
   if PRESET_TEXT[r.preset or "all"] then
-    lines[#lines + 1] = string.format("History limited to %s (Settings -> Prices from).", PRESET_TEXT[r.preset])
+    lines[#lines + 1] = string.format("History limited to %s (Prices from, in Settings).", PRESET_TEXT[r.preset])
   end
   if (now - (r.newest or r.to)) > LIVE_SECONDS then
     lines[#lines + 1] = string.format("|cffff9933Not live: the newest snapshot is %s old.|r While the app runs it gets a new one every hour; type /reload to load it.",
@@ -120,6 +120,25 @@ function ns.DataAgeHours(now)
   local d = WoWGoldFinderData
   if not d or not d.snapshot or d.snapshot == 0 then return nil end
   return ((now or time()) - d.snapshot) / 3600
+end
+
+-- are the app's prices old? One rule everywhere (the header, the tooltips, creature values):
+-- older than LIVE_SECONDS (2 hours, the app's config.LIVE_SECONDS). -> their age in hours, or nil
+function ns.PricesOld(now)
+  local age = ns.DataAgeHours(now)
+  if age and age * 3600 > LIVE_SECONDS then return age end
+  return nil
+end
+
+-- seconds a kill takes (the app's farming.kill_seconds): the fight, then looting (and skinning) and
+-- the walk to the next creature, plus rest. measured: your fights as the addon timed them
+-- ({downtime = seconds between kills}); a measured_walk of that downtime is taken as the walk, and
+-- each creature adds its own walk instead. Without it, rest takes `rest` of your time.
+function ns.KillSeconds(fight, handling, walk, measured, rest, measuredWalk)
+  if measured then
+    return fight + max(handling, (measured.downtime or 0) - (measuredWalk or 6)) + walk
+  end
+  return (fight + handling + walk) / (1 - (rest or 0.25))
 end
 
 -- "typical cheapest price" of a sorted {{price, qty}} ladder: the average of the cheapest
