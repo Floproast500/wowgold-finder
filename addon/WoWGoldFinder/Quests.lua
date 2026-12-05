@@ -743,6 +743,12 @@ local function summaryLines(page)
     lines[#lines + 1] = " "
     lines[#lines + 1] = paper
   end
+  -- your play sessions against the Plan's gold an hour (Export.lua, build plan K1)
+  local sessions = ns.SessionRecordText and ns.SessionRecordText(t)
+  if sessions then
+    lines[#lines + 1] = " "
+    lines[#lines + 1] = sessions
+  end
   return lines
 end
 

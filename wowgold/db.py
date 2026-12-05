@@ -46,6 +46,21 @@ CREATE TABLE IF NOT EXISTS own_buys (
     region TEXT, house_id INTEGER, item_id INTEGER, ts INTEGER, qty INTEGER, applied INTEGER DEFAULT 0,
     PRIMARY KEY (region, house_id, item_id, ts));
 
+-- your play sessions in game (the addon's session tracker, build plan K1): gold by where it came
+-- from (sources: JSON), XP, seconds played and AFK. open: 1 for the session still going
+CREATE TABLE IF NOT EXISTS sessions (
+    user TEXT, char TEXT, start INTEGER, stop INTEGER, active INTEGER, afk INTEGER, gold INTEGER,
+    xp INTEGER, bags INTEGER, level0 INTEGER, level INTEGER, sources TEXT, open INTEGER,
+    PRIMARY KEY (user, char, start));
+
+-- your auctions (the addon's post log, build plan K2), checked against each hourly snapshot.
+-- status: new (not looked for yet), listed, undercut, gone (left before it ended), sold, cancelled,
+-- ended, missed (never found). api_id: its ID in the API's listings when only a twin matched
+CREATE TABLE IF NOT EXISTS my_auctions (
+    user TEXT, auction_id INTEGER, char TEXT, region TEXT, house_id INTEGER, item_id INTEGER, qty INTEGER,
+    price INTEGER, posted INTEGER, ends INTEGER, status TEXT, api_id INTEGER, ahead INTEGER, lowest INTEGER,
+    checked INTEGER, PRIMARY KEY (user, auction_id));
+
 -- paper trading: each hour's Plan as if you had followed it, and (a day later) how it went
 CREATE TABLE IF NOT EXISTS plan_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, ts INTEGER, task_id TEXT, kind TEXT, region TEXT,

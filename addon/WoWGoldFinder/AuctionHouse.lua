@@ -2,6 +2,7 @@
 --   Buy   - your plan's shopping list and accepted quests (click: details, with Buy)
 --   Sell  - what in your bags is worth posting, at what price (click: details, with Post)
 --   Deals - while you browse, listings under your plan's price limit (or well under market)
+--   Yours - your auctions here: undercut or not, keep or repost (click: details, with Cancel)
 -- Buy and Post are buttons in a row's details: the game lets an addon buy and post only from a
 -- click on its own button, one call per click (see "Buy and Post buttons" below).
 local ADDON, ns = ...
@@ -10,6 +11,7 @@ if not CreateFrame then return end
 local panel, view = nil, "buy"
 local deals = {}
 local repaintTrades  -- (below: the Buy and Post buttons say what they'd do now)
+local yoursRows, yoursCaption, ownedCount  -- (the undercut watch, at the end)
 
 local function atBlackwater()
   -- Blackwater auctioneers are neutral: the faction check below is the most reliable signal
@@ -169,6 +171,8 @@ function ns.UpdateAHPanel()
   if not panel then return end
   local n = dealCount()
   panel.views:SetLabel("deals", n > 0 and string.format("Deals (%d)", n) or "Deals")
+  local mine = ownedCount()
+  panel.views:SetLabel("yours", mine > 0 and string.format("Yours (%d)", mine) or "Yours")
   local open = AuctionHouseFrame and AuctionHouseFrame:IsShown()
   panel:SetShown(open and ns.db.settings.ahPanel and true or false)
   if not panel:IsShown() then return end
@@ -176,9 +180,12 @@ function ns.UpdateAHPanel()
     panel.list:Set({ { left = "No data from the app yet.", sub = "In the app: Setup -> In-game addon -> Install / Update, then /reload." } })
     return
   end
-  local rows = view == "buy" and buyRows() or view == "sell" and sellRows() or dealRows()
+  local rows
+  if view == "buy" then rows = buyRows() elseif view == "sell" then rows = sellRows()
+  elseif view == "yours" then rows = yoursRows() else rows = dealRows() end
   panel.views:Update()
-  panel.caption:SetText(not ns.FeatureOn("ahTrade") and CAPTION_NO_TRADE[view] or VIEW_CAPTION[view])
+  if view == "yours" then panel.caption:SetText(yoursCaption())
+  else panel.caption:SetText(not ns.FeatureOn("ahTrade") and CAPTION_NO_TRADE[view] or VIEW_CAPTION[view]) end
   panel.list:Set(rows)
   local age = ns.DataAgeHours()
   local running, left = false, 0
@@ -229,6 +236,7 @@ local function build()
     { value = "buy", label = "Buy", tip = "Your plan's shopping list and the quests you've accepted." },
     { value = "sell", label = "Sell", tip = "Items in your bags worth selling, and at what price." },
     { value = "deals", label = "Deals", tip = "Listings under your price limit (or well under market value) as you search." },
+    { value = "yours", label = "Yours", tip = "Your auctions here: who lists cheaper, and whether to keep or repost." },
   }, function() return view end, function(v) view = v ns.UpdateAHPanel() end)
   panel.views:SetPoint("TOPLEFT", 10, -2)
   panel.caption = ns.Wrap(ns.Text(panel.body, "GameFontDisableSmall"), 2)
@@ -361,7 +369,8 @@ end)
 --     without the gold, or when no price comes back)
 --   gear: one click buys the cheapest listing at or under the limit
 --   Post: one click posts what's in your bags at the suggested price
--- A trade is {kind = "buy", item, qty, max, house, quest, step} or {kind = "post", item, qty, price}.
+-- A trade is {kind = "buy", item, qty, max, house, quest, step} or {kind = "post", item, qty, price},
+-- or {kind = "cancel", auction, item, qty} (the undercut watch, at the end: one cancel per click).
 -------------------------------------------------------------------------------
 local WAIT = 5               -- seconds the auction house has to answer
 local QUOTE = 10             -- seconds a price counts for (when the game doesn't say)
@@ -372,6 +381,7 @@ local kindOf, keyOf, asked, tried = {}, {}, {}, {}  -- an item's kind and search
 -- what Post would put up, found when its button is painted: [item id] = {loc, bag, slot, n, k, qty, valid}.
 -- The click uses this location: Forever blocks a post from a click that made its own item location.
 local stacks = {}
+local cancelLook, cancelClick, expectPost  -- (the undercut watch, at the end)
 
 local function say(msg) ns.Print(msg) end
 local function atAH() return ahOpen and ns.AtAH and ns.AtAH() or false end
@@ -624,13 +634,19 @@ local function showTip(b)
   GameTooltip:Show()
 end
 
+-- a trade's switch: Cancel belongs to the undercut watch, Buy and Post to the trade buttons
+local function tradeOn(t)
+  return ns.FeatureOn(t.kind == "cancel" and "undercut" or "ahTrade")
+end
+
 local function paint(b, e)
-  if not ns.FeatureOn("ahTrade") then
+  if not tradeOn(e.trade) then
     b:Hide()
     if e.relayout then e.relayout() end
     return
   end
-  local label, on, tip = (e.trade.kind == "post" and postLook or buyLook)(e.trade)
+  local look = (e.trade.kind == "post" and postLook) or (e.trade.kind == "cancel" and cancelLook) or buyLook
+  local label, on, tip = look(e.trade)
   b.tradeTip = tip
   local changed = b:GetText() ~= label
   if changed then b:SetLabel(label) end
@@ -711,6 +727,7 @@ local function confirmPost(p)
   if not ready() then return say("The auction house is busy: nothing posted yet.") end
   p.state, p.at = "posting", GetTime()
   if p.k == "commodity" then f(p.loc, p.dur, p.qty, p.price) else f(p.loc, p.dur, p.qty, nil, p.price) end
+  pcall(expectPost, p.item, p.k, p.loc, p.dur, p.qty, p.price, true)
   timeout(p, WAIT * 2, nil)
   repaintTrades()
 end
@@ -776,16 +793,17 @@ local function postClick(t)
   else
     needs = C_AuctionHouse.PostItem(p.loc, p.dur, p.qty, nil, p.price)
   end
+  pcall(expectPost, p.item, p.k, p.loc, p.dur, p.qty, p.price, false)  -- (the post log: its auction ID comes back)
   -- the auction house wants a confirmation (the warning event may come too, or instead)
   if ns.Plain(needs) == true then warned(p) end
   timeout(p, WAIT * 2, nil)
   repaintTrades()
 end
 
--- every buy and post starts here, from a click on the button
+-- every buy, post and cancel starts here, from a click on the button
 local function click(t)
-  if not ns.FeatureOn("ahTrade") or not atAH() or not C_AuctionHouse then return end
-  if t.kind == "post" then postClick(t) else buyClick(t) end
+  if not tradeOn(t) or not atAH() or not C_AuctionHouse then return end
+  if t.kind == "post" then postClick(t) elseif t.kind == "cancel" then cancelClick(t) else buyClick(t) end
 end
 
 -- a details button for a trade (UI.lua); no trade: the button is an ordinary one again.
@@ -830,8 +848,9 @@ end
 -- the trade a row's details offer: its own (the panel's rows), or a task's next buy (tasks: the
 -- Plan's and Deals' details)
 function ns.TradeFor(it, tasks)
-  if not ns.FeatureOn("ahTrade") or not C_AuctionHouse then return nil end
-  if it.trade then return it.trade end
+  if not C_AuctionHouse then return nil end
+  if it.trade then return tradeOn(it.trade) and it.trade or nil end
+  if not ns.FeatureOn("ahTrade") then return nil end
   if tasks and type(it.share) == "table" and it.share.steps then return taskTrade(it.share) end
 end
 
@@ -920,8 +939,504 @@ ns.On("WGF_READY", function()
   end)
   ns.On("AUCTION_HOUSE_SHOW_ERROR", function()
     local p = pend
-    if p and (p.state == "buying" or p.state == "posting") then
-      done(p, p.kind == "post" and "Not posted." or "The auction house said no: nothing bought.")
+    if p and (p.state == "buying" or p.state == "posting" or p.state == "cancelling") then
+      done(p, (p.kind == "post" and "Not posted.") or (p.kind == "cancel" and "Not cancelled.")
+        or "The auction house said no: nothing bought.")
     end
   end)
 end)
+
+-------------------------------------------------------------------------------
+-- Undercut watch (build plan K2): your auctions, and whether anyone lists cheaper.
+--   The post log (ns.LogPost): every auction you post with the auction house's ID for it, from our
+--     Post button or Blizzard's Sell tab, for the Yours view and the app (it looks for the IDs in its
+--     hourly snapshots and says when one is undercut or gone).
+--   At the auction house: your auctions are asked for once a visit, then their items are searched,
+--     one a second when the auction house is ready, for units listed cheaper than yours. Undercut
+--     ones say whether to keep or repost (the plan's sell-through against the lost deposit).
+--   Cancel (in a row's details): one cancel per click, like Buy and Post.
+-------------------------------------------------------------------------------
+local POSTS_KEEP = 300   -- auctions kept in the post log
+local POST_WAIT = 30     -- seconds a post has for the auction house to say its auction ID
+local LOOK_AGAIN = 300   -- seconds before an item's listings are searched again
+local PHI = 3.0          -- how bursty buyers are (the app's default: variance 3x the mean)
+local owned = {}         -- your auctions here: [auctionID] = {id, item, key, qty, unit, ends, k, dep, ahead, lowest, checked}
+local ownedRead = false  -- the auction house has said what's yours this visit
+local queried, wantOwned = false, false
+local posting = {}       -- posts waiting for their auction ID: {item, qty, price, k, hours, dep, at, n, warn}
+local watchQ, pump = {}, nil  -- items still to search, and the once-a-second clock that searches them
+local hooked = {}        -- the auction house's post calls, hooked (Blizzard's Sell tab posts through them)
+
+-- the post log: one entry per auction {id, item, qty, price (each), k, ts, ends, house, char, faction,
+-- dep}; returns the entry (the one there already when the ID is known). Old ones go two days after they end.
+function ns.LogPost(auctionID, post)
+  auctionID = ns.Plain(auctionID)
+  if type(auctionID) ~= "number" or type(post) ~= "table" or type(post.item) ~= "number" then return nil end
+  if not ns.db or not ns.FeatureOn("undercut") then return nil end
+  local log, now = ns.db.posts or {}, time()
+  for _, e in ipairs(log) do if e.id == auctionID then return e end end
+  local e = { id = auctionID, item = post.item, qty = post.qty or 1, price = post.price and math.floor(post.price + 0.5),
+              k = post.k, ts = post.ts or now, ends = post.ends or (now + (post.hours or 24) * 3600), dep = post.dep,
+              house = ns.House(), char = (ns.CharKey()), faction = UnitFactionGroup and ns.Plain((UnitFactionGroup("player"))) or nil }
+  local keep = {}
+  for _, x in ipairs(log) do if (x.ends or 0) + 2 * 86400 > now then keep[#keep + 1] = x end end
+  keep[#keep + 1] = e
+  while #keep > POSTS_KEEP do table.remove(keep, 1) end
+  ns.db.posts = keep
+  return e
+end
+
+local function logged(id)
+  for _, e in ipairs((ns.db and ns.db.posts) or {}) do if e.id == id then return e end end
+end
+
+-- a post is on its way (ours, or Blizzard's through the hooks below): its auction ID comes back in
+-- AUCTION_HOUSE_AUCTION_CREATED. A confirmation is the same post again; a post never confirmed is
+-- dropped when the next one starts.
+expectPost = function(id, k, loc, dur, qty, price, confirm)
+  id, qty, price = ns.Plain(id), ns.Plain(qty), ns.Plain(price)
+  if not ns.FeatureOn("undercut") or type(id) ~= "number" or type(price) ~= "number" or price < 1 then return end
+  qty = type(qty) == "number" and qty > 0 and qty or 1
+  local now = GetTime()
+  for i = #posting, 1, -1 do
+    local x = posting[i]
+    if now - x.at > POST_WAIT or (x.item == id and x.qty == qty and x.price == price) or (x.warn and not confirm) then
+      table.remove(posting, i)
+    end
+  end
+  local hrs = hours()[dur] or hours()[duration()]
+  posting[#posting + 1] = { item = id, k = k, qty = qty, price = price, hours = hrs, dep = deposit(k, loc, id, dur, qty),
+                            at = now, n = k == "item" and qty or 1 }
+end
+
+-- Blizzard's Sell tab posts through the same calls as our Post button: hooked (once each)
+local function itemAt(loc)
+  if not (loc and C_Item and C_Item.GetItemID) then return nil end
+  local ok, id = pcall(C_Item.GetItemID, loc)
+  return ok and ns.Plain(id) or nil
+end
+local function hookPosts()
+  local ah = C_AuctionHouse
+  if not ah or not hooksecurefunc then return end
+  for name, k in pairs({ PostCommodity = "commodity", ConfirmPostCommodity = "commodity", PostItem = "item", ConfirmPostItem = "item" }) do
+    if type(ah[name]) == "function" and ah[name] ~= hooked[name] then
+      local confirm = name:find("^Confirm") ~= nil
+      hooksecurefunc(ah, name, function(loc, dur, qty, a4, a5)
+        pcall(expectPost, itemAt(loc), k, loc, dur, qty, k == "commodity" and a4 or a5, confirm)
+      end)
+      hooked[name] = ah[name]
+    end
+  end
+end
+
+-- the item's kind: the post log's, a search's, else the game's word for its key
+local function kindFor(key, item, e, qty)
+  if e and e.k then return e.k end
+  if kindOf[item] then return kindOf[item] end
+  if C_AuctionHouse.GetItemKeyInfo and key then
+    local ok, info = pcall(C_AuctionHouse.GetItemKeyInfo, key)
+    local c = ok and type(info) == "table" and ns.Plain(info.isCommodity)
+    if c == true then return "commodity" end
+    if c == false and ok and type(info) == "table" then return "item" end
+  end
+  return qty > 1 and "commodity" or "item"
+end
+
+local sendNext  -- (below)
+local function pumpStop()
+  if pump then pump:Cancel() end
+  pump = nil
+end
+
+-- search these items' listings (one a second, when the auction house is ready)
+local function watch(items)
+  local now, queued = time(), {}
+  for _, id in ipairs(watchQ) do queued[id] = true end
+  for _, id in ipairs(items) do
+    local fresh = false
+    for _, a in pairs(owned) do if a.item == id and a.checked and now - a.checked < LOOK_AGAIN then fresh = true end end
+    if not fresh and not queued[id] then
+      queued[id] = true
+      watchQ[#watchQ + 1] = id
+    end
+  end
+  if #watchQ > 0 and not pump and C_Timer and C_Timer.NewTicker then pump = C_Timer.NewTicker(1, function() sendNext() end) end
+end
+
+-- the once-a-second search: only when the auction house is ready, never while a Buy, Post or Cancel
+-- waits or the live check (Live.lua) is searching
+sendNext = function()
+  if not atAH() or not ns.FeatureOn("undercut") then watchQ = {} return pumpStop() end
+  if #watchQ == 0 then return pumpStop() end
+  if pend or not ready() then return end
+  if ns.LiveBusy then
+    local busy = ns.LiveBusy()
+    if busy then return end
+  end
+  local id = table.remove(watchQ, 1)
+  local key
+  for _, a in pairs(owned) do if a.item == id and a.k == "item" and a.key then key = a.key end end
+  key = key or (C_AuctionHouse.MakeItemKey and C_AuctionHouse.MakeItemKey(id))
+  if not key or not C_AuctionHouse.SendSearchQuery then return end
+  local sorts = { { sortOrder = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0, reverseSort = false } }
+  pcall(C_AuctionHouse.SendSearchQuery, key, sorts, false)
+end
+
+-- your auctions here, as the auction house says (sold ones are marked in the log and left out)
+local function readOwned()
+  local ah = C_AuctionHouse
+  if not ns.FeatureOn("undercut") or not atAH() or not (ah.GetNumOwnedAuctions and ah.GetOwnedAuctionInfo) then return end
+  local n = ns.Plain(ah.GetNumOwnedAuctions())
+  if type(n) ~= "number" then return end
+  local now, fresh, items = time(), {}, {}
+  local SOLD = Enum and Enum.AuctionStatus and Enum.AuctionStatus.Sold or 1
+  for i = 1, n do
+    local ok, a = pcall(ah.GetOwnedAuctionInfo, i)
+    local id = ok and type(a) == "table" and ns.Plain(a.auctionID) or nil
+    local item = id and type(a.itemKey) == "table" and ns.Plain(a.itemKey.itemID) or nil
+    local buyout = item and ns.Plain(a.buyoutAmount)
+    if type(id) == "number" and type(item) == "number" then
+      local e = logged(id)
+      if ns.Plain(a.status) == SOLD then
+        if e and not e.sold then e.sold = now end
+      elseif type(buyout) == "number" and buyout > 0 then
+        local qty = math.max(1, ns.Plain(a.quantity) or 1)
+        local k = kindFor(a.itemKey, item, e, qty)
+        -- a commodity's buyout is each, gear's for the auction; the post log's price settles a doubt
+        local unit = k == "commodity" and buyout or buyout / qty
+        if e and e.price and qty > 1 and math.abs(buyout / qty - e.price) < math.abs(buyout - e.price) then unit = buyout / qty end
+        local left = ns.Plain(a.timeLeftSeconds)
+        local ends = type(left) == "number" and (now + left) or (e and e.ends) or (now + 86400)
+        e = e or ns.LogPost(id, { item = item, qty = qty, price = unit, k = k, ends = ends })
+        if e then e.qty, e.price, e.ends, e.k = qty, math.floor(unit + 0.5), ends, k end
+        local old = owned[id] or {}
+        fresh[id] = { id = id, item = item, key = a.itemKey, qty = qty, unit = unit, ends = ends, k = k, dep = e and e.dep,
+                      ahead = old.ahead, lowest = old.lowest, checked = old.checked }
+        items[#items + 1] = item
+      end
+    end
+  end
+  owned, ownedRead = fresh, true
+  watch(items)
+  ns.UpdateAHPanel()
+end
+
+-- once a visit (when the auction house is ready): what's yours here
+local function askOwned()
+  if queried or not ns.FeatureOn("undercut") or not atAH() or not C_AuctionHouse.QueryOwnedAuctions then return end
+  if not ready() then wantOwned = true return end
+  queried, wantOwned = true, false
+  pcall(C_AuctionHouse.QueryOwnedAuctions, {})
+end
+
+local function visit()
+  if not ns.FeatureOn("undercut") or not C_AuctionHouse then return end
+  hookPosts()
+  if C_Timer then C_Timer.After(1.5, askOwned) else askOwned() end
+end
+local function leave()
+  owned, ownedRead, queried, wantOwned, watchQ, posting = {}, false, false, false, {}, {}
+  pumpStop()
+end
+ns.On("AUCTION_HOUSE_SHOW", visit)
+ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
+  if Enum and Enum.PlayerInteractionType and kind == Enum.PlayerInteractionType.Auctioneer then visit() end
+end)
+ns.On("AUCTION_HOUSE_CLOSED", leave)
+ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
+  if Enum and Enum.PlayerInteractionType and kind == Enum.PlayerInteractionType.Auctioneer then leave() end
+end)
+ns.On("AUCTION_HOUSE_THROTTLED_SYSTEM_READY", function() if wantOwned then askOwned() end end)
+ns.On("OWNED_AUCTIONS_UPDATED", readOwned)
+
+-- the listings are in: how many units others list cheaper than each of your auctions of the item.
+-- rows: {{price = each, qty = others' units}}
+local function compare(item, rows)
+  local any = false
+  for _, a in pairs(owned) do
+    if a.item == item then
+      local ahead, lowest = 0, nil
+      for _, r in ipairs(rows) do
+        if r.qty > 0 then
+          lowest = lowest and math.min(lowest, r.price) or r.price
+          if r.price < a.unit then ahead = ahead + r.qty end
+        end
+      end
+      a.ahead, a.lowest, a.checked, any = ahead, lowest, time(), true
+    end
+  end
+  if not any then return end
+  for i = #watchQ, 1, -1 do if watchQ[i] == item then table.remove(watchQ, i) end end
+  if panel and panel:IsShown() and view == "yours" then ns.UpdateAHPanel() end
+end
+
+ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(id)
+  id = ns.Plain(id)
+  if not id or not ns.FeatureOn("undercut") or not next(owned) then return end
+  local rows = {}
+  for i = 1, (C_AuctionHouse.GetNumCommoditySearchResults(id) or 0) do
+    local r = C_AuctionHouse.GetCommoditySearchResultInfo(id, i)
+    if r and r.unitPrice then rows[#rows + 1] = { price = r.unitPrice, qty = math.max(0, (r.quantity or 0) - (r.numOwnerItems or 0)) } end
+  end
+  compare(id, rows)
+end)
+
+-- a gear listing of yours (or an alt's): the game marks it, or names "player" among its sellers
+local function yoursToo(r)
+  if r.containsOwnerItem or r.containsAccountItem then return true end
+  for _, o in ipairs(type(r.owners) == "table" and r.owners or {}) do if ns.Plain(o) == "player" then return true end end
+  return false
+end
+ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
+  local id = itemKey and ns.Plain(itemKey.itemID)
+  if not id or not ns.FeatureOn("undercut") or not next(owned) then return end
+  local rows = {}
+  for i = 1, (C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0) do
+    local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
+    local q = r and math.max(1, r.quantity or 1)
+    if r and r.buyoutAmount and not yoursToo(r) then rows[#rows + 1] = { price = r.buyoutAmount / q, qty = q } end
+  end
+  compare(id, rows)
+end)
+
+-- the post's auction ID is in: logged, and shown under Yours
+ns.On("AUCTION_HOUSE_AUCTION_CREATED", function(auctionID)
+  local now = GetTime()
+  while posting[1] and now - posting[1].at > POST_WAIT do table.remove(posting, 1) end
+  local p = posting[1]
+  if not p then return end
+  p.n = p.n - 1
+  if p.n <= 0 then table.remove(posting, 1) end
+  local qty = p.k == "item" and 1 or p.qty
+  local e = ns.LogPost(auctionID, { item = p.item, qty = qty, price = p.price, k = p.k, hours = p.hours, dep = p.dep })
+  if e and atAH() and ownedRead then
+    owned[e.id] = { id = e.id, item = e.item, qty = e.qty, unit = e.price, ends = e.ends, k = e.k, dep = e.dep }
+    watch({ e.item })
+    ns.UpdateAHPanel()
+  end
+end)
+ns.On("AUCTION_HOUSE_POST_WARNING", function()
+  if posting[#posting] then posting[#posting].warn = true end
+end)
+ns.On("AUCTION_HOUSE_POST_ERROR", function() table.remove(posting) end)
+
+-- the game says an auction of yours sold ("A buyer has been found for your auction of X.")
+local soldPattern
+ns.On("CHAT_MSG_SYSTEM", function(msg)
+  msg = ns.Plain(msg)
+  if type(msg) ~= "string" or type(ERR_AUCTION_SOLD_S) ~= "string" or not ns.db or not ns.FeatureOn("undercut") then return end
+  if not soldPattern then
+    local esc = ERR_AUCTION_SOLD_S:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+    soldPattern = "^" .. esc:gsub("%%%%s", "(.+)") .. "$"
+  end
+  local name = msg:match(soldPattern)
+  if not name then return end
+  local me = ns.CharKey()
+  for _, e in ipairs(ns.db.posts or {}) do
+    if e.char == me and not e.sold and not e.cancelled and ns.ItemName(e.item) == name then
+      e.sold = time()
+      return
+    end
+  end
+end)
+
+-------------------------------------------------------------------------------
+-- keep or repost: the plan's sell-through (planner.py's expected_sold) against the lost deposit
+-------------------------------------------------------------------------------
+local function erf(x)  -- (Abramowitz and Stegun 7.1.26)
+  local sign = x < 0 and -1 or 1
+  x = math.abs(x)
+  local t = 1 / (1 + 0.3275911 * x)
+  local y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * math.exp(-x * x)
+  return sign * y
+end
+local function normTail(mu, sd, c)  -- E[(X - c)+] for X ~ Normal(mu, sd)
+  if sd <= 0 then return math.max(0, mu - c) end
+  local z = (c - mu) / sd
+  local pdf = math.exp(-z * z / 2) / math.sqrt(2 * math.pi)
+  local cdf = 0.5 * (1 + erf(z / math.sqrt(2)))
+  return sd * pdf + (mu - c) * (1 - cdf)
+end
+
+-- how many of `units` sell within `hrs` with `ahead` cheaper units listed first, when buyers take
+-- perDay on average in bursts (negative binomial, variance phi x mean)
+function ns.ExpectedSold(units, ahead, perDay, phi, hrs)
+  if not units or units <= 0 or not perDay or perDay <= 0 or not hrs or hrs <= 0 then return 0 end
+  local mu = perDay * hrs / 24
+  phi = math.max(1, phi or 1)
+  if mu > 40 then
+    local sd = math.sqrt(phi * mu)
+    return math.max(0, normTail(mu, sd, ahead) - normTail(mu, sd, ahead + units))
+  end
+  local pmf, step
+  if phi <= 1.0001 then
+    pmf = math.exp(-mu)
+    step = function(k) return mu / (k + 1) end
+  else
+    local r = mu / (phi - 1)
+    local q = r / (r + mu)
+    pmf = q ^ r
+    step = function(k) return (k + r) / (k + 1) * (1 - q) end
+  end
+  local total, cdf, k = 0, 0, 0
+  while k < ahead + units do
+    cdf = cdf + pmf
+    if k >= ahead then total = total + math.max(0, 1 - cdf) end
+    if 1 - cdf < 1e-7 then break end
+    pmf = pmf * step(k)
+    k = k + 1
+  end
+  return math.min(units, total)
+end
+
+-- the deposit for posting `qty` for `hrs`: the game's, else the app's rate of what a vendor pays
+local function depositFor(id, k, qty, hrs)
+  local dur
+  for i, h in ipairs(hours()) do if h == hrs then dur = i end end
+  if k == "commodity" and dur and C_AuctionHouse.CalculateCommodityDeposit then
+    local ok, v = pcall(C_AuctionHouse.CalculateCommodityDeposit, id, dur, qty)
+    v = ok and ns.Plain(v) or nil
+    if type(v) == "number" then return v end
+  end
+  local s = ns.AppSettings and ns.AppSettings() or {}
+  local rate = atBlackwater() and (s.deposit_blackwater or 3) or (s.deposit_faction or 0.6)
+  return math.floor((ns.VendorPrice(id) or 0) * rate * hrs / 24) * qty
+end
+
+-- "~5h": until n units sell at perDay
+local function sellsIn(n, perDay) return ns.Hours(n / perDay * 24) end
+
+-- what to do about an auction: "keep" or "repost", the line that says so, the repost price and gain
+local function verdict(a)
+  if not a.checked then return nil, "Checking the listings for cheaper ones." end
+  local bw = atBlackwater()
+  local p = ns.Price(a.item, bw)
+  local spd = p and p.spd or 0
+  if (a.ahead or 0) <= 0 then
+    return "keep", spd > 0 and ("Keep: yours is the cheapest; sells in " .. sellsIn(a.qty, spd) .. ".") or "Keep: yours is the cheapest."
+  end
+  if spd <= 0 then return "keep", "Keep: too few sales to tell if a repost pays." end
+  local s = ns.AppSettings and ns.AppSettings() or {}
+  local cut = bw and (s.blackwater_cut or 0.15) or (s.faction_cut or (ns.Data() or {}).cut or 0.05)
+  -- a copper under the cheapest, never above today's market value (gear in whole silver, like Post)
+  local price = postPrice(math.min(a.lowest - 1, (p and p.mv) or math.huge), a.k)
+  local left = math.max(0, (a.ends or 0) - time()) / 3600
+  local postH = hours()[duration()]
+  local keepSold = ns.ExpectedSold(a.qty, a.ahead, spd, PHI, left)
+  local repSold = ns.ExpectedSold(a.qty, 0, spd, PHI, postH)
+  local dep = a.dep or depositFor(a.item, a.k, a.qty, postH)  -- (paid already: back only if it sells)
+  local dep2 = depositFor(a.item, a.k, a.qty, postH)
+  local keep = keepSold * a.unit * (1 - cut) + dep * keepSold / a.qty
+  local repost = repSold * price * (1 - cut) + dep2 * repSold / a.qty - dep2
+  local gain = repost - keep
+  if price >= 1 and price < a.unit and gain >= math.max(100, 0.02 * a.unit * a.qty) then
+    return "repost", string.format("Repost at %s: +%s after the lost deposit.", ns.Money(price), ns.Money(gain)), price, gain
+  end
+  return "keep", "Keep: sells in " .. sellsIn(a.ahead + a.qty, spd) .. "."
+end
+ns.UndercutVerdict = verdict
+
+local function ownedRow(a)
+  local name = ns.ItemName(a.item)
+  local under = (a.ahead or 0) > 0
+  local kind, line = verdict(a)
+  local facts = {}
+  if not a.checked then facts[1] = "not checked yet"
+  elseif under then facts[1] = string.format("%d cheaper, lowest %s", a.ahead, ns.Money(a.lowest))
+  else facts[1] = "the cheapest listed" end
+  facts[2] = "ends in " .. ns.Hours(math.max(0, (a.ends or 0) - time()) / 3600)
+  local title = a.qty > 1 and string.format("%s x%d", name, a.qty) or name
+  local tip = { title, string.format("Your auction: %d at %s each.", a.qty, ns.Money(a.unit)), " ", line }
+  if kind == "repost" then tip[#tip + 1] = "Cancel below: the items come back by mail." end
+  return {
+    icon = "post", item = a.item, undercut = under, value = a.unit * a.qty,
+    left = title, right = ns.Money(a.unit),
+    badge = under and ns.Badge("warn", "undercut") or nil,
+    sub = table.concat(facts, "  -  "),
+    tip = ns.TipFooter(tip, { click = "search for it (and see the competition)", item = true }),
+    onClick = function() search(a.item) end,
+    trade = { kind = "cancel", auction = a.id, item = a.item, qty = a.qty },
+  }
+end
+
+ownedCount = function()
+  local n = 0
+  for _ in pairs(owned) do n = n + 1 end
+  return n
+end
+
+yoursRows = function()
+  if not ns.FeatureOn("undercut") then return { { left = "The undercut watch is off (Settings)." } } end
+  if not ownedRead then return { { left = "Looking up your auctions...", sub = "The auction house answers in a moment." } } end
+  local rows = {}
+  for _, a in pairs(owned) do rows[#rows + 1] = ownedRow(a) end
+  table.sort(rows, function(x, y)
+    if x.undercut ~= y.undercut then return x.undercut end
+    return x.value > y.value
+  end)
+  if #rows == 0 then rows[1] = { left = "None of your auctions here.", sub = "What you post shows up here." } end
+  return rows
+end
+
+yoursCaption = function()
+  local n, under = 0, 0
+  for _, a in pairs(owned) do
+    n = n + 1
+    if (a.ahead or 0) > 0 then under = under + 1 end
+  end
+  if n == 0 then return "Your auctions here, and who lists cheaper." end
+  if under == 0 then return string.format("Your %d auction%s: none undercut.", n, n == 1 and "" or "s") end
+  return string.format("%d of your %d auctions undercut. Click one: keep or repost.", under, n)
+end
+
+-------------------------------------------------------------------------------
+-- Cancel (a row's details under Yours): one cancel per click; the items come back by mail
+-------------------------------------------------------------------------------
+cancelLook = function(t)
+  local name = ns.ItemName(t.item)
+  local what = (t.qty or 1) > 1 and string.format("%d %s", t.qty, name) or name
+  if not atAH() then return "Cancel", false, { "Cancel", what, "At the auction house." } end
+  if pend and pend.kind == "cancel" and pend.auction == t.auction then return "Cancelling...", false, { "Cancelling...", what } end
+  if pend then return "Cancel", false, { "Cancel", what, "Waiting for the auction house." } end
+  if not owned[t.auction] then return "Cancel", false, { "Cancel", what, "Not listed any more." } end
+  if C_AuctionHouse.CanCancelAuction then
+    local ok, can = pcall(C_AuctionHouse.CanCancelAuction, t.auction)
+    if ok and ns.Plain(can) == false then return "Cancel", false, { "Cancel", what, "The auction house won't cancel this one." } end
+  end
+  return "Cancel", true, { "Cancel", what, "Takes it down: the items come back by mail, the deposit doesn't.", "Click: cancel it." }
+end
+
+cancelClick = function(t)
+  if pend or not owned[t.auction] or not C_AuctionHouse.CancelAuction then return end
+  if not ready() then return say("The auction house is busy: nothing cancelled.") end
+  local p = { kind = "cancel", auction = t.auction, item = t.item, qty = t.qty, state = "cancelling", at = GetTime() }
+  pend = p
+  C_AuctionHouse.CancelAuction(t.auction)
+  timeout(p, WAIT * 2, nil)
+  repaintTrades()
+end
+
+-- an auction of yours was cancelled (here or from Blizzard's window): marked in the log
+ns.On("AUCTION_CANCELED", function(auctionID)
+  auctionID = ns.Plain(auctionID)
+  local p = pend
+  local mine = p and p.kind == "cancel" and (auctionID == nil or auctionID == p.auction)
+  local id = auctionID or (mine and p.auction) or nil
+  local e = id and logged(id)
+  if e then e.cancelled = time() end
+  if id then owned[id] = nil end
+  if mine then done(p, string.format("Cancelled %s: it comes back by mail.", ns.ItemName(p.item)))
+  else ns.UpdateAHPanel() end
+end)
+
+-- the switch (Settings): off stops the watch and the post log; on again looks up your auctions
+function ns.UndercutSwitch(on)
+  if on then
+    if atAH() then
+      queried = false
+      visit()
+    end
+  else
+    leave()
+  end
+end

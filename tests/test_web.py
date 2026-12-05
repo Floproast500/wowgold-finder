@@ -456,9 +456,10 @@ class WebHelpers(unittest.TestCase):
                        {"id": "c", "kind": "gather", "title": "Mining loop in Durotar", "name": "Durotar", "key": "z",
                         "detail": "Loop", "expected": 5000, "profit": 5000, "fill": 1, "verified": False, "steps": [], "who": []}],
              "shopping": [], "skipped": [{"id": "x", "title": "Flip Silk Cloth", "why": "not enough gold left"}],
-             "quest_stats": {"flip": {"n": 4, "actual": 90, "estimated": 100}}, "paper": None}
+             "quest_stats": {"flip": {"n": 4, "actual": 90, "estimated": 100}}, "paper": None,
+             "sessions": {"n": 3, "days": 7, "minutes": 150, "gold": 125000, "xp": 9000, "gold_h": 50000, "xp_h": 3600}}
         names = KIT + FORMAT + TABLE + ("KIND", "function taskTitle", "function questRecord", "function paperText",
-                                        "function itemCell", "function minutesText", "function hoursText", "function membersText",
+                                        "function sessionText", "function itemCell", "function minutesText", "function hoursText", "function membersText",
                                         "function stepText", "function routeSvg", "function loadPlan")
         body = ("await loadPlan(); out.solo = { table: $('#plan-table').innerHTML, summary: $('#plan-summary').innerHTML,"
                 " shopping: $('#shopping-card').hidden, left: $('#plan-left-out').hidden, leftTable: $('#leftout-table').innerHTML };"
@@ -476,6 +477,9 @@ class WebHelpers(unittest.TestCase):
         self.assertNotIn('data-item="z"', out["solo"]["table"])  # a zone isn't an item
         self.assertIn("if it all sells", out["solo"]["summary"])
         self.assertIn("Your in-game quests so far", out["solo"]["summary"])  # in the Expected profit popup
+        # K1: your sessions in game against the Plan's gold an hour (50000 in 30 minutes: 10g an hour)
+        self.assertRegex(out["solo"]["summary"], r"Your sessions, last 7 days:</b> 3, 2h 30m of play, .*5.*an hour and 3,600 XP an hour"
+                                                 r" \(the Plan: about .*10.* an hour\)")
         self.assertTrue(out["solo"]["shopping"])
         self.assertFalse(out["solo"]["left"])
         self.assertIn("not enough gold left", out["solo"]["leftTable"])
@@ -694,7 +698,8 @@ class WebHelpers(unittest.TestCase):
         st = {"profile": {"professions": [{"id": 171, "skill": 100}], "faction": "horde", "own_value": "market"},
               "professions": [{"id": 171, "name": "Alchemy"}], "houses": {"home": {"last_ts": 1}}}
         names = KIT + FORMAT + TABLE + (
-            "KIND", "function taskTitle", "function questRecord", "function paperText", "function itemCell", "function minutesText",
+            "KIND", "function taskTitle", "function questRecord", "function paperText", "function sessionText", "function itemCell",
+            "function minutesText",
             "function hoursText", "function membersText", "function stepText", "function routeSvg", "function loadPlan",
             "function provenOnly", "function sellCell", "function depositCell", "GATHER_IDS", "function trainList", "function craftReagents",
             "function craftExpand", "function craftEmpty", "function hideSubCards", "SUB_CARDS", "SUB_TEXT", "function loadCrafting",

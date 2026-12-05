@@ -19,7 +19,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import (analysis, auctions, config, farming, foreverdb, gathering, luaparse, papertrade, planner, questtime,
-               staticdata, travel, trends, updater)
+               staticdata, tracker, travel, trends, updater)
 
 NAME = "WoWGoldFinder"
 SOURCE = config.ROOT / "addon" / NAME
@@ -1720,6 +1720,9 @@ def import_saved(app, user="local", force=False):
         if rows:
             app.db.many("INSERT OR IGNORE INTO own_buys(region, house_id, item_id, ts, qty) VALUES (?,?,?,?,?)", rows)
             summary["own_buys"] = auctions.apply_own_buys(app.db)
+    # your play sessions and your auctions (build plan K): the Plan's track record, undercut alerts
+    summary["sessions"] = tracker.import_sessions(app.db, user, {key: c} if isinstance(c, dict) else {})
+    summary["posts"] = tracker.import_posts(app.db, user, p, saved)
     seen_ts = saved.get("alertSeenTs")
     if isinstance(seen_ts, int) and seen_ts > st.get("alert_seen_ts", 0):
         app.db.x("UPDATE alert_events SET seen=1 WHERE user=? AND ts<=?", (user, seen_ts))
