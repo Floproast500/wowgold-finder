@@ -737,12 +737,42 @@ local function confirmBuy(p)
   repaintTrades()
 end
 
+-- Blizzard's Sell tab may hold what our Post is about to post (a commodity post takes from every
+-- stack of the item). After the post, the tab works out a deposit for the emptied slot and Blizzard's
+-- own code fails on it ("attempt to compare nil with number" on AUCTION_HOUSE_THROTTLED_MESSAGE_SENT),
+-- so the tab lets go of it first, through its own SetItem. (No new item location: only the ones the
+-- tab and the button already hold are compared.)
+local function sameSlot(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return false end
+  local ab, as = a.bagID or a.bag, a.slotIndex or a.slot
+  return ab ~= nil and as ~= nil and ab == (b.bagID or b.bag) and as == (b.slotIndex or b.slot)
+end
+local function releaseSellTab(item, k, loc)
+  local f = AuctionHouseFrame
+  if type(f) ~= "table" then return end
+  for _, key in ipairs({ "CommoditiesSellFrame", "ItemSellFrame" }) do
+    local sf = f[key]
+    if type(sf) == "table" and type(sf.GetItem) == "function" and type(sf.SetItem) == "function" then
+      local ok, held = pcall(sf.GetItem, sf)
+      if ok and held then
+        local same = sameSlot(held, loc)
+        if not same and k == "commodity" and C_Item and C_Item.GetItemID then
+          local okId, id = pcall(C_Item.GetItemID, held)
+          same = okId and ns.Plain(id) == item
+        end
+        if same then pcall(sf.SetItem, sf, nil) end
+      end
+    end
+  end
+end
+
 local function confirmPost(p)
   local ah = C_AuctionHouse
   local f = (p.k == "commodity" and ah.ConfirmPostCommodity) or (p.k == "item" and ah.ConfirmPostItem) or nil
   if not f then return done(p, "Not posted.") end
   if not ready() then return say("The auction house is busy: nothing posted yet.") end
   p.state, p.at = "posting", GetTime()
+  releaseSellTab(p.item, p.k, p.loc)
   if p.k == "commodity" then f(p.loc, p.dur, p.qty, p.price) else f(p.loc, p.dur, p.qty, nil, p.price) end
   pcall(expectPost, p.item, p.k, p.loc, p.dur, p.qty, p.price, true)
   timeout(p, WAIT * 2, nil)
@@ -804,6 +834,7 @@ local function postClick(t)
   local p = { kind = "post", item = t.item, k = s.k, loc = s.loc, dur = duration(), qty = s.qty,
               price = postPrice(t.price, s.k), state = "posting", at = GetTime() }
   pend = p
+  releaseSellTab(p.item, p.k, p.loc)
   local needs
   if s.k == "commodity" then
     needs = C_AuctionHouse.PostCommodity(p.loc, p.dur, p.qty, p.price)

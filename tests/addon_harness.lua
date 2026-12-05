@@ -3789,12 +3789,34 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   if label(b) ~= "Post 40 at " .. plainText(ns.Money(price)) or b.enabled == false then error("Post: " .. label(b)) end
   if not hover(b):find("Deposit: 1s 20c", 1, true) then error("Post's hover should say the deposit: " .. hover(b)) end
   layoutCheck("AH panel (details: Post)", panel, panel:GetWidth(), panel:GetHeight())
+  -- Blizzard's Sell tab holding what our Post posts lets go of it first (a commodity post takes from
+  -- every stack: another stack of the ore counts), else Blizzard's own code errors on the emptied
+  -- slot; a tab holding something else keeps it
+  local keepGetID, sellCalls = C_Item.GetItemID, {}
+  C_Item.GetItemID = function(loc) if type(loc) == "table" and loc.item then return loc.item end return keepGetID(loc) end
+  local function sellTab(name, held)
+    local t = { held = held }
+    function t:GetItem() return self.held end
+    function t:SetItem(loc) sellCalls[#sellCalls + 1] = { name, loc, #calls }; self.held = loc end
+    return t
+  end
+  local keepTabs = { AuctionHouseFrame.CommoditiesSellFrame, AuctionHouseFrame.ItemSellFrame }
+  AuctionHouseFrame.CommoditiesSellFrame = sellTab("commodities", { bagID = 4, slotIndex = 4, item = 2770 })
+  AuctionHouseFrame.ItemSellFrame = sellTab("items", { bagID = 9, slotIndex = 9, item = 990003 })
   press(b)
   press(b)
   local pc = last("PostCommodity")
   if count("PostCommodity") ~= 1 or pc[2].bag ~= 0 or pc[2].slot ~= 1 or pc[3] ~= dur or pc[4] ~= 40 or pc[5] ~= price then
     error("Post should call PostCommodity once with the stack, " .. dur .. ", 40 and " .. price)
   end
+  local rel = sellCalls[1]
+  if #sellCalls ~= 1 or rel[1] ~= "commodities" or rel[2] ~= nil then
+    error("Post should clear Blizzard's Sell tab holding the same commodity, once: " .. #sellCalls .. " calls")
+  end
+  local postAt
+  for k, c in ipairs(calls) do if c[1] == "PostCommodity" then postAt = k end end
+  if not postAt or rel[3] >= postAt then error("Blizzard's Sell tab should let go before PostCommodity") end
+  if AuctionHouseFrame.ItemSellFrame.held == nil then error("the Sell tab holding other gear was cleared") end
   n = #printed
   fire("AUCTION_HOUSE_AUCTION_CREATED", 99)
   if not said(n, "Posted 40") then error("no message after posting") end
@@ -3808,7 +3830,19 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   if count("PostItem") ~= 1 or pi[2].bag ~= 1 or pi[3] ~= dur or pi[4] ~= 1 or pi[5] ~= nil or pi[6] ~= 2500 then
     error("gear should be posted with PostItem(location, duration, 1, nil, 2500), got " .. tostring(pi and pi[6]))
   end
+  -- gear goes up from its own slot only: the Sell tab holding another piece of the same gear keeps it
+  if #sellCalls ~= 1 or AuctionHouseFrame.ItemSellFrame.held == nil then error("posting gear cleared another slot in the Sell tab") end
   fire("AUCTION_HOUSE_AUCTION_CREATED", 100)
+  -- the Sell tab holding the very gear slot we post: cleared first
+  AuctionHouseFrame.ItemSellFrame.held = { bagID = 1, slotIndex = 1, item = 990003 }
+  d, b = open(gear)
+  press(b)
+  if #sellCalls ~= 2 or sellCalls[2][1] ~= "items" or sellCalls[2][2] ~= nil then
+    error("posting gear held in Blizzard's Sell tab should clear the tab first")
+  end
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 101)
+  AuctionHouseFrame.CommoditiesSellFrame, AuctionHouseFrame.ItemSellFrame = keepTabs[1], keepTabs[2]
+  C_Item.GetItemID = keepGetID
 
   -- (H1) the auction house asks to confirm a post: PostItem says so (needsConfirmation), or the
   -- warning event does. Confirm post confirms ours; Blizzard's own popup for it (whose Accept would
