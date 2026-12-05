@@ -319,6 +319,12 @@ class Collector(unittest.TestCase):
             if "secrets." in line:
                 self.assertRegex(line.strip(), r"^BLIZZARD_CLIENT_(ID|SECRET): \$\{\{ secrets\.BLIZZARD_CLIENT_\1 \}\}$")
         self.assertIn('run: python3 tools/collect_feed.py --gh "$GITHUB_REPOSITORY"', text)
+        # GitHub pauses schedules after 60 days without commits: each scheduled run switches it on again,
+        # in a step that never sees the Blizzard key
+        keep = text[text.index("- name: Keep the schedule on"):]
+        self.assertIn("actions: write", text)
+        self.assertIn('actions/workflows/feed.yml/enable', keep)
+        self.assertNotIn("secrets.", keep)
 
 
 class Client(unittest.TestCase):

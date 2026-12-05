@@ -9,7 +9,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write               # the feed release's files, nothing else
+  contents: write               # the feed release's files
+  actions: write                # keeps this schedule switched on (the last step)
 
 concurrency:
   group: feed
@@ -34,3 +35,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FEED_RULESETS: "us:1"
         run: python3 tools/collect_feed.py --gh "$GITHUB_REPOSITORY"
+      - name: Keep the schedule on
+        # GitHub pauses a schedule after 60 days without a commit; switching it on again resets that
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/feed.yml/enable" --silent
