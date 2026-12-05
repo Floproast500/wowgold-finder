@@ -65,9 +65,41 @@ local function mobTip(r, level)
 end
 
 -------------------------------------------------------------------------------
--- the detail view
+-- the creature view: one creature, on Enemies and on Farming. One view, filled by one function
+-- (f:ShowMob), with the same sections on both tabs: the header (the arrow back, its name, the
+-- page's actions), its 3D model as the portrait (Mobs.lua: a spinner while it loads, drag to turn
+-- it, wheel to zoom), its facts beside it, then its whole drop table, a list row a drop
+-- (ns.DropRow). It covers the page's list (page.listView) until the arrow back.
 -------------------------------------------------------------------------------
+local MODEL_W, MODEL_H = 190, 200
 local SRC = { rec = "recorded", few = "few kills", db = "classic data", own = "addon records" }
+local DROPS_NOTE = "Recorded: from players' kills. Classic data: the game's loot tables."
+
+-- one drop in a creature's Drops: its name, the gold an hour it makes at your kill speed, its chance
+-- a kill as the tag; the rest on hover (more: where the chance comes from). A click: its details
+function ns.DropRow(item, chance, perKill, killsH, more)
+  chance, perKill = chance or 0, perKill or 0
+  local pct = chance >= 0.1 and string.format("%.0f%%", chance * 100) or string.format("%.1f%%", chance * 100)
+  return {
+    left = ns.ItemName(item),
+    right = perKill > 0 and (ns.Money(perKill * (killsH or 0)) .. "/h") or "-",
+    badge = ns.Tone("neutral", pct), tagHelp = "its chance a kill",
+    sub = (perKill > 0 and (ns.Money(perKill) .. " a kill") or "no price") .. ((more and more ~= "") and ("  -  " .. more) or ""),
+    tip = item,
+  }
+end
+
+-- an encyclopedia creature's whole drop table as Drops rows, at killsH kills an hour
+function ns.MobDropRows(m, killsH)
+  local rows = {}
+  for _, d in ipairs(ns.MobDrops(m)) do
+    rows[#rows + 1] = ns.DropRow(d.item, d.chance, d.chance * d.unit, killsH,
+      string.format("%s each%s  -  %s%s", d.unit > 0 and ns.Money(d.unit) or "no price", d.grey and " (vendor)" or "",
+        SRC[d.src] or d.src or "", (d.of or 0) > 0 and string.format(" (%d of %d kills%s)", d.seen or 0, d.of,
+          (d.yours or 0) > 0 and string.format(", %d yours", d.yours) or "") or ""))
+  end
+  return rows
+end
 
 -- the money you looted from it (recorded with its loot), or nil
 function ns.MobLootedText(m)
@@ -76,21 +108,24 @@ function ns.MobLootedText(m)
     m.looted[2] == 1 and "kill" or "kills")
 end
 
-local function showDetail(page, npc)
-  local m = ns.Mob(npc)
-  if not m then return end
-  page.current = npc
-  local f = page.detailFrame
-  f:Show()
-  page.listView:Hide()
-  page.hint:SetHint("Drag to turn the model, wheel to zoom.", { "Click a drop for its details and price chart." })
-  local level = levelNow()
-  local r = ns.MobRow(m, level, ns.Rested())
-  f.header:SetTitle(string.format("%s%s", m.name, m.sub and ("  |cffaaaaaa<" .. m.sub .. ">|r") or ""))
-  local map, spots = ns.MobSpots(m)
+-- its stats (health, mana): a line once the encyclopedia has them (m.health, m.mana); none yet,
+-- so nothing shows
+local function statsLine(m)
+  if not m.health then return nil end
+  return string.format("Health %s%s.", ns.Thousands(m.health), (m.mana or 0) > 0 and (", mana " .. ns.Thousands(m.mana)) or "")
+end
+
+-- its facts, the same lines on every tab: what it is and where it lives, how it goes for you,
+-- what it makes an hour, its XP and moves. k: its numbers at your level and kill speed (ns.MobRow's,
+-- or Farming's from the app: kills, fight, perKill, limit, gold, easeLabel, xp, xpH, xpRested; value,
+-- money, moneyEst, items, skin when they're the app's); extra: the tab's own lines, last
+local function creatureFacts(m, level, k, extra)
+  local _, spots = ns.MobSpots(m)
   local lines = {}
   lines[#lines + 1] = string.format("Level %s %s%s%s.  %s", ns.MobLevelText(m), (ns.RANK_NAME[m.rank] or "Normal"):lower(),
     m.type and (" " .. m.type:lower()) or "", m.family and (" (" .. m.family .. ")") or "", m.dungeon and ("In " .. m.dungeon .. ".") or "")
+  local stats = statsLine(m)
+  if stats then lines[#lines + 1] = stats end
   local zones = {}
   for i, z in ipairs(ns.MobZones(m)) do if i <= 5 then zones[#zones + 1] = string.format("%s (%d)", z[2], z[3]) end end
   lines[#lines + 1] = string.format("Lives in %s.%s%s", #zones > 0 and table.concat(zones, ", ") or ((m.zone or "?") .. string.format(" (%d)", m.spawns or #spots)),
@@ -99,21 +134,24 @@ local function showDetail(page, npc)
       or ((m.reaction == "Alliance" or m.reaction == "Horde") and (" Fights for the " .. m.reaction .. ".") or ""))
   if m.note then lines[#lines + 1] = ns.Tone("info", "Note: " .. m.note) end
   lines[#lines + 1] = string.format("For you (level %d): |cff%s%s|r. A kill takes about %.0f s (%.0f s fighting%s).", level,
-    ns.EASE_COLOR[r.easeLabel] or "ffffff", r.easeLabel, r.perKill, r.fight, ns.Combat and ns.Combat() and ", from your fights" or "")
-  lines[#lines + 1] = string.format("|cff40ff40%s an hour|r: %.0f kills x %s (%s money%s, %s items)%s.", ns.Money(r.gold), r.kills,
-    ns.Money(m.value), ns.Money(m.money),
-    m.moneyEst and " (estimate for its level)" or (m.coin and string.format(" (%s-%s)", ns.Money(m.coin[1]), ns.Money(m.coin[2])) or ""),
-    ns.Money(m.items), r.limit == "respawns" and ", |cffff9933limited by respawns|r" or "")
+    ns.EASE_COLOR[k.easeLabel] or "ffffff", k.easeLabel or "?", k.perKill, k.fight, ns.Combat and ns.Combat() and ", from your fights" or "")
+  local moneyEst = k.moneyEst
+  if moneyEst == nil then moneyEst = m.moneyEst end
+  lines[#lines + 1] = string.format("|cff40ff40%s an hour|r: %.0f kills x %s (%s money%s, %s items%s)%s.", ns.Money(k.gold), k.kills,
+    ns.Money(k.value or m.value), ns.Money(k.money or m.money),
+    moneyEst and " (estimate for its level)" or (m.coin and string.format(" (%s-%s)", ns.Money(m.coin[1]), ns.Money(m.coin[2])) or ""),
+    ns.Money(k.items or m.items), (k.skin or 0) > 0 and (", " .. ns.Money(k.skin) .. " skinning") or "",
+    k.limit == "respawns" and ", |cffff9933limited by respawns|r" or "")
   local looted = ns.MobLootedText(m)
   if looted then lines[#lines + 1] = "|cffaaaaaa" .. looted .. "|r" end
   if (m.kills or 0) > 0 or (m.world or 0) > 0 then
     lines[#lines + 1] = string.format("|cffaaaaaa%d kills recorded by players%s.|r", m.kills or 0,
       (m.world or 0) > 0 and string.format("; plus random world drops worth about %s a kill", ns.Money(m.world)) or "")
   end
-  if r.xp > 0 then
+  if (k.xp or 0) > 0 then
     local ratio, kills = ns.XPRatio()
-    lines[#lines + 1] = string.format("|cff9fd0ff%d XP a kill, %d an hour|r%s%s.", r.xp, r.xpH,
-      ns.Rested() > 0 and string.format(", %d while your rested XP lasts", r.xpRested) or "",
+    lines[#lines + 1] = string.format("|cff9fd0ff%d XP a kill, %d an hour|r%s%s.", k.xp, k.xpH,
+      ns.Rested() > 0 and string.format(", %d while your rested XP lasts", k.xpRested) or "",
       kills >= 10 and string.format(" (your kills give %.0f%% of the formula)", ratio * 100) or "")
   else
     lines[#lines + 1] = "|cffaaaaaaNo XP at your level.|r"
@@ -126,24 +164,106 @@ local function showDetail(page, npc)
   else
     lines[#lines + 1] = ns.Tone("neutral", "Moves seen: none (noted when you fight it).")
   end
-  f.body:SetText(table.concat(lines, "\n"))
-  f:Layout(ns.PageWidth(page))
-  local rows = {}
-  for _, d in ipairs(ns.MobDrops(m)) do
-    rows[#rows + 1] = {
-      left = ns.ItemName(d.item),
-      right = d.unit > 0 and (ns.Money(d.chance * d.unit * r.kills) .. "/h") or "-",
-      badge = string.format("%s%%", d.chance >= 0.1 and string.format("%.0f", d.chance * 100) or string.format("%.1f", d.chance * 100)),
-      sub = string.format("%s each%s  -  %s%s", d.unit > 0 and ns.Money(d.unit) or "no price", d.grey and " (vendor)" or "",
-        SRC[d.src] or d.src or "", (d.of or 0) > 0 and string.format(" (%d of %d kills%s)", d.seen or 0, d.of,
-          (d.yours or 0) > 0 and string.format(", %d yours", d.yours) or "") or ""),
-      tip = d.item,
-    }
+  for _, l in ipairs(extra or {}) do lines[#lines + 1] = l end
+  return lines
+end
+
+-- the view, over page (its list's controls in page.listView); the page adds its actions with
+-- f.header:SetActions and shows a creature with f:ShowMob (f:Open: any facts and drop rows)
+function ns.CreatureView(page)
+  local lv = page.listView
+  local f = CreateFrame("Frame", nil, page)
+  f:SetPoint("TOPLEFT", 0, 0)
+  f:SetPoint("BOTTOMRIGHT", 0, 18)
+  f:Hide()
+  f.header = ns.DetailHeader(f, function() f:Close() end)
+  f.back, f.title = f.header.back, f.header.title
+  f.model = ns.CreatureModel(f)
+  f.portrait = ns.DetailPortrait(f, MODEL_W, MODEL_H, f.model)
+  f.body = ns.DetailFacts(f)
+  f.body:SetPoint("TOPLEFT", f.model, "TOPRIGHT", 12, 0)
+  f.body:SetPoint("RIGHT", f, "RIGHT", -4, 0)
+  f.dropsLabel = ns.DetailHeading(f, "Drops", function()
+    local out = { "Drops", "Each drop's chance a kill (the tag), and the gold an hour it makes at your kill speed (right).",
+                  "Hover a drop: where its chance comes from." }
+    for _, l in ipairs(f.dropsNote or {}) do out[#out + 1] = l end
+    out[#out + 1] = "|cffaaaaaaAlt-click a drop: its price chart|r"
+    return out
+  end)
+  f.dropsHover = f.dropsLabel.hover
+  f.drops = ns.List(f, 34)
+  f.drops:SetPoint("TOPLEFT", f.dropsLabel, "BOTTOMLEFT", -4, -4)
+  f.drops:SetPoint("BOTTOMRIGHT", -24, 0)
+  -- "Farm it" (on while you farm it): quest() -> the quest that farms it, or nil
+  function f:FarmToggle(quest)
+    return ns.ToggleButton(self, "Farm it", function()
+      local q = quest()
+      return q and ns.db.quests[q.id] and true or false
+    end, function(on)
+      local q = quest()
+      if not q then return end
+      if not on and ns.db.quests[q.id] then ns.Finish(q.id, true)
+      elseif on and q.map and #(q.waypoints or {}) > 0 then ns.Accept(q) end
+      ns.RefreshOpen()
+    end, "Farm it as a quest: its spawn spots go on your map and a line leads you there. Click again to stop.")
   end
-  f.drops:Set(rows, "No item drops recorded.")
-  -- the model: by its display ID, with a spinner while it loads (Mobs.lua)
-  ns.ShowCreatureModel(f.model, npc)
-  f.farm:Update()
+  function f:Layout(w)
+    local top = self.header:Layout(w)
+    self.model:ClearAllPoints()
+    self.model:SetPoint("TOPLEFT", 4, top - 4)
+    -- Drops under the model and the facts, whichever ends lower
+    self.body:SetWidth(math.max(60, w - 4 - MODEL_W - 12 - 4))
+    local fh = self.body.GetStringHeight and self.body:GetStringHeight() or 0
+    self.dropsLabel:ClearAllPoints()
+    self.dropsLabel:SetPoint("TOPLEFT", 4, top - 4 - math.max(MODEL_H, fh) - 10)
+    self.dropsLabel:SetWidth(math.max(60, w - 8))
+  end
+  -- o: {title, facts = {lines}, drops = {rows}, dropsNote = {lines}, empty}
+  function f:Open(npc, o)
+    self.npc = npc
+    self:Show()
+    if lv then lv:Hide() end
+    if page.hint then page.hint:SetHint("Drag to turn the model, wheel to zoom.", { "Click a drop for its details and price chart." }) end
+    self.header:SetTitle(o.title or "?")
+    self.body:SetText(table.concat(o.facts or {}, "\n"))
+    self.dropsNote = o.dropsNote
+    for _, a in ipairs(self.header.actions) do
+      if rawget(a, "Update") then a:Update() end
+    end
+    self:Layout(ns.PageWidth(page))
+    self.drops:Set(o.drops or {}, o.empty or "No item drops recorded.")
+    -- the model: by its display ID, with a spinner while it loads (Mobs.lua)
+    ns.ShowCreatureModel(self.model, npc)
+  end
+  -- an encyclopedia creature (every tab's way in): its facts at level with its numbers k (see
+  -- creatureFacts), the tab's extra lines, its whole drop table at k.kills an hour. false: the
+  -- encyclopedia doesn't have it
+  function f:ShowMob(npc, level, k, extra)
+    local m = ns.Mob(npc)
+    if not m then return false end
+    self:Open(npc, { title = string.format("%s%s", m.name, m.sub and ("  |cffaaaaaa<" .. m.sub .. ">|r") or ""),
+      facts = creatureFacts(m, level, k, extra), drops = ns.MobDropRows(m, k.kills), dropsNote = { DROPS_NOTE } })
+    return true
+  end
+  function f:Close()
+    self:Hide()
+    if lv then lv:Show() end
+    ns.RefreshOpen()
+  end
+  f.isCreatureView = true
+  page.detailFrame = f
+  return f
+end
+
+-------------------------------------------------------------------------------
+-- the detail view
+-------------------------------------------------------------------------------
+local function showDetail(page, npc)
+  local m = ns.Mob(npc)
+  if not m then return end
+  page.current = npc
+  local level = levelNow()
+  page.detailFrame:ShowMob(npc, level, ns.MobRow(m, level, ns.Rested()))
 end
 
 local function build(page)
@@ -230,58 +350,18 @@ local function build(page)
     if self.detailFrame then self.detailFrame:Layout(w) end
   end
 
-  -- one creature: the whole page, in the shared detail layout: the header (arrow back, its name,
-  -- Farm it and Track), the model as its portrait, the facts beside it, then Drops
-  local f = CreateFrame("Frame", nil, page)
-  f:SetPoint("TOPLEFT", 0, 0)
-  f:SetPoint("BOTTOMRIGHT", 0, 18)
-  f:Hide()
-  f.header = ns.DetailHeader(f, function() f:Hide() lv:Show() ns.RefreshOpen() end)
-  f.back, f.title = f.header.back, f.header.title
+  -- one creature: the whole page, in the creature view (above): the arrow back, its name, Farm it
+  -- and Track; the model as its portrait, the facts beside it, then Drops
+  local f = ns.CreatureView(page)
   f.track = ns.IconButton(f, "track", { "Track in game", "A map pin and a line to its nearest spawn." },
     function() if page.current then ns.TrackCreature(page.current) end end, 24)
-  local function farmQuest()
+  f.farm = f:FarmToggle(function()
     local m = page.current and ns.Mob(page.current)
     if not m then return nil end
     local r = ns.MobRow(m, ns.Plain(UnitLevel("player")) or 1)
     return ns.MobQuest(m, r.gold)
-  end
-  f.farm = ns.ToggleButton(f, "Farm it", function()
-    local q = farmQuest()
-    return q and ns.db.quests[q.id] and true or false
-  end, function(on)
-    local q = farmQuest()
-    if not q then return end
-    if not on and ns.db.quests[q.id] then ns.Finish(q.id, true) elseif on and q.map and #q.waypoints > 0 then ns.Accept(q) end
-    showDetail(page, page.current)
-  end, "Farm it as a quest: its spawn spots go on your map and a line leads you there. Click again to stop.")
-  f.header:SetActions({ f.track, f.farm })
-  -- the model (Mobs.lua: loads by display ID, a spinner while it loads, drag and zoom) as the portrait
-  f.model = ns.CreatureModel(f)
-  f.portrait = ns.DetailPortrait(f, 190, 200, f.model)
-  f.body = ns.DetailFacts(f)
-  f.body:SetPoint("TOPLEFT", f.model, "TOPRIGHT", 12, 0)
-  f.body:SetPoint("RIGHT", f, "RIGHT", -4, 0)
-  f.dropsLabel = ns.DetailHeading(f, "Drops", function()
-    return { "Drops", "Each drop's chance a kill (badge), and the gold an hour it makes at your kill speed (right).",
-      "Recorded: from players' kills. Classic data: the game's loot tables.", "|cffaaaaaaAlt-click a drop: its price chart|r" }
   end)
-  f.dropsHover = f.dropsLabel.hover
-  f.drops = ns.List(f, 34)
-  f.drops:SetPoint("TOPLEFT", f.dropsLabel, "BOTTOMLEFT", -4, -4)
-  f.drops:SetPoint("BOTTOMRIGHT", -24, 0)
-  function f:Layout(w)
-    local top = self.header:Layout(w)
-    self.model:ClearAllPoints()
-    self.model:SetPoint("TOPLEFT", 4, top - 4)
-    -- Drops under the model and the facts, whichever ends lower
-    self.body:SetWidth(math.max(60, w - 4 - 190 - 12 - 4))
-    local fh = self.body.GetStringHeight and self.body:GetStringHeight() or 0
-    self.dropsLabel:ClearAllPoints()
-    self.dropsLabel:SetPoint("TOPLEFT", 4, top - 4 - math.max(200, fh) - 10)
-    self.dropsLabel:SetWidth(math.max(60, w - 8))
-  end
-  page.detailFrame = f
+  f.header:SetActions({ f.track, f.farm })
   page.hint = ns.Hint(page, "Click a creature for details. Shift-click: track it.", { "Tracking puts a map pin and a line to its nearest spawn." })
 end
 

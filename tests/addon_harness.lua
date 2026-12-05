@@ -159,7 +159,16 @@ function Frame:SetJustifyH(j) self._justH = j end
 function Frame:SetWordWrap(v) self._wrap = v end
 function Frame:SetMaxLines(n) self._maxLines = n end
 function Frame:SetSpacing(s) self._spacing = s end
-function Frame:GetStringWidth() return measure(self.text, self.font) end
+-- like the game's: a text given a width reports no more than that width (cut short with "...", it
+-- reports what shows); GetUnboundedStringWidth is its whole width. The checks below measure the
+-- whole width, so a control sized from GetStringWidth on a reused text is caught cut short.
+function Frame:GetStringWidth()
+  local w = measure(self.text, self.font)
+  local box = rawget(self, "_w")
+  if self.kind == "fs" and box and box > 0 and w > box then return box end
+  return w
+end
+function Frame:GetUnboundedStringWidth() return measure(self.text, self.font) end
 function Frame:GetTextWidth()
   local fs = rawget(self, "_fs")
   if fs then return measure(fs.text, fs.font) end
@@ -448,6 +457,21 @@ local function act(row, button)
   b.scripts.OnClick(b, "LeftButton")
   if d.shown ~= false then error("the details should close after their action") end
   return d
+end
+
+-- a creature row (Farming's Gold and XP views): the click opens the creature view (its model, the
+-- facts, its drops), its Farm it starts the quest, the arrow goes back to the list
+local function farmIt(page, row)
+  row.scripts.OnClick(row, "LeftButton")
+  local f = page.detailFrame
+  if not f or f.shown == false or page.listView.shown ~= false then
+    error("a click on '" .. tostring(row.left.text) .. "' didn't open its creature view")
+  end
+  if f.portrait.what ~= "model" or f.model.npc == nil then error("the creature view of '" .. tostring(row.left.text) .. "' has no model") end
+  f.farm.scripts.OnClick(f.farm, "LeftButton")
+  f.back.scripts.OnClick(f.back)
+  if f.shown ~= false or page.listView.shown == false then error("the arrow back should bring the list back") end
+  return f
 end
 
 step("debug", function() ns.db.debug = true end)
@@ -747,6 +771,141 @@ step("route quest with waypoints", function()
   ns.UpdateTracker()
   if ns.db.quests[q.id] then error("timed gathering quest should complete after its hour") end
   if (ns.db.results[#ns.db.results].gathered or 0) <= 0 then error("gathered value not counted") end
+end)
+
+-- the line to follow at any zoom (6 Dec: zoomed in on Booty Bay its dots were a band of big
+-- squares). WoW's world map zooms by scaling its canvas, so dots drawn on it in canvas units grow
+-- on screen: they're divided by the canvas scale, and the line's are spaced on screen. Checked at
+-- 1x to 8x on the world map and on OpenMap's stitched map; zooming draws them again; the minimap's
+-- line at every minimap zoom.
+step("route line: the same dot size and gaps on screen at any zoom (world map, OpenMap, minimap)", function()
+  local keep = { w2m = ns.WorldToMap, m2w = ns.MapToWorld, nav = ns.navState, quests = ns.db.quests, pw = ns.PlayerWorld,
+                 wm = WorldMapFrame, om = OpenMapAPI, color = rawget(Frame, "SetColorTexture"),
+                 zoom = rawget(Minimap, "GetZoom"), mw = rawget(Minimap, "_w"), mh = rawget(Minimap, "_h") }
+  local ok, err = pcall(function()
+    -- a zone 2000 x 1500 yards on a 1000 x 750 canvas (half a canvas unit a yard)
+    ns.WorldToMap = function(_, x, y) return x / 2000, y / 1500, "1" end
+    ns.MapToWorld = function(_, mx, my) return "1", mx * 2000, my * 1500 end
+    -- a line with a bend and a 3-yard lift on it, and a quest's spots and next stop
+    ns.navState = { cont = "1", path = { 200, 200, 1400, 200, 1402, 202, 1402, 1100 }, rough = { [3] = "lift" } }
+    ns.db.quests = { ["test:zoom"] = { task = { id = "test:zoom", map = MAP, spots = { { 300, 300 }, { 400, 420 }, { 650, 500 } },
+                                                 waypoints = { { 300, 300 } } } } }
+    WorldMapFrame = CreateFrame("Frame", "WorldMapFrame")
+    local canvas = CreateFrame("Frame", nil, WorldMapFrame)
+    canvas:SetSize(1000, 750)
+    local sc = CreateFrame("Frame", nil, WorldMapFrame)
+    sc:SetSize(1000, 750)
+    local S = 1
+    sc.GetCanvasScale = function() return S end
+    WorldMapFrame.ScrollContainer = sc
+    WorldMapFrame.GetCanvas = function() return canvas end
+    WorldMapFrame.GetMapID = function() return MAP end
+    local drawn
+    Frame.SetColorTexture = function(self, r, g, b) drawn[#drawn + 1] = { t = self, r = r, g = g, b = b } end
+    local KIND = { ["0.3,0.9,1"] = "line", ["0.8,0.4,1"] = "lift", ["1,0.82,0"] = "spot", ["0.25,1,0.25"] = "next", ["1,0.6,0.2"] = "rough" }
+    -- what's drawn at a canvas scale: {kind = {{x, y, size} on screen}}
+    local function draw(scale, how)
+      S, drawn = scale, {}
+      if how then how() else ns.DrawRouteDots() end
+      local out = { line = {}, lift = {}, spot = {}, next = {}, rough = {} }
+      local seq = {}  -- (the line's dots in order, whatever their colour)
+      for _, d in ipairs(drawn) do
+        local kind = KIND[string.format("%g,%g,%g", d.r, d.g, d.b)]
+        local p = d.t._points and d.t._points.CENTER
+        if not kind or not p then error("a dot that isn't the line's, a spot or the next stop") end
+        local dot = { p.x * scale, p.y * scale, d.t._w * scale, kind = kind }
+        table.insert(out[kind], dot)
+        if kind == "line" or kind == "lift" or kind == "rough" then seq[#seq + 1] = dot end
+      end
+      return out, seq
+    end
+    local function same(a, b) return math.abs(a - b) <= 1e-6 * math.max(1, math.abs(a)) end
+    -- every dot of a kind is one size on screen; the line's neighbours a clear gap apart
+    local function check(where, got, want, seq)
+      for kind, list in pairs(got) do
+        for _, p in ipairs(list) do
+          want[kind] = want[kind] or p[3]
+          if not same(p[3], want[kind]) then error(string.format("%s: a %s dot is %.2f px on screen, not %.2f", where, kind, p[3], want[kind])) end
+        end
+      end
+      local line = got.line
+      if #line < 20 then error(where .. ": only " .. #line .. " dots on the line") end
+      if #got.lift == 0 then error(where .. ": the lift's part of the line has no dot") end
+      if #got.spot ~= 3 or #got.next ~= 1 then error(string.format("%s: %d spots and %d next stops drawn", where, #got.spot, #got.next)) end
+      -- neighbours on the walkable part (the lift's dot, there because the lift is short, aside)
+      local pairsSeen = 0
+      for k = 2, #seq do
+        local a, b = seq[k - 1], seq[k]
+        if a.kind == "line" and b.kind == "line" then
+          pairsSeen = pairsSeen + 1
+          local gap = math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2) / a[3]
+          -- (one every 3.5 dot widths; a little less round the bend)
+          if gap < 2.4 or gap > 3.6 then error(string.format("%s: two line dots %.2f dot widths apart", where, gap)) end
+        end
+      end
+      if pairsSeen < #line - 3 then error(where .. ": the line's dots aren't in order") end
+    end
+    local want = {}
+    local counts = {}
+    for _, scale in ipairs({ 1, 2, 4, 8 }) do
+      local got, seq = draw(scale)
+      check(string.format("world map at %gx", scale), got, want, seq)
+      counts[#counts + 1] = #got.line
+    end
+    if want.line < 4 or want.line > 12 then error(string.format("the line's dots are %.1f px on screen", want.line)) end
+    if not (counts[4] > counts[3] and counts[3] > counts[2] and counts[2] > counts[1]) then
+      error("zoomed in, the line should have more dots (each the same size): " .. table.concat(counts, ", "))
+    end
+    -- the spots and the line stay where they were on the map (only their size and spacing follow the zoom)
+    local a, b = draw(1), draw(4)
+    if not same(a.spot[2][1] * 4, b.spot[2][1]) or not same(a.line[1][2] * 4, b.line[1][2]) then error("zooming moved the dots") end
+    -- OpenMap's stitched map: the same
+    OpenMapAPI = { IsStitched = function() return true end,
+                   CanvasFromWorldPos = function(c, x, y) if c ~= 1 then return nil end return x / 2000, y / 1500 end }
+    for _, scale in ipairs({ 1, 3, 8 }) do
+      local got, seq = draw(scale)
+      check(string.format("OpenMap at %gx", scale), got, want, seq)
+    end
+    OpenMapAPI = keep.om
+    -- zooming draws them again (the map's canvas scale changes)
+    WorldMapFrame.OnCanvasScaleChanged = function() end
+    ns.HookWorldMap()
+    draw(1)
+    local z, zs = draw(6, function() WorldMapFrame:OnCanvasScaleChanged() end)
+    check("world map zoomed to 6x", z, want, zs)
+    -- Route dots off: no spots, the line still there
+    ns.SetFeature("routeDots", false)
+    local off = draw(2)
+    ns.SetFeature("routeDots", true)
+    if #off.spot > 0 or #off.next > 0 or #off.line == 0 then error("Route dots off should leave only the line") end
+    -- the minimap: 4 px dots, the same spacing at every zoom (its yards a dot follow its zoom)
+    WorldMapFrame = nil
+    Minimap:SetSize(140, 140)
+    local Z = 0
+    Minimap.GetZoom = function() return Z end
+    ns.PlayerWorld = function() return "1", 200, 200 end
+    local spacing
+    for zl = 0, 5 do
+      Z, drawn = zl, {}
+      ns.UpdateNavLine()
+      local pts = {}
+      for _, d in ipairs(drawn) do
+        local p = d.t._points and d.t._points.CENTER
+        if d.t._w ~= 4 or d.t._h ~= 4 then error("a minimap dot is " .. tostring(d.t._w) .. " px at zoom " .. zl) end
+        if p and d.t.shown ~= false then pts[#pts + 1] = p end
+      end
+      if #pts < 5 then error("only " .. #pts .. " minimap dots at zoom " .. zl) end
+      local gap = math.sqrt((pts[2].x - pts[1].x) ^ 2 + (pts[2].y - pts[1].y) ^ 2)
+      spacing = spacing or gap
+      if not same(gap, spacing) then error(string.format("minimap dots %.2f px apart at zoom %d, %.2f at zoom 0", gap, zl, spacing)) end
+    end
+    if spacing < 6 then error(string.format("minimap dots only %.1f px apart", spacing)) end
+  end)
+  ns.WorldToMap, ns.MapToWorld, ns.navState, ns.db.quests, ns.PlayerWorld = keep.w2m, keep.m2w, keep.nav, keep.quests, keep.pw
+  WorldMapFrame, OpenMapAPI, Frame.SetColorTexture, Minimap.GetZoom = keep.wm, keep.om, keep.color, keep.zoom
+  Minimap._w, Minimap._h = keep.mw, keep.mh
+  ns.UpdateNavLine()
+  if not ok then error(err, 0) end
 end)
 
 step("gathering views", function()
@@ -1378,7 +1537,7 @@ step("farming tab and kill speed", function()
   if after.row.npc == target.npc and after.kills < before then error("faster fights should not mean fewer kills an hour") end
   -- farm it as a quest: spots on the map, kills counted
   local page = ns.main.pages.farming
-  act(page.list.rows[1])
+  farmIt(page, page.list.rows[1])
   local q
   for _, qq in pairs(ns.db.quests) do if qq.task.kind == "farm" then q = qq end end
   if not q then error("farming quest not started") end
@@ -1541,7 +1700,7 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   if shownRows(fp.list) == 0 then error("XP view empty at level 10") end
   RESTED = 5000
   ns.RefreshOpen()
-  act(fp.list.rows[1])
+  farmIt(fp, fp.list.rows[1])
   local started
   for id, q in pairs(ns.db.quests) do if q.task.kind == "farm" then started = id end end
   if not started then error("XP view click didn't start a farming quest") end
@@ -2649,7 +2808,7 @@ local function boxer(root, W, H)
     local isText = r.kind == "fs"
     local w = r._w
     if not w then
-      if L and R then w = R - L elseif isText then w = r:GetStringWidth() else w = 400 end
+      if L and R then w = R - L elseif isText then w = r:GetUnboundedStringWidth() else w = 400 end
     end
     L = L or (R and R - w) or (C - w / 2)
     R = R or L + w
@@ -2713,7 +2872,7 @@ end
 
 -- the part of a text's box its words take up (by its justification)
 local function inked(fs, L, R, T, B)
-  local tw = fs:GetStringWidth()
+  local tw = fs:GetUnboundedStringWidth()
   if tw >= R - L or textLines(fs, R - L) > 1 then return L, R, T, B end
   local j = fs._justH or "CENTER"
   if j == "LEFT" then return L, L + tw, T, B end
@@ -2742,9 +2901,9 @@ local function rowCheck(where, list)
         if fs.shown ~= false and text ~= "" then
           local ok, L, R, T, B = pcall(box, fs)
           if ok then
-            if (fs == row.right or fs == row.badge) and fs:GetStringWidth() > R - L + 1 then
+            if (fs == row.right or fs == row.badge) and fs:GetUnboundedStringWidth() > R - L + 1 then
               layoutFail(where, string.format("list row %s: %s is cut short (%d px of text in %d)", name(row.left), name(fs),
-                fs:GetStringWidth(), R - L))
+                fs:GetUnboundedStringWidth(), R - L))
             end
             L, R, T, B = inked(fs, L, R, T, B)
             for _, o in ipairs(seen) do
@@ -2758,6 +2917,44 @@ local function rowCheck(where, list)
       end
     end
   end
+end
+
+-- a creature's Drops (6 Dec: on Farming some drops were one-line rows and some had their amount in
+-- a right-hand column cut short, "31% of kills, 9..."): every row alike, the shared list row with
+-- its name, the gold an hour and its chance as the tag, the rest on hover; all of it whole, the
+-- name too, at any size
+local function dropRows(where, list)
+  local n = 0
+  for _, row in ipairs(list.rows or {}) do
+    if row.shown ~= false and row._w and not row.isHeader then
+      n = n + 1
+      local label = plainText(row.left.text)
+      if plainText(row.right.text) == "" or row.badge.shown == false or not plainText(row.badge.text):find("^[%d%.]+%%$") then
+        layoutFail(where, string.format("drop row '%s' should show the gold an hour and its chance (it shows '%s', '%s')", label,
+          plainText(row.right.text), row.badge.shown ~= false and plainText(row.badge.text) or ""))
+      end
+      local box = boxer(row, row._w, row._h or 24)
+      for _, fs in ipairs({ row.left, row.right, row.badge }) do
+        if fs.shown ~= false and plainText(fs.text) ~= "" then
+          local ok, L, R = pcall(box, fs)
+          local need = fs:GetUnboundedStringWidth()
+          if ok and need > R - L + 1 then
+            layoutFail(where, string.format("drop row '%s': %s is cut short (%d px of text in %d)", label, name(fs), need, R - L))
+          end
+        end
+      end
+      if n <= 3 then
+        GameTooltip.lines = {}
+        row.scripts.OnEnter(row)
+        local tip = table.concat(GameTooltip.lines or {}, "\n")
+        if not tip:find("its chance a kill", 1, true) or not tip:find(" a kill", 1, true) then
+          layoutFail(where, string.format("drop row '%s': its hover should say its chance and its gold a kill: %s", label, tip))
+        end
+      end
+    end
+  end
+  if n == 0 then layoutFail(where, "no drop rows to check") end
+  return n
 end
 
 -- check(where, root, W, H, area): area(r) gives the box a leaf must stay in (default: the root)
@@ -2777,8 +2974,8 @@ local function layoutCheck(where, root, W, H, area)
           -- a one-line text longer than its box is cut short; a fixed-height one can lose lines
           local anchoredW = r._points and ((r._points.LEFT or r._points.TOPLEFT or r._points.BOTTOMLEFT)
             and (r._points.RIGHT or r._points.TOPRIGHT or r._points.BOTTOMRIGHT))
-          if (anchoredW or r._w) and oneLineText(r) and r:GetStringWidth() > R - L + 1 then
-            layoutFail(where, string.format("%s is cut short (%d px of text in %d)", name(r), r:GetStringWidth(), R - L))
+          if (anchoredW or r._w) and oneLineText(r) and r:GetUnboundedStringWidth() > R - L + 1 then
+            layoutFail(where, string.format("%s is cut short (%d px of text in %d)", name(r), r:GetUnboundedStringWidth(), R - L))
           end
           if not oneLineText(r) and r._maxLines and r._maxLines > 0 and neededLines(r, R - L) > r._maxLines then
             layoutFail(where, string.format("%s is cut short (needs %d lines, shows %d)", name(r), neededLines(r, R - L), r._maxLines))
@@ -3300,6 +3497,96 @@ local function detailCheck(where, d, want)
   detailsChecked = detailsChecked + 1
 end
 
+-- one creature view on Enemies and Farming (6 Dec: Farming's showed a sword icon, no model, and
+-- drop rows of two kinds): the same view, filled the same way, so one creature shows the same
+-- sections and its whole drop table on both tabs, a row a drop with its chance's source on hover.
+-- Its stats line shows only when the encyclopedia has stats (none yet: nothing shows)
+step("one creature view: Enemies and Farming show the same sections and whole drop table", function()
+  local f = ns.Main()
+  local fp, bp = f.pages.farming, f.pages.bestiary
+  if not (fp.detailFrame and fp.detailFrame.isCreatureView and bp.detailFrame and bp.detailFrame.isCreatureView) then
+    error("Enemies and Farming should both have the shared creature view")
+  end
+  local keepS = deepCopy(ns.db.settings)
+  -- what a view shows: its title, its facts (line by line), its drop rows
+  local function shown(v)
+    local facts = {}
+    for l in ((v.body.text or "") .. "\n"):gmatch("(.-)\n") do facts[#facts + 1] = plainText(l) end
+    local drops = {}
+    for _, r in ipairs(v.drops.rows) do
+      if r.shown ~= false and r.data then drops[#drops + 1] = r.data end
+    end
+    return { title = plainText(v.header.title.text), facts = facts, drops = drops }
+  end
+  -- the lines every creature view has, in this order
+  local SECTIONS = { "^Level ", "^Lives in ", "^For you %(level %d+%): ", " an hour: ", "XP", "^Moves seen: " }
+  local function sections(where, s)
+    local at = 0
+    for _, pat in ipairs(SECTIONS) do
+      local found
+      for i = at + 1, #s.facts do if s.facts[i]:find(pat) then found = i break end end
+      if not found then error(where .. ": no line like '" .. pat .. "' in its facts (after line " .. at .. "):\n" .. table.concat(s.facts, "\n")) end
+      at = found
+    end
+  end
+  local function sameDrops(where, s, m)
+    local want = ns.MobDrops(m)
+    if #s.drops ~= #want or #want == 0 then error(string.format("%s: %d drop rows, the creature's table has %d", where, #s.drops, #want)) end
+    for i, d in ipairs(want) do
+      local row = s.drops[i]
+      if row.tip ~= d.item or plainText(row.left) ~= plainText(ns.ItemName(d.item)) then error(where .. ": drop " .. i .. " isn't " .. tostring(d.item)) end
+      if not (row.badge and row.right and row.tagHelp and row.sub) then error(where .. ": drop " .. i .. " isn't a shared drop row") end
+      if not (row.sub:find("recorded", 1, true) or row.sub:find("classic data", 1, true) or row.sub:find("few kills", 1, true)
+              or row.sub:find("addon records", 1, true)) then
+        error(where .. ": drop " .. i .. "'s hover doesn't say where its chance comes from: " .. row.sub)
+      end
+    end
+  end
+  local ok, err = pcall(function()
+    -- a Gold row's creature, then the same creature on Enemies
+    ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", "10"
+    ns.ShowTab("farming")
+    local row = fp.list.rows[1]
+    row.scripts.OnClick(row, "LeftButton")
+    local npc = fp.detailFrame.npc
+    local m = npc and ns.Mob(npc)
+    if not m then error("the Gold row's creature isn't in the encyclopedia") end
+    local gold = shown(fp.detailFrame)
+    sections("Farming (Gold)", gold)
+    sameDrops("Farming (Gold)", gold, m)
+    if not table.concat(gold.facts, "\n"):find(plainText(row.data.right):gsub("/h$", "") .. " an hour", 1, true) then
+      error("Farming's view should say the row's gold an hour (" .. plainText(row.data.right) .. "): " .. table.concat(gold.facts, " | "))
+    end
+    if table.concat(gold.facts, "\n"):find("Health", 1, true) then error("a stats line with no stats") end
+    -- its stats line, once the encyclopedia has them
+    m.health, m.mana = 1234, 0
+    ns.RefreshOpen()
+    local withStats = shown(fp.detailFrame)
+    m.health, m.mana = nil, nil
+    if withStats.facts[2] ~= "Health 1,234." then error("the stats line should follow the level line: " .. tostring(withStats.facts[2])) end
+    fp.detailFrame.back.scripts.OnClick(fp.detailFrame.back)
+    ns.ShowCreature(npc)
+    local enemy = shown(bp.detailFrame)
+    sections("Enemies", enemy)
+    sameDrops("Enemies", enemy, m)
+    if enemy.title ~= gold.title then error("the two views' titles: " .. enemy.title .. " / " .. gold.title) end
+    bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
+    -- an XP row's creature
+    ns.db.settings.farmGoal = "xp"
+    ns.ShowTab("farming")
+    row = fp.list.rows[1]
+    row.scripts.OnClick(row, "LeftButton")
+    local xm = ns.Mob(fp.detailFrame.npc)
+    local xp = shown(fp.detailFrame)
+    sections("Farming (XP)", xp)
+    sameDrops("Farming (XP)", xp, xm)
+    fp.detailFrame.back.scripts.OnClick(fp.detailFrame.back)
+  end)
+  ns.db.settings = keepS
+  f:Hide()
+  if not ok then error(err, 0) end
+end)
+
 local SIZES = { { 620, 480 }, { 800, 600 }, { 1000, 700 }, { 1400, 1100 }, { 1920, 1080, full = true }, { 2560, 1440, full = true } }
 
 -- sets the main window to a size (or fullscreen on a screen that size) and lays it out
@@ -3380,41 +3667,67 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
         end
       end
     end
-    -- the creature view: only its own controls (Back first), none of the list's
-    ns.ShowTab("bestiary")
-    local bp = f.pages.bestiary
-    if bp.list.rows[1] and bp.list.rows[1].shown ~= false then
-      bp.list.rows[1].scripts.OnClick(bp.list.rows[1], "LeftButton")
-      if not bp.detailFrame.shown then error("creature view didn't open") end
-      if bp.listView.shown ~= false then fail("the creature view should hide the list's controls") end
-      -- (with the money you looted: the app's test recorded it for every creature but the wolves)
-      if not (bp.detailFrame.body.text or ""):find("Money you looted", 1, true) then fail("the sweep's creature lacks the money line") end
-      detailCheck("creature view", bp.detailFrame, "model")
-      checkMain(where .. " bestiary creature view")
+    -- the creature views (Enemies, and Farming's Gold and XP rows): one view, built by the shared
+    -- helper; only its own controls (Back first), none of the list's; the model as its portrait in
+    -- every state (loading, none, drawn), inside its box; the drop rows alike and whole
+    local function creatureView(label, page)
+      local cv = page.detailFrame
+      if not (cv and cv.isCreatureView) then fail(label .. ": not the shared creature view (ns.CreatureView)") return end
+      if cv.shown == false then fail(label .. ": the creature view didn't open") return end
+      if page.listView.shown ~= false then fail(label .. ": the creature view should hide the list's controls") end
+      detailCheck(label, cv, "model")
+      checkMain(where .. " " .. label)
       states = states + 1
-      -- the model box while it loads (the spinner), with no model (the note) and drawn: all in the box
-      local m = bp.detailFrame.model
+      dropRows(where .. " " .. label, cv.drops)
+      local m = cv.model
       local function modelBox(state)
-        if m.state ~= state then error("the model box isn't " .. state .. ": " .. tostring(m.state)) end
+        if m.state ~= state then error(label .. ": the model box isn't " .. state .. ": " .. tostring(m.state)) end
         local mw, mh = m:GetWidth(), m:GetHeight()
-        layoutCheck(where .. " creature model (" .. state .. ")", m, mw, mh)
+        layoutCheck(where .. " " .. label .. " model (" .. state .. ")", m, mw, mh)
         if m.spinner.shown ~= false then
           local L, R, T, B = boxer(m, mw, mh)(m.spinner)
-          if L < 0 or R > mw or T > 0 or B < -mh then layoutFail(where, "the model's spinner is outside its box") end
+          if L < 0 or R > mw or T > 0 or B < -mh then layoutFail(where, label .. ": the model's spinner is outside its box") end
         end
-        checkMain(where .. " bestiary creature view (model " .. state .. ")")
+        checkMain(where .. " " .. label .. " (model " .. state .. ")")
         states = states + 1
       end
       m.scripts.OnHide(m)
-      ns.ShowCreatureModel(m, bp.current)
+      ns.ShowCreatureModel(m, cv.npc)
       modelBox("loading")
       for _ = 1, 12 do m.scripts.OnUpdate(m, 0.5) end
       modelBox("none")
       m._file = 1
       m.scripts.OnModelLoaded(m)
       modelBox("shown")
-      bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
+      cv.back.scripts.OnClick(cv.back)
+      if cv.shown ~= false or page.listView.shown == false then fail(label .. ": the arrow back should bring the list back") end
     end
+    ns.ShowTab("bestiary")
+    local bp = f.pages.bestiary
+    if bp.list.rows[1] and bp.list.rows[1].shown ~= false then
+      bp.list.rows[1].scripts.OnClick(bp.list.rows[1], "LeftButton")
+      if not bp.detailFrame.shown then error("creature view didn't open") end
+      -- (with the money you looted: the app's test recorded it for every creature but the wolves)
+      if not (bp.detailFrame.body.text or ""):find("Money you looted", 1, true) then fail("the sweep's creature lacks the money line") end
+      creatureView("bestiary creature view", bp)
+    end
+    -- Farming: a Gold row's creature and an XP row's (at level 10, where the app sent creatures)
+    ns.ShowTab("farming")
+    local fp = f.pages.farming
+    for _, goal in ipairs({ "gold", "xp" }) do
+      ns.db.settings.farmGoal, ns.db.settings.farmLevel = goal, "10"
+      ns.RefreshOpen()
+      local row = fp.list.rows[1]
+      if not (row and row.shown ~= false and row.data and row.data.opens) then
+        fail(where .. ": no Farming " .. goal .. " row that opens its creature")
+      else
+        row.scripts.OnClick(row, "LeftButton")
+        if fp.detailFrame ~= nil and fp.detailFrame.model == bp.detailFrame.model then fail("Farming shares Enemies' model box frame") end
+        creatureView("farming " .. goal .. " creature view", fp)
+      end
+    end
+    ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", nil
+    ns.ShowTab("bestiary")
     -- the pager under a list with pages (page 2 of 3: both arrows on)
     withManyCreatures(function()
       ns.RefreshOpen()

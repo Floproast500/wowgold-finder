@@ -766,19 +766,51 @@ end
 -------------------------------------------------------------------------------
 -- drawing: the world map (called by the route dots)
 -------------------------------------------------------------------------------
--- the line as world points every `step` yards: {{x, y, rough}}, continent (for any map, OpenMap too)
-function ns.NavWorldPoints(step)
+-- the line as world points every `step` yards along it (evenly, round its bends): {{x, y, rough}},
+-- continent (for any map, OpenMap too). A part (walkable, rough or a lift) too short for a point of
+-- its own gets one in its middle, so its colour still shows. At most `most` points (the step grows).
+function ns.NavWorldPoints(step, most)
   local st = ns.navState
   if not st or not st.path then return nil end
-  local out, path = {}, st.path
-  for k = 1, #path - 3, 2 do
-    local ax, ay, bx, by = path[k], path[k + 1], path[k + 2], path[k + 3]
-    local len = sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
-    local steps = max(1, floor(len / step))
-    for s = 0, steps - 1 do
-      out[#out + 1] = { ax + (bx - ax) * s / steps, ay + (by - ay) * s / steps, st.rough and st.rough[k] }
+  local out, path, rough = {}, st.path, st.rough or {}
+  local function seg(k) return sqrt((path[k + 2] - path[k]) ^ 2 + (path[k + 3] - path[k + 1]) ^ 2) end
+  if most then
+    local total = 0
+    for k = 1, #path - 3, 2 do total = total + seg(k) end
+    step = max(step, total / most)
+  end
+  step = max(step, 0.5)
+  local carry, from, dotsIn, runLen = 0, 1, 0, 0
+  -- a part ends (k: the first segment after it): no point on it yet, one in its middle
+  local function close(k)
+    if dotsIn > 0 or runLen <= 0 then return end
+    local half = runLen / 2
+    for j = from, k - 2, 2 do
+      local len = seg(j)
+      if half <= len and len > 0 then
+        out[#out + 1] = { path[j] + (path[j + 2] - path[j]) * half / len, path[j + 1] + (path[j + 3] - path[j + 1]) * half / len, rough[j] }
+        return
+      end
+      half = half - len
     end
   end
+  for k = 1, #path - 3, 2 do
+    if k > 1 and rough[k] ~= rough[k - 2] then
+      close(k)
+      from, dotsIn, runLen = k, 0, 0
+    end
+    local ax, ay, bx, by = path[k], path[k + 1], path[k + 2], path[k + 3]
+    local len = seg(k)
+    local pos = carry
+    while pos < len do
+      out[#out + 1] = { ax + (bx - ax) * pos / len, ay + (by - ay) * pos / len, rough[k] }
+      dotsIn = dotsIn + 1
+      pos = pos + step
+    end
+    carry = pos - len
+    runLen = runLen + len
+  end
+  close(#path - 1)
   return out, st.cont
 end
 
