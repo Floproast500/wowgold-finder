@@ -47,12 +47,34 @@ function Frame:SetShown(v) self.shown = v and true or false end
 function Frame:IsShown() return self.shown ~= false end
 function Frame:SetText(t) self.text = t end
 function Frame:GetText() return self.text end
-function Frame:GetWidth() return 400 end
-function Frame:GetHeight() return 300 end
+-- sizes and anchors are remembered (and text is about 6 px a character), so layoutCheck can work out
+-- where each control ends up on a page
+function Frame:SetWidth(w) self._w = w end
+function Frame:SetHeight(h) self._h = h end
+function Frame:SetSize(w, h) self._w, self._h = w, h end
+function Frame:GetWidth() return self._w or 400 end
+function Frame:GetHeight() return self._h or 300 end
 function Frame:GetPoint() return "CENTER", nil, "CENTER", 0, 0 end
-function Frame:CreateFontString() return setmetatable({ kind = "fs" }, Frame) end
+function Frame:ClearAllPoints() self._points = {} end
+function Frame:SetPoint(point, rel, relPoint, x, y)
+  if type(rel) == "number" then rel, relPoint, x, y = nil, nil, rel, relPoint
+  elseif type(relPoint) == "number" then relPoint, x, y = nil, relPoint, x end
+  if type(rel) == "string" then rel = _G[rel] end
+  self._points = self._points or {}
+  self._points[point] = { rel = rel or self.parent, relPoint = relPoint or point, x = x or 0, y = y or 0 }
+end
+function Frame:SetAllPoints(rel)
+  self._points = {
+    TOPLEFT = { rel = rel or self.parent, relPoint = "TOPLEFT", x = 0, y = 0 },
+    BOTTOMRIGHT = { rel = rel or self.parent, relPoint = "BOTTOMRIGHT", x = 0, y = 0 },
+  }
+end
+local function plainText(t) return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+function Frame:GetStringWidth() return #plainText(self.text) * 6 end
+function Frame:GetTextWidth() return #plainText(self.text) * 6 end
+function Frame:CreateFontString() return setmetatable({ kind = "fs", parent = self }, Frame) end
 local textures = 0
-function Frame:CreateTexture() textures = textures + 1 return setmetatable({ kind = "tex" }, Frame) end
+function Frame:CreateTexture() textures = textures + 1 return setmetatable({ kind = "tex", parent = self }, Frame) end
 function Frame:CreateLine() return setmetatable({ kind = "line" }, Frame) end
 function Frame:GetFrameLevel() return 5 end
 function Frame:SetScrollChild(c) self.child = c end
@@ -102,16 +124,25 @@ function GetMoney() return MONEY end
 PLAYER_LEVEL = 34
 function UnitLevel(u) if u == "player" then return PLAYER_LEVEL end if u == "target" then return TARGET_LEVEL or 30 end return 30 end
 function UnitFactionGroup() return "Horde" end
+-- in a raid (RAID = true) the group is raid1 (you), raid2 (Tessa) and raid3 (Orvin)
+RAID = false
+local RAID_UNITS = { raid1 = { "Brumboldt", "Doomlet" }, raid2 = { "Tessa", "Ironbrook" }, raid3 = { "Orvin", "Stonehand" } }
 function UnitName(u)
   if u == "player" then return "Brumboldt" end
   if u == "party1" then return "Tessa" end
   if u == "npc" then return "Auctioneer" end
+  if RAID and RAID_UNITS[u] then return RAID_UNITS[u][1] end
 end
 function UnitFullName(u)
   if u == "player" then return "Brumboldt", "Doomlet" end
   if u == "party1" then return "Tessa", "Ironbrook" end
+  if RAID and RAID_UNITS[u] then return RAID_UNITS[u][1], RAID_UNITS[u][2] end
 end
-function UnitExists(u) return u == "party1" or (u == "target" and TARGET_GUID ~= nil) end
+function UnitExists(u) return u == "party1" or (RAID and RAID_UNITS[u] ~= nil) or (u == "target" and TARGET_GUID ~= nil) end
+function UnitIsUnit(a, b)
+  local function who(u) if RAID and u == "raid1" then return "player" end return u end
+  return who(a) == who(b)
+end
 function UnitReaction() return 5 end
 IN_GROUP = true
 function IsInGroup() return IN_GROUP end
@@ -132,7 +163,7 @@ function GetCursorPosition() return 100, 100 end
 local hooks = {}
 function hooksecurefunc(name, fn) hooks[name] = fn end
 function HandleModifiedItemClick() return false end
-function IsInRaid() return false end
+function IsInRaid() return RAID end
 local chat = {}
 function SendChatMessage(msg, channel) chat[#chat + 1] = channel .. ": " .. msg end
 
@@ -395,12 +426,151 @@ step("resizable window", function()
   local f = ns.Main()
   if not f.grip then error("no resize grip") end
   f.grip.scripts.OnMouseDown(f.grip, "LeftButton")
+  f:SetSize(640, 500) -- dragged
   f.grip.scripts.OnMouseUp(f.grip)
   local size = ns.db.settings.size_main
-  if not size or size[1] ~= 400 then error("size not saved") end
+  if not size or size[1] ~= 640 or size[2] ~= 500 then error("size not saved") end
   f.scripts.OnSizeChanged(f)
   f.grip.scripts.OnClick(f.grip)
   if ns.db.settings.size_main then error("right-click should reset the size") end
+end)
+
+-- where a region sits on a page, from the anchors and sizes the stubs recorded:
+-- left, right, top, bottom with the page's top-left at 0, 0 (y is negative going down)
+local HPART = { TOPLEFT = "L", LEFT = "L", BOTTOMLEFT = "L", TOPRIGHT = "R", RIGHT = "R", BOTTOMRIGHT = "R" }
+local VPART = { TOPLEFT = "T", TOP = "T", TOPRIGHT = "T", BOTTOMLEFT = "B", BOTTOM = "B", BOTTOMRIGHT = "B" }
+local function boxer(root, W, H)
+  local function box(r)
+    if r == root then return 0, W, 0, -H end
+    local L, R, C, T, B, M
+    for point, a in pairs(r._points or {}) do
+      if not a.rel then error("anchored to nothing: " .. tostring(r.text or r.kind)) end
+      local l, rr, t, b = box(a.rel)
+      local hp, vp = HPART[a.relPoint], VPART[a.relPoint]
+      local x = (hp == "L" and l or hp == "R" and rr or (l + rr) / 2) + a.x
+      local y = (vp == "T" and t or vp == "B" and b or (t + b) / 2) + a.y
+      local mh, mv = HPART[point], VPART[point]
+      if mh == "L" then L = x elseif mh == "R" then R = x else C = x end
+      if mv == "T" then T = y elseif mv == "B" then B = y else M = y end
+    end
+    local w = r._w or (r.kind == "fs" and r:GetStringWidth()) or r:GetWidth()
+    local h = r._h or (r.kind == "fs" and 12) or r:GetHeight()
+    if not (L or R or C) or not (T or B or M) then error("not placed: " .. tostring(r.text or r.kind)) end
+    L = L or (R and R - w) or (C - w / 2)
+    R = R or L + w
+    T = T or (B and B + h) or (M + h / 2)
+    B = B or T - h
+    return L, R, T, B
+  end
+  return box
+end
+
+-- the parts of a control you see: a choice's caption and buttons, a cycle's caption and button,
+-- a text box and its label
+local function parts(name, c)
+  local out = {}
+  local function add(r, what) out[#out + 1] = { r, name .. (what and (" " .. what) or "") } end
+  if c.buttons then
+    add(c.caption, "caption")
+    for _, b in ipairs(c.buttons) do add(b, "[" .. tostring(b.text) .. "]") end
+  elseif c.button and c.caption then
+    add(c.caption, "caption") add(c.button, "button")
+  else
+    if c.kind == "EditBox" and c.label then add(c.label, "label") end
+    add(c)
+  end
+  return out
+end
+
+local function visible(r, root)
+  while r and r ~= root do
+    if r.shown == false then return false end
+    r = r.parent
+  end
+  return true
+end
+
+-- fails when two of a page's controls overlap or one runs past the page's left or right edge
+local function layoutCheck(where, root, W, H, controls)
+  local box = boxer(root, W, H)
+  local seen = {}
+  for _, nc in ipairs(controls) do
+    for _, p in ipairs(parts(nc[1], nc[2])) do
+      local r, label = p[1], p[2]
+      if visible(r, root) then
+        local l, rr, t, b = box(r)
+        if rr - l > 0.5 then
+          if l < -0.5 or rr > W + 0.5 then
+            fail(string.format("%s: %s runs past the page (%d to %d, page is %d wide)", where, label, l, rr, W))
+          end
+          seen[#seen + 1] = { l, rr, t, b, label }
+        end
+      end
+    end
+  end
+  for i = 1, #seen do
+    for j = i + 1, #seen do
+      local a, b = seen[i], seen[j]
+      if a[1] < b[2] - 0.5 and b[1] < a[2] - 0.5 and a[4] < b[3] - 0.5 and b[4] < a[3] - 0.5 then
+        fail(string.format("%s: %s (%d to %d, %d to %d) overlaps %s (%d to %d, %d to %d)", where,
+          a[5], a[1], a[2], a[3], a[4], b[5], b[1], b[2], b[3], b[4]))
+      end
+    end
+  end
+end
+
+step("controls don't overlap at the smallest window size", function()
+  local f = ns.Main()
+  local keep = { ns.db.settings.marketChip, ns.db.settings.tab }
+  local pagesChecked = {
+    gathering = function(p) return { { "skills", p.skills }, { "here", p.here }, { "next", p.next }, { "plan for", p.who },
+      { "view", p.view }, { "list", p.list }, { "hint", p.hint } } end,
+    market = function(p) return { { "chips", p.chips }, { "find label", p.searchLabel }, { "find", p.search },
+      { "thin", p.thin }, { "pattern", p.pattern }, { "house", p.house }, { "alert view", p.alertView },
+      { "mark read", p.markRead }, { "detail", p.detail }, { "list", p.list }, { "hint", p.hint } } end,
+    bestiary = function(p) return { { "find label", p.findLabel }, { "find", p.search }, { "show", p.show },
+      { "as level", p.asLevel }, { "kind", p.rank }, { "type", p.type }, { "drops", p.drops }, { "sort", p.sort },
+      { "levels from", p.lo }, { "levels to", p.hi }, { "detail", p.detail }, { "list", p.list }, { "hint", p.hint } } end,
+    settings = function(p)
+      local out = { { "page", p.pageChoice }, { "budget now", p.budgetNow }, { "status", p.status },
+        { "reload", p.reload }, { "update", p.updateBtn }, { "about", p.about } }
+      for i, c in ipairs(p.controls) do out[#out + 1] = { "setting " .. i, c } end
+      return out
+    end,
+  }
+  local function checkAll(W, H)
+    f:SetSize(W, H)
+    f.scripts.OnSizeChanged(f)
+    for key, controls in pairs(pagesChecked) do
+      local variants = { { "" } }
+      if key == "market" then variants = { { " (signals)", "signals" }, { " (alerts)", "alerts" } } end
+      if key == "settings" then variants = { { " (general)", "general" }, { " (advanced)", "advanced" } } end
+      for _, v in ipairs(variants) do
+        if key == "market" and v[2] then ns.db.settings.marketChip = v[2] end
+        if key == "settings" then f.pages.settings.sub = v[2] end
+        ns.ShowTab(key)
+        local p = f.pages[key]
+        layoutCheck(string.format("%s%s at %dx%d", key, v[1], W, H), p, W - 24, H - 74, controls(p))
+      end
+    end
+  end
+  local before = #errors
+  checkAll(620, 480)
+  checkAll(700, 580)
+  checkAll(1000, 760)
+  if #errors > before then error("controls overlap (see above)") end
+  -- the narrow layout really moved things: Gathering's view choice and Enemies' type picker get their own line
+  checkAll(620, 480)
+  local _, _, gt = boxer(f.pages.gathering, 596, 406)(f.pages.gathering.view)
+  if gt ~= -80 then error("Gathering's view choice should move under \"Plan for\" at 620 wide, top is " .. gt) end
+  local _, _, et = boxer(f.pages.bestiary, 596, 406)(f.pages.bestiary.type)
+  if et ~= -80 then error("Enemies' type picker should get its own line at 620 wide, top is " .. et) end
+  checkAll(700, 580)
+  _, _, gt = boxer(f.pages.gathering, 676, 506)(f.pages.gathering.view)
+  if gt ~= -54 then error("Gathering's view choice should stay beside \"Plan for\" at 700 wide, top is " .. gt) end
+  f.pages.settings.sub = nil
+  ns.db.settings.marketChip, ns.db.settings.tab = keep[1], keep[2]
+  f:Hide()
 end)
 
 step("route quest with waypoints", function()
@@ -1332,6 +1502,59 @@ step("party share round trip", function()
   local buf, out = {}, nil
   for _, c in ipairs(ns.Chunk(long, 240)) do out = ns.Unchunk(buf, c) or out end
   if out ~= long then error("chunking lost data") end
+end)
+
+step("a raid counts as your party", function()
+  local wasParty = ns.db.settings.party
+  RAID = true
+  local names = {}
+  for _, m in ipairs(ns.PartyMembers()) do names[#names + 1] = m.me and "you" or m.name end
+  if table.concat(names, ",") ~= "you,Tessa,Orvin" then error("raid members: " .. table.concat(names, ",")) end
+  ns.ShowTab("party")
+  local info = ns.main.pages.party.info.text or ""
+  if not info:find("3 in your raid") then error("Party tab in a raid: " .. info) end
+  -- party plans count the whole raid
+  ns.db.settings.party = true
+  ns.ShowTab("quests")
+  local detail = ns.main.pages.quests.detail.text or ""
+  if not detail:find("your party %(3%)") then error("party plan in a raid: " .. detail) end
+  fire("GROUP_ROSTER_UPDATE")  -- the roster saved for the app has the raid in it
+  local saved = {}
+  for _, m in ipairs(ns.Char().party or {}) do saved[#saved + 1] = m.name .. " " .. (m.surname or "") end
+  if table.concat(saved, ",") ~= "Tessa Ironbrook,Orvin Stonehand" then error("roster in a raid: " .. table.concat(saved, ",")) end
+  RAID = false
+  fire("GROUP_ROSTER_UPDATE")
+  ns.ShowTab("party")
+  if not (ns.main.pages.party.info.text or ""):find("2 in your party") then error("back in a party: " .. tostring(ns.main.pages.party.info.text)) end
+  ns.db.settings.party = wasParty
+end)
+
+step("crates and writs: search at an auction house, say why not away from one", function()
+  local deals = WoWGoldFinderData.deals
+  local oldCrates, oldWrits, wasAH = deals.crates, deals.writs, AuctionHouseFrame.shown
+  deals.crates = { { name = "Waylaid Crate: Test", item = 424201, per = 1500, favor = 10, silver = 500, crate = 2000, listed = 3,
+                     tier = "T1", best = { item = 2770, qty = 20, cost = 1000, src = "AH" } } }
+  deals.writs = { { name = "Craftsman's Writ: Test", item = 424202, price = 3000, listed = 2, tier = "T1", total = 3000 } }
+  ns.ShowTab("deals")
+  local page = ns.main.pages.deals
+  for _, view in ipairs({ "crates", "writs" }) do
+    ns.db.settings.dealView = view
+    ns.RefreshOpen()
+    local row = page.list.rows[1]
+    AuctionHouseFrame.shown = false
+    local before = #printed
+    row.scripts.OnClick(row, "LeftButton")
+    if not table.concat(printed, "\n", before + 1):find("Open an auction house to search for it") then
+      error(view .. ": a click away from the auction house said nothing")
+    end
+    AuctionHouseFrame.shown = true
+    AuctionHouseFrame.SearchBar.SearchBox.text = nil
+    row.scripts.OnClick(row, "LeftButton")
+    local want = "Item" .. (view == "crates" and 424201 or 424202)
+    if AuctionHouseFrame.SearchBar.SearchBox.text ~= want then error(view .. ": no auction house search at the AH") end
+  end
+  deals.crates, deals.writs, AuctionHouseFrame.shown = oldCrates, oldWrits, wasAH
+  ns.db.settings.dealView = "flips"
 end)
 
 step("item names", function()

@@ -349,11 +349,14 @@ local function build(page)
     end
     setApp("date_range", v)
   end, 84)):SetPoint("TOPLEFT", 14, -210)
-  add(ns.Choice(page, "Price chart:", {
+  local chart = add(ns.Choice(page, "Price chart:", {
     { value = "alt", label = "Alt-click", tip = "Alt-click any item (bags, chat links, lists) for its price chart." },
     { value = "ctrlalt", label = "Ctrl-Alt-click", tip = "Ctrl and Alt held while clicking an item: its price chart." },
     { value = "off", label = "Off", tip = "No price chart on clicks (/wgf chart <item> still works)." },
-  }, function() return ns.db.settings.chartKey or "alt" end, function(v) ns.db.settings.chartKey = v end, 92)):SetPoint("TOPLEFT", 300, -348)
+  }, function() return ns.db.settings.chartKey or "alt" end, function(v) ns.db.settings.chartKey = v end, 92))
+  chart:SetPoint("TOPLEFT", 300, -348)
+  -- in a narrow window its buttons get narrower so it stops at the edge
+  function outer:Layout(w) chart:FitWidth(w - 2 - 300) end
   add(ns.Choice(page, "Enemy tooltips:", {
     { value = true, label = "On", tip = "Hovering an enemy shows what it drops, gold and XP an hour at your level." },
     { value = false, label = "Off" },

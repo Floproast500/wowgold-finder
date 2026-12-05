@@ -198,6 +198,11 @@ local function perFavor(x)
   return ns.Money(math.floor(x + 0.5))
 end
 
+-- clicking a crate or writ: search the auction house for it, or say why it can't (as Market does)
+local function searchAH(item)
+  if ns.AtAH and ns.AtAH() and ns.SearchAH then ns.SearchAH(item) else ns.Print("Open an auction house to search for it.") end
+end
+
 local function crateRows(page)
   local d = ns.Data().deals or {}
   local list = {}
@@ -233,7 +238,7 @@ local function crateRows(page)
       sub = string.format("+%d Favor  -  fill with %d x %s  -  crate %s", c.favor or 0, b.qty or 0,
         b.item and ns.ItemName(b.item) or "?", c.crate and ns.Money(c.crate) or "not listed"),
       tip = tip,
-      onClick = function() if ns.AtAH and ns.AtAH() and ns.SearchAH then ns.SearchAH(c.item) end end,
+      onClick = function() searchAH(c.item) end,
     }
   end
   if #(d.favor_buys or {}) > 0 then
@@ -267,7 +272,7 @@ local function writRows(page)
       sub = string.format("%scosts %s to complete%s  -  %d listed", w.target and ("asks for " .. ns.ItemName(w.target) .. "  -  ") or "",
         ns.Money(total), pouch and (", pays ~" .. ns.Money(pouch)) or "", w.listed or 0),
       tip = tip,
-      onClick = function() if ns.AtAH and ns.AtAH() and ns.SearchAH then ns.SearchAH(w.item) end end,
+      onClick = function() searchAH(w.item) end,
     }
   end
   return rows, "No Craftsman's Writs listed right now."
