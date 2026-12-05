@@ -89,6 +89,20 @@ end
 -- no money): keep what we knew rather than saving a blank snapshot
 local function empty(t) return type(t) ~= "table" or next(t) == nil end
 
+-- everything in your bags that isn't soulbound (the app makes price charts for these)
+local function scanSellable()
+  local out = {}
+  if not C_Container then return out end
+  for bag = 0, 5 do
+    local n = C_Container.GetContainerNumSlots(bag) or 0
+    for slot = 1, n do
+      local info = C_Container.GetContainerItemInfo(bag, slot)
+      if info and info.itemID and not info.isBound then out[info.itemID] = (out[info.itemID] or 0) + (info.stackCount or 1) end
+    end
+  end
+  return out
+end
+
 function ns.SaveState(what, leaving)
   local c = ns.Char()
   if not c then return end
@@ -108,6 +122,8 @@ function ns.SaveState(what, leaving)
   if what == nil or what == "bags" then
     local bags = scanBags({ 0, 1, 2, 3, 4, 5 })
     if not (leaving and empty(bags) and not empty(c.bags)) then c.bags = bags end
+    local sell = scanSellable()
+    if not (leaving and empty(sell) and not empty(c.sell)) then c.sell = sell end
   end
 end
 

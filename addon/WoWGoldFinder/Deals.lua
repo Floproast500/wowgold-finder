@@ -9,6 +9,7 @@ local VIEWS = {
   { value = "vendor", label = "Vendor", tip = "Buy on the auction house for less than a merchant pays, then sell to the merchant." },
   { value = "cross", label = "Cross-AH", tip = "Buy on one auction house (yours or Blackwater) and sell on the other." },
   { value = "disenchant", label = "Disench.", tip = "Buy gear, disenchant it, sell the materials (needs Enchanting)." },
+  { value = "vendorbuy", label = "From vendor", tip = "Buy everyday goods from an NPC vendor and post them where buyers pay more (proven sales only)." },
   { value = "crates", label = "Crates", tip = "The cheapest Merchant's Favor: what each Waylaid Crate costs to fill, per Favor point." },
   { value = "writs", label = "Writs", tip = "Craftsman's Writs on your auction house: what they cost and what they pay." },
 }
@@ -19,10 +20,57 @@ local function deals(view)
   return (d.deals or {})[view] or {}
 end
 
+-- the chance a deal's cheap listings are still there, from how fast listings this cheap vanish
+-- (half-life) and how old the app's snapshot is (nil: no idea)
+function ns.StillListed(t, now)
+  local snap = (ns.Data() or {}).snapshot
+  if not t.gone or not snap or snap == 0 then return nil end
+  return math.exp(-t.gone * math.max(0, (now or time()) - snap) / 3600)
+end
+
+local SOURCE_TEXT = { sales = "what buyers paid", history = "the usual price (history)", listings = "asking prices (no sales seen)" }
+
+-- the app's extra numbers for a deal, for its tooltip
+local function dealLines(t, view)
+  local out = {}
+  local nums = {}
+  if t.roi then nums[#nums + 1] = string.format("return %d%%", math.floor(t.roi * 100 + 0.5)) end
+  if t.rpd then nums[#nums + 1] = string.format("%.1f%% a day", t.rpd * 100) end
+  if t.days then nums[#nums + 1] = "sells in ~" .. ns.Hours(t.days * 24) end
+  if #nums > 0 then out[#out + 1] = table.concat(nums, "  -  ") end
+  if t.src then
+    out[#out + 1] = "Priced from " .. (SOURCE_TEXT[t.src] or t.src)
+      .. ((t.seen or 0) > 0 and string.format(" (%d sale%s seen)", t.seen, t.seen == 1 and "" or "s")
+        or (t.exph and string.format(" (0 sales in %dh)", math.floor(t.exph + 0.5)) or ""))
+      .. (t.paid and ("; buyers paid " .. ns.Money(t.paid) .. " on average") or "")
+  end
+  if t.share and t.share >= 0.3 then
+    out[#out + 1] = string.format("|cffff9933Buys %d%% of everything listed: you'd become the market.|r", math.floor(t.share * 100 + 0.5))
+  end
+  local p = ns.StillListed(t)
+  if p then
+    local half = math.log(2) / t.gone
+    out[#out + 1] = string.format("%sListings this cheap: half are gone within about %s; %d%% chance it's still there.|r",
+      p < 0.5 and "|cffff9933" or "|cffaaaaaa", half < 1 and (math.max(1, math.floor(half * 60 + 0.5)) .. " min") or ns.Hours(half),
+      math.floor(p * 100 + 0.5))
+  end
+  if view == "disenchant" and t.out then
+    out[#out + 1] = string.format("Item level %s%s. Disenchants into (on average):", t.ilvl or "?", t.cls and (", " .. t.cls) or "")
+    for _, o in ipairs(t.out) do
+      out[#out + 1] = string.format("  %d%%: %s x %s at %s", math.floor((o[2] or 0) * 100 + 0.5), tostring(o[3] or 1), ns.ItemName(o[1]), ns.Money(o[4] or 0))
+    end
+  end
+  return out
+end
+
 local function build(page)
   page.view = ns.Choice(page, "Show:", VIEWS, function() return ns.db.settings.dealView or "flips" end,
-    function(v) ns.db.settings.dealView = v ns.RefreshOpen() end, 80)
+    function(v) ns.db.settings.dealView = v ns.RefreshOpen() end, 76)
   page.view:SetPoint("TOPLEFT", 2, -2)
+  page.search = ns.SearchBox(page, "Find:", 110, function(text) ns.db.settings.dealQuery = text ns.RefreshOpen() end)
+  page.search:SetPoint("TOPRIGHT", -4, -78)
+  page.search.label:ClearAllPoints()
+  page.search.label:SetPoint("RIGHT", page.search, "LEFT", -8, 0)
   page.where = ns.Choice(page, "Where:", {
     { value = "all", label = "Both AHs", tip = "Deals on your faction's auction house and on Blackwater." },
     { value = "home", label = "My faction", tip = "Only your faction's auction house." },
@@ -41,12 +89,14 @@ local function build(page)
     { value = "hour", label = "Per hour", tip = "Most profit for the time it takes first." },
     { value = "cost", label = "Cheapest", tip = "Least gold needed first." },
     { value = "soon", label = "Sells soonest", tip = "Gold back in your bags soonest first." },
+    { value = "roi", label = "Return", tip = "Most profit for each gold you spend first." },
+    { value = "rpd", label = "Return/day", tip = "Return on your gold per day it's tied up: quick, steady trades first." },
   }, function() return ns.db.settings.dealSort or "profit" end,
-     function(v) ns.db.settings.dealSort = v ns.RefreshOpen() end, 100)
+     function(v) ns.db.settings.dealSort = v ns.RefreshOpen() end, 76)
   page.sort:SetPoint("TOPLEFT", 2, -54)
   page.detail = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
   page.detail:SetPoint("TOPLEFT", 2, -82)
-  page.detail:SetPoint("TOPRIGHT", -2, -82)
+  page.detail:SetPoint("TOPRIGHT", -176, -82)
   page.list = ns.List(page, 38)
   page.list:SetPoint("TOPLEFT", 0, -98)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
@@ -66,6 +116,7 @@ local function dealSub(t, view)
   if t.house then sub[#sub + 1] = view == "cross" and (HOUSE_NAME[t.house] .. " -> " .. (t.house == "home" and "Blackwater" or "your faction AH"))
     or HOUSE_NAME[t.house] end
   if t.spd then sub[#sub + 1] = string.format("%g sold/day", t.spd) end
+  if t.roi then sub[#sub + 1] = string.format("%d%% return", math.floor(t.roi * 100 + 0.5)) end
   if view ~= "vendor" and view ~= "disenchant" then
     sub[#sub + 1] = (t.sell_h and t.sell_h <= 0) and "sells instantly" or ("sells within " .. ns.Hours(t.sell_h))
   end
@@ -76,8 +127,10 @@ local function taskRows(page, view)
   local where = ns.db.settings.dealWhere or "all"
   local house = ns.House and ns.House() or "home"
   local list, gone, live = {}, 0, 0
+  local q = (ns.db.settings.dealQuery or ""):lower()
   for _, t in ipairs(deals(view)) do
-    if (ns.db.settings.unproven or t.verified) and (where == "all" or t.house == where) then
+    local name = (t.name or (t.item and ns.ItemName(t.item)) or t.title or ""):lower()
+    if (ns.db.settings.unproven or t.verified) and (where == "all" or t.house == where) and (q == "" or name:find(q, 1, true)) then
       local now = t
       if ns.ApplyLive then now = ns.ApplyLive(t, house) end
       if now then
@@ -88,7 +141,15 @@ local function taskRows(page, view)
       end
     end
   end
-  table.sort(list, ns.TaskSorter(ns.db.settings.dealSort or "profit"))
+  local by = ns.db.settings.dealSort or "profit"
+  if by == "roi" or by == "rpd" then
+    table.sort(list, function(a, b)
+      if (a[by] or 0) ~= (b[by] or 0) then return (a[by] or 0) > (b[by] or 0) end
+      return ns.Expected(a) > ns.Expected(b)
+    end)
+  else
+    table.sort(list, ns.TaskSorter(by))
+  end
   local total = 0
   for i = 1, math.min(5, #list) do total = total + ns.Expected(list[i]) end
   local parts = {}
@@ -102,14 +163,24 @@ local function taskRows(page, view)
   for i = 1, math.min(60, #list) do
     local t = list[i]
     local active = ns.db.quests[t.id]
+    local tip = ns.TaskTip and ns.TaskTip(t, {}, active) or { t.title or "?" }
+    local extra = dealLines(t, view)
+    if #extra > 0 then
+      tip = { unpack(tip) }
+      table.insert(tip, 2, " ")
+      for k = #extra, 1, -1 do table.insert(tip, 2, extra[k]) end
+    end
+    local still = not t.live and ns.StillListed(t)
     rows[#rows + 1] = {
       left = t.name or (t.item and ns.ItemName(t.item)) or t.title or "?",
       right = "|cff40ff40+" .. ns.Money(ns.Expected(t)) .. "|r",
       badge = active and "|cff40ff40on it|r" or (not t.verified and "|cffff9933unproven|r")
+        or (still and still < 0.5 and "|cffff9933likely gone|r")
+        or (t.share and t.share >= 0.3 and "|cffff9933big share|r")
         or (t.partial and "|cffffd700fewer left|r") or (t.live and "|cff40ff40live|r") or nil,
       sub = dealSub(t, view),
       color = active and { 0.6, 0.9, 0.6 } or nil,
-      tip = ns.TaskTip and ns.TaskTip(t, {}, active) or { t.title or "?" },
+      tip = tip, chartItem = t.item,
       onClick = function()
         if IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
       end,
@@ -141,8 +212,18 @@ local function crateRows(page)
       string.format("Per Favor point: %s (buying the crate)%s.", perFavor(c.per),
         c.per_own and string.format(", %s if you already have the crate", perFavor(c.per_own)) or ""),
       string.format("Crate on the auction house: %s (%d listed).", c.crate and ns.Money(c.crate) or "none listed", c.listed or 0) }
+    if c.kind then
+      tip[#tip + 1] = c.kind == "crafted" and "Crafted goods: double Favor." or ("Kind: " .. c.kind .. ".")
+    end
     if b.item then
       tip[#tip + 1] = string.format("Cheapest contents: %d x %s for %s (%s).", b.qty or 0, ns.ItemName(b.item), ns.Money(b.cost or 0), b.src or "?")
+    end
+    if c.bundles and #c.bundles > 1 then
+      tip[#tip + 1] = "Any of these fills it:"
+      for _, o in ipairs(c.bundles) do
+        tip[#tip + 1] = string.format("  %d x %s: %s", o[2] or 0, ns.ItemName(o[1]),
+          (o[3] or 0) > 0 and (ns.Money(o[3] * (o[2] or 0)) .. "  |cffaaaaaa(" .. (o[4] or "") .. ")|r") or "|cffaaaaaanot listed|r")
+      end
     end
     tip[#tip + 1] = "|cffaaaaaaClick (at an auction house): search for the crate.|r"
     rows[#rows + 1] = {
@@ -173,6 +254,7 @@ local function writRows(page)
     local rep = (rewards.reputation or {})[w.tier or ""]
     local total = w.total or w.price or 0
     local tip = { w.name or "?", string.format("Writ on the auction house: %s (%d listed).", ns.Money(w.price or 0), w.listed or 0) }
+    tip[#tip + 1] = w.target and ("Asks for: " .. ns.ItemName(w.target) .. ".") or "Asks for: a random order of its tier."
     if w.item_cost then tip[#tip + 1] = string.format("The item it asks for: %s (%s).", ns.Money(w.item_cost), w.src or "?") end
     tip[#tip + 1] = string.format("Total to complete: %s.", ns.Money(total))
     if pouch then tip[#tip + 1] = string.format("Pays: a pouch worth about %s%s.", ns.Money(pouch), rep and string.format(" and %d reputation", rep) or "") end
@@ -182,12 +264,46 @@ local function writRows(page)
       left = w.name or "?",
       right = net and ((net >= 0 and "|cff40ff40+" or "|cffff6060") .. ns.Money(math.abs(net)) .. "|r") or ns.Money(total),
       badge = w.tier,
-      sub = string.format("costs %s to complete%s  -  %d listed", ns.Money(total), pouch and (", pays ~" .. ns.Money(pouch)) or "", w.listed or 0),
+      sub = string.format("%scosts %s to complete%s  -  %d listed", w.target and ("asks for " .. ns.ItemName(w.target) .. "  -  ") or "",
+        ns.Money(total), pouch and (", pays ~" .. ns.Money(pouch)) or "", w.listed or 0),
       tip = tip,
       onClick = function() if ns.AtAH and ns.AtAH() and ns.SearchAH then ns.SearchAH(w.item) end end,
     }
   end
   return rows, "No Craftsman's Writs listed right now."
+end
+
+-- buy from an NPC vendor, post on the auction house where buyers pay more
+local function vendorBuyRows(page)
+  local d = ns.Data().deals or {}
+  local where = ns.db.settings.dealWhere or "all"
+  local q = (ns.db.settings.dealQuery or ""):lower()
+  page.detail:SetText("Everyday goods (3+ vendors stock them; no herbs or recipes) that buyers pay more for. About two days of demand each.")
+  local rows = {}
+  for _, r in ipairs(d.vendor_buy or {}) do
+    local name = r.name or ns.ItemName(r.item)
+    if (where == "all" or r.house == where) and (q == "" or name:lower():find(q, 1, true)) then
+      local at = r.at and r.at[1]
+      local tip = { name, string.format("Buy %d from a vendor at %s each (%s in all), post at %s on %s.", r.units or 0, ns.Money(r.vendor),
+        ns.Money(r.cost or 0), ns.Money(r.sell), HOUSE_NAME[r.house] or r.house),
+        string.format("About %g sold a day%s.", r.spd or 0, r.days and (", sells in ~" .. ns.Hours(r.days * 24)) or "") }
+      tip[#tip + 1] = string.format("Sold by %d vendor%s, for example:", r.n or #(r.at or {}), (r.n or 0) == 1 and "" or "s")
+      for _, v in ipairs(r.at or {}) do tip[#tip + 1] = string.format("  %s (%s)", v[1], v[2] ~= "" and v[2] or "?") end
+      tip[#tip + 1] = "|cffaaaaaaClick: a map pin at the first vendor.|r"
+      rows[#rows + 1] = {
+        left = name, right = "|cff40ff40+" .. ns.Money(r.profit or 0) .. "|r", badge = HOUSE_NAME[r.house],
+        sub = string.format("vendor %s -> sells %s  -  %d units  -  %s%s", ns.Money(r.vendor), ns.Money(r.sell), r.units or 0,
+          at and at[1] or "?", at and at[2] ~= "" and (", " .. at[2]) or ""),
+        tip = tip, chartItem = r.item,
+        onClick = function()
+          if at and ns.PinPlace and ns.PinPlace(at[3], at[4], at[5], at[1]) then
+            ns.Print(string.format("Map pin on %s in %s: buy %d %s at %s each.", at[1], at[2], r.units or 0, name, ns.Money(r.vendor)))
+          end
+        end,
+      }
+    end
+  end
+  return rows, "Nothing to buy from vendors and resell right now."
 end
 
 local function refresh(page)
@@ -197,9 +313,10 @@ local function refresh(page)
   page.sort:Update()
   local view = ns.db.settings.dealView or "flips"
   local taskView = view == "flips" or view == "vendor" or view == "cross" or view == "disenchant"
-  page.where:SetShown(view == "flips" or view == "vendor")
+  page.where:SetShown(view == "flips" or view == "vendor" or view == "vendorbuy")
   page.show:SetShown(taskView)
   page.sort:SetShown(taskView)
+  if (page.search:GetText() or "") ~= (ns.db.settings.dealQuery or "") then page.search:SetText(ns.db.settings.dealQuery or "") end
   if not ns.HasData() or not ns.Data().deals then
     page.detail:SetText("No deals from the app yet: in the app, Setup -> In-game addon -> Update, then type /reload.")
     page.list:Set({}, "Once the app has sent its data, every deal it finds appears here.")
@@ -210,6 +327,8 @@ local function refresh(page)
     rows, empty = taskRows(page, view)
   elseif view == "crates" then
     rows, empty = crateRows(page)
+  elseif view == "vendorbuy" then
+    rows, empty = vendorBuyRows(page)
   else
     rows, empty = writRows(page)
   end

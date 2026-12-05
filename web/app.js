@@ -21,7 +21,7 @@ const state = {
   formFilled: false,
   drawer: null,
   showUnproven: false,
-  opts: { planMode: 'gold', party: '0' },
+  opts: { planMode: 'gold', party: '0', farmMode: 'gold' },
 };
 
 function store(key, val) {
@@ -45,7 +45,43 @@ async function api(path, body) {
     throw new Error('Sign in first.');
   }
   if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  if (data && data.data_range) renderDataRange(data.data_range);
   return data;
+}
+
+/* ---------- where the numbers come from + the date filter ---------- */
+const fmtWhen = (ts) => new Date(ts * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const fmtDay = (ts) => new Date(ts * 1000).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+function rangeText(dr, short = false) {
+  if (!dr || !dr.from) return 'No auction data yet';
+  const names = { home: 'Horde', other: 'Alliance', blackwater: 'Blackwater' };
+  if (state.status?.profile?.faction === 'alliance') { names.home = 'Alliance'; names.other = 'Horde'; }
+  const per = Object.entries(dr.houses || {}).filter(([, h]) => h.snapshots).map(([k, h]) => `${names[k] || k} ${h.snapshots}`).join(' · ');
+  const span = `${fmtWhen(dr.from)} → ${fmtWhen(dr.to)}`;
+  return short ? `Data ${span}` : `Prices pulled from the ${esc(dr.source || 'auction house API')}, ${span} <span class="muted">(${per} snapshots)</span> · newest ${ago(dr.newest)}`;
+}
+function renderDataRange(dr) {
+  state.dataRange = dr;
+  $('#data-range-text').innerHTML = rangeText(dr);
+  const f = dr.filter || { preset: 'all' };
+  $$('#date-preset button').forEach((b) => b.classList.toggle('on', b.dataset.v === f.preset));
+  $('#date-custom').hidden = f.preset !== 'custom';
+  const ban = $('#stale-banner');
+  if (dr.newest && !dr.live) {
+    ban.hidden = false;
+    ban.innerHTML = `⚠ <b>Not live.</b> The newest auction snapshot is from ${fmtWhen(dr.newest)} (${ago(dr.newest)}). Everything here describes the market between ${fmtDay(dr.from)} and ${fmtDay(dr.to)}, not today. Add your Blizzard API key in Setup and turn on background collection to get current prices.`;
+  } else ban.hidden = true;
+}
+const toLocalInput = (ts) => { if (!ts) return ''; const d = new Date(ts * 1000); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+async function setDateRange(range) {
+  const r = await api('settings', { date_range: range });
+  state.status.profile = r.profile;
+  state.data = {};
+  const st = await api('status');
+  state.status = st;
+  renderStatus();
+  loadTab(true);
+  if (state.drawer) loadDrawer();
 }
 
 /* ---------- phone access (Tailscale) ---------- */
@@ -284,6 +320,7 @@ function renderStatus() {
   const profs = p.professions.map((x) => `${esc(profNames[x.id] || '#' + x.id)} ${x.skill}`).join(', ') || 'no professions set';
   $('#context').innerHTML = `${esc(Object.fromEntries(rulesetList(st))[p.ruleset] || 'Ruleset ' + p.ruleset)} · <b>${p.faction === 'horde' ? 'Horde' : 'Alliance'}</b> · <span class="money"><span class="g">${num(p.gold)}</span><i class="g">g</i></span> · ${profs}`;
 
+  if (st.data_range) renderDataRange(st.data_range);
   const home = st.houses.home;
   const age = $('#data-age');
   age.textContent = home.last_ts ? `Prices from ${ago(home.last_ts)} · ${home.snapshots} snapshots` : 'No auction data yet';
@@ -353,6 +390,8 @@ function renderAlerts(list) {
 const loaders = {
   plan: loadPlan,
   gathering: loadGathering,
+  farming: loadFarming,
+  bestiary: loadBestiary,
   crafting: loadCrafting,
   flips: loadFlips,
   trends: loadTrends,
@@ -619,6 +658,9 @@ async function loadGathering(force) {
   });
   $('#leveling').innerHTML = Object.entries(d.leveling).map(([prof, rows]) => `<h4>${esc(prof)}</h4>${rows.length ? `<ol class="small">${rows.slice(0, 5).map((x) => `<li><b>${esc(x.zone)}</b>: ~${num(x.skillups_h)} skill-ups an hour, ${money(x.gold_h)}/h</li>`).join('')}</ol>` : '<p class="muted small">Nothing gives skill-ups at your level here.</p>'}`).join('') || '<p class="muted small">No gathering professions.</p>';
   $('#unlocks').innerHTML = d.unlocks.length ? `<ul class="small">${d.unlocks.map((u) => `<li><b>${esc(u.profession)} ${u.skill}</b> <span class="muted">(+${u.points_away})</span>: ${esc(u.node)}, about ${money(u.value_node)} per node${u.best_zone ? `, most in ${esc(u.best_zone)}` : ''}</li>`).join('')}</ul>` : '<p class="muted small">Nothing new to unlock.</p>';
+  const pnames = Object.fromEntries(state.status.professions.map((x) => [x.id, x.name]));
+  const tr = Object.entries(d.trainers || {});
+  $('#trainers').innerHTML = tr.length ? `<ul class="small">${tr.map(([pid, rows]) => `<li><b>${esc(pnames[pid] || '#' + pid)}</b>: ${rows.map((t) => `${esc(t.name)} <span class="muted">${esc(t.zone)} (${(t.x / 10).toFixed(0)}, ${(t.y / 10).toFixed(0)})</span>`).join(' · ')}</li>`).join('')}</ul><p class="muted small">Ranks: Journeyman (to 150) from skill 50 and level 10, Expert (to 225) from 125 and level 20, Artisan (to 300) from 200 and level 35.</p>` : '<p class="muted small">No trainers known for your professions yet.</p>';
   $('#skin-card').hidden = !d.skinning.length;
   table('skinning', d.skinning, [
     { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>` },
@@ -698,6 +740,8 @@ async function loadVendor(force) {
   const nd = noData();
   if (nd) { $('#vendor-table').innerHTML = `<div class="empty">${nd}</div>`; return; }
   const house = state.house.vendor;
+  if ((state.opts.vendordir || 'sell') === 'buy') return loadVendorBuy(house, force);
+  $('#vendor-intro').textContent = 'Listings cheaper than what a vendor pays for the item. Buy, then sell to any vendor. No risk, no auction house cut.';
   const d = await cached(`vendor:${house}`, `vendor?house=${house}`, force);
   table('vendor', d.rows, [
     { k: 'name', label: 'Item', fmt: (r) => itemCell(r, house) + goneTag(r, house) },
@@ -707,6 +751,160 @@ async function loadVendor(force) {
     { k: 'cost', label: 'Cost', num: true, fmt: (r) => money(r.cost) },
     { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
   ], { defaultSort: { k: 'profit', asc: false }, empty: 'Nothing is listed below vendor price right now. These get bought fast, so check often.' });
+}
+
+// goods an NPC vendor sells that buyers here pay more for (forever-db's vendor lists, proven sales only)
+async function loadVendorBuy(house, force) {
+  $('#vendor-intro').textContent = 'Goods an NPC vendor sells that buyers on this auction house have paid more for. '
+    + 'Buy from the vendor, post at what buyers paid. Only everyday goods (3+ vendors stock them, no herbs or recipes: those come a few at a time), proven sales, about two days of demand.';
+  const d = await cached(`vendorbuy:${house}`, `vendor?dir=buy&house=${house}`, force);
+  const where = (r) => (r.vendors || []).map((v) => `${esc(v.name)}${v.sub ? ` &lt;${esc(v.sub)}&gt;` : ''}, ${esc(v.zone || '?')}`
+    ).slice(0, 2).join('<br>') + (r.vendor_count > 2 ? `<br><span class="muted small">+${r.vendor_count - 2} more vendors</span>` : '');
+  table('vendor', d.rows, [
+    { k: 'name', label: 'Item', fmt: (r) => itemCell(r, house) },
+    { k: 'vendors', label: 'Sold by', fmt: where },
+    { k: 'vendor_price', label: 'Vendor price', num: true, fmt: (r) => money(r.vendor_price) },
+    { k: 'sell_price', label: 'Buyers pay', num: true, fmt: (r) => money(r.sell_price) },
+    { k: 'units', label: 'Units', num: true, fmt: (r) => `${num(r.units)}<div class="sub">${r.sold_per_day != null ? num(Math.round(r.sold_per_day * 10) / 10) + '/day sell' : ''}</div>` },
+    { k: 'cost', label: 'Cost', num: true, fmt: (r) => money(r.cost) },
+    { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
+  ], { defaultSort: { k: 'profit', asc: false }, empty: 'No vendor goods sell for more here right now (proven sales only).' });
+}
+
+/* ---------- farming: gold or XP an hour ---------- */
+const perHour = (v) => v != null ? `${num(Math.round(v))}<span class="muted small">/h</span>` : '—';
+function xpStateText(xs) {
+  if (!xs) return '';
+  const bits = [`Level ${xs.level}`];
+  if (xs.xp_max) bits.push(`${num(xs.xp)} / ${num(xs.xp_max)} XP`);
+  if (xs.rested) bits.push(`<b>${num(xs.rested)} rested XP</b> (kill XP doubled until it's used up)`);
+  if (xs.ts) bits.push(`<span class="muted">from the addon ${ago(xs.ts)}</span>`);
+  else bits.push('<span class="muted">XP and rested come from the addon (log in with it once)</span>');
+  if (xs.measured_kills >= 10 && Math.abs(xs.ratio - 1) > 0.02) bits.push(`<span class="muted">your kills give ${Math.round(xs.ratio * 100)}% of the formula's XP (measured over ${xs.measured_kills})</span>`);
+  return bits.join(' · ');
+}
+function trackButton(id, name) {
+  return `<button class="btn" data-track="${id}" data-track-name="${esc(name)}" title="The addon paths you to the nearest spawn after its next sync (/reload)">Track in game</button>`;
+}
+async function trackCreature(id, name, btn) {
+  try {
+    const r = await api('track', { kind: 'creature', id: Number(id), name });
+    state.status.profile = r.profile;
+    if (btn) { btn.textContent = r.synced ? 'Sent: /reload in game' : 'Saved: sync the addon'; btn.disabled = true; }
+  } catch (e) { if (btn) btn.textContent = e.message; }
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-track]');
+  if (b) { e.stopPropagation(); trackCreature(b.dataset.track, b.dataset.trackName, b); }
+}, true);
+// how a creature meets you: neutral ones won't attack first; the other faction's are PvP-flagged NPCs
+function reactionText(r) {
+  if (r === 'neutral') return ' · <span title="Won\'t attack you first">neutral</span>';
+  if (r === 'Alliance' || r === 'Horde') return ` · <span title="Fights for the ${r}">${r}</span>`;
+  return '';
+}
+
+function dropsText(r, n = 3) {
+  return (r.drops || []).slice(0, n).map((x) => `<span class="q-${esc(x.quality || 'COMMON')}">${esc(x.name)}</span> <span class="muted small">${(x.chance * 100).toFixed(x.chance < 0.01 ? 1 : 0)}%</span>`).join(', ');
+}
+async function loadFarming(force) {
+  const mode = state.opts.farmMode;
+  const lvl = $('#farm-level').value;
+  const q = lvl ? `?level=${lvl}` : '';
+  const d = await cached(`farming:${mode}:${lvl}`, (mode === 'xp' ? 'xp' : mode === 'quests' ? 'quests' : 'farming') + q, force);
+  if (!$('#farm-level').value && d.level) $('#farm-level').placeholder = d.level;
+  if (mode === 'quests') {
+    $('#farming-meta').innerHTML = `${xpStateText(d.xp_state)}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} · <span class="muted">Quests for your faction from forever-db; the addon hides the ones you've done. XP at your level: full until you're 6 levels above a quest, then less.</span>`;
+    table('farming', d.rows, [
+      { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? ` <span class="tag warn">at level ${r.min_level}</span>` : ''}<div class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${(r.giver.x / 10).toFixed(0)}, ${(r.giver.y / 10).toFixed(0)})` : 'started from an object or item'}</div>` },
+      { k: 'level', label: 'Level', num: true, fmt: (r) => `${r.level}<div class="sub">from ${r.min_level}</div>` },
+      { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b>${num(r.xp)}</b>${r.xp < r.xp_full ? `<div class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</div>` : ''}` },
+      { k: 'money', label: 'Money', num: true, fmt: (r) => r.money ? money(r.money) : '—' },
+      { k: 'minutes', label: 'Took players', num: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? `${r.minutes} min<div class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</div>` : '<span class="muted">not measured</span>' },
+      { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => r.xp_h ? num(r.xp_h) : '—' },
+      { k: 'track', label: '', fmt: (r) => r.giver ? trackButton(r.giver.npc, r.giver.name) : '' },
+    ], { defaultSort: { k: 'xp', asc: false }, rowId: (r) => r.id, empty: d.has_data ? 'No quests for your faction around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
+    return;
+  }
+  if (mode === 'xp') {
+    $('#farming-meta').innerHTML = xpStateText(d.xp_state) + (d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : '');
+    table('farming', d.rows, [
+      { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}<div class="sub">${esc(r.zone || '')} · ${r.spawns} spawns</div>` },
+      { k: 'max_level', label: 'Level', num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
+      { k: 'xp', label: 'XP / kill', num: true, fmt: (r) => num(r.xp) },
+      { k: 'kills_h', label: 'Kills / h', num: true, fmt: (r) => `${num(r.kills_h)}<div class="sub">${r.kill_s}s each${r.measured ? ' (measured)' : ''}</div>` },
+      { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => `<b>${num(r.xp_h)}</b>${r.xp_h_rested > r.xp_h ? `<div class="sub">${num(r.xp_h_rested)} with rest</div>` : ''}` },
+      { k: 'to_level', label: 'To level', num: true, sortVal: (r) => d.to_level && r.xp_h ? d.to_level / r.xp_h : null, fmt: (r) => d.to_level && r.xp_h ? hoursText(d.to_level / r.xp_h) : '—' },
+      { k: 'gold_h', label: 'Gold / h too', num: true, fmt: (r) => money(r.gold_h) },
+      { k: 'track', label: '', fmt: (r) => trackButton(r.npc_id, r.name) },
+    ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: 'No creature data yet (forever-db downloads on the next refresh).' });
+    return;
+  }
+  $('#farming-meta').innerHTML = `Level ${d.level}${d.combat && d.combat.kills ? ` · kill speed measured over ${num(d.combat.kills)} kills` : ' · kill speed: level model until the addon has measured 10 of your fights'}`;
+  table('farming', d.rows, [
+    { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b><div class="sub">${esc(r.zone || '')} · ${r.spawns} spawns · ${num(r.kills_recorded)} kills recorded</div>` },
+    { k: 'max_level', label: 'Level', num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
+    { k: 'value_kill', label: 'Per kill', num: true, fmt: (r) => `${money(r.value_kill)}<div class="sub">${money(r.money)} coin${r.money_estimated ? ' (est.)' : ''}</div>` },
+    { k: 'kills_h', label: 'Kills / h', num: true, fmt: (r) => `${num(r.kills_h)}<div class="sub">${r.limited_by}</div>` },
+    { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
+    { k: 'drops', label: 'Best drops', fmt: (r) => dropsText(r) },
+    { k: 'track', label: '', fmt: (r) => trackButton(r.npc_id, r.name) },
+  ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: 'No creature data yet (forever-db downloads on the next refresh).' });
+}
+
+/* ---------- encyclopedia ---------- */
+function bestiaryQuery() {
+  const [sort, then] = ($('#bsort').value || 'ease:gold_h').split(':');
+  const qs = new URLSearchParams({ q: $('#bq').value.trim(), sort, then });
+  for (const [id, k] of [['#blo', 'lo'], ['#bhi', 'hi'], ['#brank', 'rank'], ['#btype', 'type'], ['#bzone', 'zone'], ['#blevel', 'level']]) {
+    if ($(id).value !== '') qs.set(k, $(id).value);
+  }
+  if ($('#bdrops').checked) qs.set('drops', '1');
+  return qs.toString();
+}
+async function loadBestiary(force) {
+  const qs = bestiaryQuery();
+  const d = await cached(`bestiary:${qs}`, `bestiary?${qs}`, force);
+  if ($('#btype').options.length <= 1 && d.types) $('#btype').insertAdjacentHTML('beforeend', d.types.map((t) => `<option>${esc(t)}</option>`).join(''));
+  if ($('#bzone').options.length <= 1 && d.zones) $('#bzone').insertAdjacentHTML('beforeend', d.zones.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join(''));
+  if (!$('#blevel').value) $('#blevel').placeholder = d.level;
+  $('#bestiary-meta').innerHTML = `${num(d.total)} creatures${d.total > d.rows.length ? `, showing the first ${d.rows.length}` : ''} · ${xpStateText(d.xp_state)}`;
+  const then = ($('#bsort').value || '').split(':')[1] || 'gold_h';
+  table('bestiary', d.rows, [
+    { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}${r.rank ? ` <span class="tag ${r.rank === 4 || r.rank === 2 ? 'warn' : ''}">${esc(r.rank_name)}</span>` : ''}<div class="sub">${esc(r.dungeon ? 'Inside ' + r.dungeon : (r.zone || 'unknown zone'))}${r.type ? ' · ' + esc(r.type) : ''}${reactionText(r.reaction)}</div>` },
+    { k: 'max_level', label: 'Level', num: true, fmt: (r) => r.min_level === r.max_level ? (r.max_level ?? '?') : `${r.min_level}–${r.max_level}` },
+    { k: 'ease', label: 'Ease', num: true, fmt: (r) => `<span class="ease ease-${esc(r.ease_label.replace(' ', '-').toLowerCase())}">${esc(r.ease_label)}</span><div class="sub">${r.kill_s}s a kill</div>` },
+    { k: 'value_kill', label: 'Per kill', num: true, fmt: (r) => money(r.value_kill) },
+    { k: 'gold_h', label: 'Gold / h', num: true, fmt: (r) => then === 'gold_h' ? `<b>${money(r.gold_h)}</b>` : money(r.gold_h) },
+    { k: 'xp', label: 'XP / kill', num: true, fmt: (r) => r.xp ? num(r.xp) : '<span class="muted">grey</span>' },
+    { k: 'xp_h', label: 'XP / h', num: true, fmt: (r) => r.xp_h ? `${then === 'xp_h' ? '<b>' : ''}${num(r.xp_h)}${then === 'xp_h' ? '</b>' : ''}${r.xp_h_rested > r.xp_h ? `<div class="sub">${num(r.xp_h_rested)} rested</div>` : ''}` : '—' },
+    { k: 'drops', label: 'Drops', fmt: (r) => dropsText(r) },
+  ], { serverFiltered: true, rowId: (r) => r.npc_id, expand: (r) => { setTimeout(() => loadCreature(r.npc_id), 0); return `<div id="cr-${r.npc_id}" class="creature"><span class="spinner"></span> Loading…</div>`; },
+       empty: d.has_data === false ? 'No creature data yet (forever-db downloads on the next refresh).' : 'No creature matches these filters.' });
+}
+const SRC_LABEL = { rec: ['recorded', 'WoW: Forever kill recordings (20+ kills)'], few: ['few kills', 'WoW: Forever recordings of fewer than 20 kills'], db: ['classic', '1.12 server databases (no Forever recordings yet)'] };
+async function loadCreature(id) {
+  const el = $(`#cr-${id}`);
+  if (!el) return;
+  const lvl = $('#blevel').value;
+  let c;
+  try { c = await api(`creature?id=${id}${lvl ? '&level=' + lvl : ''}`); } catch (e) { el.textContent = e.message; return; }
+  const drops = (c.drops || []).map((x) => `<tr><td><span class="item q-${esc(x.quality || 'COMMON')}" data-item="${x.item_id}">${esc(x.name)}</span>${x.grey ? ' <span class="muted small">vendor</span>' : ''}</td><td class="num">${(x.chance * 100).toFixed(x.chance < 0.01 ? 2 : 1)}%</td><td><span class="tag" title="${esc(SRC_LABEL[x.src]?.[1] || '')}">${esc(SRC_LABEL[x.src]?.[0] || x.src)}</span>${x.of ? ` <span class="muted small">${x.seen}/${x.of}</span>` : ''}</td><td class="num">${money(x.unit)}</td><td class="num">${money(x.value)}</td><td class="num">${money(x.value * c.kills_h)}</td></tr>`).join('');
+  const zones = (c.zones || []).slice(0, 8).map(([, n, k]) => `${esc(n)} <span class="muted small">${k}</span>`).join(' · ');
+  const moves = (c.spells || []).length ? c.spells.map(([s, n]) => `${esc(s)} <span class="muted small">×${n}</span>`).join(' · ') : '<span class="muted">None seen yet. The addon records the spells creatures cast at you (or at anyone you target) and they appear here after a sync.</span>';
+  el.innerHTML = `<div class="grid2">
+    <div>
+      <p>${c.rank_name} · level ${c.min_level === c.max_level ? c.max_level : `${c.min_level}–${c.max_level}`}${c.type ? ` · ${esc(c.type)}${c.family ? ' (' + esc(c.family) + ')' : ''}` : ''}${c.dungeon ? ` · inside ${esc(c.dungeon)}` : ''}${reactionText(c.reaction)}</p>
+      <p><b>Coin</b> ${money(c.money)}${c.money_range ? ` <span class="muted small">(${money(c.money_range[0])}–${money(c.money_range[1])})</span>` : ' <span class="muted small">(estimate for its level)</span>'} · <b>per kill</b> ${money(c.value_kill)} · <b>${money(c.gold_h)}/h</b> at ${num(c.kills_h)} kills an hour (${c.limited_by})</p>
+      <p><b>XP</b> ${c.xp ? `${num(c.xp)} a kill · ${num(c.xp_h)}/h${c.xp_h_rested > c.xp_h ? ` (${num(c.xp_h_rested)}/h while rested)` : ''}` : 'none at this level (grey)'} · <b>${esc(c.ease_label)}</b>: ${c.fight_s}s fights, ${c.kill_s}s a kill with looting and walking</p>
+      <p><b>Lives in</b> ${zones || '—'}${c.respawn_s ? ` · respawns in about ${Math.round(c.respawn_s / 60)} min` : ''}</p>
+      ${c.note ? `<p class="muted">📌 ${esc(c.note)}</p>` : ''}
+      <p><b>Moves seen</b> ${moves}</p>
+      <p>${trackButton(c.npc_id, c.name)} <a class="btn ghost" href="https://www.wowhead.com/classic/npc=${c.npc_id}" target="_blank" rel="noopener noreferrer" title="Opens Wowhead's page (3D model viewer) in your browser">Wowhead ↗</a> <span class="muted small">Rotatable 3D model: the addon's Encyclopedia tab.</span></p>
+    </div>
+    <div><table class="small"><thead><tr><th>Drop</th><th class="num">Chance</th><th>Source</th><th class="num">Each</th><th class="num">Per kill</th><th class="num">Per hour</th></tr></thead><tbody>${drops || '<tr><td colspan="6" class="muted">No drop data.</td></tr>'}</tbody></table>
+    ${c.world_value ? `<p class="muted small">Plus random green+ world drops worth about ${money(c.world_value)} a kill at this level (pooled over every recorded kill nearby).</p>` : ''}</div>
+  </div>`;
 }
 
 /* ---------- arbitrage ---------- */
@@ -841,7 +1039,7 @@ async function loadTrends(force) {
   const rec = d.track_record || {};
   $('#signal-legend').innerHTML = Object.entries(SIGNALS).map(([k, [l, t]]) => {
     const r = rec[k];
-    const record = r && r.n ? `<div class="record">Track record on your auction house: worked ${r.hits} of ${r.n} times (${Math.round(r.rate * 100)}%), average move a day later ${pct(r.avg_move)}.</div>` : '';
+    const record = r && r.n ? `<div class="record">Track record on your auction house: worked ${r.hits} of ${r.n} times (${Math.round(r.rate * 100)}%), typical (median) price move a day later ${pct(r.median_move)}.</div>` : '';
     return `<dt><b>${esc(l)}</b></dt><dd>${esc(t)}${record}</dd>`;
   }).join('') + '<dt></dt><dd class="muted small">"Worked" means the price moved 3%+ the way the pattern suggested within a day. Patterns are logged automatically, so this fills in over the days the app runs.</dd>';
 
@@ -877,6 +1075,7 @@ async function loadMarket(force) {
   const thin = state.marketThin ? 1 : 0;
   const d = await cached(`market:${house}:${chip}:${q}:${thin}`, `market?house=${house}&tz=${TZ}&chip=${chip}&thin=${thin}&q=${encodeURIComponent(q)}`, force);
   const wl = new Set(state.status.profile.watchlist);
+  $('#market-holidays').innerHTML = (d.holidays || []).length ? `🎉 ${d.holidays.map((h) => `<b>${esc(h.name)}</b> ${h.now ? `on now${h.end ? `, until ${new Date(h.end * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' })}` : ''}` : `from ${new Date(h.start * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' })}${h.end ? ` (${Math.round((h.end - h.start) / 86400)} days)` : ''}`}`).join(' · ')} <span class="muted small" title="From the game's own holiday calendar (forever-db). Forever may run events on its own dates.">game calendar</span>` : '';
   $('#market-chips').innerHTML = Object.entries(MARKET_CHIPS).map(([k, l]) => `<button class="chip ${chip === k ? 'on' : ''}" data-mkt="${k}">${l}${k === 'watch' ? `<b>${wl.size}</b>` : ''}</button>`).join('')
     + `<label class="check small" style="margin-left:8px" title="Single-listing gear: its 'price' is one seller's ask, so changes there aren't market moves"><input type="checkbox" id="mkt-thin" ${thin ? 'checked' : ''}> include thin items</label>`
     + `<span class="muted small" style="margin-left:auto">Showing ${num(d.rows.length)} of ${num(d.total)}</span>`;
@@ -1217,10 +1416,16 @@ function renderDrawer() {
     return `<div>${sigBadge(s)} ${esc(s.text)}.${extra}</div>`;
   }).join('') || (st.points ? '' : '<div class="muted">Not enough history for pattern detection yet.</div>');
   $$('#d-interval button').forEach((b) => b.classList.toggle('on', b.dataset.v === dr.interval));
-  $$('#d-house button').forEach((b) => b.classList.toggle('on', b.dataset.v === dr.house));
-  $('#d-other-label').textContent = d.other_house === 'blackwater' ? 'Blackwater AH' : fac;
+  const hn = d.house_names || {};
+  $$('#d-house button').forEach((b) => { b.classList.toggle('on', b.dataset.v === dr.house); if (hn[b.dataset.v]) b.textContent = hn[b.dataset.v]; });
+  $$('#d-compare [data-l]').forEach((l) => { if (hn[l.dataset.l]) l.textContent = hn[l.dataset.l].replace(' AH', ''); });
+  $$('#d-compare input').forEach((i) => { i.closest('label').hidden = i.dataset.h === dr.house; });
+  $$('#d-book-house button').forEach((b) => { if (hn[b.dataset.v]) b.textContent = hn[b.dataset.v].replace(' AH', ''); });
+  $('#d-range').innerHTML = d.data_range ? `${rangeText(d.data_range, true)}${d.data_range.filter && d.data_range.filter.preset !== 'all' ? ' <span class="tag">date filter on</span>' : ''}` : '';
+  renderWhere(d);
   renderChart();
-  renderBook(d.order_book, d.book_total);
+  dr.bookHouse = dr.bookHouse && d.compare?.[dr.bookHouse] ? dr.bookHouse : dr.house;
+  renderBookFor(d, dr.bookHouse);
   renderItemAlerts();
   hourProfile($('#d-profile'), d.profile, '');
 }
@@ -1346,17 +1551,43 @@ function renderChart() {
       }
     });
   }
-  if ($('#d-other').checked && iv !== '1d') {
-    const other = bucketize(d.other_points, iv === '6h' ? 21600 : 0);
+  const HOUSE_COLOR = { home: '#fb923c', other: '#38bdf8', blackwater: '#f472b6' };
+  if (d.house_names?.home?.startsWith('Alliance')) { HOUSE_COLOR.home = '#38bdf8'; HOUSE_COLOR.other = '#fb923c'; }
+  $$('#d-compare input').forEach((inp) => {
+    const h = inp.dataset.h;
+    if (!inp.checked || h === dr.house || !d.compare?.[h]) return;
+    const other = bucketize(d.compare[h].points, iv === '6h' ? 21600 : iv === '1d' ? 86400 : 0);
     if (other.length > 1) {
-      chart.addLineSeries({ color: '#f472b6', lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Dashed, priceFormat, lastValueVisible: false, priceLineVisible: false })
+      chart.addLineSeries({ color: HOUSE_COLOR[h], lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Dashed, priceFormat, lastValueVisible: false, priceLineVisible: false })
         .setData(other.map((b) => ({ time: b.time, value: b.close })));
-      legend.push(['#f472b6', $('#d-other-label').textContent]);
+      legend.push([HOUSE_COLOR[h], d.compare[h].label]);
     }
-  }
+  });
   chart.timeScale().fitContent();
   $('#d-legend').innerHTML = legend.map(([c, l]) => `<span><i style="background:${c}"></i>${esc(l)}</span>`).join('') +
     (iv === '1d' ? '<span class="muted">Daily candles use UTC days and are kept for a year.</span>' : '<span class="muted">Times are your local time.</span>');
+}
+
+function renderBookFor(d, house) {
+  const c = d.compare?.[house];
+  $$('#d-book-house button').forEach((b) => b.classList.toggle('on', b.dataset.v === house));
+  if (!c) { renderBook(d.order_book, d.book_total); return; }
+  $('#d-book-ts').textContent = c.listings_ts ? `${c.label}, snapshot of ${fmtWhen(c.listings_ts)}` : c.label;
+  renderBook(c.book, c.book_total);
+}
+
+function renderWhere(d) {
+  const w = d.sell_where, el = $('#d-where');
+  if (!w) { el.hidden = true; return; }
+  el.hidden = false;
+  el.className = `d-where ${w.tone || ''}`;
+  const hn = d.house_names || {};
+  const row = (label, x) => !x ? '' : `<tr><td>${esc(label)}</td><td>${x.price ? money(x.price) : '—'}</td><td>${x.sold_per_day != null ? perDay(x.sold_per_day) : '<span class="muted">not watched yet</span>'}</td><td>${x.sales != null ? num(x.sales) : '—'}</td><td>${x.expected_sold != null ? `${Math.round(100 * (x.sell_through || 0))}%` : '—'}</td><td>${x.value != null ? money(x.value) : '—'}</td><td>${num(x.listed || 0)}</td></tr>`;
+  const o = w.other;
+  el.innerHTML = `<b>Where to sell${w.units > 1 ? ` your ${num(w.units)}` : ''}:</b> ${esc(w.verdict)}
+    <table><thead><tr><th></th><th>List at</th><th>Sold / day</th><th title="Hours with sales in the date range">Sales seen</th><th title="Chance a posting sells within ${w.hours}h (cautious sales rate, cheaper listings go first)">Sells in ${w.hours}h</th><th title="Expected net within ${w.hours}h after the cut and lost deposits">Expected</th><th>Listed now</th></tr></thead>
+    <tbody>${row(hn.home || 'Your faction', w.home)}${row(hn.blackwater || 'Blackwater', w.blackwater)}</tbody></table>
+    ${o && (o.price || o.sold_per_day) ? `<div class="muted small">${esc(hn.other || 'Other faction')}: ${o.price ? money(o.price) : 'not listed'}${o.sold_per_day ? `, ${perDay(o.sold_per_day)} sold` : ''}. Blackwater buyers are mostly the other faction, so its prices cap what Blackwater pays. Shown for comparison only.</div>` : ''}`;
 }
 
 function renderBook(book, total) {
@@ -1445,6 +1676,11 @@ function wire() {
     };
   });
   $('#btn-party-add').onclick = addPartyMember;
+  let bTimer = null;
+  ['#bq', '#blo', '#bhi', '#brank', '#btype', '#bzone', '#bdrops', '#bsort', '#blevel'].forEach((id) => {
+    $(id).addEventListener(id === '#bq' ? 'input' : 'change', () => { clearTimeout(bTimer); bTimer = setTimeout(() => loadTab(), id === '#bq' ? 300 : 0); });
+  });
+  $('#farm-level').addEventListener('change', () => loadTab());
   $('#login-form').onsubmit = submitLogin;
   $('#f-remote').onchange = () => remoteAction('enable', { on: $('#f-remote').checked });
   $('#btn-remote-password').onclick = () => remoteAction('password', { password: $('#remote-password').value });
@@ -1511,10 +1747,31 @@ function wire() {
   };
   $('#d-house').onclick = (e) => {
     const b = e.target.closest('button'); if (!b || !state.drawer) return;
-    state.drawer.house = b.dataset.v; loadDrawer();
+    state.drawer.house = b.dataset.v; state.drawer.bookHouse = b.dataset.v; loadDrawer();
+  };
+  $('#d-book-house').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b || !state.drawer?.data) return;
+    state.drawer.bookHouse = b.dataset.v; renderBookFor(state.drawer.data, b.dataset.v);
+  };
+  $('#d-compare').onchange = () => state.drawer && renderChart();
+  $('#date-preset').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.v === 'custom') {
+      $('#date-custom').hidden = false;
+      const dr = state.dataRange || {};
+      $('#date-from').value = toLocalInput(dr.filter?.from || dr.from);
+      $('#date-to').value = toLocalInput(dr.filter?.to || dr.to);
+      $$('#date-preset button').forEach((x) => x.classList.toggle('on', x === b));
+      return;
+    }
+    setDateRange({ preset: b.dataset.v });
+  };
+  $('#date-apply').onclick = () => {
+    const f = $('#date-from').value, t = $('#date-to').value;
+    setDateRange({ preset: 'custom', from: f ? Math.floor(new Date(f) / 1000) : null, to: t ? Math.floor(new Date(t) / 1000) : null });
   };
   $('#d-vol').onclick = (e) => { const b = e.target.closest('button'); if (b) { store('wowgold.vol', b.dataset.v); renderChart(); } };
-  ['#d-ma', '#d-min', '#d-other'].forEach((s) => { $(s).onchange = () => state.drawer && renderChart(); });
+  ['#d-ma', '#d-min'].forEach((s) => { $(s).onchange = () => state.drawer && renderChart(); });
 }
 
 async function appAction(action) {

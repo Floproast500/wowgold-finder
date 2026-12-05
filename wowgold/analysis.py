@@ -231,6 +231,67 @@ def flips(m, items, s, cut, blackwater=False):
     return _clean(out)
 
 
+# ---- 1b. From a vendor to the auction house ---------------------------------------------------
+
+VENDOR_BUY_DAYS = 2  # buy what sells in about two days (cautious rate), then go back for more
+# forever-db lists who sells what, but not the price in tokens or the stock: goods only one or
+# two vendors carry are often special (Darkmoon Faire stalls, token vendors, limited recipes).
+# Goods three or more vendors carry are ordinary, unlimited, for the gold price the game lists.
+# Herbs and recipes are the exception: vendors that carry them sell a few at a time.
+MIN_VENDORS = 3
+LIMITED_SUPPLY = {("Trade Goods", "Herb"), ("Recipe", None)}
+
+
+def vendor_buys(m, items, s, vendors, cut, blackwater=False):
+    """Items an NPC vendor sells (forever-db) that buyers on this auction house pay more for:
+    buy from the vendor, post at what buyers have actually paid (proven sales only), after the
+    cut and the deposit. vendors: {item_id: [vendor places friendly to you]}. Only goods that at
+    least MIN_VENDORS vendors carry (ordinary stock at the listed gold price), not herbs or
+    recipes (limited supply) and not goods that cost under a copper each."""
+    budget, min_profit, min_roi = _filters(s)
+    out = []
+    for iid, places in vendors.items():
+        it = items.get(iid) or {}
+        pp = it.get("purchase_price")
+        key = str(iid)
+        if (not pp or len(places) < MIN_VENDORS or m.evidence(key) != "sold"
+                or (it.get("item_class"), it.get("item_subclass")) in LIMITED_SUPPLY
+                or (it.get("item_class"), None) in LIMITED_SUPPLY):
+            continue
+        buy = pp / max(1, it.get("purchase_quantity") or 1)
+        if buy < 1:
+            continue
+        price, _ev = m.sale_price(key)
+        rate = m.rate_lower(key)
+        if not price or not rate:
+            continue
+        dep = _deposit(iid, items, s, blackwater)
+        units = math.floor(rate * VENDOR_BUY_DAYS)
+        if buy > 0:
+            units = min(units, int(budget // (buy + dep)))
+        if units <= 0:
+            continue
+        hours = units / rate * 24
+        dep_loss = units * dep * _relists(hours, s)
+        unit_net = price * (1 - cut) - buy
+        profit = units * unit_net - dep_loss
+        cost = units * buy
+        if unit_net <= 0 or profit < min_profit or (cost and profit / cost < min_roi):
+            continue
+        row = _base(key, iid, items)
+        row.update({
+            "units": units, "vendor_price": round(buy), "sell_price": round(price), "cost": round(cost),
+            "profit": round(profit), "roi": profit / cost if cost else None, "deposit": round(dep_loss),
+            "sold_per_day": m.sold_per_day.get(key), "days_to_sell": _days_to_sell(units, rate),
+            "listed": m.quantity(key), "min_price": m.min_price(key), "verified": True,
+            "vendors": places[:4], "vendor_count": len(places),
+            **_evidence_fields(m, key),
+        })
+        out.append(row)
+    out.sort(key=lambda r: r["profit"], reverse=True)
+    return _clean(out)
+
+
 # ---- 2. Vendor flips: listings cheaper than a vendor pays -----------------------------------
 
 def vendor_flips(m, items, s):
@@ -813,4 +874,85 @@ def writs(m, items, s, model):
         })
         out.append(row)
     out.sort(key=lambda r: r["total"] if r["total"] is not None else 1e18)
+    return out
+
+
+# ---- where to sell: your faction's auction house or Blackwater ---------------------------
+
+SELL_HOURS = 48  # how long a posting gets to sell in the comparison
+
+
+def _post_outcome(m, key, iid, items, s, cut, blackwater, units, hours=SELL_HOURS):
+    """What posting `units` at one house is likely to bring within `hours`: list price (just
+    under the competition, never above what buyers really pay), how many sell (cautious sales
+    rate, bursty demand, the units listed below yours go first) and the net after the cut and
+    the deposits of postings that expire."""
+    from . import planner
+    price, ev = m.sale_price(key)
+    if not price:
+        return {"evidence": ev, "price": None, "listed": m.quantity(key), "listings": len(m.ladders.get(key, ())),
+                "sold_per_day": m.sold_per_day.get(key), "exposure_h": round(m.exposure_h.get(key, 0), 1)}
+    rate = m.rate_lower(key)
+    ahead = m.queue_ahead(key, price)
+    feed = m.feed_of.get(key, "items" if ":" in key else "commodities")
+    sold = planner.expected_sold(units, ahead, rate or 0, m.phi.get(feed, 3.0), hours) if rate else 0.0
+    dep = _deposit(iid, items, s, blackwater)
+    net = price * (1 - cut)
+    value = sold * net - (units - sold) * dep  # unsold units are still yours; their deposit is gone
+    info = m.sold.get(key) or {}
+    return {"evidence": ev, "price": round(price), "net_unit": round(net), "cut": cut, "deposit": round(dep),
+            "ahead": ahead, "rate": round(rate, 2) if rate is not None else None,
+            "sold_per_day": m.sold_per_day.get(key), "sold_price": m.sold_price.get(key),
+            "sales": info.get("events", 0), "units_sold": info.get("units", 0),
+            "exposure_h": round(m.exposure_h.get(key, 0), 1), "listed": m.quantity(key),
+            "listings": len(m.ladders.get(key, ())), "expected_sold": round(sold, 2),
+            "sell_through": round(sold / units, 2) if units else 0, "value": round(value),
+            "per_unit": round(value / units) if units else 0}
+
+
+def money_text(c):
+    """Copper as 1g 23s 45c (the way the game writes it)."""
+    c = int(round(c or 0))
+    sign, c = ("-" if c < 0 else ""), abs(c)
+    g, sv, cc = c // 10000, c // 100 % 100, c % 100
+    parts = ([f"{g}g"] if g else []) + ([f"{sv}s"] if sv else []) + ([f"{cc}c"] if cc or not (g or sv) else [])
+    return sign + " ".join(parts)
+
+
+def sell_where(markets, items, s, key, units=1, faction_name="Horde"):
+    """Is it worth selling at Blackwater? Compares one posting of `units` at your faction's
+    house and at Blackwater (do Blackwater auctions of this item actually sell, at what price,
+    after its bigger cut and deposit), and shows the other faction's price for context:
+    Blackwater's buyers are mostly the other faction, so its prices cap Blackwater's."""
+    iid = int(str(key).split(":")[0])
+    home, bw, other = markets.get("home"), markets.get("blackwater"), markets.get("other")
+    out = {"units": units, "hours": SELL_HOURS}
+    if home:
+        out["home"] = _post_outcome(home, key, iid, items, s, s["faction_cut"], False, units)
+    if bw:
+        out["blackwater"] = _post_outcome(bw, key, iid, items, s, s["blackwater_cut"], True, units)
+    if other:
+        out["other"] = {"price": other.mv.get(key), "min_price": other.min_price(key), "listed": other.quantity(key),
+                        "sold_per_day": other.sold_per_day.get(key), "sold_price": other.sold_price.get(key),
+                        "evidence": other.evidence(key)}
+    h, b = out.get("home") or {}, out.get("blackwater") or {}
+    hv, bv = h.get("value"), b.get("value")
+    if b.get("evidence") == "no-sales":
+        verdict, tone = (f"Don't bother with Blackwater: it was listed there for {round(b.get('exposure_h') or 0)}h "
+                         f"and nobody bought it."), "bad"
+    elif b.get("price") is None or not b.get("rate"):
+        verdict, tone = ("Blackwater: no proven sales of this item yet, so there's no telling whether it sells "
+                         "there. Sell at the " + faction_name + " auction house."), "neutral"
+    elif hv is None or (h.get("rate") or 0) == 0:
+        verdict, tone = (f"Blackwater: it does sell there (about {b['sold_per_day']:.1f} a day at "
+                         f"~{money_text(b['price'])}) and not at the {faction_name} auction house."), "good"
+    elif bv > hv * 1.05 and bv - hv >= 100:
+        verdict, tone = (f"Worth selling at Blackwater: expect {money_text(bv)} there vs {money_text(hv)} at the "
+                         f"{faction_name} auction house within {SELL_HOURS}h, after its {round(s['blackwater_cut'] * 100)}% "
+                         f"cut and deposit."), "good"
+    else:
+        verdict, tone = (f"Sell at the {faction_name} auction house: expect {money_text(hv)} there vs "
+                         f"{money_text(bv)} at Blackwater within {SELL_HOURS}h (Blackwater takes "
+                         f"{round(s['blackwater_cut'] * 100)}% and a bigger deposit)."), "neutral"
+    out["verdict"], out["tone"] = verdict, tone
     return out

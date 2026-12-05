@@ -33,7 +33,7 @@ PBS_BASE = f"https://github.com/astral-sh/python-build-standalone/releases/downl
 LINUX_ASSET = f"cpython-{PY_VERSION}+{PBS_TAG}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
 
 APP_FILES = ["run.py", "README.md", "START HERE.txt", "WoWGold.bat", "WoWGold.sh", "Install.bat"]
-APP_DIRS = ["wowgold", "web", "addon", "installer", "private"]
+APP_DIRS = ["wowgold", "web", "addon", "installer", "private", "snapshot"]  # snapshot: dated price history
 # files from data/ that ship as a starting copy (never your settings, key or price history)
 DATA_FILES = ["node_spots.json"]
 TOP = "WoWGold-Finder"

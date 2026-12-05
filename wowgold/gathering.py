@@ -520,7 +520,7 @@ def skinning(geo, members, skill, skinners, prices, kill_rate, level):
             per_skin = sum(ch * prices.unit(iid)[0] for iid, ch in geo["skins"].get(nid, ()))
             per_skin += sum(ch * q * prices.unit(iid)[0] for iid, ch, q in pristine)
             mobs.append({"name": npc["name"], "level": lv, "spawns": n, "value_skin": round(per_skin),
-                         "color": skill_color("Skinning", req, skill)})
+                         "color": skill_color("Skinning", req, skill), "npc_id": nid, "required": req})
             total += n
             value += n * per_skin
         if not mobs or total < 5:

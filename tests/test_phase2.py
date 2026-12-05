@@ -187,15 +187,29 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(out["totals"]["play_minutes"], 90 - 2 * planner.BLACKWATER_TRIP)
 
     def test_calibration_from_quest_results(self):
-        self.assertEqual(planner.calibration({"flip": {"n": 2, "estimated": 100, "actual": 50}}), {})
-        f = planner.calibration({"flip": {"n": 5, "estimated": 1000, "actual": 600},
+        self.assertEqual(planner.calibration({"farm": {"n": 2, "estimated": 100, "actual": 50}}), {})
+        f = planner.calibration({"farm": {"n": 5, "estimated": 1000, "actual": 600},
                                  "gather": {"n": 4, "estimated": 100, "actual": 1000}})
-        self.assertAlmostEqual(f["flip"], 0.6)
+        self.assertAlmostEqual(f["farm"], 0.6)
         self.assertEqual(f["gather"], planner.CALIBRATE_RANGE[1])  # capped
-        t = task(1, 1000, 500)
+        t = task(1, 1000, 500, kind="farm")
         planner.calibrate([t], f)
         self.assertAlmostEqual(t["expected"], 300)
         self.assertEqual(t["calibration"], 0.6)
+
+    def test_trades_are_not_calibrated_by_quest_ends(self):
+        """A flip's money arrives after the quest ends (the auction sells later), so its result
+        at the end is about 0: that must not scale every flip down to the floor (it did)."""
+        self.assertEqual(planner.calibration({"flip": {"n": 5, "estimated": 2465, "actual": 0},
+                                              "vendor": {"n": 3, "estimated": 300, "actual": 0}}), {})
+
+    def test_quests_closed_within_minutes_dont_calibrate(self):
+        from wowgold import addon
+        db = DB(Path(tempfile.mkdtemp()) / "q.db")
+        db.kv_set("quest_results", [{"kind": "gather", "est": 1000, "actual": 0, "minutes": 1}] * 5
+                  + [{"kind": "gather", "est": 1000, "actual": 900, "minutes": 40}] * 3)
+        f = planner.calibration(addon.quest_stats(db))
+        self.assertAlmostEqual(f["gather"], 0.9)
 
     def test_tasks_from_rows(self):
         rows = {"flips": {"home": [{"key": "2770", "item_id": 2770, "name": "Copper Ore", "units": 10, "buy_up_to": 20,

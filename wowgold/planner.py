@@ -287,13 +287,25 @@ CALIBRATE_MIN = 3             # finished quests of a kind before their results a
 CALIBRATE_RANGE = (0.3, 1.5)  # never trust results more than this far from the estimate
 
 
+# Quests whose result is known when you finish them: what you gathered or looted is in your
+# bags. A trade's money arrives later (an auction sells, the mail comes), so its "actual" at
+# the end of the quest is always about 0 and would wrongly scale every trade down.
+MEASURED_KINDS = ("gather", "farm")
+CALIBRATE_MIN_MINUTES = 5     # quests closed within minutes were abandoned or misclicked
+
+
 def calibration(stats):
-    """{kind: actual / estimated} from finished in-game quests (addon results)."""
+    """{kind: actual / estimated} from finished in-game quests (addon results), for the kinds
+    whose result can be measured when the quest ends, from quests that ran long enough."""
     out = {}
     for kind, s in (stats or {}).items():
-        if s.get("n", 0) >= CALIBRATE_MIN and s.get("estimated", 0) > 0:
+        if kind not in MEASURED_KINDS:
+            continue
+        n, est, act = s.get("cal_n", s.get("n", 0)), s.get("cal_est", s.get("estimated", 0)), \
+            s.get("cal_actual", s.get("actual", 0))
+        if n >= CALIBRATE_MIN and est > 0:
             lo, hi = CALIBRATE_RANGE
-            out[kind] = min(hi, max(lo, s["actual"] / s["estimated"]))
+            out[kind] = min(hi, max(lo, act / est))
     return out
 
 

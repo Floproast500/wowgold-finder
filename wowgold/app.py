@@ -6,13 +6,15 @@ per user.
 """
 import collections
 import json
+import os
 import threading
 import time
 import traceback
 import urllib.parse
 
-from . import (addon, alerts, analysis, auctions, config, farming, foreverdb, gathering, localnodes, planner, service,
-               staticdata, terrain, trends)
+from . import (addon, alerts, analysis, auctions, bestiary, config, farming, foreverdb, gathering, localnodes, planner, service,
+               snapshot,
+               staticdata, terrain, trends, world)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -45,6 +47,13 @@ analysis.GATHERABLE.update(gathering.gatherable_item_ids())
 
 class App:
     def __init__(self):
+        # first start: no database yet -> the price history that ships with the app (dated, so
+        # it never passes for live prices). Tests only use one they point to themselves.
+        if not os.environ.get("WOWGOLD_TESTING") or os.environ.get("WOWGOLD_SNAPSHOT_DIR"):
+            try:
+                snapshot.restore_if_missing(config.DB_PATH)
+            except Exception:  # noqa: BLE001 - an empty database still works
+                traceback.print_exc()
         self.db = DB(config.DB_PATH)
         self.job = Job()
         self._cache = collections.OrderedDict()  # small LRU of computed analyses
@@ -434,11 +443,49 @@ class App:
                 self._inflight.pop(key, None)
             return val
 
+    def window(self, p, hid):
+        """(since, until) of the date filter for one house; (None, None) = the usual windows up
+        to the newest snapshot. Presets count back from the newest snapshot, not from now, so
+        an old copy of the data still shows its last days instead of nothing."""
+        dr = p.get("date_range") or {}
+        preset = dr.get("preset") or "all"
+        if preset == "custom":
+            return dr.get("from"), dr.get("to")
+        days = config.DATE_PRESETS.get(preset)
+        if not days:
+            return None, None
+        newest = self._snapshot_ts(p["region"], hid) or time.time()
+        return int(newest - days * 86400), None
+
+    def provenance(self, p, now=None):
+        """Where every number comes from: the snapshots (and their dates) each auction house's
+        data covers within the date filter, and how old the newest one is, so a copy of the
+        data from last week never passes for live prices."""
+        now = now or time.time()
+        houses, lo, hi, newest = {}, None, None, None
+        for label, hid in config.houses_for(p, other=True).items():
+            since, until = self.window(p, hid)
+            r = self.db.one("SELECT MIN(ts), MAX(ts), COUNT(DISTINCT ts) FROM snapshots WHERE region=? AND house_id=? "
+                            "AND ts>=? AND ts<=?", (p["region"], hid, since or 0, until or 2 ** 40))
+            last = self._snapshot_ts(p["region"], hid) or None
+            houses[label] = {"from": r[0], "to": r[1], "snapshots": r[2] or 0, "newest": last}
+            if r[0]:
+                lo = r[0] if lo is None else min(lo, r[0])
+                hi = r[1] if hi is None else max(hi, r[1])
+            if last:
+                newest = last if newest is None else max(newest, last)
+        age = (now - newest) if newest else None
+        return {"filter": p.get("date_range") or {"preset": "all"}, "from": lo, "to": hi, "newest": newest,
+                "age_s": int(age) if age is not None else None,
+                "live": age is not None and age < config.LIVE_SECONDS,
+                "listings_ts": newest, "houses": houses, "source": "Blizzard auction house API"}
+
     def market(self, p, house_label):
         hid = config.houses_for(p, other=True)[house_label]
         ts = self._snapshot_ts(p["region"], hid)
-        return self.cached(("market", p["region"], hid, ts, p["history_days"]),
-                           lambda: auctions.Market(self.db, p["region"], hid, p["history_days"]))
+        since, until = self.window(p, hid)
+        return self.cached(("market", p["region"], hid, ts, p["history_days"], since, until),
+                           lambda: auctions.Market(self.db, p["region"], hid, p["history_days"], since, until))
 
     @staticmethod
     def cut_for(p, house_label):
@@ -457,6 +504,39 @@ class App:
 
     def run_vendor(self, p, house_label):
         return analysis.vendor_flips(self.market(p, house_label), self.items(), p)
+
+    def vendor_places(self, faction):
+        """{item_id: [{npc, name, sub, zone, map_id, x, y}]}: the vendors that sell each item
+        (forever-db) and will trade with you (your faction's or everyone's), where they stand."""
+        me = "A" if faction == "alliance" else "H"
+
+        def compute():
+            zone_names = dict(self.db.rows("SELECT map_id, name FROM zones"))
+            npcs = {}
+            for nid, name, sub, fac in self.db.rows("SELECT id, name, sub, fac FROM creatures WHERE fac=? OR fac='AH'", (me,)):
+                npcs[nid] = {"npc": nid, "name": name, "sub": sub}
+            spots = {}
+            for nid, mid, n, x, y in self.db.rows("SELECT npc_id, map_id, COUNT(*), MIN(x), MIN(y) FROM creature_spawns "
+                                                   "GROUP BY npc_id, map_id"):
+                if nid in npcs and (nid not in spots or n > spots[nid][1]):
+                    spots[nid] = (mid, n, x, y)
+            out = collections.defaultdict(list)
+            for iid, nid in self.db.rows("SELECT item_id, npc_id FROM vendor_items"):
+                v = npcs.get(nid)
+                if v and nid in spots:
+                    mid, _n, x, y = spots[nid]
+                    out[iid].append(dict(v, map_id=mid, zone=zone_names.get(mid), x=x, y=y))
+            return dict(out)
+        return self.cached(("vendor_places", faction, json.dumps(self.db.kv_get("foreverdb_meta"))), compute, keep=16)
+
+    def run_vendor_buy(self, p, house_label):
+        """Buy from an NPC vendor, sell on the auction house (proven sales only)."""
+        m = self.market(p, house_label)
+        bw = house_label == "blackwater"
+        return self.cached(("vendor_buy", p["region"], house_label, m.ts, m.since, m.until, p["faction"],
+                            json.dumps(analysis._filters(p)), p["faction_cut"], p["blackwater_cut"]),
+                           lambda: analysis.vendor_buys(m, self.items(), p, self.vendor_places(p["faction"]),
+                                                        p["blackwater_cut"] if bw else p["faction_cut"], bw))
 
     def run_arbitrage(self, p):
         home, bw = self.market(p, "home"), self.market(p, "blackwater")
@@ -573,6 +653,116 @@ class App:
                     "foreverdb": self.db.kv_get("foreverdb_meta")}
         return self.cached(key, compute)
 
+    # ---- encyclopedia of creatures and the XP view ----------------------------------------
+    def bestiary_data(self):
+        meta = json.dumps(self.db.kv_get("foreverdb_meta"))
+        spells = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(n), 0) FROM mob_spells", default="0")
+        return self.cached(("bestiary", meta, spells), lambda: bestiary.load(self.db), keep=16)
+
+    def _valuer(self, p):
+        m = self.market(p, "home")
+        return self.cached(("valuer", p["region"], m.ts, m.since, m.until, p["faction_cut"],
+                            json.dumps(self.db.kv_get("foreverdb_meta"))),
+                           lambda: bestiary.Valuer(m, self.items(), p["faction_cut"], self.mob_data()))
+
+    def xp_state(self, p):
+        """Your level, XP and rested pool (from the addon; the profile's level otherwise) and how
+        your real kills compare with the XP formula."""
+        st = self.db.kv_get("xp_state") or {}
+        level = st.get("level") or (p.get("character") or {}).get("level") or 1
+        cal = self.db.kv_get("xp_calibration") or {}
+        ratio = cal.get("ratio") if (cal.get("kills") or 0) >= 10 else 1.0
+        return {"level": int(level), "xp": st.get("xp"), "xp_max": st.get("xp_max"), "rested": st.get("rested") or 0,
+                "resting": st.get("resting"), "ts": st.get("ts"), "ratio": round(ratio or 1.0, 3),
+                "measured_kills": cal.get("kills") or 0}
+
+    def run_bestiary(self, p, q="", lo=None, hi=None, rank=None, zone=None, kind=None, sort="ease", then="gold_h",
+                     level=None, has_drops=False):
+        xs = self.xp_state(p)
+        level = int(level or xs["level"])
+        combat = self.db.kv_get("combat_stats")
+        key = ("bestiary-list", p["region"], self.market(p, "home").ts, level, q, lo, hi, rank, zone, kind, sort, then,
+               has_drops, p["faction"], p["faction_cut"], p["node_competition"], json.dumps(combat, sort_keys=True),
+               json.dumps(xs, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")))
+
+        def compute():
+            data = self.bestiary_data()
+            out = bestiary.browse(data, self._valuer(p), self.geo(), p, level, q, lo, hi, rank, zone, kind, sort,
+                                  then, combat, xs["ratio"], xs["rested"], has_drops=has_drops)
+            types = sorted({c["type"] for c in data["creatures"].values() if c["type"]})
+            zones = sorted({(mid, (self.geo()["zones"].get(mid) or {}).get("name")) for c in data["creatures"].values()
+                            for mid in (data["spawns"].get(c["id"]) or {}) if (self.geo()["zones"].get(mid) or {}).get("name")},
+                           key=lambda z: z[1])
+            return {**out, "xp_state": xs, "types": types, "zones": [list(z) for z in zones],
+                    "has_data": bool(data["creatures"])}
+        return self.cached(key, compute)
+
+    def creature_detail(self, p, npc_id, level=None):
+        data = self.bestiary_data()
+        c = data["creatures"].get(int(npc_id))
+        if not c:
+            return None
+        xs = self.xp_state(p)
+        level = int(level or xs["level"])
+        row = bestiary.entry(c, data, self._valuer(p), self.geo(), p, level, self.db.kv_get("combat_stats"),
+                             xs["ratio"], xs["rested"], full=True)
+        row["xp_state"] = xs
+        row["hostile"] = bestiary.hostile(c, p["faction"], bool(data["drops"].get(c["id"])))
+        return row
+
+    def run_xp(self, p, level=None):
+        xs = self.xp_state(p)
+        level = int(level or xs["level"])
+        combat = self.db.kv_get("combat_stats")
+        key = ("xp", p["region"], self.market(p, "home").ts, level, p["faction"], p["node_competition"],
+               json.dumps(combat, sort_keys=True), json.dumps(xs, sort_keys=True),
+               json.dumps(self.db.kv_get("foreverdb_meta")))
+
+        def compute():
+            rows = bestiary.xp_farm(self.bestiary_data(), self._valuer(p), self.geo(), p, level, combat,
+                                    xs["ratio"], xs["rested"])
+            to_level = (xs["xp_max"] - xs["xp"]) if xs.get("xp_max") and xs.get("xp") is not None else None
+            return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level}
+        return self.cached(key, compute)
+
+    def world_data(self):
+        """Quests, profession trainers and holidays (forever-db): loaded once per download."""
+        meta = json.dumps(self.db.kv_get("foreverdb_meta"))
+        return self.cached(("world", meta), lambda: {"quests": world.load_quests(self.db),
+                                                     "trainers": world.load_trainers(self.db),
+                                                     "holidays": world.load_holidays(self.db)}, keep=4)
+
+    def zone_names(self):
+        return {mid: z["name"] for mid, z in self.geo()["zones"].items()}
+
+    def run_quests(self, p, level=None):
+        """Quests worth the most XP at your level (or `level`), for your faction."""
+        xs = self.xp_state(p)
+        level = int(level or xs["level"])
+        key = ("quests", p["faction"], level, json.dumps(xs, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")))
+
+        def compute():
+            w = self.world_data()
+            rows = world.quests(w["quests"], self.bestiary_data(), self.zone_names(), p["faction"], level)
+            to_level = (xs["xp_max"] - xs["xp"]) if level == xs["level"] and xs.get("xp_max") and xs.get("xp") is not None else None
+            return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level, "has_data": bool(w["quests"])}
+        return self.cached(key, compute)
+
+    def run_trainers(self, p):
+        """Where to train each of your professions: friendly trainers, nearest zones first."""
+        loc = (p.get("location") or {}).get("map_id")
+        key = ("trainers", p["faction"], loc, json.dumps([x["id"] for x in p["professions"]]),
+               json.dumps(self.db.kv_get("foreverdb_meta")))
+
+        def compute():
+            parents = {mid: z.get("parent") for mid, z in self.geo()["zones"].items()}
+            return world.trainers(self.world_data()["trainers"], self.bestiary_data(), self.zone_names(), p["faction"],
+                                  {x["id"] for x in p["professions"]}, here=loc, parents=parents)
+        return self.cached(key, compute)
+
+    def run_holidays(self):
+        return world.holidays(self.world_data()["holidays"])
+
     def run_gathering(self, p, party=False):
         m = self.market(p, "home")
         members = gathering.members_from(p, p["party"] if party else None, self.profession_names())
@@ -657,7 +847,8 @@ class App:
     def run_trends(self, p, house_label, tz=0):
         m = self.market(p, house_label)
         hid = config.houses_for(p)[house_label]
-        key = ("trends", p["region"], hid, m.ts, p["gold"], self.cut_for(p, house_label), p["history_days"],
+        key = ("trends", p["region"], hid, m.ts, m.since if m.filtered else None, m.until, p["gold"],
+               self.cut_for(p, house_label), p["history_days"],
                tz, tuple(sorted(p["watchlist"])), p["post_hours"])
         return self.cached(key, lambda: self._trends(m, p, house_label, hid, tz))
 
@@ -672,7 +863,9 @@ class App:
         liquid = self._liquid(m)
         analyse = liquid | (watch & set(m.ladders))
         since = (m.ts or time.time()) - (trends.LOOKBACK_DAYS + 1) * trends.DAY
-        series = trends.load_series(self.db, p["region"], hid, since, keys=analyse)
+        if m.filtered:
+            since = max(since, m.since)
+        series = trends.load_series(self.db, p["region"], hid, since, keys=analyse, until=m.until)
         items = self.items()
         vendor_ids = staticdata.vendor_item_ids()
         cut = self.cut_for(p, house_label)
@@ -750,14 +943,44 @@ class App:
             out.append(row)
         return out
 
+    def house_names(self, p):
+        mine = "Horde" if p["faction"] == "horde" else "Alliance"
+        theirs = "Alliance" if mine == "Horde" else "Horde"
+        return {"home": f"{mine} AH", "other": f"{theirs} AH", "blackwater": "Blackwater AH"}
+
+    def _house_view(self, p, label, key, lo_days):
+        """One auction house's side of an item: price history and sales within the date filter,
+        the listings of the newest snapshot (price levels with quantities) and the headline numbers."""
+        hid = config.houses_for(p, other=True)[label]
+        m = self.market(p, label)
+        lo = (m.ts or int(time.time())) - lo_days * trends.DAY
+        if m.filtered:
+            lo = max(lo, m.since)
+        book = m.ladders.get(key, [])
+        return m, {
+            "label": self.house_names(p)[label],
+            "points": trends.load_series(self.db, p["region"], hid, lo, key, until=m.until).get(key, []),
+            "sales": trends.load_sales(self.db, p["region"], hid, key, lo, until=m.until),
+            "book": book[:25], "book_total": {"levels": len(book), "units": sum(q for _, q in book)},
+            "listings_ts": m.listings_ts,
+            "current": {"price": m.mv.get(key), "min_price": m.min_price(key), "qty": m.quantity(key),
+                        "sold_per_day": m.sold_per_day.get(key), "sold_price": m.sold_price.get(key),
+                        "evidence": m.evidence(key), "listings": len(book),
+                        "exposure_h": round(m.exposure_h.get(key, 0), 1)},
+        }
+
     def item_detail(self, p, key, house_label, tz=0):
-        houses = config.houses_for(p)
+        houses = config.houses_for(p, other=True)
+        if house_label not in houses:
+            house_label = "home"
         hid = houses[house_label]
         other_label = "blackwater" if house_label == "home" else "home"
         m = self.market(p, house_label)
         since = (m.ts or int(time.time())) - auctions.HISTORY_KEEP_DAYS * trends.DAY
-        pts = trends.load_series(self.db, p["region"], hid, since, key).get(key, [])
-        other = trends.load_series(self.db, p["region"], houses[other_label], since, key).get(key, [])
+        if m.filtered:
+            since = max(since, m.since)
+        pts = trends.load_series(self.db, p["region"], hid, since, key, until=m.until).get(key, [])
+        other = trends.load_series(self.db, p["region"], houses[other_label], since, key, until=m.until).get(key, [])
         st = trends.analyze(pts, now=m.ts)  # same window as the Trends tab, so numbers agree
         cut = self.cut_for(p, house_label)
         iid = int(key.split(":")[0])
@@ -766,6 +989,12 @@ class App:
         meta["name"] = analysis.variant_name(key, meta.get("name") or f"Item #{iid}")
         book = m.ladders.get(key, [])
         vendor = analysis._vendor_price(iid, items, staticdata.vendor_item_ids())
+        compare, markets = {}, {}
+        for label in houses:
+            markets[label], compare[label] = self._house_view(p, label, key, auctions.HISTORY_KEEP_DAYS)
+        own = int((p.get("own_materials") or {}).get(str(iid)) or 0)
+        where = analysis.sell_where(markets, items, p, key, units=max(1, min(own, 200)) if own else 1,
+                                    faction_name="Horde" if p["faction"] == "horde" else "Alliance")
         return {
             "key": key, "house": house_label, "item": meta, "variant": ":" in key,
             "stats": {k: v for k, v in (st or {}).items() if k != "spark"},
@@ -773,8 +1002,11 @@ class App:
             "points": pts,
             "other_points": other,
             "other_house": other_label,
-            "daily": trends.load_daily(self.db, p["region"], hid, key),
-            "sales": trends.load_sales(self.db, p["region"], hid, key, since),
+            "compare": compare,
+            "house_names": self.house_names(p),
+            "sell_where": where,
+            "daily": trends.load_daily(self.db, p["region"], hid, key, since if m.filtered else 0, m.until),
+            "sales": trends.load_sales(self.db, p["region"], hid, key, since, until=m.until),
             "profile": trends.hour_profile({key: pts}, tz),
             "order_book": book[:25],
             "book_total": {"levels": len(book), "units": sum(q for _, q in book)},
@@ -786,6 +1018,7 @@ class App:
             "cut": cut,
             "watched": key in p["watchlist"],
             "liquid": key in self._liquid(m),
+            "data_range": self.provenance(p),
         }
 
     def search_items(self, p, q, limit=60):
@@ -886,4 +1119,5 @@ class App:
             "foreverdb": self.db.kv_get("foreverdb_meta"),
             "regions": config.REGIONS,
             "now": int(time.time()),
+            "data_range": self.provenance(p),
         }

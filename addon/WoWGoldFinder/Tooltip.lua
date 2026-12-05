@@ -45,6 +45,11 @@ local function addLines(tt, id)
   end
   local age = ns.DataAgeHours()
   if age and age > 3 then tt:AddLine(string.format("prices %s old - /reload after the app updates", ns.Hours(age)), 0.6, 0.6, 0.6) end
+  if ns.ChartKey and (ns.db.settings.chartKey or "alt") ~= "off" then
+    local charts = (d.charts or {}).items or {}
+    tt:AddLine((charts[ns.ChartKey(id)] and "" or "(no chart yet) ") .. ((ns.db.settings.chartKey == "ctrlalt") and "Ctrl-Alt-click" or "Alt-click")
+      .. ": price chart", 0.5, 0.5, 0.5)
+  end
   tt:Show()
 end
 

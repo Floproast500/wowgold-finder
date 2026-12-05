@@ -79,9 +79,118 @@ local function heading(page, text, y)
   return fs
 end
 
+-- "5 Dec" or "5 Dec 14:00" or "05/12" -> unix time (this year; nil if it isn't a date)
+local MONTHS = { jan = 1, feb = 2, mar = 3, apr = 4, may = 5, jun = 6, jul = 7, aug = 8, sep = 9, oct = 10, nov = 11, dec = 12 }
+function ns.ParseDate(text, now)
+  text = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if text == "" then return nil end
+  local year = tonumber(date("%Y", now or time()))
+  local d, mon, rest = text:match("^(%d+)%s*([a-z]+)%s*(.*)$")
+  local m = mon and MONTHS[mon:sub(1, 3)]
+  if not m then
+    d, m, rest = text:match("^(%d+)/(%d+)%s*(.*)$")
+    d, m = tonumber(d), tonumber(m)
+  else
+    d = tonumber(d)
+  end
+  if not d or not m or m < 1 or m > 12 or d < 1 or d > 31 then return nil end
+  local hh, mm = (rest or ""):match("^(%d+):(%d+)$")
+  if rest and rest ~= "" and not hh then return nil end
+  return time({ year = year, month = m, day = d, hour = tonumber(hh) or 0, min = tonumber(mm) or 0, sec = 0 })
+end
+
+-- the Advanced page: the rest of the app's "My Character -> Advanced"
+local function buildAdvanced(page, add)
+  local a = CreateFrame("Frame", nil, page)
+  a:SetAllPoints()
+  a:Hide()
+  page.advanced = a
+  heading(a, "Auction house costs (sent to the app at your next /reload)", -30)
+  add(numberBox(a, "Your faction's AH cut (%):", 14, -52, 50,
+    function() local r = appSettings().faction_cut return r and math.floor(r * 1000 + 0.5) / 10 end,
+    function(v) setApp("faction_cut", math.min(90, math.max(0, v)) / 100) end, "What your faction's auction house keeps of each sale (Forever: 5%)."))
+  add(numberBox(a, "Blackwater cut (%):", 300, -52, 50,
+    function() local r = appSettings().blackwater_cut return r and math.floor(r * 1000 + 0.5) / 10 end,
+    function(v) setApp("blackwater_cut", math.min(90, math.max(0, v)) / 100) end, "What Blackwater keeps of each sale (Forever: 15%)."))
+  add(numberBox(a, "Deposit, your faction (% of vendor price):", 14, -78, 50,
+    function() local r = appSettings().deposit_faction return r and math.floor(r * 100 + 0.5) end,
+    function(v) setApp("deposit_faction", math.min(1000, math.max(0, v)) / 100) end,
+    "The deposit for a 24-hour posting as a share of what a vendor pays (Forever: 60%). Lost when it doesn't sell."))
+  add(numberBox(a, "Deposit, Blackwater (%):", 14, -104, 50,
+    function() local r = appSettings().deposit_blackwater return r and math.floor(r * 100 + 0.5) end,
+    function(v) setApp("deposit_blackwater", math.min(1000, math.max(0, v)) / 100) end, "Blackwater's 24-hour deposit (Forever: 300% of the vendor price)."))
+  add(ns.Choice(a, "Auction length you post:", {
+    { value = 2, label = "2 hours" }, { value = 8, label = "8 hours" }, { value = 24, label = "24 hours" },
+  }, function() return appSettings().post_hours or 24 end, function(v) setApp("post_hours", v) end, 76)):SetPoint("TOPLEFT", 14, -130)
+  heading(a, "Estimates", -164)
+  add(numberBox(a, "Price memory (days):", 14, -186, 40,
+    function() return appSettings().history_days end, function(v) setApp("history_days", math.min(14, math.max(1, math.floor(v)))) end,
+    "How many days of history count as an item's usual price (for flips and trend targets)."))
+  add(numberBox(a, "Kills an hour:", 300, -186, 50,
+    function() return appSettings().kill_rate end, function(v) setApp("kill_rate", math.min(400, math.max(1, v))) end,
+    "For skinning and farming estimates until the addon has measured your own kill speed."))
+  add(ns.Choice(a, "Collect the other faction's AH:", {
+    { value = true, label = "On", tip = "The app also reads the other faction's auction house (for price comparisons)." },
+    { value = false, label = "Off" },
+  }, function() return appSettings().track_other_faction ~= false end, function(v) setApp("track_other_faction", v) end, 60)):SetPoint("TOPLEFT", 14, -212)
+  heading(a, "Your own dates (for \"Prices from\")", -246)
+  local function dateBox(label, x, key)
+    local fs = ns.Text(a, "GameFontHighlight")
+    fs:SetPoint("TOPLEFT", x, -268)
+    fs:SetText(label)
+    local box = CreateFrame("EditBox", nil, a, "InputBoxTemplate")
+    box:SetSize(110, 20)
+    box:SetPoint("LEFT", fs, "RIGHT", 10, 0)
+    box:SetAutoFocus(false)
+    box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    box:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:SetText(label, 1, 0.82, 0)
+      GameTooltip:AddLine("A day like 3 Dec or 03/12, optionally with a time: 3 Dec 18:00. Leave empty for no limit.", 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    box.Update = function(self)
+      if self:HasFocus() then return end
+      local v = appSettings()[key]
+      self:SetText(type(v) == "number" and date("%d %b %H:%M", v) or "")
+    end
+    return box
+  end
+  a.from = add(dateBox("From:", 14, "date_from"))
+  a.to = add(dateBox("To:", 230, "date_to"))
+  a.useDates = ns.Button(a, "Use these dates", 120, function()
+    local lo, hi = ns.ParseDate(a.from:GetText()), ns.ParseDate(a.to:GetText())
+    if (a.from:GetText() or "") ~= "" and not lo or (a.to:GetText() or "") ~= "" and not hi then
+      ns.Print("Type dates like 3 Dec or 03/12 (optionally 3 Dec 18:00).")
+      return
+    end
+    if not lo and not hi then ns.Print("Type a From or a To date first.") return end
+    local s = appSettings()
+    s.date_range, s.date_from, s.date_to, s.ts = "custom", lo, hi, time()
+    ns.db.appSettings = s
+    ns.RefreshOpen()
+  end)
+  a.useDates:SetPoint("TOPLEFT", 440, -266)
+  a.note = ns.Text(a, "GameFontDisableSmall")
+  a.note:SetPoint("TOPLEFT", 14, -300)
+  a.note:SetPoint("TOPRIGHT", -2, -300)
+  a.note:SetText("All of these go to the app with \"Send to the app\" on the General page (it reloads your interface).")
+end
+
 local function build(page)
-  page.controls = {}
-  local function add(c) page.controls[#page.controls + 1] = c return c end
+  local controls = {}
+  page.controls = controls
+  local function add(c) controls[#controls + 1] = c return c end
+  page.pageChoice = ns.Choice(page, "", {
+    { value = "general", label = "General" }, { value = "advanced", label = "Advanced", tip = "Auction house cuts and deposits, auction length, estimates, your own dates." },
+  }, function() return page.sub or "general" end, function(v) page.sub = v ns.RefreshOpen() end, 84)
+  page.pageChoice:SetPoint("TOPRIGHT", -2, 0)
+  page.general = CreateFrame("Frame", nil, page)
+  page.general:SetAllPoints()
+  local outer = page
+  page = page.general
   heading(page, "Spending (used by your quest board right away)", -2)
   add(ns.Choice(page, "Spend up to:", {
     { value = "all", label = "All my gold", tip = "Plan with all the gold in your bags." },
@@ -121,34 +230,67 @@ local function build(page)
     { value = false, label = "All I could learn", tip = "Also recipes you could learn (from a trainer or a recipe on the auction house)." },
   }, function() return appSettings().use_known_recipes ~= false end, function(v) setApp("use_known_recipes", v) end, 132)):SetPoint("TOPLEFT", 14, -184)
   page.status = ns.Text(page, "GameFontHighlightSmall")
-  page.status:SetPoint("TOPLEFT", 14, -212)
-  page.status:SetPoint("TOPRIGHT", -2, -212)
+  page.status:SetPoint("TOPLEFT", 14, -238)
+  page.status:SetPoint("TOPRIGHT", -2, -238)
   page.reload = ns.Button(page, "Send to the app (reload)", 180, function() ReloadUI() end)
-  page.reload:SetPoint("TOPLEFT", 14, -244)
+  page.reload:SetPoint("TOPLEFT", 14, -268)
 
-  heading(page, "In game", -282)
+  heading(page, "In game", -302)
   add(ns.Choice(page, "Price lines in tooltips:", {
     { value = true, label = "On" }, { value = false, label = "Off" },
-  }, function() return ns.db.settings.tooltip and true or false end, function(v) ns.db.settings.tooltip = v end, 60)):SetPoint("TOPLEFT", 14, -302)
+  }, function() return ns.db.settings.tooltip and true or false end, function(v) ns.db.settings.tooltip = v end, 60)):SetPoint("TOPLEFT", 14, -322)
   add(ns.Choice(page, "Auction house panel:", {
     { value = true, label = "On" }, { value = false, label = "Off" },
   }, function() return ns.db.settings.ahPanel and true or false end,
-     function(v) ns.db.settings.ahPanel = v if ns.UpdateAHPanel then ns.UpdateAHPanel() end end, 60)):SetPoint("TOPLEFT", 14, -328)
+     function(v) ns.db.settings.ahPanel = v if ns.UpdateAHPanel then ns.UpdateAHPanel() end end, 60)):SetPoint("TOPLEFT", 14, -348)
   add(ns.Choice(page, "Line to follow:", {
     { value = true, label = "On", tip = "A dotted line on your minimap and world map from where you are to the next stop: around mapped cliffs and through the passes between zones." },
     { value = false, label = "Off", tip = "Map pins only." },
   }, function() return ns.db.settings.routeLine ~= false end,
-     function(v) ns.db.settings.routeLine = v if not v and ns.NavigateStop then ns.NavigateStop() end end, 60)):SetPoint("TOPLEFT", 300, -302)
+     function(v) ns.db.settings.routeLine = v if not v and ns.NavigateStop then ns.NavigateStop() end end, 60)):SetPoint("TOPLEFT", 300, -322)
   add(ns.Choice(page, "Minimap button:", {
     { value = true, label = "On" }, { value = false, label = "Off" },
   }, function() return not ns.db.settings.hideMinimap end,
-     function(v) ns.db.settings.hideMinimap = not v if ns.minimap then ns.minimap:SetShown(v) end end, 60)):SetPoint("TOPLEFT", 14, -354)
+     function(v) ns.db.settings.hideMinimap = not v if ns.minimap then ns.minimap:SetShown(v) end end, 60)):SetPoint("TOPLEFT", 14, -374)
+  -- added in 1.10 (kept after the others: their order is part of the saved layout)
+  add(ns.Choice(page, "Prices from:", {
+    { value = "all", label = "All history", tip = "Every snapshot the app has (charts and averages over all of it)." },
+    { value = "24h", label = "Last 24h", tip = "Only the last 24 hours of history, counted back from the newest snapshot." },
+    { value = "3d", label = "Last 3 days", tip = "Only the last 3 days of history, counted back from the newest snapshot." },
+    { value = "7d", label = "Last 7 days", tip = "Only the last 7 days of history, counted back from the newest snapshot." },
+    { value = "custom", label = "My dates", tip = "The dates you type on the Advanced page." },
+  }, function()
+    local r = appSettings().date_range
+    if type(r) == "table" then r = r.preset end
+    return r or "all"
+  end, function(v)
+    if v == "custom" then
+      local s = appSettings()
+      if not s.date_from and not s.date_to then outer.sub = "advanced" ns.RefreshOpen() return end
+    end
+    setApp("date_range", v)
+  end, 84)):SetPoint("TOPLEFT", 14, -210)
+  add(ns.Choice(page, "Price chart:", {
+    { value = "alt", label = "Alt-click", tip = "Alt-click any item (bags, chat links, lists) for its price chart." },
+    { value = "ctrlalt", label = "Ctrl-Alt-click", tip = "Ctrl and Alt held while clicking an item: its price chart." },
+    { value = "off", label = "Off", tip = "No price chart on clicks (/wgf chart <item> still works)." },
+  }, function() return ns.db.settings.chartKey or "alt" end, function(v) ns.db.settings.chartKey = v end, 92)):SetPoint("TOPLEFT", 300, -348)
+  add(ns.Choice(page, "Enemy tooltips:", {
+    { value = true, label = "On", tip = "Hovering an enemy shows what it drops, gold and XP an hour at your level." },
+    { value = false, label = "Off" },
+  }, function() return ns.db.settings.mobTooltip ~= false end, function(v) ns.db.settings.mobTooltip = v end, 60)):SetPoint("TOPLEFT", 300, -374)
   page.about = ns.OneLine(ns.Text(page, "GameFontDisableSmall"))
-  page.about:SetPoint("TOPLEFT", 14, -386)
-  page.about:SetPoint("TOPRIGHT", -2, -386)
+  page.about:SetPoint("TOPLEFT", 14, -404)
+  page.about:SetPoint("TOPRIGHT", -2, -404)
+  -- the general page's widgets are reached through the tab's page (as before)
+  for _, k in ipairs({ "fixed", "budgetNow", "status", "reload", "about" }) do outer[k] = page[k] end
+  buildAdvanced(outer, add)
 end
 
 local function refresh(page)
+  page.pageChoice:Update()
+  page.general:SetShown((page.sub or "general") == "general")
+  page.advanced:SetShown(page.sub == "advanced")
   for _, c in ipairs(page.controls) do if c.Update then c:Update() end end
   local fixed = (ns.db.settings.budget or "all") == "fixed"
   page.fixed:SetShown(fixed)

@@ -9,7 +9,8 @@ local function fail(msg) errors[#errors + 1] = msg end
 -- a tiny fake WoW
 -------------------------------------------------------------------------------
 local NOW = 1800000000
-function time() return NOW end
+function time(t) if t then return os.time(t) end return NOW end
+date = os.date
 local printed = {}
 local real_print = print
 function print(...)
@@ -31,6 +32,10 @@ Frame.__index = function(t, k)
 end
 function Frame:SetScript(name, fn) self.scripts = self.scripts or {}; self.scripts[name] = fn end
 function Frame:GetScript(name) return self.scripts and self.scripts[name] end
+function Frame:HookScript(name, fn)
+  local old = self.scripts and self.scripts[name]
+  self:SetScript(name, function(...) if old then old(...) end fn(...) end)
+end
 local FORBIDDEN_EVENTS = { COMBAT_LOG_EVENT_UNFILTERED = true, COMBAT_LOG_EVENT = true }
 function Frame:RegisterEvent(e)
   if FORBIDDEN_EVENTS[e] then fail("registered " .. e .. ": WoW blocks addons from the combat log") end
@@ -48,6 +53,7 @@ function Frame:GetPoint() return "CENTER", nil, "CENTER", 0, 0 end
 function Frame:CreateFontString() return setmetatable({ kind = "fs" }, Frame) end
 local textures = 0
 function Frame:CreateTexture() textures = textures + 1 return setmetatable({ kind = "tex" }, Frame) end
+function Frame:CreateLine() return setmetatable({ kind = "line" }, Frame) end
 function Frame:GetFrameLevel() return 5 end
 function Frame:SetScrollChild(c) self.child = c end
 function Frame:IsEnabled() return self.enabled ~= false end
@@ -74,7 +80,8 @@ UISpecialFrames = {}
 SlashCmdList = {}
 SOUNDKIT = { IG_QUEST_LIST_COMPLETE = 1 }
 function PlaySound() end
-function IsShiftKeyDown() return false end
+SHIFT_DOWN = false
+function IsShiftKeyDown() return SHIFT_DOWN end
 function GetRealmName() return "Doomlet" end
 
 local MONEY = 180000
@@ -106,7 +113,25 @@ function UnitFullName(u)
 end
 function UnitExists(u) return u == "party1" or (u == "target" and TARGET_GUID ~= nil) end
 function UnitReaction() return 5 end
-function IsInGroup() return true end
+IN_GROUP = true
+function IsInGroup() return IN_GROUP end
+-- XP, rested, creatures' casts, modified clicks
+PLAYER_XP, PLAYER_XP_MAX, RESTED = 1000, 8000, 0
+function UnitXP() return PLAYER_XP end
+function UnitXPMax() return PLAYER_XP_MAX end
+function GetXPExhaustion() if RESTED > 0 then return RESTED end return nil end
+function IsResting() return false end
+function UnitClassification() return "normal" end
+function UnitIsPlayer(u) return u == "player" or u == "party1" end
+function UnitCanAttack(_, u) return u == "target" or (u or ""):find("^nameplate") ~= nil end
+C_Spell = { GetSpellName = function(id) return ({ [133] = "Fireball", [6603] = "Auto Attack" })[id] end }
+ALT, CTRL = false, false
+function IsAltKeyDown() return ALT end
+function IsControlKeyDown() return CTRL end
+function GetCursorPosition() return 100, 100 end
+local hooks = {}
+function hooksecurefunc(name, fn) hooks[name] = fn end
+function HandleModifiedItemClick() return false end
 function IsInRaid() return false end
 local chat = {}
 function SendChatMessage(msg, channel) chat[#chat + 1] = channel .. ": " .. msg end
@@ -140,6 +165,8 @@ C_Item = {
 local MAP = 1436
 PX, PY, HAS_PIN = 0.5, 0.5, true
 local waypointsSet = 0
+DONE_QUESTS = {}
+C_QuestLog = { IsQuestFlaggedCompleted = function(id) return DONE_QUESTS[id] == true end }
 C_Map = {
   GetBestMapForUnit = function() return MAP end,
   GetPlayerMapPosition = function() return { GetXY = function() return PX, PY end } end,
@@ -165,9 +192,9 @@ C_ChatInfo = {
   RegisterAddonMessagePrefix = function() return true end,
   SendAddonMessage = function(prefix, msg, channel) addonMessages[#addonMessages + 1] = { prefix, msg, channel } end,
 }
-local tooltipCallback
-TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) tooltipCallback = fn end }
-Enum = { TooltipDataType = { Item = 0 }, PlayerInteractionType = { Auctioneer = 21 }, AuctionHouseSortOrder = { Price = 0 } }
+local tooltipCallback, unitCallback
+TooltipDataProcessor = { AddTooltipPostCall = function(kind, fn) if kind == 2 then unitCallback = fn else tooltipCallback = fn end end }
+Enum = { TooltipDataType = { Item = 0, Unit = 2 }, PlayerInteractionType = { Auctioneer = 21 }, AuctionHouseSortOrder = { Price = 0 } }
 local COMMODITY = { { unitPrice = 1, quantity = 50 }, { unitPrice = 999999, quantity = 5 } }
 local searched, reloads = {}, 0
 local REPL, replicated = {}, 0
@@ -228,6 +255,12 @@ end
 -------------------------------------------------------------------------------
 WoWGoldFinderDB = { debug = true }
 fire("ADDON_LOADED", "WoWGoldFinder")
+local function shownRows(list)
+  local n = 0
+  for _, r in ipairs(list.rows or {}) do if r.shown ~= false then n = n + 1 end end
+  return n
+end
+
 step("debug", function() ns.db.debug = true end)
 fire("PLAYER_ENTERING_WORLD")
 fire("GROUP_ROSTER_UPDATE")
@@ -247,6 +280,32 @@ step("modes", function()
   if order("hour") ~= "bca" then error("per hour sort: " .. order("hour")) end
   if order("cost") ~= "cab" then error("cost sort: " .. order("cost")) end
   if order("soon") ~= "cab" then error("soonest sort: " .. order("soon")) end
+end)
+
+step("plan extras: left out, within a day, track record", function()
+  local ts = {
+    { id = "a", title = "A", kind = "flip", verified = true, profit = 500, cost = 100, ev24 = 400, keys = { "k1" }, neff = 9, play = 5 },
+    { id = "b", title = "B", kind = "flip", verified = true, profit = 400, cost = 100, ev24 = 100, keys = { "k1" }, neff = 9, play = 5 },
+    { id = "c", title = "C", kind = "flip", verified = true, profit = 300, cost = 5000, ev24 = 300, keys = { "k3" }, neff = 9, play = 5 },
+  }
+  local chosen, totals = ns.Plan(ts, "profit", { budget = 1000, max = 10 })
+  if #chosen ~= 1 or chosen[1].id ~= "a" then error("plan picked " .. #chosen) end
+  if totals.ev24 ~= 400 or totals.left ~= 900 then error("within a day / left over: " .. tostring(totals.ev24) .. " " .. tostring(totals.left)) end
+  local why = {}
+  for _, sk in ipairs(totals.skipped) do why[sk.task.id] = sk.why end
+  if not (why.b and why.b:find("same listings")) then error("clash not explained: " .. tostring(why.b)) end
+  if not (why.c and why.c:find("more than you have")) then error("budget not explained: " .. tostring(why.c)) end
+  local rec = ns.QuestRecord({ { kind = "flip", est = 100, actual = 80 }, { kind = "flip", est = 100, actual = 120 }, { kind = "gather", est = 50, actual = 10 } })
+  if rec.flip.n ~= 2 or rec.flip.actual ~= 200 or rec.gather.est ~= 50 then error("track record") end
+  ns.ShowTab("quests")
+  local page = ns.main.pages.quests
+  do
+    local keep = ns.db.results
+    ns.db.results = { { kind = "flip", est = 100, actual = 80 } }
+    local lines = table.concat(page.summaryHover.getLines(), "\n")
+    ns.db.results = keep
+    if not lines:find("1 flip %(80%% of the estimate%)") then error("track record line: " .. lines) end
+  end
 end)
 
 local d = WoWGoldFinderData
@@ -297,6 +356,35 @@ step("crafting tab", function()
   for _, e in ipairs(now) do if e.away > 0 then error("'now' shows a recipe above your skill") end end
   local hi = ns.CraftRows("now", {}, { [now[1].task.prof] = 1 }, true)
   for _, e in ipairs(hi) do if e.task.prof == now[1].task.prof then error("live skill 1 should hide that profession's recipes") end end
+  -- the app's details: output, return, raw value, gatherable materials; the meta line
+  local c1 = d.crafting[1]
+  if not (c1.out and c1.reagents[1][5] ~= nil and c1.raw ~= nil) then error("crafting details missing (out, raw, gatherable)") end
+  if not d.crafting_meta or not d.crafting_meta.craftable then error("crafting meta missing") end
+  for _, by in ipairs({ "roi", "rpd" }) do ns.db.settings.craftSort = by ns.RefreshOpen() end
+  ns.db.settings.craftSort = "profit"
+  ns.RefreshOpen()
+  local page = ns.main.pages.crafting
+  local tip = table.concat(page.list.rows[1].tip, "\n")
+  if not tip:find("Materials for one craft") or not tip:find("return") then error("craft tooltip lacks the app's numbers: " .. tip) end
+  -- find by name
+  local word = now[1].task.recipe:sub(1, 4)
+  page.search:SetText(word)
+  page.search.scripts.OnTextChanged(page.search, true)
+  for _, e in ipairs(ns.CraftRows("now", {}, {}, true, ns.db.settings.craftQuery)) do
+    if not ns.CraftMatches(e.task, word) then error("search let through " .. e.task.recipe) end
+  end
+  page.search.scripts.OnEscapePressed(page.search)
+  if ns.db.settings.craftQuery ~= "" then error("escape should clear the search") end
+  -- "Only recipes my character knows" hides unknown recipes
+  local keepKnown = now[1].task.known
+  now[1].task.known = false
+  local keepApp = ns.db.appSettings
+  ns.db.appSettings = { use_known_recipes = true, ts = time() + 1 }
+  for _, e in ipairs(ns.CraftRows("now", {}, {}, true)) do
+    if e.task == now[1].task then error("known-recipes setting ignored in game") end
+  end
+  ns.db.appSettings = keepApp
+  now[1].task.known = keepKnown
   ns.Accept(now[1].task)
   if not ns.db.quests[now[1].task.id] then error("craft quest not accepted") end
   ns.Finish(now[1].task.id, true)
@@ -391,6 +479,42 @@ step("route quest with waypoints", function()
   ns.UpdateTracker()
   if ns.db.quests[q.id] then error("timed gathering quest should complete after its hour") end
   if (ns.db.results[#ns.db.results].gathered or 0) <= 0 then error("gathered value not counted") end
+end)
+
+step("gathering views", function()
+  local g = d.gather
+  if not (g.leveling and g.skinning and g.fishing and g.assume) then error("gathering lists missing from the app's data") end
+  ns.ShowTab("gathering")
+  local page = ns.main.pages.gathering
+  for _, v in ipairs({ "routes", "level", "unlocks", "skinning", "fishing" }) do
+    ns.db.settings.gatherView = v
+    ns.RefreshOpen()
+  end
+  -- fishing at your live skill: a low skill lands fewer fish
+  if #g.fishing > 0 then
+    local lo, hi = ns.FishingRows(1), ns.FishingRows(300)
+    if #hi == 0 or (lo[1] and lo[1].land > hi[1].land) then error("fishing catch rate not by live skill") end
+    ns.db.settings.gatherView = "fishing"
+    ns.RefreshOpen()
+    if shownRows(page.list) == 0 then error("fishing view empty with Fishing 1") end
+  end
+  -- skinning recoloured by live skill
+  if #g.skinning > 0 then
+    local rows = ns.SkinningRows(300)
+    if #rows == 0 or not rows[1].mobs[1].color then error("skinning rows not built") end
+    if #ns.SkinningRows(nil) ~= 0 then error("no Skinning: no rows") end
+  end
+  -- the next unlock says where it grows
+  local _, skills = ns.Professions()
+  local u = ns.NextUnlocks(skills, 3)[1]
+  if u and not u.best then error("unlock without a best zone") end
+  -- route details in the tooltip
+  ns.db.settings.gatherView = "routes"
+  ns.RefreshOpen()
+  if page.list.rows[1] and page.list.rows[1].shown then
+    local tip = table.concat(page.list.rows[1].tip, "\n")
+    if tip:find("Route:") and not tip:find("bring home") then error("route items missing from the tooltip") end
+  end
 end)
 
 step("tooltip", function()
@@ -503,11 +627,6 @@ step("full auction house scan", function()
   REPL = {}
 end)
 
-local function shownRows(list)
-  local n = 0
-  for _, r in ipairs(list.rows or {}) do if r.shown ~= false then n = n + 1 end end
-  return n
-end
 
 step("deals tab", function()
   if not d.deals then error("no deals from the app") end
@@ -545,6 +664,39 @@ step("deals tab", function()
   for id in pairs(ns.db.quests) do after = after + 1 end
   if after ~= before + 1 then error("clicking a deal should start it as a quest") end
   for id, q in pairs(ns.db.quests) do if q.task.kind ~= "gather" then ns.Finish(id, true) end end
+  -- the app's details: price source, return, "likely gone"; sorts by return; a filter
+  local t1 = d.deals[first][1]
+  if not (t1.src and t1.roi) then error("deal details missing (src, roi)") end
+  for _, by in ipairs({ "roi", "rpd" }) do ns.db.settings.dealSort = by ns.RefreshOpen() end
+  ns.db.settings.dealSort = "profit"
+  local tg = { gone = 2 }
+  local p0 = ns.StillListed(tg, d.snapshot)
+  local p1 = ns.StillListed(tg, d.snapshot + 3600)
+  if math.abs(p0 - 1) > 1e-9 or math.abs(p1 - math.exp(-2)) > 1e-9 then error("still-listed odds wrong") end
+  ns.RefreshOpen()
+  local tip = table.concat(page.list.rows[1].tip, "\n")
+  if not tip:find("Priced from") then error("deal tooltip lacks the price source: " .. tip) end
+  page.search:SetText("zzzz")
+  page.search.scripts.OnTextChanged(page.search, true)
+  if shownRows(page.list) ~= 0 then error("deal filter let rows through") end
+  page.search.scripts.OnEscapePressed(page.search)
+  -- buy from a vendor, post on the AH
+  if not d.deals.vendor_buy then error("no vendor-buy list from the app") end
+  ns.db.settings.dealView = "vendorbuy"
+  ns.RefreshOpen()
+  if #d.deals.vendor_buy > 0 then
+    if shownRows(page.list) == 0 then error("vendor-buy view empty") end
+    page.list.rows[1].scripts.OnClick(page.list.rows[1], "LeftButton")
+  end
+  for _, v in ipairs({ "crates", "writs" }) do ns.db.settings.dealView = v ns.RefreshOpen() end
+  ns.db.settings.dealView = "flips"
+  -- Alt-click a deal row: its chart
+  ns.RefreshOpen()
+  ALT = true
+  page.list.rows[1].scripts.OnClick(page.list.rows[1], "LeftButton")
+  ALT = false
+  if not _G.WoWGoldFinderChart or not _G.WoWGoldFinderChart.shown then error("Alt-click on a deal didn't open its chart") end
+  _G.WoWGoldFinderChart:Hide()
   ns.db.settings.unproven = false
 end)
 
@@ -584,18 +736,98 @@ step("market tab", function()
   ns.ToggleWatch("2770")
   ns.db.settings.marketChip = "watch"
   ns.RefreshOpen()
-  -- alerts: checked against what's listed
-  d.market.alerts = { { key = "2770", house = "home", kind = "below", value = 99999999, name = "Copper Ore" },
-                      { key = "2589", house = "home", kind = "above", value = 99999999, name = "Linen Cloth" } }
+  -- money typed in game
+  for text, want in pairs({ ["1g 20s"] = 12000, ["45s"] = 4500, ["3c"] = 3, ["1.5"] = 15000, ["2g5c"] = 20005, ["x"] = false, [""] = false }) do
+    if ns.ParseMoney(text) ~= (want or nil) then error("ParseMoney " .. text .. " -> " .. tostring(ns.ParseMoney(text))) end
+  end
+  -- alerts: checked against what's listed, at the house each one is for
+  local keepAlerts = d.market.alerts
+  d.market.alerts = { { id = "a1", key = "2770", house = "home", kind = "below", value = 99999999, name = "Copper Ore" },
+                      { id = "a2", key = "2589", house = "home", kind = "above", value = 99999999, name = "Linen Cloth" },
+                      { id = "a3", key = "2589", house = "home", kind = "above", value = 1, name = "Linen Cloth" },
+                      { id = "a4", key = "2770", house = "home", kind = "buy_signal", value = 0, name = "Copper Ore", hit = true } }
   local hit = ns.AlertState(d.market.alerts[1])
   local miss = ns.AlertState(d.market.alerts[2])
   if ns.Price(2770) and (hit ~= true or miss ~= false) then error("alert states wrong") end
+  local p2589 = ns.Price(2589)
+  if p2589 and p2589.mv and p2589.mv >= 1 and ns.AlertState(d.market.alerts[3]) ~= true then
+    error("'above' alerts compare the market value (like the app)")
+  end
+  if ns.Price(2770) and ns.Price(2770).qty == nil then error("listed quantity missing from the app's prices") end
   ns.db.settings.marketChip = "alerts"
   ns.RefreshOpen()
   local before = #printed
   ns.Fire("WGF_SCANNED")
   if ns.Price(2770) and not table.concat(printed, "\n", before + 1):find("Alert:") then error("triggered alert not announced") end
-  d.market.alerts = {}
+  -- set one in game from an item's detail, remove one; both go to the app at the next reload
+  ns.db.settings.marketChip = "signals"
+  ns.RefreshOpen()
+  page.search:SetText("Copper")
+  ns.RefreshOpen()
+  page.list.rows[1].scripts.OnClick(page.list.rows[1], "LeftButton")
+  local f = page.detailFrame
+  f.alert.scripts.OnClick(f.alert)
+  if not f.editor.shown then error("alert editor didn't open") end
+  f.editor.kind.buttons[2].scripts.OnClick(f.editor.kind.buttons[2])   -- market value over
+  f.editor.value:SetText("2g 50s")
+  f.editor.save.scripts.OnClick(f.editor.save)
+  local added = ns.db.alertOps[#ns.db.alertOps]
+  if not (added.op == "add" and added.kind == "above" and added.value == 25000 and added.house == "home") then error("alert not saved for the app") end
+  local pending = 0
+  for _, a in ipairs(ns.Alerts()) do if a.pending then pending = pending + 1 end end
+  if pending ~= 1 then error("a new alert should show (pending) before the app has it") end
+  f.back.scripts.OnClick(f.back)
+  page.search:SetText("")
+  ns.db.settings.marketChip = "alerts"
+  ns.db.settings.alertView = "mine"
+  ns.RefreshOpen()
+  local n0 = #ns.Alerts()
+  page.list.rows[2].scripts.OnClick(page.list.rows[2], "RightButton")    -- remove Linen Cloth (a2)
+  if #ns.Alerts() ~= n0 - 1 then error("right-click should remove an alert") end
+  if ns.db.alertOps[#ns.db.alertOps].op ~= "remove" then error("removal not saved for the app") end
+  -- the app's inbox: alerts that went off, told at login, marked read here
+  d.market.events = { { id = 7, ts = NOW - 600, key = "2770", text = "Copper Ore: cheapest listing 9s", seen = 0 },
+                      { id = 6, ts = NOW - 9000, key = "2589", text = "Linen Cloth: old news", seen = 1 } }
+  ns.db.alertsToldFor = nil
+  before = #printed
+  ns.Fire("WGF_READY")
+  local told = table.concat(printed, "\n", before + 1)
+  if not told:find("cheapest listing 9s") or told:find("old news") then error("unread alerts not told at login: " .. told) end
+  ns.db.settings.alertView = "fired"
+  ns.RefreshOpen()
+  if shownRows(page.list) ~= 2 or not page.markRead.shown then error("went-off list or mark-read missing") end
+  page.markRead.scripts.OnClick(page.markRead)
+  if #ns.UnreadAlerts() ~= 0 or not ns.db.alertSeenTs then error("mark read didn't stick") end
+  ns.db.settings.alertView = "mine"
+  d.market.alerts, d.market.events = keepAlerts, {}
+  -- trends: pattern types with counts, the opportunity, track record, Blackwater, most listed, thin items
+  if not (d.market.bw_rows and d.market.track) then error("Blackwater rows or track record missing") end
+  local sg = { type = "dip", units = 12, cost = 30000, target = 4000, profit = 12000, verified = true }
+  if not ns.SignalOpportunity(sg):find("Buy 12") then error("dip opportunity text") end
+  if ns.SignalOpportunity({ type = "spike" }) then error("spikes have no opportunity") end
+  d.market.track = { dip = { n = 10, hits = 7, median = 0.04 } }
+  if not ns.TrackText("dip"):find("7 of 10") then error("track record text") end
+  ns.db.settings.marketChip = "signals"
+  ns.RefreshOpen()
+  for _, t in ipairs(page.pattern.options) do
+    ns.db.settings.signalType = t.value
+    ns.RefreshOpen()
+  end
+  page.pattern.button.scripts.OnClick(page.pattern.button, "LeftButton")
+  page.pattern.button.scripts.OnEnter(page.pattern.button)
+  ns.db.settings.signalType = "all"
+  for _, chip in ipairs({ "listed", "signals" }) do
+    ns.db.settings.marketChip = chip
+    for _, h in ipairs({ "blackwater", "home" }) do
+      ns.db.settings.marketHouse = h
+      ns.RefreshOpen()
+    end
+  end
+  page.thin.scripts.OnClick(page.thin)
+  if not ns.db.settings.marketThin then error("thin toggle") end
+  page.thin.scripts.OnClick(page.thin)
+  page.detailHover.scripts.OnEnter(page.detailHover)
+  if d.market.profile and not d.market.profile.hours then error("time-of-day profile malformed") end
 end)
 
 step("settings tab", function()
@@ -628,6 +860,29 @@ step("settings tab", function()
   end
   own.buttons[2].scripts.OnClick(own.buttons[2])
   ns.db.settings.tooltip, ns.db.settings.ahPanel, ns.db.settings.hideMinimap = true, true, nil
+  ns.db.settings.chartKey, ns.db.settings.mobTooltip = nil, nil
+  if ns.AppSettings().date_range ~= "7d" then error("date range choice not kept for the app") end
+  -- the Advanced page: AH cut, auction length, the other faction's AH, your own dates
+  page.pageChoice.buttons[2].scripts.OnClick(page.pageChoice.buttons[2])
+  if not page.advanced.shown or page.general.shown then error("advanced page didn't open") end
+  local cut = page.controls[16]
+  cut:SetText("6")
+  cut.scripts.OnEnterPressed(cut)
+  if math.abs(ns.AppSettings().faction_cut - 0.06) > 1e-9 then error("faction cut not set") end
+  page.controls[23].buttons[1].scripts.OnClick(page.controls[23].buttons[1])   -- keep collecting the other faction
+  if ns.AppSettings().post_hours ~= 24 or ns.AppSettings().track_other_faction ~= true then error("advanced choices") end
+  local d3 = ns.ParseDate("3 Dec", NOW)
+  if not d3 or date("%d %m %H", d3) ~= "03 12 00" then error("ParseDate 3 Dec") end
+  if date("%H:%M", ns.ParseDate("03/12 18:30", NOW)) ~= "18:30" then error("ParseDate with time") end
+  if ns.ParseDate("banana") or ns.ParseDate("40/13") then error("ParseDate let rubbish through") end
+  page.advanced.from:SetText("3 Dec")
+  page.advanced.to:SetText("")
+  page.advanced.useDates.scripts.OnClick(page.advanced.useDates)
+  if ns.AppSettings().date_range ~= "custom" or ns.AppSettings().date_from ~= d3 then error("own dates not kept") end
+  ns.RefreshOpen()
+  page.pageChoice.buttons[1].scripts.OnClick(page.pageChoice.buttons[1])
+  page.controls[13].buttons[4].scripts.OnClick(page.controls[13].buttons[4])  -- back to the last 7 days
+  if ns.AppSettings().date_range ~= "7d" then error("date range not back to 7d") end
 end)
 
 step("farming tab and kill speed", function()
@@ -692,6 +947,329 @@ step("farming tab and kill speed", function()
   ns.UpdateTracker()
   ns.Finish(q.task.id)
   PLAYER_LEVEL = 34
+end)
+
+step("enemies: encyclopedia, tooltip, moves, XP", function()
+  local B = WoWGoldFinderBestiary
+  if type(B) ~= "table" or not B.mobs then error("no Bestiary.lua from the app") end
+  -- the XP formula matches the app's
+  local want = { { 28, 28, 0, 185 }, { 30, 28, 0, 204 }, { 25, 28, 0, 135 }, { 28, 28, 1, 370 }, { 20, 28, 0, 0 }, { 33, 28, 0, 222 } }
+  for _, w in ipairs(want) do
+    local got = ns.KillXP(w[1], w[2], w[3])
+    if got ~= w[4] then error(string.format("KillXP(%d, %d, %d) = %s, want %d", w[1], w[2], w[3], tostring(got), w[4])) end
+  end
+  -- your own faction's creatures and service NPCs are not prey; the other faction's and neutral
+  -- creatures people really fight (the golem, 30 recorded kills) are
+  local own, other = 2006, 2002  -- an Orgrimmar grunt, a Stormwind guard
+  if d.faction == "alliance" then own, other = 2002, 2006 end
+  if B.mobs[own] or B.mobs[2007] then error("your own faction's creatures or an innkeeper in the encyclopedia") end
+  if not B.mobs[other] or not B.mobs[2001] then error("the other faction's guards or neutral creatures people fight are missing") end
+  local thug = ns.Mob(2000)
+  if not thug or thug.name ~= "Defias Thug" or thug.min ~= 9 or thug.max ~= 10 then error("Defias Thug not decoded") end
+  local drops = ns.MobDrops(thug)
+  if #drops == 0 or drops[1].chance <= 0 or drops[1].chance > 1 then error("drops not decoded") end
+  local map, spots = ns.MobSpots(thug)
+  if map ~= 1436 or #spots == 0 then error("spots not decoded") end
+  PLAYER_LEVEL = 10
+  local row = ns.MobRow(thug, 10, 0)
+  if row.kills <= 0 or row.xp <= 0 or row.xpRested ~= row.xpH then error("row at level 10 wrong") end
+  if ns.MobRow(thug, 10, 1e9).xpRested ~= 2 * row.xpH then error("rested should double kill XP") end
+  -- the tab: every filter and sort
+  ns.ShowTab("bestiary")
+  local page = ns.main.pages.bestiary
+  for _, show in ipairs({ "near", "zone", "all" }) do
+    ns.db.settings.mobShow = show
+    for _, rank in ipairs({ "all", "normal", "elite", "rare" }) do
+      ns.db.settings.mobRank = rank
+      for _, by in ipairs({ "ease", "easexp", "gold", "xp", "level" }) do ns.db.settings.mobSort = by ns.RefreshOpen() end
+    end
+  end
+  ns.db.settings.mobShow, ns.db.settings.mobRank, ns.db.settings.mobSort = "all", "all", "ease"
+  ns.db.settings.mobQuery = "thug"
+  ns.RefreshOpen()
+  if shownRows(page.list) ~= 1 then error("search for 'thug' should find one creature, found " .. shownRows(page.list)) end
+  ns.db.settings.mobQuery = nil
+  ns.RefreshOpen()
+  local rows = ns.MobRows(10, {})
+  table.sort(rows, ns.MobSorter("ease", "gold"))
+  for i = 2, #rows do
+    if ns.EASE_ORDER[rows[i].easeLabel] < ns.EASE_ORDER[rows[i - 1].easeLabel] then error("ease sort out of order") end
+  end
+  -- detail: model, drops, track, farm
+  page.list.rows[1].scripts.OnClick(page.list.rows[1])
+  if not page.detailFrame.shown then error("creature detail didn't open") end
+  ns.ShowCreature(2000)
+  local f = page.detailFrame
+  local pins = waypointsSet
+  f.track.scripts.OnClick(f.track)
+  if waypointsSet ~= pins + 1 then error("Track didn't set a map pin") end
+  f.farm.scripts.OnClick(f.farm)
+  if not ns.db.quests["farm:2000:1436"] then error("Farm it didn't start a quest") end
+  f.farm.scripts.OnClick(f.farm)
+  if ns.db.quests["farm:2000:1436"] then error("second click should stop farming it") end
+  f.model.scripts.OnMouseDown(f.model)
+  f.model.scripts.OnUpdate(f.model)
+  f.model.scripts.OnMouseUp(f.model)
+  f.model.scripts.OnMouseWheel(f.model, 1)
+  -- the app's detail: every zone with spawns, drop counts (seen of kills), respawn, coin range
+  local body = f.body.text or ""
+  if not body:find("Lives in") then error("detail lacks where it lives: " .. body) end
+  local m2000 = ns.Mob(2000)
+  if #ns.MobZones(m2000) == 0 then error("no zones decoded for 2000") end
+  local drop1 = ns.MobDrops(m2000)[1]
+  if drop1 and drop1.of == nil then error("drop counts not decoded") end
+  f.back.scripts.OnClick(f.back)
+  -- filters: type, has drops, rare elite / boss, level range, "as level"; sorts by value and name
+  local types = ns.MobTypes()
+  if #types == 0 then error("no creature types") end
+  ns.db.settings.mobShow = "all"
+  ns.db.settings.mobType = types[1]
+  for _, r in ipairs(ns.MobRows(10, { type = types[1] })) do if r.m.type ~= types[1] then error("type filter") end end
+  for _, r in ipairs(ns.MobRows(10, { drops = true })) do if (r.m.raw.drops or "") == "" then error("drops filter") end end
+  for _, rank in ipairs({ "rareelite", "boss" }) do ns.db.settings.mobRank = rank ns.RefreshOpen() end
+  ns.db.settings.mobRank, ns.db.settings.mobType = "all", nil
+  page.type.button.scripts.OnClick(page.type.button, "LeftButton")
+  if ns.db.settings.mobType ~= types[1] then error("type picker didn't step to the first type") end
+  page.type.button.scripts.OnClick(page.type.button, "RightButton")
+  if ns.db.settings.mobType ~= nil then error("type picker didn't step back to any") end
+  page.drops.scripts.OnClick(page.drops)
+  if not ns.db.settings.mobDrops then error("has-drops toggle") end
+  page.drops.scripts.OnClick(page.drops)
+  for _, by in ipairs({ "value", "name" }) do ns.db.settings.mobSort = by ns.RefreshOpen() end
+  ns.db.settings.mobSort = "ease"
+  page.lo:SetText("9") page.lo.scripts.OnTextChanged(page.lo, true)
+  page.hi:SetText("9") page.hi.scripts.OnTextChanged(page.hi, true)
+  for i = 1, shownRows(page.list) do
+    local lt = page.list.rows[i].left.text or ""
+    if not lt:find("%[9") then error("level range let through " .. lt) end
+  end
+  page.lo.scripts.OnEscapePressed(page.lo)
+  page.hi.scripts.OnEscapePressed(page.hi)
+  page.asLevel:SetText("30") page.asLevel.scripts.OnTextChanged(page.asLevel, true)
+  if ns.MobLevelNow() ~= 30 then error("as-level not used") end
+  page.asLevel.scripts.OnEscapePressed(page.asLevel)
+  if ns.MobLevelNow() ~= PLAYER_LEVEL then error("as-level not cleared") end
+  -- enemy tooltip
+  GameTooltip.lines = {}
+  unitCallback(GameTooltip, { guid = "Creature-0-1-2-3-2000-0001" })
+  local tip = table.concat(GameTooltip.lines, "\n")
+  if not tip:find("Gold an hour") or not tip:find("XP") or not tip:find("/h") then error("enemy tooltip incomplete:\n" .. tip) end
+  GameTooltip.lines = {}
+  unitCallback(GameTooltip, { guid = "Player-1-00000002" })
+  if #GameTooltip.lines > 0 then error("players got creature lines") end
+  -- moves: casts seen on your target, each cast once
+  TARGET_GUID = "Creature-0-1-2-3-2000-0002"
+  fire("UNIT_SPELLCAST_SUCCEEDED", "target", "Cast-3-1", 133)
+  fire("UNIT_SPELLCAST_SUCCEEDED", "target", "Cast-3-1", 133)
+  fire("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-2", 133)
+  fire("UNIT_SPELLCAST_SUCCEEDED", "party1", "Cast-3-3", 133)
+  if not ns.db.mobSpells or not ns.db.mobSpells[2000] or ns.db.mobSpells[2000].Fireball ~= 1 then error("cast not recorded once") end
+  local moves = ns.MobMoves(ns.Mob(2000))
+  if not moves[1] or moves[1][1] ~= "Fireball" then error("recorded move not listed") end
+  -- XP: what a kill really gave (alone, not rested), against the formula
+  IN_GROUP = false
+  TARGET_LEVEL, TARGET_DEAD = 10, true
+  fire("PLAYER_ENTERING_WORLD")
+  local expect = ns.KillXP(10, 10, 0)
+  PLAYER_XP = PLAYER_XP + expect
+  fire("PLAYER_XP_UPDATE", "player")
+  if not ns.db.xpCal or ns.db.xpCal.kills ~= 1 or math.abs(ns.db.xpCal.ratio - 1) > 1e-9 then error("XP kill not calibrated") end
+  PLAYER_XP = PLAYER_XP + 50  -- a quest turn-in with the same dead target: not a second kill
+  fire("PLAYER_XP_UPDATE", "player")
+  if ns.db.xpCal.kills ~= 1 then error("counted the same kill twice") end
+  if not ns.db.xp or ns.db.xp.level ~= 10 or ns.db.xp.xp ~= PLAYER_XP then error("XP state not saved for the app") end
+  IN_GROUP, TARGET_GUID, TARGET_DEAD = true, nil, false
+  -- the XP view in Farming
+  ns.db.settings.farmGoal = "xp"
+  ns.ShowTab("farming")
+  local fp = ns.main.pages.farming
+  if shownRows(fp.list) == 0 then error("XP view empty at level 10") end
+  RESTED = 5000
+  ns.RefreshOpen()
+  fp.list.rows[1].scripts.OnClick(fp.list.rows[1])
+  local started
+  for id, q in pairs(ns.db.quests) do if q.task.kind == "farm" then started = id end end
+  if not started then error("XP view click didn't start a farming quest") end
+  -- the quest walks the app's XP loop when it sent one
+  local q = ns.db.quests[started].task
+  local xr = (d.farming.xp_routes or {})[q.npc]
+  if not xr then error("no XP loop from the app for " .. tostring(q.npc)) end
+  if #q.waypoints ~= #xr.waypoints or q.waypoints[1][1] ~= xr.waypoints[1][1] then error("XP quest isn't on the app's loop") end
+  ns.Finish(started, true)
+  -- without one, the spawn spots go in walking order
+  local w = ns.MobRoute({ npc = -1 }, 1, { { 0, 0 }, { 100, 0 }, { 10, 0 } })
+  if w[2][1] ~= 10 or w[3][1] ~= 100 then error("spots not in walking order") end
+  -- sorts
+  for _, by in ipairs({ "xp", "kill", "kills", "gold" }) do
+    ns.db.settings.farmXpSort = by
+    ns.RefreshOpen()
+    if shownRows(fp.list) == 0 then error("XP view empty sorted by " .. by) end
+  end
+  if not fp.xpSort.shown or fp.sort.shown then error("XP view shows the gold sorts") end
+  local a, b = { xp = 10, kills = 50, gold = 1, xpRested = 500 }, { xp = 30, kills = 20, gold = 9, xpRested = 600 }
+  if not ns.XP_SORTS.kills(a, b) or ns.XP_SORTS.kill(a, b) or ns.XP_SORTS.gold(a, b) or ns.XP_SORTS.xp(a, b) then error("XP sorts wrong") end
+  ns.db.settings.farmXpSort = nil
+  -- planning ahead
+  ns.db.settings.farmLevel = "14"
+  ns.RefreshOpen()
+  if not (fp.head.text or ""):find("level 14") or not (fp.head.text or ""):find("planning ahead") then error("At level ignored: " .. tostring(fp.head.text)) end
+  ns.db.settings.farmLevel = nil
+  ns.RefreshOpen()
+  if (fp.head.text or ""):find("planning ahead") then error("At level stuck") end
+  RESTED = 0
+  ns.db.settings.farmGoal = "gold"
+  PLAYER_LEVEL = 34
+end)
+
+step("price chart", function()
+  local C = d.charts
+  if not C or not C.items or not next(C.items) then error("no charts from the app") end
+  local bars, st = ns.DecodeCandles("0;8c0;0.5i.5k.5i.5k.3.55,2.5l.5q.5l.5m.0.4q")
+  if #bars ~= 2 or st ~= 10800 or bars[1].o ~= 198 or bars[2].t ~= 2 * 10800 or bars[1].v ~= 3 or bars[2].m ~= 170 then
+    error("candles decoded wrong")
+  end
+  local book = ns.DecodeBook("5e.rc,5f.fm")
+  if #book ~= 2 or book[1][1] ~= 194 or book[1][2] ~= 984 then error("listings decoded wrong") end
+  local key, c = next(C.items)
+  ns.OpenChart(key)
+  local cf = _G.WoWGoldFinderChart
+  if not cf or not cf.shown then error("chart window not shown") end
+  for _, h in ipairs({ "home", "other", "blackwater" }) do
+    if c[h] and c[h].c and (not cf.canvas.bars or #cf.canvas.bars == 0) then error("no candles drawn") end
+  end
+  for i = 1, 3 do cf.houseButtons[i].scripts.OnClick(cf.houseButtons[i]) end
+  for i = 1, 3 do cf.houseButtons[i].scripts.OnClick(cf.houseButtons[i]) end
+  for _, b in ipairs(cf.range.buttons) do b.scripts.OnClick(b) end
+  for _, b in ipairs(cf.bookChoice.buttons) do b.scripts.OnClick(b) end
+  if not (cf.book.text or ""):find("Listed now") and not (cf.book.text or ""):find("nothing listed") then error("no listings text") end
+  if c.w and (cf.verdict.text or "") == "" then error("no where-to-sell verdict") end
+  if c.w and not (cf.where.text or ""):find("list at") then error("no where-to-sell table") end
+  -- the new pieces: paid / listed in candles, lines, daily ranges, stats, watch and alert
+  local nb = ns.DecodeCandles("0;8c0;0.5i.5k.5i.5k.3.55.5j.a")
+  if nb[1].p ~= 199 or nb[1].q ~= 10 then error("paid / listed not decoded") end
+  local sma = ns.SMA({ { c = 1 }, { c = 2 }, { c = 3 } }, 2)
+  if sma[1] ~= nil or sma[2] ~= 1.5 or sma[3] ~= 2.5 then error("moving average wrong") end
+  local lo, hi = ns.HourExtremes({ 5, -20, 3, [24] = 40 })
+  if lo ~= 1 or hi ~= 23 then error("hour extremes wrong") end
+  for _, b in ipairs(cf.lineButtons) do b.scripts.OnClick(b) end
+  for _, b in ipairs(cf.vol.buttons) do b.scripts.OnClick(b) end
+  local withStats
+  for k, x in pairs(C.items) do if x.home and x.home.st then withStats = k end end
+  if not withStats then error("no chart has the app's stats (median, RSI...)") end
+  ns.OpenChart(withStats)
+  if not (cf.stats.text or ""):find("median") then error("stats block missing") end
+  local withDaily
+  for k, x in pairs(C.items) do if x.home and x.home.d then withDaily = k end end
+  if not withDaily then error("no daily candles from the app") end
+  ns.OpenChart(withDaily)
+  ns.db.settings.chartRange = 30 * 86400
+  cf.range:Update()
+  for _, b in ipairs(cf.range.buttons) do if b.value == 30 * 86400 then b.scripts.OnClick(b) end end
+  if not cf.canvas.bars or #cf.canvas.bars == 0 then error("daily candles not drawn") end
+  ns.db.settings.chartRange = 7 * 86400
+  local watched = ns.Watched(withDaily)
+  cf.watch.scripts.OnClick(cf.watch)
+  if ns.Watched(withDaily) == watched then error("watch button in the chart did nothing") end
+  cf.watch.scripts.OnClick(cf.watch)
+  cf.alert.scripts.OnClick(cf.alert)
+  if not ns.main.pages.market.detailFrame.editor.shown then error("chart's Alert didn't open the alert editor") end
+  ns.main.pages.market.detailFrame.editor.cancel.scripts.OnClick(ns.main.pages.market.detailFrame.editor.cancel)
+  ns.OpenChart(key)
+  cf.canvas.IsMouseOver = function() return true end
+  cf.canvas.GetEffectiveScale = function() return 1 end
+  cf.canvas.GetLeft = function() return 0 end
+  cf.canvas.scripts.OnUpdate(cf.canvas)
+  -- an item with no chart: asked for at the next sync
+  ns.OpenChart("424242")
+  if not ns.db.chartWanted or not ns.db.chartWanted["424242"] then error("missing chart not requested") end
+  -- Alt-click on an item opens its chart; a plain shift-click doesn't
+  if not hooks.HandleModifiedItemClick then error("modified clicks not hooked") end
+  cf:Hide()
+  local id = tonumber(key:match("^(%d+)"))
+  hooks.HandleModifiedItemClick("|cffffffff|Hitem:" .. id .. "::::::::|h[x]|h|r")
+  if cf.shown then error("a click without Alt opened the chart") end
+  ALT = true
+  hooks.HandleModifiedItemClick("|cffffffff|Hitem:" .. id .. "::::::::|h[x]|h|r")
+  ALT = false
+  if not cf.shown then error("Alt-click didn't open the chart") end
+  SlashCmdList.WOWGOLDFINDER("chart " .. id)
+  -- the header says which days the prices are from, and whether they're live
+  local r = d.range
+  if not r or not r.to then error("no data range from the app") end
+  if not ns.RangeText(r.newest + 600):find("prices") or ns.RangeText(r.newest + 600):find("not live") then error("fresh data should not say 'not live'") end
+  if not ns.RangeText(r.newest + 5 * 86400):find("not live") then error("old data must say 'not live'") end
+  if #ns.RangeLines(r.newest) < 3 then error("range tooltip too short") end
+end)
+
+step("quests, trainers, holidays (forever-db)", function()
+  if not d.quests or #d.quests == 0 then error("no quests from the app") end
+  if ns.QuestXP(1000, 10, 16) ~= 800 or ns.QuestXP(1000, 10, 30) ~= 100 or ns.QuestXP(1000, 10, 12) ~= 1000 then error("quest XP falloff") end
+  ns.db.settings.farmGoal = "quests"
+  ns.db.settings.farmLevel = "10"  -- the app sent quests for level 10 (you're 34 by now)
+  ns.ShowTab("farming")
+  local fp = ns.main.pages.farming
+  if shownRows(fp.list) == 0 then error("Quests view empty") end
+  if not (fp.list.rows[1].left.text or ""):find("Defias Brotherhood") then error("top quest: " .. tostring(fp.list.rows[1].left.text)) end
+  if fp.band.shown or fp.sort.shown or fp.xpSort.shown then error("gold/XP controls shown on Quests") end
+  fp.list.rows[1].scripts.OnClick(fp.list.rows[1])
+  -- quests you've done are hidden
+  DONE_QUESTS = { [3000] = true }
+  ns.RefreshOpen()
+  for _, r in ipairs(fp.list.rows) do
+    if r.shown and (r.left.text or ""):find("Defias Brotherhood") then error("done quest still listed") end
+  end
+  DONE_QUESTS = {}
+  ns.db.settings.farmLevel = nil
+  ns.RefreshOpen()
+  if shownRows(fp.list) ~= 0 then error("level 34 should have no quests from a level-10 export") end
+  ns.db.settings.farmGoal = "gold"
+  ns.RefreshOpen()
+  if not fp.band.shown then error("band hidden after Quests") end
+  -- trainers: due once you're skilled enough for the next rank
+  local rows = ns.TrainingRows({ { name = "Mining", skill = 140, max = 150 }, { name = "Herbalism", skill = 10, max = 75 } }, 25)
+  if #rows ~= 1 or not rows[1].due or not (rows[1].right.text or rows[1].right):find("train now") then error("Mining training row") end
+  if not rows[1].sub:find("Brant Ironhand") then error("trainer: " .. rows[1].sub) end
+  rows = ns.TrainingRows({ { name = "Mining", skill = 140, max = 150 } }, 15)
+  if not rows[1].right:find("level 20") then error("level needed not shown: " .. rows[1].right) end
+  rows = ns.TrainingRows({ { name = "Mining", skill = 100, max = 150 } }, 30)
+  if rows[1].due or not rows[1].right:find("125") then error("not-yet row: " .. rows[1].right) end
+  rows[1].onClick()
+  -- holidays
+  local now = time()
+  local h = { name = "Feast of Winter Veil", start = now + 3 * 86400, ["end"] = now + 21 * 86400 }
+  if not ns.HolidayText(h, now):find("from") or not ns.HolidayText(h, now):find("18 days") then error("holiday text: " .. ns.HolidayText(h, now)) end
+  if not ns.HolidayText(h, now + 5 * 86400):find("on now") then error("holiday on now") end
+end)
+
+step("party: remembered, forget, add by name", function()
+  ns.ShowTab("party")
+  local page = ns.main.pages.party
+  local function rowWith(text)
+    for _, r in ipairs(page.list.rows) do
+      if r.shown and r.left and (r.left.text or ""):find(text) then return r end
+    end
+  end
+  local g = rowWith("Gerni")
+  if not g then error("remembered member not listed") end
+  if not (g.sub.text or ""):find("read ") then error("no 'read ... ago' for a remembered member") end
+  SHIFT_DOWN = true
+  g.scripts.OnClick(g)
+  SHIFT_DOWN = false
+  ns.RefreshOpen()
+  if rowWith("Gerni") then error("forgotten member still listed") end
+  if ns.KnownMember("Gerni") then error("forgotten member still planned with") end
+  page.addName:SetText("Brumboldt")
+  page.addSurname:SetText("Doomlet")
+  page.add.scripts.OnClick(page.add)
+  page.addName:SetText("Nobody")
+  page.addSurname:SetText("Here")
+  page.addSurname.scripts.OnEnterPressed(page.addSurname)
+  ns.RefreshOpen()
+  if not rowWith("Nobody") or not (rowWith("Nobody").right.text or ""):find("waiting") then error("added member not shown as waiting") end
+  if ns.PartyOp("add", "Halfname", "") then error("added without a surname") end
+  local n = 0
+  for _, o in ipairs(ns.db.partyOps) do n = n + 1 end
+  if n ~= 3 then error("party ops: " .. n) end
 end)
 
 step("party share round trip", function()

@@ -39,7 +39,8 @@ WORLD_DROP_HAIRCUT = 0.5
 
 def fight_seconds(mob_level, level, ratio=1.0):
     """Model: how long a fight with a creature of mob_level takes at your level."""
-    rel = min(2.5, max(0.4, LEVEL_STEP ** ((mob_level or level) - level)))
+    gap = max(-20, min(20, (mob_level or level) - level))  # forever-db has a few placeholder levels (9999)
+    rel = min(2.5, max(0.4, LEVEL_STEP ** gap))
     return (FIGHT_BASE + FIGHT_PER_LEVEL * level) * rel * (ratio or 1.0)
 
 

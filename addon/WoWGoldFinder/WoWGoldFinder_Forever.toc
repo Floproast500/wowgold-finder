@@ -8,6 +8,7 @@
 
 Data.lua
 Nav.lua
+Bestiary.lua
 Core.lua
 UI.lua
 Export.lua
@@ -16,10 +17,13 @@ AuctionHouse.lua
 Live.lua
 Gathering.lua
 Farming.lua
+Mobs.lua
+Encyclopedia.lua
 Party.lua
 Quests.lua
 Navigate.lua
 Crafting.lua
 Deals.lua
 Market.lua
+Chart.lua
 Settings.lua

@@ -21,7 +21,8 @@ import urllib.request
 URL = os.environ.get("WOWGOLD_FOREVERDB_URL",
                      "https://github.com/Woulve/forever-db/releases/latest/download/forever.json.gz")
 REFRESH_DAYS = 7
-DATA_VERSION = 2  # bump when extract() keeps more: the next start downloads again
+DATA_VERSION = 4  # bump when extract() keeps more: the next start downloads again
+MIN_DB_CHANCE = 50  # 1.12 drop rates under 0.5% (per 10000) are left out: random world drops
 RETRY_HOURS = 24
 MAX_BYTES = 400 * 1024 * 1024
 
@@ -78,12 +79,17 @@ def _valid(name, v):
         return k[:1] in ("c", "o") and isinstance(x, dict)
     if name == "zbord":
         return isinstance(x, dict) and "ui" in x
-    if name in ("oskill", "umap", "item", "npc", "obj", "skin", "gold", "umaa"):
+    if name == "world":
+        return k.isdigit() and isinstance(x, int)
+    if name in ("oskill", "umap", "item", "npc", "obj", "skin", "gold", "umaa", "drop", "ctype",
+                "quest", "qrw", "qwk", "qg", "vend", "taxi", "dng", "hol"):
         return k.lstrip("-").isdigit() and isinstance(x, list)
     if name == "seen":
         return k[:1] == "c" and isinstance(x, dict)
     if name == "nfac":
         return k.isdigit() and isinstance(x, str)
+    if name in ("resp", "ind", "note"):
+        return k[:1] in ("c", "o")
     if name in ("walls", "zcross", "zcrossDel"):
         return k.isdigit() and isinstance(x, dict)
     if name == "spf":
@@ -92,7 +98,8 @@ def _valid(name, v):
 
 
 # tables only some features need: missing ones are empty (the rest still works)
-OPTIONAL = ("seen", "gold", "nfac", "spf", "walls", "zcross", "zcrossDel", "umaa")
+OPTIONAL = ("seen", "gold", "nfac", "spf", "walls", "zcross", "zcrossDel", "umaa",
+            "drop", "ctype", "resp", "ind", "dng", "world", "quest", "qrw", "qwk", "qg", "vend", "taxi", "note", "hol")
 
 
 def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", "npc"), optional=OPTIONAL):
@@ -214,9 +221,98 @@ def extract(t):
         for mid, coords in (t["spz"].get(f"c{nid}") or {}).items():
             if mid.isdigit():
                 mob_spawns += [(nid, int(mid), x, y) for x, y in _pairs(coords)]
-    return {"fdb_items": items, "gather_nodes": nodes, "zones": zones, "gather_spawns": spawns,
-            "skin_sources": skin, "npcs": npcs, "npc_spawns": npc_spawns,
-            "mobs": mobs, "mob_drops": mob_drops, "mob_spawns": mob_spawns}
+    out = {"fdb_items": items, "gather_nodes": nodes, "zones": zones, "gather_spawns": spawns,
+           "skin_sources": skin, "npcs": npcs, "npc_spawns": npc_spawns,
+           "mobs": mobs, "mob_drops": mob_drops, "mob_spawns": mob_spawns}
+    out.update(extract_world(t))
+    return out
+
+
+def extract_world(t):
+    """Every creature with a spawn point (for the encyclopedia, tooltips and XP), what it drops,
+    plus quests, vendors, flight masters and dungeons."""
+    npc, spz, nfac, gold = t["npc"], t["spz"], t.get("nfac") or {}, t.get("gold") or {}
+    seen, ctype, resp = t.get("seen") or {}, t.get("ctype") or {}, t.get("resp") or {}
+    ind, notes = t.get("ind") or {}, t.get("note") or {}
+    creatures, spawns = [], []
+    for k, v in npc.items():
+        sp = spz.get(f"c{k}")
+        if not k.isdigit() or not sp or not v or not isinstance(v[0], str):
+            continue
+        name = v[0]
+        if "[UNUSED]" in name or "(Only GM" in name or name.startswith("[DNT]"):
+            continue
+        get = lambda i: v[i] if len(v) > i and isinstance(v[i], int) else None  # noqa: E731
+        g = gold.get(k)
+        g = g if isinstance(g, list) and len(g) >= 4 else [None] * 4
+        loot = seen.get(f"c{k}") or {}
+        kills = max((c[1] for c in loot.values() if isinstance(c, list) and len(c) > 1 and isinstance(c[1], int)),
+                    default=0)
+        typ = ctype.get(k) or []
+        dungeon = (ind.get(f"c{k}") or [None])[0]
+        creatures.append((int(k), name, v[1] if len(v) > 1 and isinstance(v[1], str) else None, get(2), get(3), get(4),
+                          nfac.get(k) if isinstance(nfac.get(k), str) else None,
+                          typ[0] if typ else None, typ[1] if len(typ) > 1 else None,
+                          g[0], g[1], g[2], g[3], kills, resp.get(f"c{k}") if isinstance(resp.get(f"c{k}"), int) else None,
+                          dungeon if isinstance(dungeon, int) else None, notes.get(f"c{k}") if isinstance(notes.get(f"c{k}"), str) else None))
+        for mid, coords in sp.items():
+            if mid.isdigit():
+                spawns += [(int(k), int(mid), x, y) for x, y in _pairs(coords)]
+    ids = {c[0] for c in creatures}
+    # drops: forever-db's merged table (Forever recordings win after 20 kills, else the 1.12 rate)
+    recorded = {}
+    for key, loot in seen.items():
+        if key[:1] == "c" and key[1:].isdigit() and isinstance(loot, dict):
+            for iid, c in loot.items():
+                if iid.isdigit() and isinstance(c, list) and len(c) >= 2 and isinstance(c[0], int) and c[1]:
+                    recorded[(int(key[1:]), int(iid))] = (c[0], c[1])
+    drops = {}
+    for iid, rows in (t.get("drop") or {}).items():
+        if not iid.isdigit():
+            continue
+        for r in rows:
+            if isinstance(r, list) and len(r) >= 2 and isinstance(r[0], int) and r[0] in ids and (r[1] or 0) >= MIN_DB_CHANCE:
+                drops[(r[0], int(iid))] = (r[1] / 10000, "db", None, None)
+    for (nid, iid), (n, kills) in recorded.items():
+        if nid in ids:
+            drops[(nid, iid)] = (n / kills, "rec" if kills >= 20 else "few", n, kills)
+    creature_drops = [(nid, iid, round(ch, 5), src, n, k) for (nid, iid), (ch, src, n, k) in drops.items()]
+    world = [(int(k), v) for k, v in (t.get("world") or {}).items() if k.isdigit() and isinstance(v, int)]
+    quests = []
+    qrw, qwk, qg = t.get("qrw") or {}, t.get("qwk") or {}, t.get("qg") or {}
+    for k, v in (t.get("quest") or {}).items():
+        if not k.isdigit() or not v or not isinstance(v[0], str):
+            continue
+        r = qrw.get(k) or []
+        w = qwk.get(k) or []
+        givers = [x for x in (qg.get(k) or []) if isinstance(x, str)]
+        quests.append((int(k), v[0], v[1] if len(v) > 1 and isinstance(v[1], int) else None,
+                       v[2] if len(v) > 2 and isinstance(v[2], int) else None,
+                       r[1] if len(r) > 1 and isinstance(r[1], int) else None,
+                       r[0] if r and isinstance(r[0], int) else None,
+                       w[0] if w and isinstance(w[0], (int, float)) else None, w[1] if len(w) > 1 else None,
+                       json.dumps(givers[:6])))
+    vendors = [(int(i), int(n)) for i, ns in (t.get("vend") or {}).items() if i.isdigit()
+               for n in (ns if isinstance(ns, list) else []) if isinstance(n, int)]
+    taxi = [(int(k), v[0], v[1], v[2], v[3], v[6] if len(v) > 6 else None, v[7] if len(v) > 7 else None)
+            for k, v in (t.get("taxi") or {}).items() if k.isdigit() and isinstance(v, list) and len(v) >= 4]
+    dungeons = []
+    for k, v in (t.get("dng") or {}).items():
+        if k.isdigit() and isinstance(v, list) and v and isinstance(v[0], str):
+            at = v[2] if len(v) > 2 and isinstance(v[2], list) and len(v[2]) >= 3 else [None, None, None]
+            dungeons.append((int(k), v[0], at[0], at[1], at[2]))
+    # profession trainers (npc -> skill line) and the game's holiday calendar
+    trainers = [(int(k), v) for k, v in ((t.get("spf") or {}).get("ProfessionTrainers") or {}).items()
+                if k.isdigit() and isinstance(v, int)]
+    holidays = []
+    for k, v in (t.get("hol") or {}).items():
+        if k.isdigit() and isinstance(v, list) and v and isinstance(v[0], str):
+            hours = [x for x in (v[6] if len(v) > 6 and isinstance(v[6], list) else []) if isinstance(x, int)]
+            dates = [x for x in (v[7] if len(v) > 7 and isinstance(v[7], list) else []) if isinstance(x, int)]
+            holidays.append((int(k), v[0], json.dumps(hours[:8]), json.dumps(dates[:16])))
+    return {"creatures": creatures, "creature_spawns": spawns, "creature_drops": creature_drops,
+            "world_drops": world, "quests": quests, "vendor_items": vendors, "taxi_nodes": taxi,
+            "dungeons": dungeons, "trainers": trainers, "holidays": holidays}
 
 
 def store(db, rows):

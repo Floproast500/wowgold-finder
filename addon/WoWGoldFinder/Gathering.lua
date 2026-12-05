@@ -30,7 +30,58 @@ function ns.RouteQuest(zone)
   }
 end
 
+-- skinning zones for a live Skinning skill: the creatures you can skin there, coloured by
+-- skill-up chance (the app's list is for your skill at logout)
+function ns.SkinningRows(skill)
+  local g = (ns.Data() or {}).gather or {}
+  local out = {}
+  if not skill then return out end
+  for _, z in ipairs(g.skinning or {}) do
+    local mobs, n, value = {}, 0, 0
+    for _, m in ipairs(z.mobs or {}) do
+      if (m[6] or 1) <= skill then
+        mobs[#mobs + 1] = { name = m[1], level = m[2], spawns = m[3], value = m[4], npc = m[5],
+                            color = ns.SkillColor("Skinning", m[6] or 1, skill) }
+        n, value = n + (m[3] or 0), value + (m[3] or 0) * (m[4] or 0)
+      end
+    end
+    if #mobs > 0 and n > 0 then
+      local per = value / n  -- only the creatures your skill can skin
+      out[#out + 1] = { zone = z.zone, map = z.map, per = per, gold_h = per * (z.kills_h or 0), kills_h = z.kills_h, mobs = mobs }
+    end
+  end
+  table.sort(out, function(a, b) return (a.gold_h or 0) > (b.gold_h or 0) end)
+  return out
+end
+
+-- fishing zones for a live Fishing skill: below a zone's skill some fish get away
+function ns.FishingRows(skill)
+  local g = (ns.Data() or {}).gather or {}
+  local out = {}
+  if not skill then return out end
+  local casts = g.casts_h or 0
+  for _, z in ipairs(g.fishing or {}) do
+    local land = math.min(1, math.max(0, (skill - z.skill + 100) / 100))
+    if land > 0.25 then
+      out[#out + 1] = { zone = z.zone, map = z.map, skill = z.skill, per = z.per, land = land, gold_h = z.per * casts * land }
+    end
+  end
+  table.sort(out, function(a, b) return a.gold_h > b.gold_h end)
+  return out
+end
+
+local VIEWS = {
+  { value = "routes", label = "Routes", tip = "The best zones and loops for gold with the professions you have." },
+  { value = "level", label = "Level up", tip = "Where each profession gets the most skill points an hour." },
+  { value = "unlocks", label = "Coming up", tip = "Node types your next skill points open up, and where they grow most." },
+  { value = "skinning", label = "Skinning", tip = "Zones with creatures you can skin, gold an hour from the skins." },
+  { value = "fishing", label = "Fishing", tip = "Zones to fish, gold an hour, how many fish you land at your skill." },
+}
+
 local function build(page)
+  page.view = ns.Choice(page, "", VIEWS, function() return ns.db.settings.gatherView or "routes" end,
+    function(v) ns.db.settings.gatherView = v ns.RefreshOpen() end, 78)
+  page.view:SetPoint("TOPRIGHT", -2, -54)
   page.skills = ns.OneLine(ns.Text(page, "GameFontHighlight"))
   page.skills:SetPoint("TOPLEFT", 2, -2)
   page.skills:SetPoint("TOPRIGHT", -2, -2)
@@ -50,6 +101,45 @@ local function build(page)
   page.list:SetPoint("TOPLEFT", 0, -82)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   page.hint = ns.Hint(page, "Click a zone to start its gathering route as a quest, with waypoints on your map.")
+  page.assume = ns.HoverTip(page.hint, function()
+    local a = ((ns.Data() or {}).gather or {}).assume
+    if not a then return nil end
+    return { "Estimates, best used to compare zones",
+      string.format("%d%% of nodes taken by other players, travelling at %s yards a second, %ss a node, %d kills an hour, %d casts an hour.",
+        math.floor((a.taken or 0) * 100 + 0.5), tostring(a.speed or "?"), tostring(a.per_node or "?"), a.kills_h or 0, a.casts_h or 0),
+      "Change them in the app (My Character -> Advanced) or in Settings here.",
+      "Node locations: forever-db community data. Yields: Classic loot tables and community reports." }
+  end)
+end
+
+local function routeTip(z)
+  local tip = { z.name, string.format("Nodes you can gather here: %d spots", z.count) }
+  for k = 1, math.min(6, #z.nodes) do
+    tip[#tip + 1] = string.format("  %s: %d spots, about %s each", (function(n)
+      local c = ns.COLOR_RGB[n.color or "grey"]
+      return string.format("|cff%02x%02x%02x%s|r", c[1] * 255, c[2] * 255, c[3] * 255, n.name)
+    end)(z.nodes[k]), z.nodes[k].spawns, ns.Money(z.nodes[k].value))
+  end
+  local r = z.route
+  if r then
+    tip[#tip + 1] = string.format("Route: about %s an hour, %.0f nodes an hour, %s per loop%s",
+      ns.Money(r.gold_h), r.nodes_h or 0, ns.Minutes(r.loop), r.yards and string.format(" (%d yards)", r.yards) or "")
+    local ups = {}
+    for prof, n in pairs(r.skillups or {}) do ups[#ups + 1] = string.format("%s +%.0f", prof, n) end
+    table.sort(ups)
+    if #ups > 0 then tip[#tip + 1] = "Skill points an hour: " .. table.concat(ups, ", ") end
+    if r.proven then tip[#tip + 1] = string.format("|cffaaaaaa%d%% of that is priced from real sales.|r", math.floor(r.proven * 100 + 0.5)) end
+    if r.items and #r.items > 0 then
+      tip[#tip + 1] = " "
+      tip[#tip + 1] = "What you bring home an hour:"
+      for k = 1, math.min(8, #r.items) do
+        local it = r.items[k]
+        tip[#tip + 1] = string.format("  %.1f x %s at %s = %s%s%s", it[2], ns.ItemName(it[1]), ns.Money(it[3]), ns.Money(it[4]),
+          it[5] == 1 and "" or "  |cffff9933unproven|r", it[6] == 1 and "  |cffff9933more than sells|r" or "")
+      end
+    end
+  end
+  return tip
 end
 
 local function colored(name, color)
@@ -57,8 +147,125 @@ local function colored(name, color)
   return string.format("|cff%02x%02x%02x%s|r", c[1] * 255, c[2] * 255, c[3] * 255, name)
 end
 
+-- profession ranks: the next cap, and the skill and level it needs
+local NEXT_RANK = { [75] = { 150, "Journeyman", 50, 10 }, [150] = { 225, "Expert", 125, 20 }, [225] = { 300, "Artisan", 200, 35 } }
+
+-- where to train your professions: one row each with the trainers the app found (nearest zones
+-- first, yours on top); "train now" once you're close to your cap and can learn the next rank
+function ns.TrainingRows(profs, level)
+  local trainers = ((ns.Data() or {}).gather or {}).trainers or {}
+  profs = profs or ns.Professions()
+  level = level or ns.Plain(UnitLevel("player")) or 1
+  local here = ns.Where()
+  local rows = {}
+  for _, p in ipairs(profs) do
+    local list = trainers[p.name]
+    local nr = NEXT_RANK[p.max or 0]
+    if list and #list > 0 and nr then
+      local sorted = {}
+      for i, t in ipairs(list) do sorted[i] = t end
+      table.sort(sorted, function(a, b) if (a[3] == here) ~= (b[3] == here) then return a[3] == here end return false end)
+      local t = sorted[1]
+      local due = (p.skill or 0) >= nr[3]  -- skilled enough for the next rank
+      local can = due and level >= nr[4]
+      local tip = { string.format("%s: train %s (up to %d)", p.name, nr[2], nr[1]),
+        string.format("Needs skill %d and level %d. You: %d / %d, level %d.", nr[3], nr[4], p.skill or 0, p.max or 0, level) }
+      for i = 1, math.min(4, #sorted) do
+        local x = sorted[i]
+        tip[#tip + 1] = string.format("  %s - %s (%.0f, %.0f)", x[2], x[6] or "?", (x[4] or 0) / 10, (x[5] or 0) / 10)
+      end
+      tip[#tip + 1] = "|cffaaaaaaTrainers friendly to you, from forever-db. Click: pin the first.|r"
+      rows[#rows + 1] = {
+        left = string.format("%sTrain %s: %s|r", due and "|cffffd100" or "|cffaaaaaa", p.name, nr[2]),
+        right = due and (can and "|cff40ff40train now|r" or string.format("|cffff9933at level %d|r", nr[4])) or string.format("|cffaaaaaafrom skill %d|r", nr[3]),
+        sub = string.format("%s - %s (%.0f, %.0f)", t[2], t[6] or "?", (t[4] or 0) / 10, (t[5] or 0) / 10),
+        tip = tip, due = due,
+        onClick = function() ns.PinPlace(t[3], t[4], t[5], t[2]) ns.Print(string.format("Pinned %s (%s trainer) in %s.", t[2], p.name, t[6] or "?")) end,
+      }
+    end
+  end
+  table.sort(rows, function(a, b) if a.due ~= b.due then return a.due end return a.left < b.left end)
+  return rows
+end
+
+local function otherViewRows(view, skills)
+  local g = ns.Data().gather or {}
+  local rows = {}
+  if view == "level" then
+    for prof, list in pairs(g.leveling or {}) do
+      if skills[prof] then
+        for i, x in ipairs(list) do
+          rows[#rows + 1] = {
+            left = string.format("%s: %s", prof, x[1]), right = string.format("+%.0f/h", x[3]), badge = ns.Money(x[4]) .. "/h",
+            sub = string.format("%s #%d: about %.0f skill points an hour, %s an hour in gold", prof, i, x[3], ns.Money(x[4])),
+            tip = { prof .. " in " .. x[1], "About " .. string.format("%.0f", x[3]) .. " skill points an hour on the app's loop.",
+              "|cffaaaaaaClick: start the loop as a quest.|r" },
+            sortKey = prof .. string.format("%03d", i),
+            onClick = function()
+              for _, z in ipairs(ns.RankZones(skills)) do if z.map == x[2] then ns.Accept(ns.RouteQuest(z)) return end end
+              ns.Print("No loop for " .. x[1] .. " at your skill right now.")
+            end,
+          }
+        end
+      end
+    end
+    table.sort(rows, function(a, b) return a.sortKey < b.sortKey end)
+    return rows, "No gathering profession to level (or nothing left to learn from nodes)."
+  elseif view == "unlocks" then
+    for _, t in ipairs(ns.TrainingRows()) do rows[#rows + 1] = t end
+    for _, u in ipairs(ns.NextUnlocks(skills, 12)) do
+      rows[#rows + 1] = {
+        left = u.name, right = string.format("+%d", u.away), badge = u.prof .. " " .. u.skill,
+        sub = string.format("about %s a node%s", ns.Money(u.value or 0), u.best and (", most in " .. u.best) or ""),
+        tip = { u.name, string.format("Opens at %s %d: %d more points.", u.prof, u.skill, u.away),
+          string.format("About %s a node.", ns.Money(u.value or 0)), u.best and ("Grows most in " .. u.best .. ".") or nil },
+      }
+    end
+    return rows, "Nothing new to unlock for your gathering skills."
+  elseif view == "skinning" then
+    local list = ns.SkinningRows(skills.Skinning)
+    for _, z in ipairs(list) do
+      local names = {}
+      for k = 1, math.min(3, #z.mobs) do
+        local m = z.mobs[k]
+        local c = ns.COLOR_RGB[m.color or "grey"]
+        names[k] = string.format("|cff%02x%02x%02x%s|r %d", c[1] * 255, c[2] * 255, c[3] * 255, m.name, m.level or 0)
+      end
+      local tip = { z.zone, string.format("About %s a skin, %d kills an hour.", ns.Money(z.per), z.kills_h or 0) }
+      for k = 1, math.min(6, #z.mobs) do
+        local m = z.mobs[k]
+        tip[#tip + 1] = string.format("  %s (level %d): %d spawns, %s a skin", m.name, m.level or 0, m.spawns or 0, ns.Money(m.value))
+      end
+      tip[#tip + 1] = "|cffaaaaaaClick: farm the first creature as a quest (kill, skin, loot).|r"
+      rows[#rows + 1] = {
+        left = z.zone, right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = ns.Money(z.per) .. " a skin",
+        sub = table.concat(names, ", "), tip = tip,
+        onClick = function()
+          local m = z.mobs[1]
+          local mob = m and m.npc and ns.Mob and ns.Mob(m.npc)
+          if mob and ns.MobQuest then ns.Accept(ns.MobQuest(mob, z.gold_h))
+          else ns.Print("The encyclopedia doesn't know " .. (m and m.name or "that creature") .. " yet: type /reload once the app has written it.") end
+        end,
+      }
+    end
+    return rows, skills.Skinning and "No zones with creatures you can skin at your level." or "You don't have Skinning."
+  elseif view == "fishing" then
+    for _, z in ipairs(ns.FishingRows(skills.Fishing)) do
+      rows[#rows + 1] = {
+        left = z.zone, right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = string.format("%d%% landed", math.floor(z.land * 100 + 0.5)),
+        sub = string.format("zone skill %d  -  about %s a catch", z.skill, ns.Money(z.per)),
+        tip = { z.zone, string.format("Fishing skill %d zone: you land about %d%% of the fish at your skill.", z.skill, math.floor(z.land * 100 + 0.5)),
+          string.format("About %s a catch.", ns.Money(z.per)) },
+      }
+    end
+    return rows, skills.Fishing and "No fishing zones for your skill." or "You don't have Fishing."
+  end
+  return rows, ""
+end
+
 local function refresh(page)
   page.who:Update()
+  page.view:Update()
   if not ns.HasData() or not ns.Data().gather then
     page.skills:SetText("No gathering data from the app yet.")
     page.here:SetText("In the app: Setup -> In-game addon -> Install addon, then type /reload here.")
@@ -86,21 +293,20 @@ local function refresh(page)
     page.here:SetText("Here in " .. (zoneName or "this zone") .. ": nothing you can gather")
   end
   local unlock = ns.NextUnlocks(skills, 1)[1]
-  page.next:SetText(unlock and string.format("Next unlock: %s at %s %d (%d more points), about %s per node",
-    unlock.name, unlock.prof, unlock.skill, unlock.away, ns.Money(unlock.value)) or "")
+  page.next:SetText(unlock and string.format("Next unlock: %s at %s %d (%d more points), about %s per node%s",
+    unlock.name, unlock.prof, unlock.skill, unlock.away, ns.Money(unlock.value), unlock.best and (", most in " .. unlock.best) or "") or "")
+  local view = ns.db.settings.gatherView or "routes"
+  if view ~= "routes" then
+    local rows, empty = otherViewRows(view, skills)
+    page.list:Set(rows, empty)
+    return
+  end
   local rows = {}
   for i = 1, math.min(25, #zones) do
     local z = zones[i]
     local names = {}
     for k = 1, math.min(3, #z.nodes) do names[k] = colored(z.nodes[k].name, z.nodes[k].color) end
-    local tip = { z.name, string.format("Nodes you can gather here: %d spots", z.count) }
-    for k = 1, math.min(6, #z.nodes) do
-      tip[#tip + 1] = string.format("  %s: %d spots, about %s each", colored(z.nodes[k].name, z.nodes[k].color), z.nodes[k].spawns, ns.Money(z.nodes[k].value))
-    end
-    if z.route then
-      tip[#tip + 1] = string.format("Route: about %s an hour, %.0f nodes an hour, %s per loop",
-        ns.Money(z.route.gold_h), z.route.nodes_h or 0, ns.Minutes(z.route.loop))
-    end
+    local tip = routeTip(z)
     tip[#tip + 1] = "|cffaaaaaaOrange: always gives a skill point. Yellow: usually. Green: sometimes. Grey: never.|r"
     tip[#tip + 1] = "|cffaaaaaaClick: start this route as a quest with waypoints.|r"
     rows[#rows + 1] = {

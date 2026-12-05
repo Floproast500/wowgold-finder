@@ -688,6 +688,27 @@ local function build(page)
   page.summary = ns.OneLine(ns.Text(page, "GameFontHighlight"))
   page.summary:SetPoint("TOPLEFT", 2, -2)
   page.summary:SetPoint("TOPRIGHT", -2, -2)
+  page.summaryHover = ns.HoverTip(page.summary, function()
+    local t = page.totals
+    local lines = { "Your plan" }
+    if t and t.profit > 0 then
+      lines[#lines + 1] = string.format("Spend %s (%s of it deposits, back when things sell), make about %s.", ns.Money(t.cost + (t.deposits or 0)),
+        ns.Money(t.deposits or 0), ns.Money(t.profit))
+      lines[#lines + 1] = string.format("Profit within a day: %s. Play time: %s. Left over: %s.", ns.Money(t.ev24 or 0), ns.Minutes(t.play), ns.Money(t.left or 0))
+    end
+    local rec = ns.QuestRecord(ns.db.results)
+    local parts = {}
+    for k, x in pairs(rec) do
+      parts[#parts + 1] = string.format("%d %s (%d%% of the estimate)", x.n, k, x.est > 0 and math.floor(x.actual / x.est * 100 + 0.5) or 0)
+    end
+    table.sort(parts)
+    if #parts > 0 then
+      lines[#lines + 1] = " "
+      lines[#lines + 1] = "Your quests so far: " .. table.concat(parts, ", ") .. "."
+      lines[#lines + 1] = "After 3 of a kind, the app's estimates follow how yours actually went."
+    end
+    return lines
+  end)
   page.detail = ns.OneLine(ns.Text(page, "GameFontDisableSmall"))
   page.detail:SetPoint("TOPLEFT", 2, -20)
   page.detail:SetPoint("TOPRIGHT", -2, -20)
@@ -734,6 +755,12 @@ local function taskTip(t, who, active)
   lines[#lines + 1] = string.format("Takes about %s to do; sold %s", ns.Minutes(t.play), t.sell_h and t.sell_h <= 0 and "instantly" or "within " .. ns.Hours(t.sell_h))
   if t.fill and t.fill < 0.95 then
     lines[#lines + 1] = string.format("|cffff9933About %d%% chance the cheap listings are still there|r", t.fill * 100)
+  end
+  if t.st and t.st < 0.95 then
+    lines[#lines + 1] = string.format("|cffaaaaaaAbout %d%% likely sells within 2 days (listings ahead of yours, bursty sales).|r", math.floor(t.st * 100 + 0.5))
+  end
+  if t.cal and t.cal ~= 1 then
+    lines[#lines + 1] = string.format("|cffaaaaaaEstimate x%.2f: how your past quests of this kind went.|r", t.cal)
   end
   if #who > 0 then lines[#lines + 1] = "Who: " .. table.concat(who, ", ") end
   lines[#lines + 1] = " "
@@ -782,10 +809,11 @@ local function refresh(page)
   local chosen, totals = ns.Plan(tasks, mode, {
     budget = ns.Budget and ns.Budget() or GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 12,
   })
+  page.totals = totals
   if #chosen > 0 then
-    page.summary:SetText(string.format("Spend %s now, make about |cff40ff40+%s|r in %s of play%s",
-      ns.Money(totals.cost + (totals.deposits or 0)), ns.Money(totals.profit), ns.Minutes(totals.play),
-      totals.slowest > 0 and (", all sold within " .. ns.Hours(totals.slowest)) or ""))
+    page.summary:SetText(string.format("Spend %s now, make about |cff40ff40+%s|r (%s within a day) in %s of play%s; %s left over",
+      ns.Money(totals.cost + (totals.deposits or 0)), ns.Money(totals.profit), ns.Money(totals.ev24 or 0), ns.Minutes(totals.play),
+      totals.slowest > 0 and (", all sold within " .. ns.Hours(totals.slowest)) or "", ns.Money(totals.left or 0)))
   else
     page.summary:SetText("Nothing worth doing right now with these choices.")
   end
@@ -836,6 +864,18 @@ local function refresh(page)
       onClick = function()
         if IsShiftKeyDown() then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
       end,
+    }
+  end
+  -- also considered: what the plan left out, and why
+  for i = 1, math.min(5, #(totals.skipped or {})) do
+    local sk = totals.skipped[i]
+    rows[#rows + 1] = {
+      left = "|cff888888" .. (sk.task.title or "?") .. "|r",
+      right = "|cff888888+" .. ns.Money(ns.Expected(sk.task)) .. "|r",
+      badge = "|cff888888not picked|r",
+      sub = "|cff888888also considered: " .. sk.why .. "|r",
+      tip = taskTip(sk.task, {}, false),
+      onClick = function() if not ns.db.quests[sk.task.id] then ns.Accept(sk.task) end end,
     }
   end
   for i = 1, math.min(5, #gone) do

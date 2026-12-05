@@ -32,6 +32,8 @@
   <button data-tab="plan">Plan</button>
   <button data-tab="crafting">Crafting</button>
   <button data-tab="gathering">Gathering</button>
+  <button data-tab="farming">Farming</button>
+  <button data-tab="bestiary">Encyclopedia</button>
   <button data-tab="flips">Flips</button>
   <button data-tab="trends">Trends</button>
   <button data-tab="market">Market</button>
@@ -41,6 +43,15 @@
   <button data-tab="character">My Character</button>
   <button data-tab="setup">Setup</button>
 </nav>
+
+<div class="data-bar" id="data-bar">
+  <span id="data-range-text" class="small"></span>
+  <span class="spacer"></span>
+  <span class="small muted">Date range</span>
+  <div class="seg" id="date-preset" title="Which snapshots every view uses (sales rates, history, charts). Presets count back from the newest snapshot."><button data-v="all">All</button><button data-v="24h">24h</button><button data-v="3d">3 days</button><button data-v="7d">7 days</button><button data-v="custom">Custom…</button></div>
+  <span id="date-custom" hidden><input type="datetime-local" id="date-from"> → <input type="datetime-local" id="date-to"> <button class="btn" id="date-apply">Apply</button></span>
+</div>
+<div class="stale-banner" id="stale-banner" hidden></div>
 
 <div class="alerts-panel" id="alerts-panel" hidden>
   <div class="row" style="justify-content:space-between"><h4>Alerts</h4><button class="btn" id="btn-alerts-read">Mark all read</button></div>
@@ -85,6 +96,42 @@
     <div id="plan-skipped" class="muted small"></div>
   </section>
 
+  <section class="panel" id="tab-farming" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Farming</h2>
+        <p class="muted">The creatures around your level worth the most gold or XP an hour: what a kill drops (Forever kill recordings, else the 1.12 databases), how long a kill takes (measured by the addon once you've fought 10), and a loop through their densest spawns. <b>Track in game</b> sends it to the addon (it paths you there after its next sync / <code>/reload</code>).</p>
+      </div>
+      <div class="row">
+        <div class="seg" data-opt="farmMode"><button data-v="gold" class="on">Gold / hour</button><button data-v="xp">XP / hour</button><button data-v="quests" title="Quests worth the most XP at your level (forever-db)">Quests</button></div>
+        <span class="seg-label">At level</span><input id="farm-level" type="number" min="1" max="80" style="width:64px">
+      </div>
+    </div>
+    <div class="meta" id="farming-meta"></div>
+    <div class="table-wrap" id="farming-table"></div>
+  </section>
+
+  <section class="panel" id="tab-bestiary" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>Encyclopedia</h2>
+        <p class="muted">Every hostile creature in WoW: Forever with its drops (and how often), money, value of a kill to you, kill time, gold and XP an hour at your level, ease, and where it lives. Click a creature for its full loot table, zones, the moves the addon has seen it use, and <b>Track in game</b>. The 3D model viewer is in the addon's Encyclopedia tab.</p>
+      </div>
+    </div>
+    <div class="row bestiary-filters">
+      <input class="filter" id="bq" placeholder="Search creatures…" style="min-width:200px">
+      <span class="seg-label">Level</span><input id="blo" type="number" min="0" max="80" style="width:58px" placeholder="from"> – <input id="bhi" type="number" min="0" max="80" style="width:58px" placeholder="to">
+      <select id="brank"><option value="">Any rank</option><option value="0">Normal</option><option value="1">Elite</option><option value="4">Rare</option><option value="2">Rare elite</option><option value="3">Boss</option></select>
+      <select id="btype"><option value="">Any type</option></select>
+      <select id="bzone"><option value="">Any zone</option></select>
+      <label class="check"><input type="checkbox" id="bdrops"> Has drops</label>
+      <select id="bsort"><option value="ease:gold_h">Easiest, then gold/h</option><option value="ease:xp_h">Easiest, then XP/h</option><option value="gold_h:gold_h">Gold / hour</option><option value="xp_h:xp_h">XP / hour</option><option value="value_kill:gold_h">Value per kill</option><option value="level:gold_h">Level</option><option value="name:gold_h">Name</option></select>
+      <span class="seg-label">At level</span><input id="blevel" type="number" min="1" max="80" style="width:58px">
+    </div>
+    <div class="meta" id="bestiary-meta"></div>
+    <div class="table-wrap" id="bestiary-table"></div>
+  </section>
+
   <section class="panel" id="tab-gathering" hidden>
     <div class="panel-head">
       <div>
@@ -102,7 +149,7 @@
     </div>
     <div class="grid2">
       <div class="card"><h3>Level up fastest</h3><div id="leveling"></div></div>
-      <div class="card"><h3>Coming up</h3><div id="unlocks"></div></div>
+      <div class="card"><h3>Coming up</h3><div id="unlocks"></div><h4>Where to train</h4><div id="trainers"></div></div>
     </div>
     <div class="card" id="skin-card"><h3>Skinning</h3><div class="table-wrap" id="skinning-table"></div></div>
     <div class="card" id="fish-card"><h3>Fishing</h3><div class="table-wrap" id="fishing-table"></div></div>
@@ -157,6 +204,7 @@
         <input class="filter" data-filter="market" placeholder="Search items…">
       </div>
     </div>
+    <div class="meta" id="market-holidays"></div>
     <div class="chips" id="market-chips"></div>
     <div class="table-wrap" id="market-table"></div>
   </section>
@@ -166,9 +214,10 @@
     <div class="panel-head">
       <div>
         <h2>Vendor flips</h2>
-        <p class="muted">Listings cheaper than what a vendor pays for the item. Buy, then sell to any vendor. No risk, no auction house cut.</p>
+        <p class="muted" id="vendor-intro">Listings cheaper than what a vendor pays for the item. Buy, then sell to any vendor. No risk, no auction house cut.</p>
       </div>
       <div class="row">
+        <div class="seg" data-opt="vendordir"><button data-v="sell" class="on" title="Auction listings below what a vendor pays">Sell to a vendor</button><button data-v="buy" title="Goods an NPC vendor sells that buyers on the auction house pay more for">Buy from a vendor</button></div>
         <span class="seg-label">Auction house</span><div class="seg" data-house="vendor"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
         <input class="filter" data-filter="vendor" placeholder="Filter…">
       </div>
@@ -424,6 +473,7 @@
     <div class="d-title">
       <div id="d-name" class="d-name"></div>
       <div id="d-sub" class="muted small"></div>
+      <div id="d-range" class="muted small"></div>
     </div>
     <button class="btn ghost" id="d-close" aria-label="Close">✕</button>
   </div>
@@ -433,12 +483,17 @@
   </div>
   <div class="d-stats" id="d-stats"></div>
   <div id="d-signals" class="d-signals"></div>
+  <div id="d-where" class="d-where"></div>
   <div class="d-controls">
     <div class="seg" id="d-interval"><button data-v="1h">1H</button><button data-v="6h" class="on">6H</button><button data-v="1d">1D</button></div>
-    <div class="seg" id="d-house"><button data-v="home" class="on">Faction AH</button><button data-v="blackwater">Blackwater</button></div>
+    <div class="seg" id="d-house" title="The auction house the candles, stats and signals are for"><button data-v="home" class="on">Faction AH</button><button data-v="other">Other faction</button><button data-v="blackwater">Blackwater</button></div>
     <label class="check"><input type="checkbox" id="d-ma" checked> Moving averages</label>
     <label class="check"><input type="checkbox" id="d-min" checked> Cheapest</label>
-    <label class="check"><input type="checkbox" id="d-other"> <span id="d-other-label">Other AH</span></label>
+    <span class="d-compare" id="d-compare" title="Draw the other auction houses' market value on the same chart">Compare:
+      <label class="check"><input type="checkbox" data-h="home"> <span data-l="home">Horde</span></label>
+      <label class="check"><input type="checkbox" data-h="other"> <span data-l="other">Alliance</span></label>
+      <label class="check"><input type="checkbox" data-h="blackwater" checked> <span data-l="blackwater">Blackwater</span></label>
+    </span>
     <div class="seg" id="d-vol"><button data-v="sold" class="on">Vol: sold</button><button data-v="listed">listed</button></div>
   </div>
   <div class="chart" id="d-chart"></div>
@@ -459,7 +514,8 @@
   </div>
   <div class="d-bottom">
     <div>
-      <h4>Order book <small class="muted">cheapest 25 prices</small></h4>
+      <h4>Current listings <small class="muted" id="d-book-ts">cheapest 25 prices</small></h4>
+      <div class="seg small" id="d-book-house"><button data-v="home" class="on">Horde</button><button data-v="other">Alliance</button><button data-v="blackwater">Blackwater</button></div>
       <div id="d-book"></div>
     </div>
     <div>

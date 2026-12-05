@@ -42,7 +42,7 @@ function ns.Price(itemID, blackwater)
   local t = blackwater and d.bw or d.prices
   local p = t and t[itemID]
   if not p then return nil end
-  return { mv = p[1], sale = p[2] ~= 0 and p[2] or nil, spd = p[3], proven = p[4] == 1, min = p[5] }
+  return { mv = p[1], sale = p[2] ~= 0 and p[2] or nil, spd = p[3], proven = p[4] == 1, min = p[5], qty = p[6] }
 end
 
 -- what selling one unit nets after the auction house cut (or nil)
@@ -52,6 +52,68 @@ function ns.NetSale(itemID)
   local price = p and (p.sale or p.mv)
   if not price then return nil end
   return price * (1 - ((d and d.cut) or 0.05))
+end
+
+-- which days the prices come from (the app's hourly snapshots), and whether they're live
+local LIVE_SECONDS = 2 * 3600
+local PRESET_TEXT = { ["24h"] = "last 24h", ["3d"] = "last 3 days", ["7d"] = "last 7 days", custom = "your dates" }
+
+function ns.DateSpan(a, b)
+  if not a or not b then return "?" end
+  local da, dbb, ma, mb = tonumber(date("%d", a)), tonumber(date("%d", b)), date("%b", a), date("%b", b)
+  if ma == mb and da == dbb then return string.format("%d %s %s-%s", da, ma, date("%H:%M", a), date("%H:%M", b)) end
+  if ma == mb and date("%Y", a) == date("%Y", b) then return string.format("%d-%d %s", da, dbb, mb) end
+  return string.format("%d %s - %d %s", da, ma, dbb, mb)
+end
+
+function ns.IsLive(now)
+  local r = WoWGoldFinderData and WoWGoldFinderData.range
+  local newest = r and (r.newest or r.to) or (WoWGoldFinderData and WoWGoldFinderData.snapshot)
+  return newest ~= nil and newest > 0 and ((now or time()) - newest) <= LIVE_SECONDS
+end
+
+-- one line for the window header: "prices 2-5 Dec, newest 40 min ago" or, when old, "not live"
+function ns.RangeText(now)
+  now = now or time()
+  local d = WoWGoldFinderData
+  local r = d and d.range
+  if not r or not r.to then
+    local age = ns.DataAgeHours(now)
+    if not age then return nil end
+    if age > 3 then return string.format("|cffff9933prices %s old: /reload for newer|r", ns.Hours(age)) end
+    return string.format("prices from %s ago", age < 1 and "under an hour" or (ns.Hours(age):gsub("~", "")))
+  end
+  local age = now - (r.newest or r.to)
+  local filt = PRESET_TEXT[r.preset or "all"]
+  local text = string.format("prices %s%s", ns.DateSpan(r.from, r.to), filt and (" (" .. filt .. ")") or "")
+  if age > LIVE_SECONDS then
+    return string.format("|cffff9933%s: not live, newest %s old|r", text, (ns.Hours(age / 3600):gsub("~", "")))
+  end
+  return string.format("%s, newest %s ago", text, age < 3600 and "under an hour" or (ns.Hours(age / 3600):gsub("~", "")))
+end
+
+-- the header's tooltip: source, days, snapshots per auction house, live or not
+function ns.RangeLines(now)
+  now = now or time()
+  local d = WoWGoldFinderData or {}
+  local r = d.range
+  if not r or not r.to then return { "Prices", "From the app's data, written " .. ns.Hours(((now - (d.generated or now)) / 3600)) .. " ago." } end
+  local labels = (d.charts and d.charts.labels) or { home = "Your faction's AH", other = "The other faction's AH", blackwater = "Blackwater AH" }
+  local lines = { "Where these prices come from" }
+  lines[#lines + 1] = string.format("%s: hourly snapshots from %s to %s.", r.source or "Blizzard auction house API",
+    date("%d %b %Y %H:%M", r.from), date("%d %b %Y %H:%M", r.to))
+  for _, h in ipairs({ "home", "other", "blackwater" }) do
+    if r.snaps and r.snaps[h] then lines[#lines + 1] = string.format("%s: %d snapshots", labels[h] or h, r.snaps[h]) end
+  end
+  if PRESET_TEXT[r.preset or "all"] then
+    lines[#lines + 1] = string.format("History limited to %s (Settings -> Prices from).", PRESET_TEXT[r.preset])
+  end
+  if (now - (r.newest or r.to)) > LIVE_SECONDS then
+    lines[#lines + 1] = string.format("|cffff9933Not live: the newest snapshot is %s old.|r While the app runs it gets a new one every hour; type /reload to load it.",
+      (ns.Hours((now - (r.newest or r.to)) / 3600):gsub("~", "")))
+  end
+  lines[#lines + 1] = "What's listed right now always comes from the newest snapshot (or your last scan at an auction house)."
+  return lines
 end
 
 function ns.DataAgeHours(now)
@@ -101,6 +163,30 @@ function ns.Money(c, plain)
   if g > 0 then return string.format("%s%d%s %d%s", sign, g, G, s, S) end
   if s > 0 then return string.format("%s%d%s %d%s", sign, s, S, cc, C) end
   return string.format("%s%d%s", sign, cc, C)
+end
+
+-- "1g 20s", "45s", "3c", "1.5" (gold) or "12" -> copper (nil if it isn't an amount)
+function ns.ParseMoney(text)
+  text = (text or ""):lower():gsub("%s+", "")
+  if text == "" then return nil end
+  local plain = tonumber(text)
+  if plain then return plain >= 0 and floor(plain * 10000 + 0.5) or nil end
+  local total, rest = 0, text
+  for _, unit in ipairs({ { "g", 10000 }, { "s", 100 }, { "c", 1 } }) do
+    local n, after = rest:match("^(%d+%.?%d*)" .. unit[1] .. "(.*)$")
+    if n then total, rest = total + tonumber(n) * unit[2], after end
+  end
+  if rest ~= "" then return nil end
+  return floor(total + 0.5)
+end
+
+-- "5 min ago", "3h ago", "2 days ago"
+function ns.Ago(ts, now)
+  if not ts then return "" end
+  local s = math.max(0, (now or time()) - ts)
+  if s < 3600 then return string.format("%d min ago", floor(s / 60)) end
+  if s < 2 * 86400 then return string.format("%dh ago", floor(s / 3600)) end
+  return string.format("%d days ago", floor(s / 86400))
 end
 
 function ns.Minutes(m)
@@ -180,7 +266,14 @@ function ns.NextUnlocks(skills, limit)
   for fam, f in pairs(g.families) do
     local sk = skills[f.prof]
     if sk and f.skill > sk then
-      out[#out + 1] = { name = fam, prof = f.prof, skill = f.skill, away = f.skill - sk, value = f.value }
+      -- where it grows most
+      local best, bestN = nil, 0
+      for _, z in pairs(g.zones or {}) do
+        local n = z.nodes and z.nodes[fam] or 0
+        if n > bestN then best, bestN = z.name, n end
+      end
+      out[#out + 1] = { name = fam, prof = f.prof, skill = f.skill, away = f.skill - sk, value = f.value,
+                        best = best, bestN = bestN }
     end
   end
   table.sort(out, function(a, b) if a.away ~= b.away then return a.away < b.away end return a.name < b.name end)
@@ -241,16 +334,25 @@ function ns.Plan(tasks, mode, ctx)
   table.sort(pool, function(a, b) if a.s ~= b.s then return a.s > b.s end return a.tie > b.tie end)
   local budget = ctx.budget or 0
   local chosen, used, left = {}, {}, budget
-  local totals = { cost = 0, profit = 0, play = 0, slowest = 0, deposits = 0 }
+  local totals = { cost = 0, profit = 0, play = 0, slowest = 0, deposits = 0, ev24 = 0, skipped = {} }
   for _, e in ipairs(pool) do
-    if #chosen >= (ctx.max or 10) then break end
     local t = e.t
+    if #chosen >= (ctx.max or 10) then
+      if #totals.skipped < 8 then totals.skipped[#totals.skipped + 1] = { task = t, why = "the list is full" } end
+      break
+    end
     local clash = false
     for _, k in ipairs(t.keys or {}) do if used[k] then clash = true end end
     local need = (t.cost or 0) + (t.dep or 0) -- the deposit to post is paid up front too
     local limit = left
-    if (t.neff or 0) < SOLID_EVIDENCE then limit = min(left, budget * CONCENTRATION) end
-    if not clash and need <= limit then
+    local capped = (t.neff or 0) < SOLID_EVIDENCE
+    if capped then limit = min(left, budget * CONCENTRATION) end
+    if clash or need > limit then
+      if #totals.skipped < 8 then
+        totals.skipped[#totals.skipped + 1] = { task = t, why = clash and "uses the same listings or buyers as a picked task"
+          or (need > left and "costs more than you have left") or "too much gold on thin sales evidence" }
+      end
+    else
       chosen[#chosen + 1] = t
       for _, k in ipairs(t.keys or {}) do used[k] = true end
       left = left - need
@@ -259,10 +361,24 @@ function ns.Plan(tasks, mode, ctx)
       totals.profit = totals.profit + ns.Expected(t)
       totals.play = totals.play + (t.play or 0)
       totals.slowest = max(totals.slowest, t.sell_h or 0)
+      totals.ev24 = totals.ev24 + (t.ev24 or 0)
     end
   end
   totals.left = left
   return chosen, totals
+end
+
+-- how your finished quests went, per kind: {kind = {n, est, actual}} (the app adjusts its
+-- estimates by these after 3 of a kind)
+function ns.QuestRecord(results)
+  local out = {}
+  for _, r in ipairs(results or {}) do
+    local k = r.kind or "?"
+    local x = out[k] or { n = 0, est = 0, actual = 0 }
+    x.n, x.est, x.actual = x.n + 1, x.est + (r.est or 0), x.actual + (r.actual or 0)
+    out[k] = x
+  end
+  return out
 end
 
 -- how to order the quest board's list: profit (default), per hour, cheapest, sells soonest
@@ -299,10 +415,35 @@ function ns.PartySkills(members)
   return skills, who
 end
 
+-- party members added by name or forgotten here, not yet seen by the app: {name = op}
+function ns.PartyPending()
+  local since = (ns.Data() or {}).generated or 0
+  local out = {}
+  for _, o in ipairs(ns.db and ns.db.partyOps or {}) do
+    if o.ts > since then out[o.name] = o end
+  end
+  return out
+end
+
+function ns.PartyOp(op, name, surname)
+  name, surname = (name or ""):match("^%s*(.-)%s*$"), (surname or ""):match("^%s*(.-)%s*$")
+  if name == "" or (op == "add" and surname == "") then return false end
+  ns.db.partyOps = ns.db.partyOps or {}
+  table.insert(ns.db.partyOps, { op = op, name = name, surname = surname, ts = time() })
+  while #ns.db.partyOps > 50 do table.remove(ns.db.partyOps, 1) end
+  -- forgotten members stay out of the roster the app reads, until you add them again
+  ns.db.partyHidden = ns.db.partyHidden or {}
+  ns.db.partyHidden[name:lower()] = op == "remove" or nil
+  ns.Fire("WGF_PARTY")
+  return true
+end
+
 function ns.KnownMember(name)
   local d = WoWGoldFinderData
   local p = d and d.party and name and d.party[name]
   if not p then return nil end
+  local pend = ns.PartyPending()[name]
+  if pend and pend.op == "remove" then return nil end
   return { name = name, surname = p.surname, level = p.level, skills = p.profs or {}, known = true }
 end
 

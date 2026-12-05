@@ -29,7 +29,7 @@ WIN = sys.platform == "win32"
 KEEP = ("data", "wow_dir.txt")               # never touched by an update
 PACKAGE_DATA = ("node_spots.json",)          # data files a package may bring along (starting copies)
 ITEMS = ("run.py", "README.md", "START HERE.txt", "WoWGold.bat" if WIN else "WoWGold.sh",
-         "wowgold", "web", "addon", "installer", "private", "python")
+         "wowgold", "web", "addon", "installer", "private", "snapshot", "python")
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\WoWGoldFinder"
 PORT = 8650
 

@@ -9,7 +9,8 @@ WoW Gold Finder (WoW: Forever)
             the unpacked linux-x64 folder.
 
    Your web browser opens the app at http://127.0.0.1:8650
-   It runs only on your PC.
+   It runs only on your PC. The first start unpacks a few days of bundled price
+   history (market data only), so the numbers work right away.
 
 2. Get a free Blizzard API key (about 2 minutes)
    - Go to https://develop.battle.net/access/clients and log in.
@@ -29,8 +30,10 @@ WoW Gold Finder (WoW: Forever)
    saved every hour whenever your PC is on (no window needed).
 
 5. Optional: Setup -> In-game addon -> Install addon, then restart WoW.
-   In game: /wgf (quests, gathering, party), prices in tooltips, and a panel
-   next to the auction house. Type /reload for the newest prices.
+   In game: /wgf (quests, gathering, farming, enemies, party), prices in tooltips,
+   Alt+click an item for its price chart, and a panel next to the auction house.
+   Type /reload for the newest prices.
+   Updating to 1.10: restart WoW once (the addon has new files).
 
 6. Optional: Setup -> Phone access, to use the app from your phone anywhere
    (needs the free Tailscale app on your PC and phone).

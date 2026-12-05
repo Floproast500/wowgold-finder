@@ -292,3 +292,24 @@ body.remote [data-app], body.remote #btn-resync { display: none !important; }
 #data-status .book td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
 @media (max-width: 760px) { #data-status .book td:first-child { width: 34%; } }
 .seg-label { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin: 0 2px 0 6px; align-self: center; }
+
+/* data range bar: where every number comes from, and the date filter */
+.data-bar { display: flex; align-items: center; gap: 10px; padding: 6px 18px; border-bottom: 1px solid #1d222b; background: #0f1217; flex-wrap: wrap; }
+.data-bar .spacer { flex: 1; }
+.data-bar input[type=datetime-local] { background: #151922; color: inherit; border: 1px solid #262b35; border-radius: 6px; padding: 3px 6px; }
+.stale-banner { margin: 8px 18px 0; padding: 8px 12px; border-radius: 8px; background: rgba(245, 158, 11, .12); border: 1px solid rgba(245, 158, 11, .45); color: #fbbf24; }
+.d-where { margin: 8px 0; padding: 10px 12px; border-radius: 8px; background: #11151c; border: 1px solid #1f2530; }
+.d-where.good { border-color: rgba(34, 197, 94, .5); }
+.d-where.bad { border-color: rgba(239, 68, 68, .45); }
+.d-where table { width: 100%; margin-top: 6px; font-size: 12px; }
+.d-where td, .d-where th { padding: 2px 6px; text-align: right; }
+.d-where td:first-child, .d-where th:first-child { text-align: left; }
+.d-compare { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: #8a909c; }
+.bestiary-filters { gap: 8px; flex-wrap: wrap; margin: 6px 0 10px; }
+.bestiary-filters select, .bestiary-filters input[type=number] { background: #151922; color: inherit; border: 1px solid #262b35; border-radius: 6px; padding: 4px 6px; }
+.ease { font-weight: 600; }
+.ease-easy { color: #4ade80; } .ease-fair { color: #a3e635; } .ease-hard { color: #fbbf24; } .ease-very-hard { color: #f87171; } .ease-boss { color: #c084fc; }
+.creature p { margin: 4px 0; }
+.bestiary-filters { display: flex; align-items: center; }
+.bestiary-filters select { width: auto; max-width: 220px; }
+.bestiary-filters .filter { flex: 0 1 240px; }

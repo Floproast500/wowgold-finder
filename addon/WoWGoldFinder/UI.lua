@@ -237,7 +237,17 @@ function ns.List(parent, rowHeight)
       local c = it.color
       if c then row.left:SetTextColor(c[1], c[2], c[3]) else row.left:SetTextColor(1, 1, 1) end
       row.tip = it.tip
-      row:SetScript("OnClick", it.onClick)
+      -- Alt-click (or your chart key) on any row about an item: its price chart
+      local chartId = it.chartItem or it.item or (type(it.tip) == "number" and it.tip) or nil
+      if chartId and ns.OpenChart then
+        local click = it.onClick
+        row:SetScript("OnClick", function(...)
+          if ns.ChartModifierDown and ns.ChartModifierDown() then ns.OpenChart(ns.ChartKey(chartId)) return end
+          if click then click(...) end
+        end)
+      else
+        row:SetScript("OnClick", it.onClick)
+      end
       row:Show()
     end
     for i = #items + 1, #self.rows do self.rows[i]:Hide() end
@@ -299,6 +309,86 @@ function ns.Choice(parent, caption, options, get, set, buttonWidth)
   return f
 end
 
+-- A text box with a caption: "Find: [______]". onChange(text) runs as you type; Escape clears it.
+function ns.SearchBox(parent, caption, width, onChange)
+  local label = ns.Text(parent, "GameFontNormal")
+  label:SetText(caption or "")
+  local box = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+  box:SetSize(width or 150, 20)
+  box:SetPoint("LEFT", label, "RIGHT", 10, 0)
+  box:SetAutoFocus(false)
+  box.label = label
+  box:SetScript("OnTextChanged", function(self, user) if user then onChange(self:GetText() or "") end end)
+  box:SetScript("OnEscapePressed", function(self) self:SetText("") self:ClearFocus() onChange("") end)
+  box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  return box
+end
+
+-- One button that steps through options on each click (right-click goes back): for pickers
+-- with many values (creature type, zone, pattern). options: {{value =, label =}}.
+function ns.Cycle(parent, caption, options, get, set, width)
+  local f = CreateFrame("Frame", nil, parent)
+  f:SetHeight(22)
+  f.caption = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  f.caption:SetText(caption or "")
+  f.caption:SetPoint("LEFT", f, "LEFT", 0, 0)
+  local cw = caption and caption ~= "" and ((f.caption.GetStringWidth and f.caption:GetStringWidth() or 40) + 6) or 0
+  f.options = options
+  f.button = ns.Button(f, "", width or 120, nil)
+  f.button:SetPoint("LEFT", f, "LEFT", cw, 0)
+  f.button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  f:SetWidth(cw + (width or 120))
+  local function index()
+    local cur = get()
+    for i, o in ipairs(f.options) do if o.value == cur then return i end end
+    return 1
+  end
+  f.button:SetScript("OnClick", function(_, button)
+    local n = #f.options
+    if n == 0 then return end
+    local i = index() + (button == "RightButton" and -1 or 1)
+    if i > n then i = 1 elseif i < 1 then i = n end
+    set(f.options[i].value)
+    f:Update()
+  end)
+  f.button:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText(caption ~= "" and caption or "Choose", 1, 0.82, 0)
+    GameTooltip:AddLine("Click: next. Right-click: back.", 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  f.button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  function f:SetOptions(opts)
+    self.options = opts
+    self:Update()
+  end
+  function f:Update()
+    local o = self.options[index()]
+    self.button:SetText(o and o.label or "-")
+  end
+  f:Update()
+  return f
+end
+
+-- Hovering a line of text shows more: getLines() -> {"Title", "line", ...} (or nil: no tooltip).
+function ns.HoverTip(region, getLines)
+  local h = CreateFrame("Frame", nil, region:GetParent())
+  h:SetPoint("TOPLEFT", region, "TOPLEFT", 0, 2)
+  h:SetPoint("BOTTOMRIGHT", region, "BOTTOMRIGHT", 0, -2)
+  h:EnableMouse(true)
+  h:SetScript("OnEnter", function(self)
+    local lines = getLines()
+    if not lines or #lines == 0 then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText(lines[1], 1, 0.82, 0, 1, true)
+    for i = 2, #lines do GameTooltip:AddLine(lines[i], 1, 1, 1, true) end
+    GameTooltip:Show()
+  end)
+  h:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  h.getLines = getLines
+  return h
+end
+
 -- a grey hint line at the bottom of a page
 function ns.Hint(parent, text)
   local fs = oneLine(parent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"))
@@ -325,8 +415,8 @@ function ns.ItemName(id)
   if not name and GetItemInfo then name = GetItemInfo(id) end
   if not name and C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
   if not name then
-    local d = WoWGoldFinderData
-    name = d and d.names and d.names[id]
+    local d, b = WoWGoldFinderData, WoWGoldFinderBestiary
+    name = (d and d.names and d.names[id]) or (type(b) == "table" and b.names and b.names[id]) or nil
   end
   return name or ("item " .. id)
 end
@@ -431,6 +521,19 @@ function ns.Main()
   f.age = ns.OneLine(ns.Text(f, "GameFontDisableSmall"))
   f.age:SetPoint("RIGHT", f.refresh, "LEFT", -8, 0)
   f.age:SetJustifyH("RIGHT")
+  -- hover the dates: where the prices come from, which days, how many snapshots
+  f.ageHover = CreateFrame("Frame", nil, f)
+  f.ageHover:SetPoint("TOPLEFT", f.age, "TOPLEFT", 0, 4)
+  f.ageHover:SetPoint("BOTTOMRIGHT", f.age, "BOTTOMRIGHT", 0, -4)
+  f.ageHover:EnableMouse(true)
+  f.ageHover:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    for i, l in ipairs(ns.RangeLines()) do
+      if i == 1 then GameTooltip:SetText(l, 1, 0.82, 0) else GameTooltip:AddLine(l, 1, 1, 1, true) end
+    end
+    GameTooltip:Show()
+  end)
+  f.ageHover:SetScript("OnLeave", function() GameTooltip:Hide() end)
   f.pages, f.buttons = {}, {}
   for i, tab in ipairs(ns.tabs) do
     local b = ns.Button(f, tab.label, 110, function() ns.ShowTab(tab.key) end)
@@ -470,12 +573,10 @@ function ns.ShowTab(key)
     if on and tab.refresh then tab.refresh(f.pages[tab.key]) end
   end
   if key == "quests" and ns.AutoLiveCheck then ns.AutoLiveCheck() end
-  local age = ns.DataAgeHours()
   if not ns.HasData() then
     f.age:SetText("|cffff6060No data from the app yet|r")
-  elseif age then
-    f.age:SetText(age > 3 and string.format("|cffff9933prices %s old: /reload for newer|r", ns.Hours(age))
-      or string.format("prices from %s ago", age < 1 and "under an hour" or ns.Hours(age):gsub("~", "")))
+  else
+    f.age:SetText(ns.RangeText() or "")
   end
   ns.db.settings.tab = key
   f:Show()
@@ -551,7 +652,9 @@ end)
 SLASH_WOWGOLDFINDER1 = "/wgf"
 SLASH_WOWGOLDFINDER2 = "/goldfinder"
 SlashCmdList.WOWGOLDFINDER = function(msg)
-  msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  local raw = (msg or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  msg = raw:lower()
+  if msg:find("^chart") then msg = "chart " .. raw:gsub("^%S+%s*", "") end
   if msg == "" then ns.Toggle()
   elseif msg == "quests" or msg == "q" then ns.Toggle("quests")
   elseif msg == "gather" or msg == "g" then ns.Toggle("gathering")
@@ -566,10 +669,16 @@ SlashCmdList.WOWGOLDFINDER = function(msg)
   elseif msg == "minimap" then
     ns.db.settings.hideMinimap = not ns.db.settings.hideMinimap
     if ns.minimap then ns.minimap:SetShown(not ns.db.settings.hideMinimap) end
+  elseif msg == "enemies" or msg == "e" or msg == "mobs" then ns.Toggle("bestiary")
+  elseif msg:find("^chart") then
+    local arg = msg:gsub("^chart%s*", "")
+    local id = tonumber(arg:match("item:(%d+)") or arg:match("^(%d+)$") or "")
+    if id and ns.OpenChart then ns.OpenChart(ns.ChartKey(id)) else ns.Print("/wgf chart <item id or shift-clicked link>, or Alt-click any item.") end
   elseif msg == "sync" then
     ns.Print("saving for the app...")
     ReloadUI()
   else
-    ns.Print("/wgf (window), /wgf quests, /wgf gather, /wgf party, /wgf ah (AH panel on/off), /wgf tooltip, /wgf minimap, /wgf sync (save + reload)")
+    ns.Print("/wgf (window), /wgf quests, /wgf gather, /wgf enemies, /wgf party, /wgf chart <item>, /wgf ah (AH panel on/off), "
+      .. "/wgf tooltip, /wgf minimap, /wgf sync (save + reload). Alt-click any item: its price chart.")
   end
 end

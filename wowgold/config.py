@@ -75,6 +75,11 @@ PROFILE_DEFAULTS = {
     "min_roi": 0.15,
     "max_crafts": 20,
     "history_days": 3,
+    # date filter for every view: "all" (the usual windows up to the newest snapshot), the last
+    # 24h / 3 / 7 days before the newest snapshot, or "custom" from/to (unix times)
+    "date_range": {"preset": "all", "from": None, "to": None},
+    # a creature the in-game addon should lead you to (set from the Encyclopedia / Farming tabs)
+    "track": None,
     "watchlist": [],  # item keys starred in the Market tab
     # also collect the other faction's auction house: Blackwater buyers are mostly the other
     # faction, so its prices cap what Blackwater sells for and check suspicious "sales"
@@ -94,6 +99,9 @@ PROFILE_DEFAULTS = {
     "node_competition": 0.5,
     "kill_rate": 40,
 }
+
+LIVE_SECONDS = 2 * 3600  # newest snapshot older than this: the data is shown as not live
+DATE_PRESETS = {"all": None, "24h": 1, "3d": 3, "7d": 7, "custom": None}  # days before the newest snapshot
 
 _lock = threading.Lock()
 
@@ -166,6 +174,14 @@ def validate_profile(p):
     num("min_roi", 0, 100)
     num("max_crafts", 1, 10_000, int)
     num("history_days", 1, 14, int)
+    dr = s.get("date_range") if isinstance(s.get("date_range"), dict) else {}
+    preset = dr.get("preset") if dr.get("preset") in DATE_PRESETS else "all"
+    lo, hi = (dr.get("from"), dr.get("to")) if preset == "custom" else (None, None)
+    lo = int(lo) if isinstance(lo, (int, float)) and lo > 0 else None
+    hi = int(hi) if isinstance(hi, (int, float)) and hi > 0 else None
+    if lo and hi and lo > hi:
+        lo, hi = hi, lo
+    s["date_range"] = {"preset": preset if preset != "custom" or lo or hi else "all", "from": lo, "to": hi}
 
     profs, seen = [], set()
     for p in s.get("professions") or []:
@@ -191,6 +207,10 @@ def validate_profile(p):
             "ruleset_name": str(c.get("ruleset_name") or "")[:40] or None,
             "faction": c.get("faction") if c.get("faction") in FACTIONS else None,
         }
+    t = s.get("track")
+    s["track"] = ({"kind": "creature", "id": int(t["id"]), "name": str(t.get("name") or "")[:60],
+                   "ts": int(t.get("ts") or 0)}
+                  if isinstance(t, dict) and t.get("kind") == "creature" and str(t.get("id", "")).isdigit() else None)
     s["use_known_recipes"] = bool(s.get("use_known_recipes"))
     s["track_other_faction"] = bool(s.get("track_other_faction", True))
     alerts = []

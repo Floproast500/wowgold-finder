@@ -596,11 +596,42 @@ def house_item_ids(db, region, house):
 
 # ---- in-memory market view ------------------------------------------------------------
 
+def listed_points(db, region, house, since, until, until_set=False):
+    """{key: snapshots in which it was listed} between since and until. Whole days come from the
+    daily candles (cheap); a part day at either end from the hourly points, so the watched time
+    starts where the window starts (not at midnight UTC: that overstated it by up to a day and
+    understated sold per day)."""
+    day0 = since - since % 86400
+    lo_full = day0 if since == day0 else day0 + 86400
+    if until_set:
+        end_day = until - until % 86400
+        hi_full = end_day if until >= end_day + 86400 - 1 else end_day - 86400
+    else:
+        hi_full = until
+    out = defaultdict(int)
+    if hi_full >= lo_full:
+        for key, n in db.rows("SELECT item_key, SUM(points) FROM price_daily WHERE region=? AND house_id=? AND day>=? "
+                              "AND day<=? GROUP BY item_key", (region, house, lo_full, hi_full)):
+            out[key] += n or 0
+    spans = [(since, min(lo_full, until + 1))]
+    if until_set:
+        spans.append((max(hi_full + 86400, lo_full, since), until + 1))
+    for a, b in spans:
+        if b > a:
+            for key, n in db.rows("SELECT item_key, COUNT(*) FROM price_history WHERE region=? AND house_id=? AND ts>=? "
+                                  "AND ts<? GROUP BY item_key", (region, house, a, b)):
+                out[key] += n
+    return out
+
+
 class Market:
     """Current listings for one auction house plus history-derived reference prices."""
 
-    def __init__(self, db, region, house, history_days=3):
+    def __init__(self, db, region, house, history_days=3, since=None, until=None):
+        """since/until: the date filter (unix times). Sales, history and rates come only from
+        snapshots in that range; listings are always the newest snapshot (the only one kept)."""
         self.region, self.house = region, house
+        self.filtered = bool(since or until)
         rows = db.q("SELECT item_key, item_id, feed, quantity, unit_price, time_left FROM listings "
                     "WHERE region=? AND house_id=?", (region, house))
         self.item_of = {}
@@ -618,20 +649,28 @@ class Market:
                 self.cheapest_tl[k] = r["time_left"]
         self.ladders = build_ladders((r["item_key"], r["quantity"], r["unit_price"]) for r in rows)
         self.mv = {k: market_value(lad) for k, lad in self.ladders.items()}
-        self.ts = db.scalar("SELECT MAX(ts) FROM snapshots WHERE region=? AND house_id=?",
-                            (region, house))
-        since = (self.ts or time.time()) - history_days * 86400
+        self.listings_ts = db.scalar("SELECT MAX(ts) FROM snapshots WHERE region=? AND house_id=?",
+                                     (region, house))
+        U = int(until) if until else 2 ** 40  # newest snapshot time the date filter allows
+        self.until = until
+        self.ts = db.scalar("SELECT MAX(ts) FROM snapshots WHERE region=? AND house_id=? AND ts<=?",
+                            (region, house, U)) or self.listings_ts
+        if not since:
+            since = (self.ts or time.time()) - history_days * 86400
+        self.since = since
 
         # Reference prices only from snapshots where the item had a real market (3+ listings):
         # a lone listing's price is just one seller's ask. And only while recent.
         by_key = defaultdict(list)
         for key, ts, value in db.rows("SELECT item_key, ts, market_value FROM price_history "
-                                      "WHERE region=? AND house_id=? AND ts>=? AND market_value IS NOT NULL "
-                                      "AND num_auctions>=?", (region, house, since, LIQUID_LISTINGS)):
+                                      "WHERE region=? AND house_id=? AND ts>=? AND ts<=? AND market_value IS NOT NULL "
+                                      "AND num_auctions>=?", (region, house, since, U, LIQUID_LISTINGS)):
             by_key[key].append((ts, value))
         self.snapshot_count = db.scalar(
-            "SELECT COUNT(DISTINCT ts) FROM snapshots WHERE region=? AND house_id=? AND ts>=?",
-            (region, house, since), 0)
+            "SELECT COUNT(DISTINCT ts) FROM snapshots WHERE region=? AND house_id=? AND ts>=? AND ts<=?",
+            (region, house, since, U), 0)
+        self.first_ts = db.scalar("SELECT MIN(ts) FROM snapshots WHERE region=? AND house_id=? AND ts>=? AND ts<=?",
+                                  (region, house, since, U))
         newest_ok = (self.ts or time.time()) - HIST_MAX_AGE
         self.hist = {k: statistics.median(v for _t, v in pts) for k, pts in by_key.items()
                      if len(pts) >= HIST_MIN_POINTS and max(t for t, _v in pts) >= newest_ok}
@@ -651,22 +690,20 @@ class Market:
         # was listed (daily candle point counts) x the typical gap between snapshots.
         gaps = {r[0]: (r[1] or 0) / max(1, r[2]) / 3600 for r in db.q(
             "SELECT feed, SUM(coverage), COUNT(*) FROM snapshots WHERE region=? AND house_id=? "
-            "AND ts>=? AND coverage>0 GROUP BY feed", (region, house, since))}
+            "AND ts>=? AND ts<=? AND coverage>0 GROUP BY feed", (region, house, since, U))}
         self.coverage_hours = {r[0]: (r[1] or 0) / 3600 for r in db.q(
-            "SELECT feed, SUM(coverage) FROM snapshots WHERE region=? AND house_id=? AND ts>=? "
-            "GROUP BY feed", (region, house, since))}
+            "SELECT feed, SUM(coverage) FROM snapshots WHERE region=? AND house_id=? AND ts>=? AND ts<=? "
+            "GROUP BY feed", (region, house, since, U))}
         # only snapshots compared with the one before count as watched (sales tracked)
         tracked = {r[0]: (r[1], r[2] or 0) for r in db.q(
-            "SELECT feed, COUNT(*), SUM(coverage>0) FROM snapshots WHERE region=? AND house_id=? AND ts>=? "
-            "GROUP BY feed", (region, house, since))}
+            "SELECT feed, COUNT(*), SUM(coverage>0) FROM snapshots WHERE region=? AND house_id=? AND ts>=? AND ts<=? "
+            "GROUP BY feed", (region, house, since, U))}
         self.tracked_ts = defaultdict(list)
-        for feed, ts in db.q("SELECT feed, ts FROM snapshots WHERE region=? AND house_id=? AND ts>=? AND coverage>0 "
-                             "ORDER BY ts", (region, house, since)):
+        for feed, ts in db.q("SELECT feed, ts FROM snapshots WHERE region=? AND house_id=? AND ts>=? AND ts<=? AND coverage>0 "
+                             "ORDER BY ts", (region, house, since, U)):
             self.tracked_ts[feed].append(ts)
         self.exposure_h = {}
-        for key, points in db.q("SELECT item_key, SUM(points) FROM price_daily WHERE region=? AND "
-                                "house_id=? AND day>=? GROUP BY item_key",
-                                (region, house, since - since % 86400)):
+        for key, points in listed_points(db, region, house, since, U, bool(until)).items():
             feed = self.feed_of.get(key, "items" if ":" in key else "commodities")
             gap = gaps.get(feed, 0)
             total, watched = tracked.get(feed, (0, 0))
@@ -688,7 +725,7 @@ class Market:
         recent_since = (self.ts or time.time()) - 86400
         six_since = (self.ts or time.time()) - RECENT_HOURS * 3600
         for key, ts, u, v, a in db.rows("SELECT item_key, ts, units, value, auctions FROM sales WHERE region=? "
-                                        "AND house_id=? AND ts>=?", (region, house, since)):
+                                        "AND house_id=? AND ts>=? AND ts<=?", (region, house, since, U)):
             if u and v:
                 hourly[key].append(v / u)
                 hour_units[key].append(u)
@@ -718,11 +755,11 @@ class Market:
             self.n_eff[key] = min(sum(hour_auctions[key].values()) / self.phi.get(feed, 3.0), kish)
         # the highest price buyers paid in any hour, at any of your auction houses
         self.max_paid = {key: mx for key, mx in db.rows(
-            "SELECT item_key, MAX(value * 1.0 / units) FROM sales WHERE region=? AND ts>=? AND units>0 "
-            "GROUP BY item_key", (region, since))}
+            "SELECT item_key, MAX(value * 1.0 / units) FROM sales WHERE region=? AND ts>=? AND ts<=? AND units>0 "
+            "GROUP BY item_key", (region, since, U))}
         for key, u, v, n, a, feed in db.q(
                 "SELECT item_key, SUM(units), SUM(value), COUNT(*), SUM(auctions), MAX(feed) FROM sales "
-                "WHERE region=? AND house_id=? AND ts>=? GROUP BY item_key", (region, house, since)):
+                "WHERE region=? AND house_id=? AND ts>=? AND ts<=? GROUP BY item_key", (region, house, since, U)):
             self.sold[key] = {"units": u, "value": v or 0, "events": n, "auctions": a or 0}
             exp = self.exposure_h.get(key, 0)
             if exp >= MIN_SALES_HOURS:
@@ -734,8 +771,8 @@ class Market:
         # what buyers paid in the last 24 hours (prices move; a 3-day average can be stale)
         self.sold_recent = {}
         for key, u, v in db.rows("SELECT item_key, SUM(units), SUM(value) FROM sales WHERE region=? "
-                                 "AND house_id=? AND ts>=? GROUP BY item_key",
-                                 (region, house, (self.ts or time.time()) - 86400)):
+                                 "AND house_id=? AND ts>=? AND ts<=? GROUP BY item_key",
+                                 (region, house, (self.ts or time.time()) - 86400, U)):
             if u and v:
                 self.sold_recent[key] = typical_price(v / u, recent_hourly.get(key))
         # what buyers paid in the last few hours, when there were at least two sale-hours
@@ -760,7 +797,7 @@ class Market:
         rate = self.gone_rate(key, price)
         if rate is None or not self.ts:
             return None
-        age_h = max(0.0, ((now or time.time()) - self.ts) / 3600)
+        age_h = max(0.0, ((now or time.time()) - (self.listings_ts or self.ts)) / 3600)
         return math.exp(-rate * age_h)
 
     def recent_sold_price(self, key):

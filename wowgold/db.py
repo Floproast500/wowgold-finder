@@ -116,6 +116,30 @@ CREATE TABLE IF NOT EXISTS stop_visits (map_id INTEGER, x INTEGER, y INTEGER, hi
 CREATE TABLE IF NOT EXISTS terrain_tiles (cont INTEGER, row INTEGER, col INTEGER, build TEXT, grid BLOB,
                                           PRIMARY KEY (cont, row, col));
 CREATE INDEX IF NOT EXISTS npc_spawns_map ON npc_spawns(map_id);
+-- every creature with a spawn point (forever-db): fac 'A'/'H' = friendly to that faction,
+-- 'AH' = friendly to both, NULL = hostile; drops: src 'rec' = Forever recordings (20+ kills),
+-- 'few' = recordings of fewer kills, 'db' = 1.12 server databases
+CREATE TABLE IF NOT EXISTS creatures (id INTEGER PRIMARY KEY, name TEXT, sub TEXT, min_lv INTEGER, max_lv INTEGER,
+    rank INTEGER, fac TEXT, type TEXT, family TEXT, gold_avg REAL, gold_min INTEGER, gold_max INTEGER,
+    gold_n INTEGER, kills INTEGER, respawn_s INTEGER, dungeon INTEGER, note TEXT);
+CREATE TABLE IF NOT EXISTS creature_spawns (npc_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);
+CREATE INDEX IF NOT EXISTS creature_spawns_npc ON creature_spawns(npc_id);
+CREATE TABLE IF NOT EXISTS creature_drops (npc_id INTEGER, item_id INTEGER, chance REAL, src TEXT, n INTEGER,
+    kills INTEGER);
+CREATE INDEX IF NOT EXISTS creature_drops_npc ON creature_drops(npc_id);
+CREATE TABLE IF NOT EXISTS world_drops (item_id INTEGER PRIMARY KEY, min_level INTEGER);
+CREATE TABLE IF NOT EXISTS quests (id INTEGER PRIMARY KEY, name TEXT, level INTEGER, min_level INTEGER, xp INTEGER,
+    money INTEGER, seconds REAL, runs INTEGER, givers TEXT);
+CREATE TABLE IF NOT EXISTS vendor_items (item_id INTEGER, npc_id INTEGER);
+CREATE INDEX IF NOT EXISTS vendor_items_item ON vendor_items(item_id);
+CREATE TABLE IF NOT EXISTS taxi_nodes (id INTEGER PRIMARY KEY, name TEXT, cont INTEGER, x REAL, y REAL,
+    horde INTEGER, alliance INTEGER);
+CREATE TABLE IF NOT EXISTS dungeons (area_id INTEGER PRIMARY KEY, name TEXT, map_id INTEGER, x INTEGER, y INTEGER);
+CREATE TABLE IF NOT EXISTS trainers (npc_id INTEGER PRIMARY KEY, skill_line INTEGER);
+-- the game's holiday calendar: hours = durations, dates = packed calendar times (year 31 = every year)
+CREATE TABLE IF NOT EXISTS holidays (id INTEGER PRIMARY KEY, name TEXT, hours TEXT, dates TEXT);
+-- moves the addon saw creatures cast (spellcast events; the combat log is off limits to addons)
+CREATE TABLE IF NOT EXISTS mob_spells (npc_id INTEGER, spell TEXT, n INTEGER, ts INTEGER, PRIMARY KEY (npc_id, spell));
 """
 
 
@@ -160,9 +184,34 @@ class DB:
             conn.execute("DROP TABLE IF EXISTS sales")
             conn.executescript(SCHEMA)
             conn.execute("UPDATE snapshots SET coverage=0")
+            conn.execute("UPDATE price_daily SET sold=0")  # the daily candles counted them the old way too
             conn.execute("DELETE FROM survival")
             conn.execute("DELETE FROM kv WHERE key LIKE 'vanished:%'")
             conn.execute(f"PRAGMA user_version={SALES_VERSION}")
+            conn.execute("INSERT OR REPLACE INTO kv(key, value) VALUES ('daily_sold_recounted', 'true')")
+        if not conn.execute("SELECT 1 FROM kv WHERE key='daily_sold_recounted'").fetchone():
+            self._recount_daily_sold()
+            conn.execute("INSERT OR REPLACE INTO kv(key, value) VALUES ('daily_sold_recounted', 'true')")
+
+    def _recount_daily_sold(self):
+        """Once (1.10): the sales migration started the sales table fresh but left the daily
+        candles' "sold" counts from the old inference (cancelled and reposted listings counted
+        as sales). Recount the days up to the start of sales tracking from the sales table: the
+        hours before tracking started count nothing, as they have no proven sales."""
+        conn = self.conn
+        starts = conn.execute("SELECT region, house_id, MIN(ts) FROM snapshots WHERE coverage>0 "
+                              "GROUP BY region, house_id").fetchall()
+        for region, house, first in starts:
+            last_day = first - first % 86400
+            conn.execute("DROP TABLE IF EXISTS temp.daysold")
+            conn.execute("CREATE TEMP TABLE daysold AS SELECT item_key, ts - ts % 86400 AS day, SUM(units) AS u "
+                         "FROM sales WHERE region=? AND house_id=? AND ts<? GROUP BY item_key, day",
+                         (region, house, last_day + 86400))
+            conn.execute("CREATE INDEX temp.daysold_key ON daysold(item_key, day)")
+            conn.execute("UPDATE price_daily SET sold=COALESCE((SELECT u FROM daysold d WHERE d.item_key=price_daily.item_key "
+                         "AND d.day=price_daily.day), 0) WHERE region=? AND house_id=? AND day<=?",
+                         (region, house, last_day))
+            conn.execute("DROP TABLE temp.daysold")
 
     def q(self, sql, params=()):
         return self.conn.execute(sql, params).fetchall()

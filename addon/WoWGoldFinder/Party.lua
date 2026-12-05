@@ -47,8 +47,9 @@ local function saveRoster()
   local c = ns.Char()
   if not c then return end
   local list = {}
+  local hidden = ns.db.partyHidden or {}
   for _, m in ipairs(ns.PartyMembers()) do
-    if not m.me then list[#list + 1] = { name = m.name, surname = m.surname, level = m.level } end
+    if not m.me and not hidden[(m.name or ""):lower()] then list[#list + 1] = { name = m.name, surname = m.surname, level = m.level } end
   end
   c.party = list
   c.partyAt = time()
@@ -121,10 +122,45 @@ local function build(page)
     GameTooltip:Show()
   end)
   page.sync:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- add someone by name (they don't have to be in your party now)
+  local function addTyped()
+    local name, surname = page.addName:GetText() or "", page.addSurname:GetText() or ""
+    if ns.PartyOp("add", name, surname) then
+      ns.Print(string.format("%s %s will be looked up by the app at your next /reload (Sync with app).", name, surname))
+      page.addName:SetText("")
+      page.addSurname:SetText("")
+      page.addName:ClearFocus()
+      page.addSurname:ClearFocus()
+    else
+      ns.Print("Type their name and surname, then click Add.")
+    end
+  end
+  page.addName = ns.SearchBox(page, "Add by name:", 90, function() end)
+  page.addName.label:SetPoint("TOPLEFT", 2, -72)
+  page.addSurname = ns.SearchBox(page, "Surname:", 90, function() end)
+  page.addSurname.label:ClearAllPoints()
+  page.addSurname.label:SetPoint("LEFT", page.addName, "RIGHT", 12, 0)
+  page.addName:SetScript("OnEnterPressed", function() page.addSurname:SetFocus() end)
+  page.addSurname:SetScript("OnEnterPressed", addTyped)
+  page.add = ns.Button(page, "Add", 60, addTyped)
+  page.add:SetPoint("LEFT", page.addSurname, "RIGHT", 10, 0)
+  page.add:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Add a party member", 1, 0.82, 0)
+    GameTooltip:AddLine("For someone you play with who isn't in your party right now. The app looks up their professions "
+      .. "from Blizzard at your next /reload (characters appear there from level 10, after they log out once).", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  page.add:SetScript("OnLeave", function() GameTooltip:Hide() end)
   page.list = ns.List(page, 38)
-  page.list:SetPoint("TOPLEFT", 0, -68)
+  page.list:SetPoint("TOPLEFT", 0, -96)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
-  page.hint = ns.Hint(page, "Only you need the app and this addon; party members don't need anything installed.")
+  page.hint = ns.Hint(page, "Only you need the app and this addon; party members don't need anything installed. Shift+click a member to forget them.")
+end
+
+local function forgetTip(lines, m)
+  lines[#lines + 1] = "|cffaaaaaaShift+click: forget " .. m.name .. " (the app stops planning with them).|r"
+  return lines
 end
 
 local function refresh(page)
@@ -132,22 +168,71 @@ local function refresh(page)
   local members = ns.PartyMembers()
   local unknown = 0
   local rows = {}
+  local here = {}
   for _, m in ipairs(members) do
     local skills = {}
     for prof, sk in pairs(m.skills or {}) do skills[#skills + 1] = prof .. " " .. sk end
     table.sort(skills)
     local where = m.map and C_Map.GetMapInfo(m.map)
     if not m.known then unknown = unknown + 1 end
+    if not m.me then here[m.name] = true end
+    local at = m.known and not m.me and ((ns.Data() or {}).party or {})[m.name]
+    at = at and at.at
+    local tip = m.known and { m.me and "You" or m.name, #skills > 0 and table.concat(skills, ", ") or "No professions" }
+      or { m.name, "The app doesn't know this character's professions yet.",
+           "Click Sync with app, wait about 30 seconds, then /reload. (Characters appear in Blizzard's data from level 10, after they log out once.)" }
+    if at then tip[#tip + 1] = "|cffaaaaaaProfessions as of their last logout, read " .. ns.Ago(at) .. ".|r" end
+    if not m.me then forgetTip(tip, m) end
     rows[#rows + 1] = {
       left = (m.me and "You" or m.name) .. (m.level and ("  |cffaaaaaalevel " .. m.level .. "|r") or ""),
       right = where and where.name or "",
-      sub = m.known and (#skills > 0 and table.concat(skills, ", ") or "no professions")
+      sub = m.known and ((#skills > 0 and table.concat(skills, ", ") or "no professions") .. (at and ("  -  read " .. ns.Ago(at)) or ""))
         or "|cffff9933professions not known yet: click Sync with app|r",
       color = m.known and { 1, 1, 1 } or { 1, 0.6, 0.3 },
-      tip = m.known and { m.me and "You" or m.name, #skills > 0 and table.concat(skills, ", ") or "No professions" }
-        or { m.name, "The app doesn't know this character's professions yet.",
-             "Click Sync with app, wait about 30 seconds, then /reload. (Characters appear in Blizzard's data from level 10, after they log out once.)" },
+      tip = tip,
+      onClick = not m.me and function() if IsShiftKeyDown() then ns.PartyOp("remove", m.name, m.surname) end end or nil,
     }
+  end
+  -- people the app remembers who aren't with you now (they count in party plans too)
+  local pending = ns.PartyPending()
+  local remembered = {}
+  for name, x in pairs((ns.Data() or {}).party or {}) do
+    if not here[name] and not (pending[name] and pending[name].op == "remove") then remembered[#remembered + 1] = { name = name, x = x } end
+  end
+  table.sort(remembered, function(a, b) return a.name < b.name end)
+  for _, r in ipairs(remembered) do
+    local skills = {}
+    for prof, sk in pairs(r.x.profs or {}) do skills[#skills + 1] = prof .. " " .. sk end
+    table.sort(skills)
+    local m = { name = r.name, surname = r.x.surname }
+    rows[#rows + 1] = {
+      left = "|cffaaaaaa" .. r.name .. " " .. (r.x.surname or "") .. "|r" .. (r.x.level and ("  |cffaaaaaalevel " .. r.x.level .. "|r") or ""),
+      right = "|cffaaaaaanot with you|r",
+      sub = (#skills > 0 and table.concat(skills, ", ") or "no professions") .. (r.x.at and ("  -  read " .. ns.Ago(r.x.at)) or ""),
+      tip = forgetTip({ r.name .. " " .. (r.x.surname or ""), "Remembered by the app; party plans count them even when they're offline.",
+                        #skills > 0 and table.concat(skills, ", ") or "No professions" }, m),
+      onClick = function() if IsShiftKeyDown() then ns.PartyOp("remove", m.name, m.surname) end end,
+    }
+  end
+  -- added here, waiting for the app; or the app couldn't find them
+  local failed = {}
+  for _, n in ipairs((ns.Data() or {}).party_failed or {}) do failed[n:lower()] = true end
+  for name, o in pairs(pending) do
+    if o.op == "add" then
+      rows[#rows + 1] = { left = "|cffffd100" .. name .. " " .. o.surname .. "|r", right = "|cffaaaaaawaiting for the app|r",
+                          sub = "Looked up by the app at your next /reload (Sync with app), then /reload once more.",
+                          tip = { name .. " " .. o.surname, "Added here. The app reads their professions from Blizzard at your next /reload." } }
+    end
+  end
+  for _, o in ipairs(ns.db.partyOps or {}) do
+    local full = (o.name .. " " .. (o.surname or "")):lower()
+    if o.op == "add" and failed[full] and not ((ns.Data() or {}).party or {})[o.name] and not pending[o.name] then
+      failed[full] = nil
+      rows[#rows + 1] = { left = "|cffff6060" .. o.name .. " " .. o.surname .. "|r", right = "|cffff6060not found|r",
+                          sub = "Blizzard's data doesn't have this character: check the spelling, or they're under level 10 or haven't logged out yet.",
+                          tip = { o.name .. " " .. o.surname, "Not found in Blizzard's character data.",
+                                  "Check the spelling. Characters appear there from level 10, after they log out once." } }
+    end
   end
   for _, q in pairs(ns.incoming) do
     rows[#rows + 1] = { left = "Shared by " .. (q.from or "?") .. ": " .. (q.title or ""), right = "|cff40ff40accept|r",

@@ -346,7 +346,9 @@ class Pipeline(unittest.TestCase):
         try:
             base = self.app.profile("local")
             self.app.save_profile(user, dict(base, character={"name": "Brumboldt", "surname": "Doomlet", "level": 10,
-                                                              "imported_at": 1, "professions": [186]}))
+                                                              "imported_at": 1, "professions": [186]},
+                                             party=[{"name": "Gerni", "surname": "Stonebeard", "level": 20, "source": "manual",
+                                                     "imported_at": 1_700_000_000, "professions": [{"id": 182, "skill": 50}]}]))
             res = addon.install(self.app.db)
             self.assertTrue(res["first_install"])
             n = addon.write_data(self.app, user)
@@ -366,7 +368,23 @@ class Pipeline(unittest.TestCase):
                 self.assertTrue(c["id"].startswith("craft:") and c["steps"] and c["reagents"])
             self.assertTrue(set(data["deals"]) >= {"flips", "vendor", "cross", "disenchant", "crates", "writs"})
             self.assertTrue(data["market"]["rows"] and data["names"])
-            self.assertEqual(set(data["settings"]), set(addon.ADDON_SETTINGS))
+            self.assertEqual(set(data["settings"]), set(addon.ADDON_SETTINGS) | {"date_range", "date_from", "date_to"})
+            # 1.10: which days the prices are from, charts for three houses, every hostile creature
+            self.assertTrue(data["range"]["to"] and data["range"]["source"])
+            self.assertTrue(data["gather"]["fishing"])   # Fishing 1 still lands most fish in starter zones
+            self.assertIn("Mining", data["gather"]["leveling"])
+            self.assertTrue(data["crafting_meta"]["craftable"])
+            # forever-db extras: quests at your level, where to train, the holiday calendar
+            self.assertEqual(data["quests"][0][1], "The Defias Brotherhood")
+            self.assertEqual(data["gather"]["trainers"]["Mining"][0][1], "Brant Ironhand")
+            self.assertIsInstance(data["holidays"], list)
+            self.assertTrue(data["charts"]["items"])
+            first = next(iter(data["charts"]["items"].values()))
+            self.assertTrue({"home", "w"} <= set(first))
+            bestiary_file = data_file.with_name("Bestiary.lua")
+            self.assertTrue(bestiary_file.exists())
+            r = subprocess.run([shutil.which("luac5.1") or "luac", "-p", str(bestiary_file)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
             harness = Path(__file__).with_name("addon_harness.lua")
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
                                capture_output=True, text=True, timeout=60)
@@ -377,7 +395,7 @@ class Pipeline(unittest.TestCase):
             p = self.app.profile(user)
             profs = {x["id"]: x["skill"] for x in p["professions"]}
             self.assertEqual((profs[186], profs[164]), (150, 110))
-            self.assertEqual(p["gold"], 18)
+            self.assertEqual(p["gold"], 18.5)  # 18g, plus the 50s a finished quest made
             self.assertIsNotNone(p["location"])
             self.assertIn("2770", p["own_materials"])  # Copper Ore from the bags
             self.assertEqual(len(self.app.db.kv_get("quest_results")), 3)
@@ -387,7 +405,25 @@ class Pipeline(unittest.TestCase):
             self.assertEqual((p["min_profit_gold"], p["min_roi"], p["own_value"]), (3, 0.25, "free"))
             self.assertIn("2770", p["watchlist"])
             self.assertNotIn("2589", p["watchlist"])
-            self.assertEqual(summary["settings"], sorted(addon.ADDON_SETTINGS))
+            self.assertEqual(summary["settings"], sorted(addon.ADDON_SETTINGS + ("date_range",)))
+            self.assertEqual(p["date_range"]["preset"], "7d")       # chosen in game
+            self.assertEqual((p["faction_cut"], p["post_hours"], p["track_other_faction"]), (0.06, 24, True))  # Advanced page
+            xs = self.app.db.kv_get("xp_state")                       # your XP and rested pool
+            self.assertEqual((xs["level"], xs["rested"]), (10, 0))
+            self.assertEqual(self.app.db.kv_get("xp_calibration")["kills"], 1)
+            self.assertEqual(tuple(self.app.db.one("SELECT spell, n FROM mob_spells WHERE npc_id=2000")), ("Fireball", 1))
+            self.assertIn("424242", self.app.db.kv_get("chart_wanted"))
+            self.assertIn(2770, self.app.db.kv_get("bag_items")["items"])
+            # an alert set in game reached the app; the inbox was marked read
+            mine = [a for a in p["alerts"] if a["kind"] == "above" and a["value"] == 25000]
+            self.assertEqual(len(mine), 1)
+            self.assertTrue(mine[0]["id"] and mine[0]["name"].startswith("Copper"))
+            self.assertEqual(summary["alerts"], 2)
+            # party members forgotten and added by name in game
+            self.assertEqual(summary["party_ops"], 3)
+            self.assertEqual(summary["party_failed"], ["Nobody Here"])
+            self.assertEqual([m["name"] for m in p["party"]], ["Brumboldt"])
+            self.assertEqual(addon.build_data(self.app, p)["party_failed"], ["Nobody Here"])
             self.assertIsNone(addon.import_saved(self.app, user))  # nothing new
             # ...but never overwrite a later change made in the web app
             self.app.save_profile(user, {"min_profit_gold": 7})
@@ -537,6 +573,34 @@ class OpportunityMath(unittest.TestCase):
         rows = analysis.flips(m, {}, self.profile(gold=1.26), 0.05)
         for r in rows:
             self.assertLessEqual(r["sell_price"], 699, r)
+
+    def test_vendor_buys_only_everyday_goods(self):
+        class M(StubMarket):
+            def min_price(self, key):
+                return self.ladders[key][0][0]
+
+            def quantity(self, key):
+                return sum(q for _p, q in self.ladders[key])
+
+        here = [{"name": f"Vendor {i}", "zone": "Durotar"} for i in range(3)]
+        items = {
+            10: {"name": "Thread", "item_class": "Trade Goods", "item_subclass": "Cloth", "purchase_price": 10, "purchase_quantity": 1, "sell_price": 2},
+            11: {"name": "Kingsblood", "item_class": "Trade Goods", "item_subclass": "Herb", "purchase_price": 120, "purchase_quantity": 1, "sell_price": 30},
+            12: {"name": "Pattern", "item_class": "Recipe", "item_subclass": "Leatherworking", "purchase_price": 500, "purchase_quantity": 1, "sell_price": 100},
+            13: {"name": "Arrow", "item_class": "Projectile", "item_subclass": "Arrow", "purchase_price": 10, "purchase_quantity": 200, "sell_price": 0},
+            14: {"name": "Token thing", "item_class": "Trade Goods", "item_subclass": "Other", "purchase_price": 120, "purchase_quantity": 1, "sell_price": 1},
+        }
+        ladders = {str(i): [(5000, 10)] for i in items}
+        vendors = {10: here, 11: here, 12: here, 13: here, 14: here[:2]}
+        p = self.profile()
+        rows = analysis.vendor_buys(M(ladders, sold_price={k: 5000 for k in ladders}, rate=10), items, p, vendors, 0.05)
+        self.assertEqual([r["name"] for r in rows], ["Thread"])  # no herbs, recipes, sub-copper goods or 1-2 vendor goods
+        r = rows[0]
+        self.assertEqual((r["vendor_price"], r["sell_price"], r["units"]), (10, 5000, 20))  # two days of demand
+        self.assertEqual(r["vendor_count"], 3)
+        # nobody has bought it: no row
+        self.assertEqual(analysis.vendor_buys(M(ladders, sold_price={k: 5000 for k in ladders}, rate=10, evidence="unproven"),
+                                              items, p, vendors, 0.05), [])
 
     def test_deposit_math(self):
         items = {5: {"sell_price": 100}}

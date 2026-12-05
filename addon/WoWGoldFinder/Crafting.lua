@@ -32,14 +32,26 @@ end
 
 local SKILLUP_RANK = { orange = 1, yellow = 2, green = 3, grey = 4 }
 
+-- does a craft match what you typed (recipe, the item it makes, profession, category)?
+function ns.CraftMatches(r, q)
+  if not q or q == "" then return true end
+  q = q:lower()
+  for _, s in ipairs({ r.recipe, r.title, r.prof, r.cat, r.item and ns.ItemName(r.item) }) do
+    if s and s:lower():find(q, 1, true) then return true end
+  end
+  return false
+end
+
 -- crafting rows for these skills. show: "now" (you can craft them) or "soon" (unlock within the
--- next points). -> {{task, skill, away (points to go), color}}
-function ns.CraftRows(show, byId, byName, unproven)
+-- next points). Leaves out recipes you don't know when "Only recipes my character knows" is on,
+-- and ones that don't match q. -> {{task, skill, away (points to go), color}}
+function ns.CraftRows(show, byId, byName, unproven, q)
   local out = {}
   local d = ns.Data() or {}
+  local onlyKnown = ns.AppSettings and ns.AppSettings().use_known_recipes
   for _, r in ipairs(d.crafting or {}) do
     local skill = ns.CraftSkill(r, byId, byName)
-    if skill and (unproven or r.verified) then
+    if skill and (unproven or r.verified) and not (onlyKnown and r.known == false) and ns.CraftMatches(r, q) then
       local away = (r.skill or 1) - skill
       if (show == "now" and away <= 0) or (show == "soon" and away > 0) then
         out[#out + 1] = { task = r, skill = skill, away = away, color = ns.RecipeColor(r, skill) }
@@ -52,6 +64,8 @@ end
 function ns.CraftSorter(by)
   return function(a, b)
     if by == "each" then return (a.task.each or 0) > (b.task.each or 0) end
+    if by == "roi" and (a.task.roi or 0) ~= (b.task.roi or 0) then return (a.task.roi or 0) > (b.task.roi or 0) end
+    if by == "rpd" and (a.task.rpd or 0) ~= (b.task.rpd or 0) then return (a.task.rpd or 0) > (b.task.rpd or 0) end
     if by == "skillup" then
       local ra, rb = SKILLUP_RANK[a.color or "grey"] or 5, SKILLUP_RANK[b.color or "grey"] or 5
       if ra ~= rb then return ra < rb end
@@ -67,13 +81,35 @@ local function colorize(text, color)
   return string.format("|cff%02x%02x%02x%s|r", c[1] * 255, c[2] * 255, c[3] * 255, text)
 end
 
+-- "N recipes available, M profitable; K below your minimums (best: X)"
+local function metaText(shown)
+  local m = (ns.Data() or {}).crafting_meta
+  if not m then return "" end
+  local parts = { string.format("%d recipes available to you", m.craftable or 0) }
+  local below = (m.skipped or {})["below your minimums"]
+  if below and below > 0 and m.best and m.best.recipe then
+    parts[#parts + 1] = string.format("%d more profitable but under your minimums (best: %s, %s): lower them in Settings",
+      below, m.best.recipe, ns.Money(m.best.total or 0))
+  end
+  if (m.pending or 0) > 0 then parts[#parts + 1] = "the app is still downloading recipes" end
+  return table.concat(parts, "; ") .. "."
+end
+
 local function build(page)
+  page.search = ns.SearchBox(page, "Find:", 140, function(text) ns.db.settings.craftQuery = text ns.RefreshOpen() end)
+  page.search:SetPoint("TOPRIGHT", -4, 0)
+  page.search.label:ClearAllPoints()
+  page.search.label:SetPoint("RIGHT", page.search, "LEFT", -10, 0)
   page.skills = ns.OneLine(ns.Text(page, "GameFontHighlight"))
   page.skills:SetPoint("TOPLEFT", 2, -2)
-  page.skills:SetPoint("TOPRIGHT", -2, -2)
+  page.skills:SetPoint("TOPRIGHT", -200, -2)
   page.detail = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
   page.detail:SetPoint("TOPLEFT", 2, -20)
   page.detail:SetPoint("TOPRIGHT", -2, -20)
+  page.detailHover = ns.HoverTip(page.detail, function()
+    local m = metaText()
+    return m ~= "" and { "Your recipes", m } or nil
+  end)
   page.what = ns.Choice(page, "Show:", {
     { value = "now", label = "Craft now", tip = "Recipes your skill is high enough for right now." },
     { value = "soon", label = "Coming up", tip = "Recipes that unlock in your next 50 skill points." },
@@ -95,9 +131,11 @@ local function build(page)
     { value = "profit", label = "Profit", tip = "Most profit for the whole batch first." },
     { value = "each", label = "Per craft", tip = "Most profit for each single craft first." },
     { value = "skillup", label = "Skill-ups", tip = "Recipes that still give skill points first (orange, yellow, green), then by profit." },
+    { value = "roi", label = "Return", tip = "Most profit for each gold you spend first." },
+    { value = "rpd", label = "Return/day", tip = "Return on your gold per day it takes to sell: fast, cheap crafts first." },
     { value = "unlock", label = "Unlocks first", tip = "Recipes you unlock soonest first." },
   }, function() return ns.db.settings.craftSort or "profit" end,
-     function(v) ns.db.settings.craftSort = v ns.RefreshOpen() end, 100)
+     function(v) ns.db.settings.craftSort = v ns.RefreshOpen() end, 84)
   page.sort:SetPoint("TOPLEFT", 2, -66)
   page.list = ns.List(page, 38)
   page.list:SetPoint("TOPLEFT", 0, -94)
@@ -131,13 +169,38 @@ local function craftTip(e, active)
   elseif t.to == "Vendor" then
     lines[#lines + 1] = "Sell it to a vendor"
   end
+  -- the app's numbers: output, return, how fast it sells, what's listed, deposit risk
+  local nums = {}
+  if (t.out or 1) > 1 then nums[#nums + 1] = string.format("makes %d per craft", t.out) end
+  if t.roi then nums[#nums + 1] = string.format("return %d%%", math.floor(t.roi * 100 + 0.5)) end
+  if t.rpd then nums[#nums + 1] = string.format("%.1f%% a day", t.rpd * 100) end
+  if t.days then nums[#nums + 1] = "sells in ~" .. ns.Hours(t.days * 24) end
+  if #nums > 0 then lines[#lines + 1] = table.concat(nums, "  -  ") end
+  local mkt = {}
+  if t.listed then mkt[#mkt + 1] = string.format("%d listed now", t.listed) end
+  if t.paid then mkt[#mkt + 1] = "buyers paid " .. ns.Money(t.paid) end
+  if t.hist then mkt[#mkt + 1] = "usual price " .. ns.Money(t.hist) end
+  if (t.depo or 0) > 0 then mkt[#mkt + 1] = "deposit risk " .. ns.Money(t.depo) end
+  if #mkt > 0 then lines[#lines + 1] = "|cffaaaaaa" .. table.concat(mkt, "  -  ") .. "|r" end
+  if t.cat then lines[#lines + 1] = "|cffaaaaaaCategory: " .. t.cat .. "|r" end
+  if t.station then lines[#lines + 1] = "|cffffd700Needs: " .. t.station .. "|r" end
+  if t.cd then
+    lines[#lines + 1] = string.format("|cffffd700Cooldown: once every %s%s|r", ns.Hours(t.cd),
+      t.cdg and (" (shared with other " .. t.cdg .. " crafts)") or "")
+  end
+  if t.bop then lines[#lines + 1] = "|cffff9933Binds when picked up: sell it to a vendor, it can't go on the auction house.|r" end
+  if t.raw and t.raw > 0 then
+    lines[#lines + 1] = string.format("Selling these materials raw would net %s; crafting turns them into %s (%s%s).",
+      ns.Money(t.raw), ns.Money(t.raw + (t.vsraw or 0)), (t.vsraw or 0) >= 0 and "+" or "", ns.Money(t.vsraw or 0))
+  end
   if t.limit then lines[#lines + 1] = "|cffaaaaaaHow many: limited by " .. t.limit .. "|r" end
   lines[#lines + 1] = " "
   lines[#lines + 1] = "Materials for one craft:"
   for _, g in ipairs(t.reagents or {}) do
     local have = ns.Count(g[1])
-    lines[#lines + 1] = string.format("  %d x %s: %s%s%s", g[2], ns.ItemName(g[1]),
+    lines[#lines + 1] = string.format("  %d x %s: %s%s%s%s", g[2], ns.ItemName(g[1]),
       (g[3] or 0) > 0 and ns.Money(g[3]) or "?", g[4] ~= "" and ("  |cffaaaaaa(" .. g[4] .. ")|r") or "",
+      g[5] == 1 and "  |cff9fd0ffyou can gather it|r" or "",
       have > 0 and string.format("  |cff40ff40you have %d|r", have) or "")
   end
   -- the whole shopping list, in the quest's order
@@ -168,6 +231,7 @@ local function craftTip(e, active)
 end
 
 local function refresh(page)
+  if (page.search:GetText() or "") ~= (ns.db.settings.craftQuery or "") then page.search:SetText(ns.db.settings.craftQuery or "") end
   page.what:Update()
   page.show:Update()
   page.sort:Update()
@@ -196,7 +260,8 @@ local function refresh(page)
   local by = ns.db.settings.craftSort or "profit"
   local house = ns.House and ns.House() or "home"
   local entries, gone = {}, 0
-  for _, e in ipairs(ns.CraftRows(show, byId, byName, ns.db.settings.unproven)) do
+  local q = ns.db.settings.craftQuery
+  for _, e in ipairs(ns.CraftRows(show, byId, byName, ns.db.settings.unproven, q)) do
     local now = e.task
     if ns.ApplyLive and show == "now" then now = ns.ApplyLive(e.task, house) end
     if now then
@@ -234,6 +299,8 @@ local function refresh(page)
       sub[#sub + 1] = string.format("%g sold/day", t.spd)
     end
     if t.known == false then sub[#sub + 1] = "|cffff9933learn it first|r" end
+    if t.cd then sub[#sub + 1] = "|cffffd700every " .. ns.Hours(t.cd) .. "|r" end
+    if t.station then sub[#sub + 1] = "|cffffd700needs " .. t.station .. "|r" end
     rows[#rows + 1] = {
       left = colorize(t.recipe or t.title or "?", e.color) .. (t.prof and ("  |cff888888" .. t.prof .. "|r") or ""),
       right = "|cff40ff40+" .. ns.Money(ns.Expected(t)) .. "|r",
@@ -247,9 +314,11 @@ local function refresh(page)
     }
   end
   local hidden = 0
-  if not ns.db.settings.unproven then hidden = #ns.CraftRows(show, byId, byName, true) - #ns.CraftRows(show, byId, byName, false) end
+  if not ns.db.settings.unproven then hidden = #ns.CraftRows(show, byId, byName, true, q) - #ns.CraftRows(show, byId, byName, false, q) end
   local empty
-  if hidden > 0 then
+  if q and q ~= "" and #entries == 0 then
+    empty = string.format("No crafts match \"%s\".", q)
+  elseif hidden > 0 then
     empty = string.format("No proven crafts here, but %d unproven one%s: click \"+ unproven\" to see %s "
       .. "(priced from asking prices, so riskier).", hidden, hidden == 1 and "" or "s", hidden == 1 and "it" or "them")
   elseif show == "now" then

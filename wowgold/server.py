@@ -316,6 +316,16 @@ class Handler(BaseHTTPRequestHandler):
                     alerts_list.append(a)
                     app.db.x("DELETE FROM kv WHERE key=?", (f"alert_state:{user}:{a['id']}",))
                 return self._send(200, {"profile": app.save_profile(user, {"alerts": alerts_list})})
+            if route == ("POST", "/api/track"):
+                kind = body.get("kind") if body.get("kind") in ("creature",) else None
+                tid = _int(body.get("id"), 0, 0, 10 ** 7)
+                track = {"kind": kind, "id": tid, "name": str(body.get("name") or "")[:60],
+                         "ts": int(time.time())} if kind and tid else None
+                prof = app.save_profile(user, {"track": track})
+                synced = bool(app.db.kv_get("addon"))  # the addon is set up: rewrite its data now
+                if synced:
+                    app.sync_addon()
+                return self._send(200, {"profile": prof, "synced": synced})
             if route == ("POST", "/api/watchlist"):
                 p = app.profile(user)
                 wl = [k for k in p["watchlist"] if k != body.get("key")]
@@ -324,37 +334,62 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"profile": app.save_profile(user, {"watchlist": wl})})
 
             p = app.profile(user)
+
+            def data(d):  # every analysis says which snapshots (dates) its numbers come from
+                return self._send(200, {**d, "data_range": app.provenance(p)})
+
             if route == ("GET", "/api/crafting"):
                 rows, meta = app.run_crafting(p)
-                return self._send(200, {"rows": rows, "meta": meta})
+                return data({"rows": rows, "meta": meta})
             if route == ("GET", "/api/flips"):
-                return self._send(200, {"rows": app.run_flips(p, self._house(qs))})
+                return data({"rows": app.run_flips(p, self._house(qs))})
             if route == ("GET", "/api/vendor"):
-                return self._send(200, {"rows": app.run_vendor(p, self._house(qs))})
+                if qs.get("dir") == "buy":  # buy from an NPC vendor, sell on the auction house
+                    return data({"rows": app.run_vendor_buy(p, self._house(qs)), "dir": "buy"})
+                return data({"rows": app.run_vendor(p, self._house(qs))})
             if route == ("GET", "/api/forever"):
-                return self._send(200, app.run_forever(p))
+                return data(app.run_forever(p))
             if route == ("GET", "/api/arbitrage"):
-                return self._send(200, {"rows": app.run_arbitrage(p)})
+                return data({"rows": app.run_arbitrage(p)})
             tz = _int(qs.get("tz"), 0, -900, 900)
             if route == ("GET", "/api/trends"):
                 d = app.run_trends(p, self._house(qs), tz)
-                return self._send(200, {**d, "rows": [r for r in d["rows"] if r["signals"]]})
+                return data({**d, "rows": [r for r in d["rows"] if r["signals"]]})
             if route == ("GET", "/api/market"):
-                return self._send(200, app.run_market(p, self._house(qs), tz, qs.get("chip", "all"),
-                                                      qs.get("q", "")[:60], qs.get("thin") == "1"))
+                out = dict(app.run_market(p, self._house(qs), tz, qs.get("chip", "all"),
+                                          qs.get("q", "")[:60], qs.get("thin") == "1"))
+                out["holidays"] = app.run_holidays()
+                return data(out)
             if route == ("GET", "/api/item"):
                 if not qs.get("key"):
                     return self._send(400, {"error": "key required"})
-                return self._send(200, app.item_detail(p, qs["key"][:64], self._house(qs), tz))
+                house = qs.get("house") if qs.get("house") in ("home", "other", "blackwater") else "home"
+                return data(app.item_detail(p, qs["key"][:64], house, tz))
             if route == ("GET", "/api/farming"):
-                return self._send(200, app.run_farming(p, _int(qs.get("level"), 0, 0, 80) or None))
+                return data(app.run_farming(p, _int(qs.get("level"), 0, 0, 80) or None))
+            if route == ("GET", "/api/bestiary"):
+                rank = qs.get("rank")
+                return data(app.run_bestiary(
+                    p, qs.get("q", "")[:60], _int(qs.get("lo"), None, 0, 80), _int(qs.get("hi"), None, 0, 80),
+                    int(rank) if rank and rank.isdigit() else None, _int(qs.get("zone"), None, 0, 100000),
+                    qs.get("type", "")[:30] or None, qs.get("sort", "ease"), qs.get("then", "gold_h"),
+                    _int(qs.get("level"), 0, 0, 80) or None, qs.get("drops") == "1"))
+            if route == ("GET", "/api/creature"):
+                c = app.creature_detail(p, _int(qs.get("id"), 0, 0, 10 ** 7), _int(qs.get("level"), 0, 0, 80) or None)
+                return data(c) if c else self._send(404, {"error": "unknown creature"})
+            if route == ("GET", "/api/xp"):
+                return data(app.run_xp(p, _int(qs.get("level"), 0, 0, 80) or None))
+            if route == ("GET", "/api/quests"):
+                return data(app.run_quests(p, _int(qs.get("level"), 0, 0, 80) or None))
             if route == ("GET", "/api/gathering"):
-                return self._send(200, app.run_gathering(p, party=qs.get("party") == "1"))
+                out = dict(app.run_gathering(p, party=qs.get("party") == "1"))
+                out["trainers"] = {str(k): v for k, v in app.run_trainers(p).items()}
+                return data(out)
             if route == ("GET", "/api/plan"):
-                return self._send(200, app.run_plan(p, qs.get("mode", "gold"), party=qs.get("party") == "1",
+                return data(app.run_plan(p, qs.get("mode", "gold"), party=qs.get("party") == "1",
                                                     include_unproven=qs.get("unproven") == "1"))
             if route == ("GET", "/api/search"):
-                return self._send(200, {"rows": app.search_items(p, qs.get("q", "")[:60])})
+                return data({"rows": app.search_items(p, qs.get("q", "")[:60])})
             return self._send(404, {"error": "not found"})
         except ApiError as e:
             return self._send(502, {"error": f"Blizzard API error: {e}"})

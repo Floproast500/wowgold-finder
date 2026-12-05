@@ -9,7 +9,9 @@ Track record: every buy/sell pattern the Trends tab shows is logged with the pri
 time; a day later it's scored: did the price move the way the pattern suggested (by 3%+)?
 """
 import json
+import statistics
 import time
+from collections import defaultdict
 
 from . import config, trends
 
@@ -100,12 +102,17 @@ def score_signals(app):
 
 
 def track_record(db, region, house):
-    """{type: {"n", "hits", "rate", "avg_move"}} over the last 60 days."""
-    out = {}
-    for typ, n, hits, avg in db.q("SELECT type, COUNT(*), SUM(hit), AVG(outcome) FROM signal_log WHERE region=? "
-                                  "AND house_id=? AND hit IS NOT NULL GROUP BY type", (region, house)):
-        out[typ] = {"n": n, "hits": hits or 0, "rate": (hits or 0) / n if n else None, "avg_move": avg}
-    return out
+    """{type: {"n", "hits", "rate", "median_move"}} over the last 60 days. The median, not the
+    mean: a few listings at absurd asks (a 4g grey) would make a mean of +100% out of moves
+    that are typically a few percent."""
+    moves = defaultdict(list)
+    hits = defaultdict(int)
+    for typ, hit, outcome in db.q("SELECT type, hit, outcome FROM signal_log WHERE region=? AND house_id=? "
+                                  "AND hit IS NOT NULL", (region, house)):
+        moves[typ].append(outcome or 0.0)
+        hits[typ] += hit or 0
+    return {typ: {"n": len(v), "hits": hits[typ], "rate": hits[typ] / len(v), "median_move": statistics.median(v)}
+            for typ, v in moves.items()}
 
 
 def after_refresh(app):

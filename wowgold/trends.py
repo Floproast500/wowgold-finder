@@ -16,11 +16,11 @@ MIN_POINTS = 8          # hourly points before any stats are shown
 MIN_SIGNAL_POINTS = 12  # ...and before patterns are flagged
 
 
-def load_series(db, region, house, since, key=None, keys=None):
+def load_series(db, region, house, since, key=None, keys=None, until=None):
     """{item_key: [(ts, min_price, market_value, quantity)]} sorted by time."""
     sql = ("SELECT item_key, ts, min_price, market_value, quantity FROM price_history "
-           "WHERE region=? AND house_id=? AND ts>=?")
-    params = [region, house, since]
+           "WHERE region=? AND house_id=? AND ts>=? AND ts<=?")
+    params = [region, house, since, int(until) if until else 2 ** 40]
     if key is not None:
         sql += " AND item_key=?"
         params.append(key)
@@ -31,17 +31,18 @@ def load_series(db, region, house, since, key=None, keys=None):
     return by
 
 
-def load_daily(db, region, house, key):
+def load_daily(db, region, house, key, since=0, until=None):
     return [dict(r) for r in db.q(
         "SELECT day, open, high, low, close, min_low, qty_sum, points, sold FROM price_daily "
-        "WHERE region=? AND house_id=? AND item_key=? ORDER BY day", (region, house, key))]
+        "WHERE region=? AND house_id=? AND item_key=? AND day>=? AND day<=? ORDER BY day",
+        (region, house, key, int(since or 0) - int(since or 0) % DAY, int(until) if until else 2 ** 40))]
 
 
-def load_sales(db, region, house, key, since):
+def load_sales(db, region, house, key, since, until=None):
     """[(ts, units, copper paid)] inferred sales of one item."""
     return [tuple(r) for r in db.rows(
-        "SELECT ts, units, value FROM sales WHERE region=? AND house_id=? AND item_key=? AND ts>=? ORDER BY ts",
-        (region, house, key, since))]
+        "SELECT ts, units, value FROM sales WHERE region=? AND house_id=? AND item_key=? AND ts>=? AND ts<=? "
+        "ORDER BY ts", (region, house, key, since, int(until) if until else 2 ** 40))]
 
 
 # ---- indicator math ------------------------------------------------------------------
@@ -262,18 +263,32 @@ def signals(st, m, key, s, cut, budget, vendor_price=None):
     # Dip: well below its own normal price -> buy and relist when it recovers. Not while a
     # steady downtrend says the "normal" price is gone, and the target is what buyers have
     # actually been paying lately (and never above a vendor's price).
+    # Without proven sales the target is capped like a flip's (the ask, never above what anyone
+    # has paid at any house); gear nobody has ever bought gets no target: a dip in an ask
+    # nobody pays isn't a buy.
     if z <= -2 and pct <= -0.15 and evidence != "no-sales" and not falling:
         target = st["median"]
-        for cap_price in (recent, sold, vendor_price):
+        if evidence == "sold":
+            caps = (recent, sold, vendor_price)
+        else:
+            ucap = m.unproven_cap(key)
+            caps = (ucap, vendor_price) if ucap else ()
+            if not ucap:
+                target = 0
+        for cap_price in caps:
             if cap_price:
                 target = min(target, cap_price)
-        net = target * (1 - cut)
-        units, cost = _walk_cap(m, key, net * 0.95, max(1, math.ceil(rate * 3)) if rate
-                                else max(1, int(qty_med * 0.25)), budget)
-        profit = units * net - cost
-        add("dip", "buy", -pct * 200, f"{-pct:.0%} below its {_span(st, st['window_days'])} median",
-            units=units, cost=cost, target=round(target), profit=round(profit) if units else 0,
-            verified=evidence == "sold" and bool(recent))
+        if target > 0:
+            net = target * (1 - cut)
+            units, cost = _walk_cap(m, key, net * 0.95, max(1, math.ceil(rate * 3)) if rate
+                                    else max(1, int(qty_med * 0.25)), budget)
+            profit = units * net - cost
+            add("dip", "buy", -pct * 200, f"{-pct:.0%} below its {_span(st, st['window_days'])} median",
+                units=units, cost=cost, target=round(target), profit=round(profit) if units else 0,
+                verified=evidence == "sold" and bool(recent))
+        else:
+            add("dip", "info", -pct * 100, f"{-pct:.0%} below its {_span(st, st['window_days'])} median "
+                "(nobody has bought it at any house yet: no resale target)")
     if z >= 2.5 and pct >= 0.25:
         add("spike", "sell", pct * 100, f"{pct:.0%} above its {_span(st, st['window_days'])} median: sell into it")
 
@@ -313,11 +328,12 @@ def signals(st, m, key, s, cut, budget, vendor_price=None):
     if st["swings"] >= 3 and (r2 is None or r2 < 0.3) and st["p20"] and evidence != "no-sales":
         comp, _ahead = m.competitor_price(key)
         sell_near = st["p80"]
-        for cap_price in (sold, comp if comp and comp > st["p20"] else None, vendor_price):
+        proven_cap = sold if evidence == "sold" else m.unproven_cap(key)  # None: nobody ever bought it
+        for cap_price in (proven_cap, comp if comp and comp > st["p20"] else None, vendor_price):
             if cap_price:
                 sell_near = min(sell_near, cap_price)
         margin = sell_near * (1 - cut) / st["p20"] - 1
-        if margin >= 0.2:
+        if margin >= 0.2 and proven_cap:
             buy_now = cur <= st["p20"] * 1.05
             units, cost = _walk_cap(m, key, st["p20"] * 1.05, max(1, math.ceil(rate * 3)) if rate
                                     else max(1, int(qty_med * 0.25)), budget) if buy_now else (0, 0)
