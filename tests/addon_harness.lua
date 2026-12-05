@@ -199,8 +199,9 @@ C_Item = {
 local MAP = 1436
 PX, PY, HAS_PIN = 0.5, 0.5, true
 local waypointsSet = 0
-DONE_QUESTS = {}
-C_QuestLog = { IsQuestFlaggedCompleted = function(id) return DONE_QUESTS[id] == true end }
+DONE_QUESTS, ON_QUESTS = {}, {}
+C_QuestLog = { IsQuestFlaggedCompleted = function(id) return DONE_QUESTS[id] == true end,
+               IsOnQuest = function(id) return ON_QUESTS[id] == true end }
 C_Map = {
   GetBestMapForUnit = function() return MAP end,
   GetPlayerMapPosition = function() return { GetXY = function() return PX, PY end } end,
@@ -1595,6 +1596,97 @@ step("crates and writs: search at an auction house, say why not away from one", 
   end
   deals.crates, deals.writs, AuctionHouseFrame.shown = oldCrates, oldWrits, wasAH
   ns.db.settings.dealView = "flips"
+end)
+
+step("forever-db extras: quest gold and turn-ins, zones, mailboxes, containers, build", function()
+  local fp = ns.main.pages.farming
+  -- quest 3000: reward items valued by the app, who you hand it in to, its objective ($N kept)
+  local qm = d.quest_more and d.quest_more[3000]
+  if not qm or not qm.g or qm.g <= 0 or not qm.r or #qm.r == 0 then error("quest 3000: no reward items from the app") end
+  if not qm.e or qm.e[2] ~= "Stormwind Guard" then error("quest 3000: turn-in " .. tostring(qm.e and qm.e[2])) end
+  if not (qm.o or ""):find("$N", 1, true) then error("the objective should keep $N for the addon: " .. tostring(qm.o)) end
+  local qt = ns.QuestText("Kill them for $N the $C.$B$BThen   come back, $Gsir:madam;.")
+  if qt ~= "Kill them for Brumboldt the warrior. Then come back, sir/madam." then error("quest text: " .. qt) end
+  ns.db.settings.farmGoal, ns.db.settings.farmLevel, ns.db.settings.farmQuestSort = "quests", "10", "gold"
+  ns.ShowTab("farming")
+  ns.RefreshOpen()
+  if not fp.qSort.shown then error("quest sort hidden on Quests") end
+  if not (fp.zones.text or ""):find("Elwynn Forest") then error("zones for level 10: " .. tostring(fp.zones.text)) end
+  local top = ns.QuestRows(10, "gold")[1]
+  if top.q[1] ~= 3000 or top.gold ~= 600 + qm.g then error("gold order: " .. tostring(top.q[2]) .. " " .. tostring(top.gold)) end
+  local row = fp.list.rows[1]
+  if not (row.left.text or ""):find("Defias Brotherhood") then error("top quest by gold: " .. tostring(row.left.text)) end
+  local tip = table.concat(row.tip or {}, "\n")
+  if not tip:find("To do: Kill 15 Defias Thugs for Brumboldt the warrior. Then come back.", 1, true) then error("objective in the tip: " .. tip) end
+  if not tip:find("Hand it in to Stormwind Guard", 1, true) then error("turn-in in the tip: " .. tip) end
+  if not tip:find("reward items", 1, true) then error("reward items in the tip: " .. tip) end
+  -- before taking it: the click pins the giver, says what to do and who takes it back
+  local n = #printed
+  row.scripts.OnClick(row)
+  local said = table.concat(printed, "\n", n + 1)
+  if not said:find("Pinned Pip Quickwit", 1, true) or not said:find("To do:", 1, true) or not said:find("Stormwind Guard", 1, true) then
+    error("giver click: " .. said)
+  end
+  -- on the quest: the click pins who you hand it in to
+  ON_QUESTS[3000] = true
+  n = #printed
+  row.scripts.OnClick(row)
+  said = table.concat(printed, "\n", n + 1)
+  if not said:find("Pinned Stormwind Guard", 1, true) then error("turn-in click: " .. said) end
+  ON_QUESTS[3000] = nil
+  n = #printed
+  fire("QUEST_ACCEPTED", 3, 3000)
+  said = table.concat(printed, "\n", n + 1)
+  if not said:find("hand that quest in to Stormwind Guard", 1, true) then error("quest accepted: " .. said) end
+  ns.db.settings.farmQuestSort = "xp"
+  ns.RefreshOpen()
+  if not (fp.list.rows[1].right.text or ""):find("XP") then error("XP order shows XP") end
+  -- zones: contested, and the other faction's (you're Horde here, the app's data is an Alliance profile's)
+  if ns.ZoneFlag(1418) ~= "contested" or ns.ZoneFlag(1429) ~= "Alliance land" or ns.ZoneFlag(999999) ~= nil then error("zone flags") end
+  if not ns.ZoneFlagText(1418):find("contested") then error("zone flag text") end
+  -- the gold view: no quest controls; ctrl-click a creature pins the mailbox nearest its loop
+  ns.db.settings.farmGoal = "gold"
+  ns.RefreshOpen()
+  if fp.qSort.shown or fp.zones.shown then error("quest sort or zones shown on Gold") end
+  local hovered = fp.zonesTip.getLines()
+  if not hovered or not table.concat(hovered, " "):find("Zones for level 10", 1, true) then error("zones on hovering the heading") end
+  for _, r in ipairs(d.farming.rows) do
+    if r.map == 1436 and not r.mail then error("a Westfall creature without its loop's mailbox: " .. r.name) end
+  end
+  if not fp.list.rows[1] or fp.list.rows[1].shown == false then error("no farming rows at level 10") end
+  CTRL = true
+  n = #printed
+  fp.list.rows[1].scripts.OnClick(fp.list.rows[1])
+  CTRL = false
+  ns.db.settings.farmLevel = nil
+  said = table.concat(printed, "\n", n + 1)
+  if not said:find("Pinned a mailbox", 1, true) then error("ctrl-click: " .. said) end
+  -- /wgf mail: the nearest mailbox to you (here: Westfall's, by map position)
+  n = #printed
+  SlashCmdList.WOWGOLDFINDER("mail")
+  said = table.concat(printed, "\n", n + 1)
+  if not said:find("Pinned a mailbox in Westfall", 1, true) then error("/wgf mail: " .. said) end
+  local map = ns.NearestMailbox()
+  if map ~= 1436 then error("nearest mailbox map " .. tostring(map)) end
+  -- containers: open or sell, in the item tooltip
+  local box = d.containers and d.containers[900030]
+  if not box or box.src ~= "rec" or box.n ~= 25 then error("container 900030 from the app") end
+  GameTooltip.lines = {}
+  tooltipCallback(GameTooltip, { id = 900030 })
+  local text = table.concat(GameTooltip.lines or {}, "\n")
+  if not (text:find("Open it", 1, true) or text:find("Sell it", 1, true)) or not text:find("25 openings", 1, true) then error("container tooltip: " .. text) end
+  GameTooltip.lines = {}
+  tooltipCallback(GameTooltip, { id = 900020 })
+  text = table.concat(GameTooltip.lines or {}, "\n")
+  if not text:find("1.12 loot tables", 1, true) or not text:find("unknown odds", 1, true) then error("container tooltip (1.12): " .. text) end
+  -- Settings: the forever-db build
+  local keepOps = ns.db.updateOps
+  ns.db.updateOps = nil
+  ns.ShowTab("settings")
+  ns.RefreshOpen()
+  local about = ns.main.pages.settings.about:GetText() or ""
+  ns.db.updateOps = keepOps
+  if not about:find("forever-db build 2026-12-01", 1, true) then error("about: " .. about) end
 end)
 
 step("item names", function()

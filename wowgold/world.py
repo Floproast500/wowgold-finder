@@ -75,7 +75,7 @@ def item_value(prices, facts, iid):
     if f.get("binding") in BOUND:
         return vendor, True
     v, proven = prices.unit(iid)
-    if vendor >= v:
+    if vendor and vendor >= v:
         return vendor, True
     return v, proven
 
@@ -289,9 +289,10 @@ def load_zone_info(db):
 
 
 def load_mailboxes(db):
-    """[{map, x, y, cont, wx, wy}]: every mailbox in the open world."""
-    return [{"map": r[0], "x": r[1], "y": r[2], "cont": r[3], "wx": r[4], "wy": r[5]}
-            for r in db.rows("SELECT map_id, x, y, cont, wx, wy FROM mailboxes")]
+    """[{map, x, y, cont, wx, wy, faction}]: every mailbox in the open world; faction: whose town
+    it stands in ('A' / 'H', '' neutral)."""
+    return [{"map": r[0], "x": r[1], "y": r[2], "cont": r[3], "wx": r[4], "wy": r[5], "faction": r[6] or ""}
+            for r in db.rows("SELECT map_id, x, y, cont, wx, wy, faction FROM mailboxes")]
 
 
 def zone_flag(zinfo, mid, faction):
@@ -332,19 +333,20 @@ def to_world(z, x, y):
     return max_x - y / 1000 * (max_x - min_x), max_y - x / 1000 * (max_y - min_y)
 
 
-def nearest_mailbox(zinfo, mailboxes, zone_names, mid, points):
-    """The mailbox nearest a loop (its stops, map 0-1000 in zone mid), as the crow flies:
+def nearest_mailbox(zinfo, mailboxes, zone_names, mid, points, faction=None):
+    """The mailbox nearest a loop (its stops, map 0-1000 in zone mid), as the crow flies: one in the
+    same zone if it has any, else anywhere on the continent; never one in the other faction's towns.
     {map_id, zone, x, y, yards} or None when the zone's world position isn't known or no mailbox
     is on its continent."""
+    other = {"alliance": "H", "horde": "A"}.get(faction)
     z = (zinfo or {}).get(mid)
     pts = [to_world(z, p[0], p[1]) for p in points or () if len(p) >= 2]
     pts = [p for p in pts if p]
     if not pts:
         return None
+    ok = [m for m in mailboxes or () if m["cont"] == z.get("cont") and not (other and m.get("faction") == other)]
     best, bd = None, None
-    for m in mailboxes or ():
-        if m["cont"] != z.get("cont"):
-            continue
+    for m in [m for m in ok if m["map"] == mid] or ok:
         d = min(math.hypot(m["wx"] - px, m["wy"] - py) for px, py in pts)
         if bd is None or d < bd:
             best, bd = m, d

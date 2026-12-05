@@ -737,7 +737,8 @@ class App:
         r["zone_flag"] = world.zone_flag(geo.get("zinfo"), mid, p["faction"])
         r["zone_levels"] = world.zone_levels(geo.get("zinfo"), mid)
         if waypoints is not None:
-            r["mailbox"] = world.nearest_mailbox(geo.get("zinfo"), geo.get("mailboxes"), names, mid, waypoints)
+            r["mailbox"] = world.nearest_mailbox(geo.get("zinfo"), geo.get("mailboxes"), names, mid, waypoints,
+                                                 p["faction"])
         return r
 
     def zones_for_level(self, p, level):

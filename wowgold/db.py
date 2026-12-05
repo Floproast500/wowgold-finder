@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS zone_info (map_id INTEGER PRIMARY KEY, faction TEXT, 
     cont INTEGER, min_x REAL, min_y REAL, max_x REAL, max_y REAL);
 -- mailboxes (map position 0-1000 and world yards)
 CREATE TABLE IF NOT EXISTS mailboxes (id INTEGER PRIMARY KEY, map_id INTEGER, x INTEGER, y INTEGER, cont INTEGER,
-    wx REAL, wy REAL);
+    wx REAL, wy REAL, faction TEXT);
 -- the game client's item table (wago.tools ItemSparse): vendor price, binding and lock for items the
 -- auction house never showed (quest rewards, what containers hold)
 CREATE TABLE IF NOT EXISTS client_items (id INTEGER PRIMARY KEY, name TEXT, quality TEXT, sell_price INTEGER,

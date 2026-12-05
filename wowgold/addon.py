@@ -983,7 +983,10 @@ def world_export(app, p):
         name = (geo["zones"].get(mid) or {}).get("name") or zone_names.get(mid)
         if name and (z.get("faction") or z.get("lo")):
             zinfo[mid] = {"name": name, "f": z.get("faction"), "lo": z.get("lo"), "hi": z.get("hi")}
-    mail = [[m["map"], m["x"], m["y"], m["cont"], round(m["wx"]), round(m["wy"])] for m in geo.get("mailboxes") or ()]
+    # the other faction's town mailboxes stay out (their guards attack you)
+    other = "H" if p["faction"] == "alliance" else "A"
+    mail = [[m["map"], m["x"], m["y"], m["cont"], round(m["wx"]), round(m["wy"])] for m in geo.get("mailboxes") or ()
+            if m.get("faction") != other]
     meta = app.db.kv_get("foreverdb_meta") or {}
     return {"zinfo": zinfo, "mailboxes": mail, "fdb": {k: meta[k] for k in ("build", "hash") if meta.get(k)}}
 

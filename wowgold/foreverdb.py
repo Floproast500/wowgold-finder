@@ -17,6 +17,7 @@ The full file is about 85 MB of JSON, mostly quest/locale text. Parsing all of i
 """
 import gzip
 import json
+import math
 import os
 import re
 import time
@@ -394,7 +395,8 @@ def extract_world(t):
             "world_drops": world, "quests": quests, "quest_reqs": quest_reqs, "vendor_items": vendors,
             "taxi_nodes": taxi, "dungeons": dungeons, "trainers": trainers, "holidays": holidays,
             "quest_rewards": quest_rewards, "quest_info": quest_info, "container_loot": container_loot(t),
-            "zone_info": zones, "mailboxes": mailboxes(t, zones)}
+            "zone_info": zones,
+            "mailboxes": mailbox_towns(mailboxes(t, zones), spawns, {c[0]: c[6] for c in creatures}, zones)}
 
 
 def reward_rows(qid, qrw_row, recorded=None, nyi_items=()):
@@ -513,6 +515,43 @@ def mailboxes(t, zones):
             if 0 <= mx <= 1000 and 0 <= my <= 1000:
                 out.append((int(k), ui, mx, my, cont, round(x, 1), round(y, 1)))
                 break
+    return out
+
+
+TOWN_YARDS = 80  # a mailbox's town: the creatures standing within this many yards of it
+
+
+def mailbox_towns(mail, spawns, facs, zones):
+    """Whose town each mailbox stands in, from the creatures around it (guards, vendors,
+    innkeepers): 'A' / 'H' when mostly that faction's, '' when neutral (Booty Bay, Ratchet,
+    Gadgetzan) or unknown in a contested zone; with no creatures around, the zone's own faction.
+    -> the mailbox rows with that appended."""
+    z = {r[0]: r for r in zones}
+    by_map = defaultdict(list)
+    for nid, mid, x, y in spawns:
+        if facs.get(nid):
+            by_map[mid].append((nid, x, y))
+    out = []
+    for m in mail:
+        mid, x, y = m[1], m[2], m[3]
+        zr = z.get(mid)
+        near = {"A": set(), "H": set(), "AH": set()}
+        if zr and None not in zr[5:9]:
+            sx, sy = (zr[8] - zr[6]) / 1000, (zr[7] - zr[5]) / 1000  # yards per map unit
+            for nid, px, py in by_map.get(mid, ()):
+                f = facs[nid]
+                if f in near and math.hypot((px - x) * sx, (py - y) * sy) <= TOWN_YARDS:
+                    near[f].add(nid)
+        a, h = len(near["A"]), len(near["H"])
+        if a >= 3 and a > 3 * h:
+            f = "A"
+        elif h >= 3 and h > 3 * a:
+            f = "H"
+        elif a + h + len(near["AH"]) >= 3:
+            f = ""
+        else:
+            f = zr[1] if zr and zr[1] in ("A", "H") else ""
+        out.append(tuple(m) + (f,))
     return out
 
 

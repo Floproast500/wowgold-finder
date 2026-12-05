@@ -564,4 +564,138 @@ function ns.Unchunk(buffer, chunk)
   return table.concat(parts)
 end
 
+-------------------------------------------------------------------------------
+-- zones, mailboxes, quest text (forever-db, through the app)
+-------------------------------------------------------------------------------
+-- a zone for you: "contested" (both factions' land: the other faction can attack you on a PvP
+-- ruleset), "Alliance land" / "Horde land" (the other faction's: its guards attack you), or nil
+function ns.ZoneFlag(map)
+  local z = map and ((ns.Data() or {}).zinfo or {})[map]
+  if not z or not z.f then return nil end
+  if z.f == "C" then return "contested" end
+  local mine = UnitFactionGroup and ns.Plain(UnitFactionGroup("player"))
+  mine = (mine == "Alliance" and "A") or (mine == "Horde" and "H") or nil
+  if mine and z.f ~= mine then return z.f == "A" and "Alliance land" or "Horde land" end
+  return nil
+end
+
+-- the flag as coloured text to put after a zone's name ("" for none)
+function ns.ZoneFlagText(map)
+  local f = ns.ZoneFlag(map)
+  if not f then return "" end
+  return f == "contested" and " |cffff9933(contested)|r" or (" |cffff4040(" .. f .. ")|r")
+end
+
+-- zones whose level range holds a level, the ones it's most in the middle of first:
+-- {map, name, lo, hi, flag}
+function ns.ZonesForLevel(level, limit)
+  local out = {}
+  for map, z in pairs((ns.Data() or {}).zinfo or {}) do
+    if z.lo and z.hi and z.name and z.lo <= level and level <= z.hi then
+      out[#out + 1] = { map = map, name = z.name, lo = z.lo, hi = z.hi, flag = ns.ZoneFlag(map) }
+    end
+  end
+  table.sort(out, function(a, b)
+    local da, db = math.abs((a.lo + a.hi) / 2 - level), math.abs((b.lo + b.hi) / 2 - level)
+    if da ~= db then return da < db end
+    return a.name < b.name
+  end)
+  for i = #out, (limit or 6) + 1, -1 do out[i] = nil end
+  return out
+end
+
+-- "Zones for level 37: Stranglethorn Vale 30-45, ..." (contested ones orange, the other faction's red)
+function ns.ZonesForLevelText(level, limit)
+  local parts = {}
+  for _, z in ipairs(ns.ZonesForLevel(level, limit)) do
+    local c = z.flag == "contested" and "|cffff9933" or (z.flag and "|cffff4040") or "|cffffffff"
+    parts[#parts + 1] = string.format("%s%s|r %d-%d", c, z.name, z.lo, z.hi)
+  end
+  if #parts == 0 then return nil end
+  return string.format("Zones for level %d: %s", level, table.concat(parts, ", "))
+end
+
+local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+
+-- quest text for you: $N your name, $C your class, $R your race, $Gmale:female; by your gender
+-- (both when unknown), $B a space
+function ns.QuestText(text)
+  if type(text) ~= "string" then return text end
+  local name = UnitName and ns.Plain(UnitName("player")) or nil
+  local cls = UnitClass and ns.Plain(UnitClass("player")) or nil
+  local race = UnitRace and ns.Plain(UnitRace("player")) or nil
+  local sex = UnitSex and ns.Plain(UnitSex("player")) or nil  -- 2 male, 3 female
+  text = text:gsub("%$[Bb]", " ")
+  text = text:gsub("%$[Gg]%s*([^:;]*):([^;]*);", function(m, f)
+    if sex == 3 then return trim(f) end
+    if sex == 2 then return trim(m) end
+    return trim(m) .. "/" .. trim(f)
+  end)
+  text = text:gsub("%$[Nn]", function() return type(name) == "string" and name or "you" end)
+  text = text:gsub("%$[Cc]", function() return type(cls) == "string" and cls:lower() or "adventurer" end)
+  text = text:gsub("%$[Rr]", function() return type(race) == "string" and race or "adventurer" end)
+  return trim((text:gsub("%s+", " ")))
+end
+
+-- are you on a quest (in your quest log)?
+function ns.OnQuest(id)
+  if not id then return false end
+  if C_QuestLog and C_QuestLog.IsOnQuest then
+    local ok, on = pcall(C_QuestLog.IsOnQuest, id)
+    if ok then return ns.Plain(on) == true end
+  end
+  if GetQuestLogIndexByID then
+    local ok, i = pcall(GetQuestLogIndexByID, id)
+    i = ok and ns.Plain(i) or nil
+    return type(i) == "number" and i > 0
+  end
+  return false
+end
+
+-- the mailbox nearest to you, in your faction's or a neutral town (the app leaves the other
+-- faction's out): map, x, y (0-1000), yards as the crow flies (nil when only the map is known)
+function ns.NearestMailbox()
+  local list = (ns.Data() or {}).mailboxes or {}
+  if #list == 0 then return nil end
+  local cont, wx, wy
+  if ns.PlayerWorld then cont, wx, wy = ns.PlayerWorld() end
+  local best, bd
+  if cont then
+    for _, m in ipairs(list) do
+      if tostring(m[4]) == cont and m[5] and m[6] then
+        local d = (m[5] - wx) ^ 2 + (m[6] - wy) ^ 2
+        if not bd or d < bd then best, bd = m, d end
+      end
+    end
+    if best then return best[1], best[2], best[3], floor(math.sqrt(bd) + 0.5) end
+  end
+  -- no world position (the route network isn't loaded): a mailbox on the same map
+  local map, _, px, py = nil, nil, nil, nil
+  if ns.Where then map, _, px, py = ns.Where() end
+  if not map or not px then return nil end
+  for _, m in ipairs(list) do
+    if m[1] == map then
+      local d = (m[2] - px * 1000) ^ 2 + (m[3] - py * 1000) ^ 2
+      if not bd or d < bd then best, bd = m, d end
+    end
+  end
+  if best then return best[1], best[2], best[3], nil end
+  return nil
+end
+
+-- pin a mailbox ({map, x, y, yards} from the app, or the one nearest you) on your map
+function ns.PinMailbox(mb)
+  local map, x, y, yards
+  if mb then map, x, y, yards = mb[1], mb[2], mb[3], mb[4] else map, x, y, yards = ns.NearestMailbox() end
+  if not map or not ns.PinPlace then
+    ns.Print("No mailbox known near here (the app sends them with its data: /reload after it updates).")
+    return false
+  end
+  ns.PinPlace(map, x, y, "Mailbox")
+  local z = ((ns.Data() or {}).zinfo or {})[map]
+  ns.Print(string.format("Pinned a mailbox in %s (%.0f, %.0f)%s.", z and z.name or "this zone", x / 10, y / 10,
+    yards and string.format(", about %d yards from %s as the crow flies", yards, mb and "the loop" or "you") or ""))
+  return true
+end
+
 return ns
