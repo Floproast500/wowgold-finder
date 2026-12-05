@@ -253,14 +253,19 @@ the big tables.
   - One collector DB per ruleset. Default us ruleset 1 (houses 110/113/116); adding a ruleset is one line.
 - E2 It publishes to one prerelease with the fixed tag `feed`, so the updater's `releases/latest` never sees it.
   - Each hour: `ah-<region>-r<ruleset>-YYYYMMDDHH.tsv.xz`, the raw snapshot (~3 MB), kept **7 days**.
-  - Daily: `base-<region>-r<ruleset>-YYYYMMDD.db.xz`, built by replaying the day's hour files into the last base,
-    allowlisted market tables only, keep 2.
+  - Daily: `base-<region>-r<ruleset>-YYYYMMDD.db.xz`: the same 7 days replayed into one file. Its only job is a
+    faster download for new installs.
+  - **GitHub never holds more than 7 days** (your rule, 5 Dec): no older history in any file. Keep 1 base.
   - State lives in the release, so no actions/cache is needed.
-- E3 Every client replays the hour files with the unchanged `ingest()`.
-  - At hh:13, :33 and :53 it lists the assets (1 call) and replays new hours in order.
-  - On a new install or a gap over 7 days it merges the base, then replays.
-  - It works with no key (refresh skips Blizzard).
-  - A user with a key also keeps polling for live data; in-game scans stay local.
+- E3 How a copy of the app uses the feed (your rule, 5 Dec):
+  - **Install / first start:** download the past 7 days (the base plus any newer hours).
+  - **After that, your own hourly checks fill the history.** Your app keeps it: hourly 14 days, daily 400.
+  - **Gaps:** at hh:13, :33 and :53 the app lists the feed's hours (1 call). Any hour in the past 7 days your own data
+    lacks (PC off, no key, a missed check) is filled from the feed.
+    - Filling a hole in the past replays from the hole forward in order, so sales between hours stay right.
+    - Hours the feed lacks but you have are kept.
+  - **No key:** every hour comes from the feed (refresh skips Blizzard).
+  - In-game scans stay local.
   - The feed is on by default, with a switch in Settings.
 - E4 Two `ingest` fixes:
   - A stored `listings_ts`: diff only when the stored listings belong to the previous snapshot.
@@ -270,9 +275,10 @@ the big tables.
   - The feed keeps 7 days, inside Blizzard's 30-day rule for what is published.
   - Your own app keeps hourly 14 days and daily 400 days. The year of history is part of the end product, and only the
     web app shows it.
-- E6 New installs:
-  - Packages bundle the newest feed base at build time (preloaded).
-  - A git checkout fetches the base at first start, automatically.
+- E6 New installs get the past 7 days from the feed:
+  - The installer fetches them during install, and the first start fetches them if the installer couldn't (git
+    checkouts, portable).
+  - Packages keep a bundled copy only as the offline fallback.
   - `snapshot/` is no longer refreshed in git.
 - E7 Credit "Auction data: Blizzard Entertainment" in the app footer and the README, plus a short privacy note.
 - E8 Once it's on GitHub, test and validate it:
