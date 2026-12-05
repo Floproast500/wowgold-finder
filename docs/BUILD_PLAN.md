@@ -398,6 +398,17 @@ the big tables.
 - I7 The addon records creature loot as it already does for nodes. Your own data fills the 943 creatures with no
   loot over time.
 
+- I8 First-start setup in the app (your ask, 5 Dec):
+  - It asks only two things: ruleset (PvP first; Forever has no regions to pick) and faction (Horde or Alliance).
+  - Then a short API key guide:
+    1. develop.battle.net → API Access → Create Client.
+    2. Any name. **Redirect URL and Service URL stay empty: not needed.**
+    3. Copy the Client ID and Client Secret into the app.
+    It says what the key gives (your own hourly prices), that it can be skipped (shared prices fill in), and that it
+    stays on this PC.
+  - Ruleset and faction are prefilled from the addon when it has seen the character. Settings keeps the same guide.
+  - Shared prices cover PvP (all current users). Other rulesets are told plainly that they need their own key.
+
 **J. Bug batch**
 - J1 One "prices are old" rule (2 h) for the tooltip, Mobs and Core.
 - J2 "Shift-click: post to party" hints only when posting to party is on.
