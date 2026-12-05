@@ -338,6 +338,7 @@
     <div class="toolbar">
       <div class="toolbar-group"><span class="seg-label">Auction house</span><div class="seg" data-house="trends"><button data-v="home" data-hl="home" class="on">Horde AH</button><button data-v="blackwater">Blackwater</button></div></div>
       <input class="filter" data-filter="trends" placeholder="Filter…">
+      <span class="toolbar-group" id="trends-pattern" hidden></span>
     </div>
     <section class="card" id="hour-card">
       <div class="section-head"><svg class="i lg" aria-hidden="true"><use href="#i-time"/></svg><h3>When is the auction house cheapest?</h3><span class="section-meta">your local time</span></div>
@@ -345,7 +346,6 @@
     </section>
     <section class="section">
       <div class="section-head"><svg class="i lg" aria-hidden="true"><use href="#i-chart"/></svg><h3>Patterns</h3></div>
-      <div class="chips" id="signal-chips"></div>
       <details class="legend">
         <summary>What do the patterns mean?</summary>
         <dl id="signal-legend"></dl>
