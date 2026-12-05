@@ -44,7 +44,7 @@ local function dealLines(t, view)
     out[#out + 1] = "Priced from " .. (SOURCE_TEXT[t.src] or t.src)
       .. ((t.seen or 0) > 0 and string.format(" (%d sale%s seen)", t.seen, t.seen == 1 and "" or "s")
         or (t.exph and string.format(" (0 sales in %dh)", math.floor(t.exph + 0.5)) or ""))
-      .. (t.paid and ("; buyers paid " .. ns.Money(t.paid) .. " on average") or "")
+      .. (t.paid and ("; buyers paid " .. ns.Money(t.paid)) or "")
   end
   if t.share and t.share >= 0.3 then
     out[#out + 1] = ns.Tone("caution", string.format("Buys %d%% of everything listed: you'd become the market.", math.floor(t.share * 100 + 0.5)))

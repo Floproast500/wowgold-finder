@@ -62,8 +62,11 @@ local function finishScan()
     table.sort(ladder, function(a, b) return a[1] < b[1] end)
     local qty = 0
     for _, l in ipairs(ladder) do qty = qty + l[2] end
+    -- market value as the app works it out (on every listing, gear or goods as the app knows it)
+    local p = ns.Price(id, scan.house == "blackwater") or ns.Price(id, scan.house ~= "blackwater")
+    local mv = ns.MarketValue(ladder, p and (p.gear and "items" or "commodities") or nil)
     while #ladder > 40 do table.remove(ladder) end -- the cheap end is what matters
-    items[id] = { ladder = ladder, min = ladder[1][1], qty = qty, mv = ns.MarketValue(ladder) }
+    items[id] = { ladder = ladder, min = ladder[1][1], qty = qty, mv = mv }
     nitems = nitems + 1
   end
   ns.scan = { ts = time(), house = scan.house, auctions = scan.n, items = items }

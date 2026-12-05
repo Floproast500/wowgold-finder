@@ -21,8 +21,10 @@ local function addLines(tt, id)
   -- every item gets a Gold Finder line: its prices, else when an auction house last listed it, else
   -- that it isn't sold there
   if p then
+    -- the one sell price (the app's: what buyers pay, following the trend over a day, under the
+    -- competition), as Where to sell, Deals, Crafting and Gathering have it
     if p.sale and on("tipBuyers") then
-      line(tt, p.proven and "Buyers pay" or "Asking price", ns.Money(p.sale), p.proven and 0.4 or 1, 1, p.proven and 0.4 or 1)
+      line(tt, p.proven and "Sells for" or "Sells for (unproven)", ns.Money(p.sale), p.proven and 0.4 or 1, 1, p.proven and 0.4 or 1)
     end
     if on("tipMarket") then
       if p.mv and p.mv ~= p.sale then line(tt, "Market value", ns.Money(p.mv)) end
@@ -55,7 +57,11 @@ local function addLines(tt, id)
     line(tt, "Vendor pays", "won't buy it", 1, 0.4, 0.4)
   end
   local bw = on("tipBlackwater") and ns.Price(id, true)
-  if bw and (bw.sale or bw.mv) then line(tt, "At Blackwater", ns.Money(bw.sale or bw.mv), 0.7, 0.7, 0.7) end
+  if bw and bw.nobody then
+    line(tt, "At Blackwater", "nobody buys it", 1, 0.4, 0.4)  -- (as Where to sell says)
+  elseif bw and (bw.sale or bw.mv) then
+    line(tt, "At Blackwater", ns.Money(bw.sale or bw.mv), 0.7, 0.7, 0.7)
+  end
   if craft and on("tipCraft") then
     line(tt, "Craft (" .. (craft.recipe or "") .. ")", "costs " .. ns.Money(craft.cost) .. ", +" .. ns.Money(craft.profit), 0.4, 1, 0.4)
   end

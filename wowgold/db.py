@@ -307,6 +307,9 @@ class DB:
         if not conn.execute("SELECT 1 FROM kv WHERE key='daily_sold_recounted'").fetchone():
             self._recount_daily_sold()
             conn.execute("INSERT OR REPLACE INTO kv(key, value) VALUES ('daily_sold_recounted', 'true')")
+        if not conn.execute("SELECT 1 FROM kv WHERE key='daily_sold_own_buys'").fetchone():
+            self._recount_own_buy_days()
+            conn.execute("INSERT OR REPLACE INTO kv(key, value) VALUES ('daily_sold_own_buys', 'true')")
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='price_history'").fetchone()
         if sql and "WITHOUT ROWID" not in sql[0].upper():
             self._compact_price_history()
@@ -367,6 +370,22 @@ class DB:
                          "AND d.day=price_daily.day), 0) WHERE region=? AND house_id=? AND day<=?",
                          (region, house, last_day))
             conn.execute("DROP TABLE temp.daysold")
+
+    def _recount_own_buy_days(self):
+        """Once (1.13): your own purchases left the sales table but stayed in the daily candles' "sold"
+        counts, so the 1d, 3d and 1w charts counted more sales than the 1h, 3h and 12h ones. Recount
+        the days of the items you bought, while the sales table still has the whole day."""
+        conn = self.conn
+        for region, house, iid in conn.execute("SELECT DISTINCT region, house_id, item_id FROM own_buys "
+                                               "WHERE applied=1").fetchall():
+            first = conn.execute("SELECT MIN(ts) FROM sales WHERE region=? AND house_id=?", (region, house)).fetchone()[0]
+            if first is None:
+                continue
+            day0 = first - first % 86400 + 86400  # the first whole day the sales table holds
+            conn.execute("UPDATE price_daily SET sold=COALESCE((SELECT SUM(s.units) FROM sales s WHERE s.region=? "
+                         "AND s.house_id=? AND s.item_key=price_daily.item_key AND s.ts>=price_daily.day AND "
+                         "s.ts<price_daily.day+86400), 0) WHERE region=? AND house_id=? AND day>=? AND "
+                         "(item_key=? OR item_key LIKE ?)", (region, house, region, house, day0, str(iid), f"{iid}:%"))
 
     def q(self, sql, params=()):
         return self.conn.execute(sql, params).fetchall()

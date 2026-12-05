@@ -3,6 +3,7 @@ rate, sell-price caps and the Plan's expected-profit math."""
 import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import _isolate  # noqa: F401,E402  (must come first: keeps tests away from your real data/)
+import math  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
 import unittest  # noqa: E402
@@ -70,14 +71,45 @@ class WhatCountsAsASale(unittest.TestCase):
              "VALUES ('us', 113, 'commodities', '2589', ?, 25, 2500, 5)", (t0 + 3600,))
         db.x("INSERT INTO sales(region, house_id, feed, item_key, ts, units, value, auctions) "
              "VALUES ('us', 113, 'items', '15215:b1', ?, 1, 5000, 1)", (t0 + 3600,))
+        day = (t0 + 3600) - (t0 + 3600) % 86400
+        db.many("INSERT INTO price_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                [("us", 113, "2589", day, 100, 100, 100, 100, 90, 50, 1, 25),
+                 ("us", 113, "15215:b1", day, 5000, 5000, 5000, 5000, 5000, 1, 1, 1)])
         db.many("INSERT INTO own_buys(region, house_id, item_id, ts, qty) VALUES (?,?,?,?,?)",
                 [("us", 113, 2589, t0 + 600, 20), ("us", 113, 15215, t0 + 700, 1),
                  ("us", 113, 2592, t0 + 800, 4)])          # bought, but nothing was counted as a sale
         self.assertEqual(auctions.apply_own_buys(db, now=t0 + 4 * 3600), 21)
         self.assertEqual(tuple(db.one("SELECT units, value, auctions FROM sales WHERE item_key='2589'")), (5, 500, 1))
         self.assertIsNone(db.one("SELECT 1 FROM sales WHERE item_key='15215:b1'"))   # the one piece sold was yours
+        # the daily candles (the 1d, 3d and 1w charts) count the same sales as the hourly ones
+        for key in ("2589", "15215:b1"):
+            self.assertEqual(db.scalar("SELECT sold FROM price_daily WHERE item_key=?", (key,)),
+                             db.scalar("SELECT COALESCE(SUM(units), 0) FROM sales WHERE item_key=?", (key,)), key)
         self.assertEqual(db.scalar("SELECT COUNT(*) FROM own_buys WHERE applied=0"), 0)
         self.assertEqual(auctions.apply_own_buys(db, now=t0 + 4 * 3600), 0)          # only once
+
+    def test_daily_candles_already_counting_your_buys_are_recounted_once(self):
+        # a database from before 1.13: your buys left the sales but stayed in the daily candles
+        db = temp_db()
+        t0 = 1_800_000_000 - 1_800_000_000 % 86400 + 86400   # midnight: day 1 is the first whole day
+        db.many("INSERT INTO sales(region, house_id, feed, item_key, ts, units, value, auctions) VALUES (?,?,?,?,?,?,?,?)",
+                [("us", 113, "commodities", "2589", t0 - 3600, 7, 700, 2),            # (day 0: not whole)
+                 ("us", 113, "commodities", "2589", t0 + 3600, 5, 500, 1),
+                 ("us", 113, "commodities", "2589", t0 + 7200, 3, 300, 1),
+                 ("us", 113, "commodities", "2592", t0 + 3600, 4, 400, 1)])
+        db.many("INSERT INTO price_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                [("us", 113, "2589", t0 - 86400, 100, 100, 100, 100, 90, 50, 1, 9),
+                 ("us", 113, "2589", t0, 100, 100, 100, 100, 90, 50, 2, 28),       # 20 of them were yours
+                 ("us", 113, "2592", t0, 100, 100, 100, 100, 90, 50, 1, 4)])
+        db.x("INSERT INTO own_buys(region, house_id, item_id, ts, qty, applied) VALUES ('us', 113, 2589, ?, 20, 1)",
+             (t0 + 3000,))
+        db.x("DELETE FROM kv WHERE key='daily_sold_own_buys'")
+        db2 = DB(db.path)
+        self.assertEqual(db2.scalar("SELECT sold FROM price_daily WHERE item_key='2589' AND day=?", (t0,)), 8)
+        self.assertEqual(db2.scalar("SELECT sold FROM price_daily WHERE item_key='2589' AND day=?", (t0 - 86400,)), 9)
+        self.assertEqual(db2.scalar("SELECT sold FROM price_daily WHERE item_key='2592'"), 4)   # not yours: untouched
+        db2.x("UPDATE price_daily SET sold=99 WHERE item_key='2589' AND day=?", (t0,))
+        self.assertEqual(DB(db.path).scalar("SELECT sold FROM price_daily WHERE item_key='2589' AND day=?", (t0,)), 99)
 
     def test_lone_gear_needs_an_anchor_or_a_sane_price(self):
         prev = [(1, "600", 1, 500_000, "VERY_LONG")]  # 50g lone listing, vendor price 1s
@@ -273,6 +305,18 @@ class SalesRateAndPrice(unittest.TestCase):
         falling = self.market("commodities", "p", sales, mv_points=[(h, 200 - 8 * (10 - h)) for h in range(1, 11)],
                               listing_price=150)
         self.assertLess(falling.proven_cap("p", hours=24), falling.proven_cap("p", hours=1))
+        # the trend lowers it, but never below 0.8x of what buyers paid lately (the 24h trend here
+        # is x0.3: Linen's tooltip once read 15c while buyers paid 31c)
+        self.assertLess(math.exp(falling.drift["p"] * 24), 0.5)
+        self.assertAlmostEqual(falling.proven_cap("p", hours=24), 120 * auctions.PROJECTION_FLOOR)
+        caps = [x for x in (falling.mv["p"], falling.competitor_price("p")[0]) if x]
+        self.assertAlmostEqual(falling.sale_price("p")[0], min([120 * auctions.PROJECTION_FLOOR] + caps))
+
+    def test_one_copper_rounding(self):
+        # halves go up, as the web app's Math.round and the addon's ns.Copper (Python's round() goes to even)
+        for x, want in ((0.5, 1), (1.5, 2), (2.5, 3), (30.5, 31), (176.49, 176), (-0.5, 0), (-1.5, -1), (7, 7)):
+            self.assertEqual(auctions.copper(x), want, x)
+        self.assertIsNone(auctions.copper(None))
 
 
 class PlanMath(unittest.TestCase):

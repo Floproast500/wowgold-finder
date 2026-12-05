@@ -32,7 +32,7 @@ end
 
 -- the app's names for the patterns (Trends tab), with what each means
 ns.SIGNAL_TYPES = {
-  { "dip", "Dip", "Far below its own 7-day median and not in a steady downtrend: buy, relist at what buyers paid." },
+  { "dip", "Dip", "Far below its own 7-day median and not in a steady downtrend: buy, relist near what it sells for." },
   { "spike", "Spike", "Far above its median: a good moment to sell; risky to buy." },
   { "uptrend", "Uptrend", "A steady rise over 3 days." },
   { "downtrend", "Downtrend", "A steady fall over 3 days: sell sooner, wait before buying." },
@@ -46,10 +46,10 @@ ns.SIGNAL_TYPES = {
   { "range", "Range", "Swings between a low and high band: buy near the low end." },
 }
 
--- "Buy 12 for 3g, relist at ~5g -> +1g 80s" for dips and ranges
+-- "Buy 12 for 3g, relist near 5g -> +1g 80s" for dips and ranges
 function ns.SignalOpportunity(sg)
   if sg.type == "dip" and sg.units then
-    return string.format("Buy %d for %s, relist at ~%s -> +%s%s", sg.units, ns.Money(sg.cost), ns.Money(sg.target), ns.Money(sg.profit),
+    return string.format("Buy %d for %s, relist near %s -> +%s%s", sg.units, ns.Money(sg.cost), ns.Money(sg.target), ns.Money(sg.profit),
       sg.verified and "" or " (unproven)")
   elseif sg.type == "range" then
     if sg.units then
@@ -131,12 +131,16 @@ function ns.ToggleWatch(key)
   ns.RefreshOpen()
 end
 
--- what an item costs now at your faction's AH (or "blackwater"): live from the last full scan
--- there if there is one, else the app's data
-function ns.PriceNow(id, house)
+-- what an item key ("2589", a gear variant "8215:b12733", or an item id) costs now at your faction's
+-- AH (or "blackwater"): live from the last full scan there if there is one, else the app's data. A
+-- scan lumps an item's variants together, so a variant always shows the app's numbers for that variant.
+function ns.PriceNow(key, house)
   local bw = house == "blackwater"
-  local live = ns.ScanFor and ns.ScanFor(id, bw and "blackwater" or "home")
-  local p = ns.Price(id, bw)
+  key = tostring(key)
+  local id = tonumber(key:match("^%d+"))
+  local variant = key:find(":", 1, true) ~= nil
+  local live = not variant and ns.ScanFor and ns.ScanFor(id, bw and "blackwater" or "home") or nil
+  local p = ns.Price(variant and key or id, bw)
   return {
     min = live and live.min or (p and p.min), qty = live and live.qty or (p and p.qty), live = live and true or false,
     mv = live and live.mv or (p and p.mv), sale = p and p.sale, spd = p and p.spd, proven = p and p.proven,
@@ -231,7 +235,9 @@ end
 -- the app hasn't picked up yet (it does at your next /reload).
 local ALERT_TEXT = { below = "cheapest at or below %s", above = "market value at or above %s", supply_below = "%s or fewer listed",
                      buy_signal = "a buy pattern appears" }
-local HOUSE_TEXT = setmetatable({}, { __index = function(_, k) return ns.HouseName(k == "blackwater" and "blackwater" or "home") end })
+local HOUSE_TEXT = setmetatable({}, { __index = function(_, k)
+  return ns.HouseName((k == "blackwater" or k == "other") and k or "home")
+end })
 
 function ns.Alerts()
   local since = (ns.Data() or {}).generated or 0
@@ -276,13 +282,23 @@ end
 -- whether an alert is met now: hit (true/false, nil = only the app can tell), the value now,
 -- and whether that's live (from a scan here)
 function ns.AlertState(a)
-  local id = tonumber((a.key or ""):match("^%d+"))
-  local now = id and ns.PriceNow(id, a.house) or {}
+  local now = {}
+  if a.house == "other" then
+    -- the other faction's house (an alert set in the app): its numbers in the item's chart data
+    local e = ns.ChartEntry and a.key and ns.ChartEntry(a.key)
+    local x = e and e.other
+    local s = x and x.s or {}
+    now = { mv = (s[1] or 0) > 0 and s[1] or nil, min = (s[2] or 0) > 0 and s[2] or nil, qty = x and x.u, live = false }
+  elseif a.key then
+    now = ns.PriceNow(a.key, a.house)
+  end
+  -- (the app sends every listed item: one it doesn't have isn't listed, as the app counts it)
+  local qty = now.qty or (ns.HasData() and 0 or nil)
   if a.kind == "below" then return now.min ~= nil and now.min <= a.value, now.min, now.live end
   if a.kind == "above" then return now.mv ~= nil and now.mv >= a.value, now.mv, now.live end
-  if a.kind == "supply_below" then return now.qty ~= nil and now.qty <= a.value, now.qty, now.live end
+  if a.kind == "supply_below" then return qty ~= nil and qty <= a.value, qty, now.live end
   if a.kind == "buy_signal" then
-    if a.house ~= "blackwater" then
+    if a.house == "home" or a.house == nil then
       for _, r in ipairs(market().rows or {}) do
         if r.key == a.key then
           for _, sg in ipairs(r.signals or {}) do if sg.tone == "buy" then return true, nil, false end end
@@ -417,7 +433,7 @@ function ns.AlertEditor(parent, target, onClose)
     self.kind:Update()
     self.house:Update()
     local t = target()
-    local now = t and ns.PriceNow(t.item, self.houseValue) or {}
+    local now = t and ns.PriceNow(t.key or t.item, self.houseValue) or {}
     local k = self.kindValue
     self.value:SetShown(k ~= "buy_signal")
     self.valueLabel:SetText(k == "supply_below" and "Units:" or (k == "buy_signal" and "" or "Price:"))
@@ -431,7 +447,7 @@ function ns.AlertEditor(parent, target, onClose)
     if not t then return end
     self.kindValue, self.houseValue = "below", "home"
     self.head:SetText("New price alert: " .. (t.name or ns.ItemName(t.item)))
-    local now = ns.PriceNow(t.item, "home")
+    local now = ns.PriceNow(t.key or t.item, "home")
     self.value:SetText(now.min and ns.Money(math.floor(now.min * 0.9), true) or "")
     self:Sync()
     self:Show()
@@ -596,7 +612,7 @@ local function refresh(page)
             r.alertRef and r.alertRef.house or nil) end
         end }
     else
-      local now = ns.PriceNow(r.item, house())
+      local now = ns.PriceNow(r.key or r.item, house())
       local sub = {}
       -- the row's number is the one its section is sorted by; the price goes under it then
       local sorted = #q < 2 and ((chip == "gainers" or chip == "losers") and r.c24 and pct(r.c24)

@@ -44,6 +44,11 @@ class StubMarket:
     def recent_sold_price(self, key):
         return self._recent
 
+    def proven_cap(self, key):
+        # (auctions.Market.proven_cap with no price trend: what buyers paid, no more than lately)
+        paid = [x for x in (self.sold_price.get(key), self._recent) if x]
+        return min(paid) if paid else None
+
     def competitor_price(self, key):
         return self.ladders[key][0][0] - 1, 0
 

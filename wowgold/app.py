@@ -1292,7 +1292,7 @@ class App:
 
     def run_trends(self, p, house_label, tz=0):
         m = self.market(p, house_label)
-        hid = config.houses_for(p)[house_label]
+        hid = config.houses_for(p, other=True)[house_label]  # (the other faction's: its alerts' buy patterns)
         key = ("trends", p["region"], hid, m.ts, m.since if m.filtered else None, m.until, p["gold"],
                self.cut_for(p, house_label), p["history_days"],
                tz, tuple(sorted(p["watchlist"])), p["post_hours"])
