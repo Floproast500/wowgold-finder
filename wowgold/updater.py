@@ -1,5 +1,5 @@
 """Updates from GitHub. The app checks once a day whether a newer version has been released.
-When you say so (Setup, or the addon's Settings tab), it:
+When you say so (Settings, in the app or the addon), it:
   1. downloads the release's update package and its checksum, and checks they match;
   2. unpacks it to data/updates/ (never outside it);
   3. starts the new version on the side, on a throwaway data folder, and only goes on if it

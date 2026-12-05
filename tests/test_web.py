@@ -433,7 +433,7 @@ class WebHelpers(unittest.TestCase):
 
     def test_not_live_banner_is_worded_by_its_cause(self):
         """One banner, worded by why prices aren't live (STATES.md STALE / SAMPLE_DATA): no key
-        (Open Setup; on a phone, "on your PC"), downloads failing (Details lists them), catching
+        (Open Settings; on a phone, "on your PC"), downloads failing (Details lists them), catching
         up, only collecting while the app runs, Blizzard late. Live again says so once. Fresh
         bundled data without a key still asks for the key."""
         now = 1_800_000_000
@@ -487,7 +487,7 @@ class WebHelpers(unittest.TestCase):
     def test_bundled_data_shows_without_a_key(self):
         """H7: with no API key but snapshots on disk every tab shows them (the banner says
         they aren't live); only with no data at all do the tabs ask for the key. The app
-        lands on Plan, or on Setup when there's no key and no data (L11)."""
+        lands on Plan, or on Settings when there's no key and no data (L11)."""
         st_data = {"has_credentials": False, "houses": {"home": {"last_ts": 1_700_000_000}}, "job": {"running": False}}
         st_none = {"has_credentials": False, "houses": {"home": {"last_ts": None}}, "job": {"running": False}}
         out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function feedBanner", "function noData", "AUCTION_TABS", "function tabBlocked",
@@ -515,7 +515,7 @@ class WebHelpers(unittest.TestCase):
     def test_shared_prices_without_a_key(self):
         """E: with no key and the shared prices on, nothing asks for a key while they keep the prices
         live; the banners say what the shared prices are doing. Off, or not shared for your ruleset:
-        the key banners as before. Setup and the Data table say "last hour HH:MM"."""
+        the key banners as before. Settings and the Data table say "last hour HH:MM"."""
         now = 1_800_000_000
         old = {"from": now - 3 * 86400, "to": now - 5 * 3600, "newest": now - 5 * 3600, "live": False, "filter": {"preset": "all"}}
         live = dict(old, live=True, newest=now - 1800, shared=now - 1800)
@@ -988,6 +988,113 @@ class WebHelpers(unittest.TestCase):
         self.assertEqual(out["posted"], [["settings", {"crafting_min_profit": 0}]])
         self.assertEqual((out["reloaded"], out["data"]), (True, {}))
 
+    def test_global_options_save_at_once(self):
+        """1.12.1: Settings' Auction house costs and Estimates (the addon's Advanced page) show the
+        app's values (shares as %), save one key as soon as it changes (no Save bar), say "Saved."
+        in their card, never write under your typing, and an emptied box goes back to its value."""
+        code = (r"""
+const esc = (s) => String(s ?? '');
+const els = [];
+function el(id, key, scale, type = 'number') {
+  const msg = { innerHTML: '' };
+  const e = { id, type, value: '', checked: false, dataset: { global: key, ...(scale ? { scale } : {}) }, msg,
+    closest: (s) => (s === '.card' ? { querySelector: () => msg } : null) };
+  els.push(e);
+  return e;
+}
+const $$ = (sel) => (sel === '[data-global]' ? els : []);
+const document = { activeElement: null };
+const posted = [];
+let reloaded = 0;
+const state = { data: { plan: 1 }, status: { profile: { faction_cut: 0.05, blackwater_cut: 0.15, deposit_faction: 0.6,
+  deposit_blackwater: 3, post_hours: 24, history_days: 3, track_other_faction: true } } };
+const api = async (path, body) => {  // the app keeps every value in range
+  posted.push([path, body]);
+  const p = { ...state.status.profile, ...body };
+  p.history_days = Math.min(14, p.history_days);
+  return { profile: p };
+};
+const alertMsg = () => {};
+const renderTabSettings = () => {};
+const loadTab = () => { reloaded += 1; };
+""" + js_code("function saveTabSetting", "function fillGlobalSettings", "function saveGlobalSetting") + r"""
+const cut = el('f-faction-cut', 'faction_cut', '100'), dep = el('f-dep-bw', 'deposit_blackwater', '100');
+const days = el('f-hist-days', 'history_days'), hours = el('f-post-hours', 'post_hours');
+const other = el('f-other', 'track_other_faction', null, 'checkbox');
+(async () => {
+  const out = {};
+  fillGlobalSettings(state.status.profile);
+  out.filled = [cut.value, dep.value, days.value, hours.value, other.checked];
+  cut.value = '7.5'; await saveGlobalSetting(cut);
+  out.msg = cut.msg.innerHTML;
+  days.value = '30'; document.activeElement = days; await saveGlobalSetting(days);
+  out.days = days.value;
+  other.checked = false; await saveGlobalSetting(other);
+  dep.value = ' '; await saveGlobalSetting(dep);
+  out.dep = dep.value;
+  document.activeElement = cut; cut.value = '9'; fillGlobalSettings(state.status.profile);
+  out.typing = cut.value;
+  Object.assign(out, { posted, reloaded, data: state.data, other: other.checked });
+  console.log(JSON.stringify(out));
+})();
+""")
+        out = json.loads(self.run_js(code))
+        self.assertEqual(out["filled"], ["5", "300", "3", "24", True])
+        self.assertEqual(out["posted"], [["settings", {"faction_cut": 0.075}], ["settings", {"history_days": 30}],
+                                         ["settings", {"track_other_faction": False}]])   # one key each; emptied: none
+        self.assertIn("Saved.", out["msg"])
+        self.assertEqual(out["days"], "14")          # what the app kept, even in the box you typed in
+        self.assertEqual(out["dep"], "300")          # emptied: the saved value back
+        self.assertEqual(out["typing"], "9")         # a refresh never writes under your typing
+        self.assertEqual((out["reloaded"], out["data"], out["other"]), (3, {}, False))
+
+    def test_market_pattern_picker(self):
+        """1.12.1: the Market's views in the addon's order and names, and on Patterns the addon's
+        pattern picker: "All patterns (n)" first (the default), then each pattern items show now,
+        in the legend's order ("Dip (3)"); the picked one stays listed, its meaning on hover. The
+        app filters and pages the list; a row's number and tag are the picked pattern's."""
+        dip = {"type": "dip", "tone": "buy", "text": "Dip", "units": 4, "cost": 4000, "target": 1500, "profit": 1800, "verified": True}
+        spike = {"type": "spike", "tone": "sell", "text": "Spike"}
+        rng = {"type": "range", "tone": "buy", "text": "Range", "units": 2, "cost": 100, "sell_near": 9000, "profit": 9000, "verified": True}
+        row = {"key": "1", "name": "Iron Ore", "price": 1000, "min_price": 900, "change_24h": 0.1, "change_7d": 0.2, "spark": [1, 2, 3],
+               "qty": 10, "sold_per_day": 2, "sold_price": 950, "signals": [spike, rng, dip], "strength": 50}
+        first = {"rows": [row], "total": 1, "offset": 0, "limit": 60, "snapshots": 50, "holidays": [],
+                 "sig_counts": {"dip": 3, "spike": 1, "range": 1}, "sig_all": 4}
+        none = {**first, "rows": [], "total": 0, "sig_counts": {"dip": 3}, "sig_all": 3}
+        names = KIT + FORMAT + TABLE + ("function itemCell", "function starCell", "function sparkline", "function holidayChip", "SIGNALS",
+                                        "function sigBadge", "function signalOpportunity", "MARKET_CHIPS", "MARKET_NUMBER",
+                                        "function patternOptions", "function loadMarket")
+        body = ("await loadMarket(); Object.assign(out, { path: paths.at(-1), pick: $('#mkt-pattern').innerHTML, hidden: $('#mkt-pattern').hidden,"
+                " tip: $('#mkt-pattern').title, chips: $('#market-chips').innerHTML, table: $('#market-table').innerHTML,"
+                " dip: money(1800), range: money(9000) });"
+                f"\nNEXT = {json.dumps(none)}; state.marketSignal = 'uptrend'; await loadMarket();"
+                " out.pick2 = $('#mkt-pattern').innerHTML; out.empty = $('#market-table').innerHTML;"
+                f"\nNEXT = {json.dumps(first)}; state.marketFilter = 'gainers'; await loadMarket();"
+                " Object.assign(out, { path3: paths.at(-1), pick3: $('#mkt-pattern').innerHTML, hidden3: $('#mkt-pattern').hidden });")
+        pre = (f"let NEXT = {json.dumps(first)}; const paths = [];\n"
+               "const cached = async (k, path) => { paths.push(path); return NEXT; };\n"
+               "const TZ = 0; const openItem = () => {}; const loadTab = () => {};\n"
+               "const state = { house: { market: 'home' }, marketFilter: 'patterns', marketSignal: 'dip', filters: {}, sort: {}, limit: {},"
+               " page: {}, pageSig: {}, expanded: { has: () => true, add() {}, delete() {} }, dataRange: { live: true },"
+               " status: { profile: { watchlist: [], faction: 'horde' } } };")
+        out = self.js(names, body, pre=pre)
+        self.assertEqual(re.findall(r'data-mkt="(\w+)"', out["chips"]), ["patterns", "gainers", "losers", "sellers", "all", "watch"])
+        self.assertIn("sig=dip", out["path"])
+        self.assertFalse(out["hidden"])
+        self.assertIn('data-mkt-sig aria-label="Pattern"', out["pick"])
+        self.assertEqual(re.findall(r"<option[^>]*>([^<]*)</option>", out["pick"]),
+                         ["All patterns (4)", "Dip (3)", "Spike (1)", "Range (1)"])
+        self.assertIn('<option value="dip" selected>', out["pick"])
+        self.assertTrue(out["tip"].startswith("Price is far below its own 7-day median"))
+        self.assert_glance(out["table"], "market")
+        self.assertEqual(re.search(r'class="sig sig-\w+"[^>]*>([^<]+)<', out["table"]).group(1), "Dip")  # the picked one's tag
+        self.assertIn(out["dip"], out["table"])                                      # and its profit,
+        self.assertNotIn(out["range"], out["table"])                                 # not another pattern's
+        self.assertIn("Uptrend (0)", out["pick2"])                                   # picked: listed with none
+        self.assertIn("No items show Uptrend right now.", out["empty"])
+        self.assertIn("sig=all", out["path3"])                                       # other views: no picker
+        self.assertEqual((out["pick3"], out["hidden3"]), ("", True))
+
     def test_time_of_day_plural(self):
         """L2: "Based on 1 item that sells regularly", not "1 items"."""
         out = self.js(FORMAT + ("function hourProfile",),
@@ -1107,6 +1214,62 @@ class PageMarkup(unittest.TestCase):
                 if phrase in line and not line.strip().startswith("//") and not any(a in line for a in allowed):
                     self.fail(f"{phrase!r} in: {line.strip()[:160]}")
 
+    def test_global_options_live_in_settings(self):
+        """1.12.1: the auction house cuts and deposits, the auction length, price memory and the
+        other faction's AH are global options: they're in Settings (Advanced), with the addon's
+        headings and names in its order, each saved at once; My Character and its Save keep none."""
+        html = (APP_JS.parent / "index.html").read_text()
+        js = APP_JS.read_text()
+        settings, mine = self.tab_html("setup"), self.tab_html("character")
+        self.assertNotIn("Assumptions", html + js)
+        keys = ("faction_cut", "blackwater_cut", "deposit_faction", "deposit_blackwater", "post_hours", "history_days", "track_other_faction")
+        from wowgold import config
+        for key in keys:
+            self.assertEqual(settings.count(f'data-global="{key}"'), 1, key)
+            self.assertNotIn(key, mine, key)
+            self.assertNotIn(key, js_function("saveProfile") + js_function("fillProfile"), key)
+            self.assertIn(key, config.PROFILE_DEFAULTS, key)
+        for gone in ("f-faction-cut", "f-bw-cut", "f-dep-faction", "f-dep-bw", "f-post-hours", "f-hist-days", "f-other"):
+            self.assertIn(f'id="{gone}"', settings, gone)
+            self.assertNotIn(f'id="{gone}"', mine, gone)
+        self.assertIn("$$('[data-global]').forEach((el) => { el.onchange = () => saveGlobalSetting(el); });", js)
+        # the addon's Settings -> Advanced: its headings, then its names in its order
+        lua = (APP_JS.parent.parent / "addon" / "WoWGoldFinder" / "Settings.lua").read_text()
+        adv = re.search(r"^local function buildAdvanced.*?^end", lua, re.S | re.M).group(0)
+        addon_heads = re.findall(r'heading\(a, "([^"\\]+)"', adv)[:2]
+        addon_names = [n.rstrip(":") for n in re.findall(r'(?:numberBox|ns\.Choice|ns\.Switch)\(a, "([^"]+)"', adv)]
+        self.assertEqual(addon_heads, ["Auction house costs", "Estimates"])
+        group = settings[settings.index('<h3 class="group-title">Advanced</h3>'):settings.index('id="region-card"')]
+        self.assertEqual(re.findall(r'<div class="section-head"[^>]*><h3>([^<]+)</h3>', group), addon_heads)
+        labels = [visible_text(re.sub(r"<select.*?</select>", "", lab, flags=re.S))
+                  for lab in re.findall(r"<label\b[^>]*>(.*?)</label>", group, re.S) if "data-global" in lab]
+        self.assertEqual(labels, addon_names)
+
+    def test_market_views_and_patterns_match_the_addon(self):
+        """1.12.1: the Market's views have the addon's names in its order (its Alerts are the
+        web's bell), and the pattern picker's types are the addon's, in its order, with its names
+        (UI_REVIEW 1.3: the app draws a breakout's direction as an arrow, the addon as a word)."""
+        lua = (APP_JS.parent.parent / "addon" / "WoWGoldFinder" / "Market.lua").read_text()
+        chips = re.search(r"^local CHIPS = \{(.*?)^\}", lua, re.S | re.M).group(1)
+        addon_views = [n for n in re.findall(r'label = "([^"]+)"', chips) if n != "Alerts"]
+        self.assertEqual(re.findall(r"\w+: '([^']+)'", js_const("MARKET_CHIPS")), addon_views)
+        types = re.search(r"^ns\.SIGNAL_TYPES = \{(.*?)^\}", lua, re.S | re.M).group(1)
+        addon_types = re.findall(r'\{ "(\w+)", "([^"]+)"', types)
+        web_types = re.findall(r"^  (\w+): \['([^']+)'", js_const("SIGNALS"), re.M)
+        self.assertEqual([(k, n.replace(" ↑", " up").replace(" ↓", "")) for k, n in web_types], addon_types)
+        # the picker sits with the list's other controls, after Find (the addon's order: find, pattern, thin items)
+        market = self.tab_html("market")
+        self.assertLess(market.index('data-filter="market"'), market.index('id="mkt-pattern"'))
+        self.assertLess(market.index('id="mkt-pattern"'), market.index('id="mkt-thin"'))
+
+    def test_code_calls_the_page_settings(self):
+        """1.12.1: comments and docstrings call the page Settings, as the page does (its route
+        and function names stay)."""
+        root = APP_JS.parent.parent
+        for f in sorted((root / "wowgold").glob("*.py")) + [root / "tests" / "test_token_rotation.py"]:
+            for n, line in enumerate(f.read_text().splitlines(), 1):
+                self.assertNotRegex(line, r"\bSetup\b", f"{f.name}:{n}")
+
 
 class ServerPages(unittest.TestCase):
     """F8: the Enemies, Market and Farming lists come from the app a page at a time: `offset` and
@@ -1135,7 +1298,10 @@ class ServerPages(unittest.TestCase):
             def run_market(self, p, house, tz, chip, q, thin, limit=300):
                 self.market_limits.append(limit)
                 self.market_chips.append(chip)
-                rows = [{"key": str(i), "strength": i, "signals": [{"profit": i % 7}] if i % 3 == 0 else []} for i in range(130)]
+                # every third shows a pattern (a dip or a range, with a profit), every ninth a spike too
+                rows = [{"key": str(i), "strength": i,
+                         "signals": [{"type": "range" if i % 2 else "dip", "profit": i % 7}] + ([{"type": "spike"}] if i % 9 == 0 else [])
+                         if i % 3 == 0 else []} for i in range(130)]
                 return {"rows": rows[:limit], "total": len(rows), "liquid": 1, "snapshots": 1}
 
             def run_farming(self, p, level=None, top=40):
@@ -1183,6 +1349,23 @@ class ServerPages(unittest.TestCase):
         self.assertEqual((m["total"], m["offset"], m["limit"], m["rows"][0]["key"], len(m["rows"])), (130, 60, 60, "60", 60))
         self.assertEqual(self.stub.market_limits[-1], None)  # the whole list, then the page
         self.assertEqual(len(self.get("/api/market?offset=120")["rows"]), 10)
+
+    def test_market_pattern_picker(self):
+        """1.12.1: the Market's Patterns for one pattern type (`sig`, as the addon's picker): only
+        the items showing it, best profit of that type first, then the strongest; the picker's
+        counts are always the whole list's."""
+        d = self.get("/api/market?chip=patterns")
+        self.assertEqual((d["total"], d["sig_all"], d["sig_counts"]), (44, 44, {"dip": 22, "range": 22, "spike": 15}))
+        spike = self.get("/api/market?chip=patterns&sig=spike")
+        self.assertEqual((spike["total"], spike["sig_all"], spike["sig_counts"]), (15, 44, d["sig_counts"]))
+        self.assertTrue(all(any(s["type"] == "spike" for s in r["signals"]) for r in spike["rows"]))
+        self.assertEqual([r["key"] for r in spike["rows"][:3]], ["126", "117", "108"])  # no spike profit: the strongest
+        dips = self.get("/api/market?chip=patterns&sig=dip")["rows"]
+        self.assertEqual(len(dips), 22)
+        profits = [r["signals"][0]["profit"] for r in dips]
+        self.assertEqual(profits, sorted(profits, reverse=True))
+        self.assertEqual(self.get("/api/market?chip=patterns&sig=uptrend")["total"], 0)
+        self.assertEqual(self.get("/api/market?chip=patterns&sig=")["total"], 44)  # empty: all of them
 
     def test_market_patterns(self):
         """The Market's Patterns: the items showing a pattern, best profit first, then the strongest."""

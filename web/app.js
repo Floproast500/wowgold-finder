@@ -18,6 +18,7 @@ const state = {
   pageSig: {},
   expanded: new Set(),
   signalFilter: 'all',
+  marketSignal: 'all', // the Market's Patterns: the pattern picked
   marketFilter: 'patterns', // the Market opens on Patterns, as the addon's does
   formFilled: false,
   drawer: null,
@@ -579,6 +580,7 @@ function renderStatus() {
 
   if (!state.formFilled) fillProfile(p);
   renderTabSettings();
+  fillGlobalSettings(p);
   renderProfessionOptions();
 }
 
@@ -625,15 +627,39 @@ function renderTabSettings() {
   const gold = $('#f-gold');
   if (gold && document.activeElement !== gold) gold.value = p.gold;
 }
-// a tab setting changed: saved for the app at once, every list worked out again
+// a tab setting (or one of Settings' global options) changed: saved for the app at once, every list
+// worked out again. True once it's saved
 async function saveTabSetting(changes) {
   try {
     const r = await api('settings', changes);
     state.status.profile = r.profile;
-  } catch (e) { alertMsg(e); return; }
+  } catch (e) { alertMsg(e); return false; }
   state.data = {};
   renderTabSettings();
   loadTab(true);
+  return true;
+}
+
+/* ---------- Settings' global options (auction house costs, estimates): the addon's Advanced page ----------
+   data-global is the app's key; data-scale shows it that many times over (100: a share as a %) */
+function fillGlobalSettings(p, all = false) {
+  if (!p) return;
+  $$('[data-global]').forEach((el) => {
+    const v = p[el.dataset.global];
+    if (v == null || (!all && el === document.activeElement)) return; // never under your typing
+    if (el.type === 'checkbox') el.checked = !!v;
+    else el.value = String(+(v * Number(el.dataset.scale || 1)).toFixed(2));
+  });
+}
+// one changed: saved at once (the app keeps it in range), "Saved." in its card
+async function saveGlobalSetting(el) {
+  const v = el.type === 'checkbox' ? el.checked : el.value.trim() === '' ? NaN : Number(el.value) / Number(el.dataset.scale || 1);
+  const msg = el.closest('.card')?.querySelector('.section-meta');
+  if (Number.isNaN(v)) { fillGlobalSettings(state.status.profile, true); return; } // emptied: back to the saved value
+  if (msg) msg.innerHTML = '<span class="spinner"></span>';
+  const ok = await saveTabSetting({ [el.dataset.global]: v });
+  fillGlobalSettings(state.status.profile, true);
+  if (msg) msg.innerHTML = ok ? '<span class="ok">Saved.</span>' : '';
 }
 // a tab's minimums text: "1g / 15%"
 function minsText(tab) {
@@ -1510,15 +1536,17 @@ function hourProfile(el, profile, caption) {
     <div class="hours" style="position:relative"><div class="hours-mid"></div>${bars}</div><div class="hours-axis">${axis}</div>`;
 }
 
-function signalOpportunity(r) {
+// a row's buy-pattern profit: the best of its patterns (of the kind picked, as the addon's)
+function signalOpportunity(r, want = 'all') {
   const out = [];
-  for (const s of r.signals) {
+  const sigs = r.signals.filter((s) => want === 'all' || s.type === want);
+  for (const s of sigs) {
     const proof = s.verified ? '' : badge('unproven', 'unproven', 'No confirmed recent sales at this price yet');
     if (s.type === 'dip' && s.units) out.push(`Buy ${num(s.units)} for ${money(s.cost)}, relist ≈ ${money(s.target)} → <b>+${money(s.profit)}</b>${proof}`);
     if (s.type === 'range') out.push(s.units ? `Buy ${num(s.units)} for ${money(s.cost)}, sell ≈ ${money(s.sell_near)} → <b>+${money(s.profit)}</b>${proof}` : `Buy ≤ ${money(s.buy_below)}, sell ≈ ${money(s.sell_near)}`);
   }
   if (!out.length) return '<span class="muted">—</span>';
-  const best = Math.max(...r.signals.map((s) => s.profit || 0));
+  const best = Math.max(...sigs.map((s) => s.profit || 0));
   return best > 0 ? `<b class="up">+${money(best)}</b><span class="sub">${out.join('<br>')}</span>` : out.join('<br>');
 }
 
@@ -1560,27 +1588,40 @@ async function loadTrends(force) {
 }
 
 /* ---------- market (screener + watchlist): filtered on the server ---------- */
+// the views, in the addon's order and with its names (its Alerts are the web's bell)
 const MARKET_CHIPS = {
-  patterns: 'Patterns', all: 'Most listed', watch: 'Watchlist', gainers: 'Gainers', losers: 'Losers', sellers: 'Fastest selling',
+  patterns: 'Patterns', gainers: 'Gainers', losers: 'Losers', sellers: 'Fastest selling', all: 'Most listed', watch: 'Watchlist',
 };
 // the number a Market row shows: the one its list is sorted by (Patterns: the best pattern profit)
 const MARKET_NUMBER = { patterns: 'opp', all: 'qty', watch: 'price', gainers: 'change_24h', losers: 'change_24h', sellers: 'sold_per_day' };
+// a pattern picker's choices, as the addon's: "All patterns (12)", then each pattern items show now
+// ("Dip (3)"), in the legend's order; the picked one stays listed
+function patternOptions(counts, all, value) {
+  return [['all', `All patterns (${num(all)})`]]
+    .concat(Object.keys(SIGNALS).filter((k) => counts[k] || k === value).map((k) => [k, `${SIGNALS[k][0]} (${num(counts[k] || 0)})`]));
+}
 async function loadMarket(force) {
   const house = state.house.market;
   const chip = MARKET_CHIPS[state.marketFilter] ? state.marketFilter : 'patterns';
   const q = state.filters.market || '';
   const thin = state.marketThin ? 1 : 0;
-  // a new section, house, search or Thin items starts at the first page (kept across tab switches)
-  const sig = `${house}:${chip}:${q}:${thin}`;
+  const want = chip === 'patterns' && SIGNALS[state.marketSignal] ? state.marketSignal : 'all'; // the pattern picked
+  // a new section, pattern, house, search or Thin items starts at the first page (kept across tab switches)
+  const sig = `${house}:${chip}:${q}:${thin}:${want}`;
   if (state.pageSig.market !== sig) { state.pageSig.market = sig; state.page.market = 0; }
   const off = state.page.market || 0;
-  const d = await cached(`market:${sig}:${off}`, `market?house=${house}&tz=${TZ}&chip=${chip}&thin=${thin}&q=${encodeURIComponent(q)}&offset=${off}`, force);
+  const d = await cached(`market:${sig}:${off}`, `market?house=${house}&tz=${TZ}&chip=${chip}&sig=${want}&thin=${thin}&q=${encodeURIComponent(q)}&offset=${off}`, force);
   const wl = new Set(state.status.profile.watchlist);
   $('#market-holidays').innerHTML = holidayChip(d.holidays);
   // Patterns first (items showing a price pattern, best profit first), then the other lists
   const chipIcon = { patterns: 'chart', watch: 'watch' };
   $('#market-chips').innerHTML = Object.entries(MARKET_CHIPS).map(([k, l]) => `<button class="chip ${chip === k ? 'on' : ''}" data-mkt="${k}">${chipIcon[k] ? icon(chipIcon[k]) : ''}${l}${k === 'watch' ? `<b>${wl.size}</b>` : ''}</button>`).join('');
   $('#mkt-thin').setAttribute('aria-pressed', String(!!thin));
+  // Patterns' pattern picker (as the addon's): what the picked one means on hover
+  const pick = $('#mkt-pattern');
+  pick.hidden = chip !== 'patterns';
+  pick.title = want === 'all' ? 'Pattern' : SIGNALS[want][1];
+  pick.innerHTML = chip === 'patterns' ? selectHtml('data-mkt-sig aria-label="Pattern"', patternOptions(d.sig_counts || {}, d.sig_all ?? d.total, want), want) : '';
   $('#market-title').textContent = `${MARKET_CHIPS[chip]} on ${houseName(house)}`;
   $('#market-meta').textContent = `${num(d.total)} ${d.total === 1 ? 'item' : 'items'}${['gainers', 'losers', 'sellers'].includes(chip) ? ' · last 24 hours' : ''}`;
   const listed = (r) => (r.unlisted ? `<span class="muted" title="Not listed right now; last seen ${r.last_seen ? new Date(r.last_seen * 1000).toLocaleDateString() : 'never'}">not listed</span>` : num(r.qty));
@@ -1594,8 +1635,9 @@ async function loadMarket(force) {
     { k: 'qty', label: 'Listed', minor: true, num: true, fmt: listed },
     { k: 'sold_per_day', label: 'Sold / day', minor: true, num: true, fmt: (r) => perDay(r.sold_per_day) },
     { k: 'sold_price', label: 'Average sold', num: true, minor: true, fmt: (r) => money(r.sold_price) },
-    { k: 'signals', label: 'Patterns', minor: true, fmt: (r) => r.signals.map(sigBadge).join(''), sortVal: (r) => r.strength },
-    ...(chip === 'patterns' ? [{ k: 'opp', label: 'Pattern profit', num: true, title: 'Expected profit of the buy patterns, for your gold', fmt: signalOpportunity }] : []),
+    // (the picked pattern's tag first)
+    { k: 'signals', label: 'Patterns', minor: true, fmt: (r) => [...r.signals].sort((a, b) => (b.type === want) - (a.type === want)).map(sigBadge).join(''), sortVal: (r) => r.strength },
+    ...(chip === 'patterns' ? [{ k: 'opp', label: 'Pattern profit', num: true, title: 'Expected profit of the buy patterns, for your gold', fmt: (r) => signalOpportunity(r, want) }] : []),
   ], {
     serverFiltered: true, // search and chip filters run on the server, and its pages
     sorts: false, main: MARKET_NUMBER[chip],
@@ -1604,7 +1646,8 @@ async function loadMarket(force) {
     // a search that hides every starred item isn't an empty watchlist
     empty: q ? stateBlock('filtered', `No items match "${esc(q)}"`, 'Clear the search box to see them all.', { act: 'clear-filter', arg: 'market', label: 'Clear search' })
       : chip === 'watch' ? 'Watchlist empty.'
-        : chip === 'patterns' ? (d.snapshots < 12 ? `Collecting history: ${num(d.snapshots)} of about 12 snapshots.` : 'No patterns right now.') : 'No items match.',
+        : chip === 'patterns' ? (d.snapshots < 12 ? `Collecting history: ${num(d.snapshots)} of about 12 snapshots.`
+          : want !== 'all' ? `No items show ${esc(SIGNALS[want][0])} right now.` : 'No patterns right now.') : 'No items match.',
   });
 }
 
@@ -1616,13 +1659,6 @@ function fillProfile(p) {
   $('#f-region').value = p.region;
   $('#f-ruleset').value = String(p.ruleset);
   $('#f-faction').value = p.faction;
-  $('#f-other').checked = p.track_other_faction;
-  $('#f-faction-cut').value = +(p.faction_cut * 100).toFixed(2);
-  $('#f-bw-cut').value = +(p.blackwater_cut * 100).toFixed(2);
-  $('#f-hist-days').value = p.history_days;
-  $('#f-post-hours').value = String(p.post_hours);
-  $('#f-dep-faction').value = +(p.deposit_faction * 100).toFixed(1);
-  $('#f-dep-bw').value = +(p.deposit_blackwater * 100).toFixed(1);
   renderParty(p);
   $('#prof-rows').innerHTML = '';
   p.professions.forEach((x) => addProfRow(x.id, x.skill));
@@ -1702,13 +1738,6 @@ async function saveProfile(e) {
   const body = {
     ruleset: Number($('#f-ruleset').value),
     faction: $('#f-faction').value,
-    track_other_faction: $('#f-other').checked,
-    faction_cut: Number($('#f-faction-cut').value) / 100,
-    blackwater_cut: Number($('#f-bw-cut').value) / 100,
-    history_days: Number($('#f-hist-days').value),
-    post_hours: Number($('#f-post-hours').value),
-    deposit_faction: Number($('#f-dep-faction').value) / 100,
-    deposit_blackwater: Number($('#f-dep-bw').value) / 100,
     own_materials: state.ownMaterials || {},
     professions: $$('#prof-rows .prof-row').map((r) => ({ id: Number(r.querySelector('.p-id').value), skill: Number(r.querySelector('.p-skill').value || 0) })).filter((x) => x.id),
   };
@@ -2631,6 +2660,7 @@ function wire() {
     const b = e.target.closest('[data-mkt]'); if (!b) return;
     state.marketFilter = b.dataset.mkt; state.sort.market = { k: '__server', asc: true }; loadTab();
   };
+  $('#mkt-pattern').onchange = (e) => { if (e.target.closest('[data-mkt-sig]')) { state.marketSignal = e.target.value; loadTab(); } };
   $('#btn-refresh').onclick = refreshNow;
   $('#btn-bell').onclick = () => { $('#alerts-panel').hidden = !$('#alerts-panel').hidden; };
   $('#btn-alerts-close').onclick = () => { $('#alerts-panel').hidden = true; };
@@ -2665,6 +2695,7 @@ function wire() {
   $('#btn-import').onclick = importCharacter;
   $('#cred-form').onsubmit = saveCredentials;
   $('#f-region').onchange = saveRegion;
+  $$('[data-global]').forEach((el) => { el.onchange = () => saveGlobalSetting(el); });
   $('#f-bg').onchange = toggleBackground;
   $('#f-feed').onchange = toggleFeed;
 

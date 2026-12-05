@@ -525,6 +525,14 @@ model ID; Forever's own creatures load through the game and are learned as you m
   1. Bump the version.
   2. Restart the service so a full static sync runs.
   3. Build the packages and publish the release.
+- **1.12.1 (follow-ups the F builder proposed, approved 6 Dec):**
+  - The web's Assumptions move to Settings → Advanced, as the addon's: **Auction house costs** (the cuts, the
+    deposits, the auction length you post) and **Estimates** (price memory, the other faction's AH), with the addon's
+    names in its order, each saved as soon as it changes.
+  - The web Market's views in the addon's order: Patterns, Gainers, Losers, Fastest selling, Most listed, Watchlist.
+  - The web Market's Patterns get the addon's pattern picker (All patterns (n), then each pattern with its count);
+    the app filters and pages by it.
+  - Comments and docstrings say Settings, not Setup.
 - In-game checks are listed in each release's notes.
 
 ## Standing rules
