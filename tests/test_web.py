@@ -365,7 +365,7 @@ class WebHelpers(unittest.TestCase):
         lands on Plan, or on Setup when there's no key and no data (L11)."""
         st_data = {"has_credentials": False, "houses": {"home": {"last_ts": 1_700_000_000}}, "job": {"running": False}}
         st_none = {"has_credentials": False, "houses": {"home": {"last_ts": None}}, "job": {"running": False}}
-        out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function noData", "AUCTION_TABS", "function tabBlocked",
+        out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function feedBanner", "function noData", "AUCTION_TABS", "function tabBlocked",
                              "TABS", "OLD_TABS", "function landingTab"),
                       f"state.status = {json.dumps(st_data)};"
                       "\nout.withData = ['plan', 'market', 'deals', 'farming'].map(tabBlocked);"
@@ -387,6 +387,53 @@ class WebHelpers(unittest.TestCase):
         self.assertEqual(out["old"], "trends")  # showTab maps it to Patterns
         self.assertEqual(out["junk"], "plan")
 
+    def test_shared_prices_without_a_key(self):
+        """E: with no key and the shared prices on, nothing asks for a key while they keep the prices
+        live; the banners say what the shared prices are doing. Off, or not shared for your ruleset:
+        the key banners as before. Setup and the Data table say "last hour HH:MM"."""
+        now = 1_800_000_000
+        old = {"from": now - 3 * 86400, "to": now - 5 * 3600, "newest": now - 5 * 3600, "live": False, "filter": {"preset": "all"}}
+        live = dict(old, live=True, newest=now - 1800, shared=now - 1800)
+        f = {"on": True, "available": True, "covered": True, "newest": now - 1800, "next_at": now + 600, "checked_at": now - 60}
+        base = {"has_credentials": False, "houses": {"home": {}}, "job": {"running": False}, "next_check_at": None,
+                "background": {"supported": True, "enabled": True}, "last_refresh": now - 60, "feed": f}
+        cases = {
+            "first": dict(base, job={"running": True, "message": "Shared prices: downloading the past 7 days"}),
+            "offline": dict(base, feed=dict(f, error="HTTP 503", newest=None)),
+            "soon": dict(base, feed=dict(f, newest=None, checked_at=None)),
+        }
+        out = self.js(KIT + FORMAT + ("function feedBanner", "function bannerFor", "function rangeSpan", "function noData",
+                                      "function feedLine", "function renderFeed"),
+                      f"const cases = {json.dumps(cases)};"
+                      "\nfor (const [k, st] of Object.entries(cases)) out[k] = bannerFor(st, null);"
+                      f"\nout.live = bannerFor(cases.soon, {json.dumps(live)});"
+                      f"\nout.stale = bannerFor(cases.soon, {json.dumps(old)});"
+                      f"\nout.staleOffline = bannerFor(cases.offline, {json.dumps(old)});"
+                      f"\nout.off = bannerFor(dict(cases.soon, {{feed: {json.dumps(dict(f, on=False))}}}), {json.dumps(old)});"
+                      f"\nout.notCovered = bannerFor(dict(cases.soon, {{feed: {json.dumps(dict(f, covered=False))}}}), {json.dumps(dict(live, shared=None))});"
+                      "\nstate.status = cases.first; out.noData = noData();"
+                      f"\nout.line = feedLine({json.dumps(f)}); out.lineOff = feedLine({json.dumps(dict(f, on=False))});"
+                      f"\nrenderFeed({json.dumps(f)}); out.card = $('#feed-msg').innerHTML; out.cardHidden = $('#feed-card').hidden;"
+                      f"\nrenderFeed({json.dumps(dict(f, available=False))}); out.unavailable = $('#feed-card').hidden;",
+                      pre="const state = {}; const dict = (a, b) => Object.assign({}, a, b);")
+        self.assertEqual(out["first"]["title"], "Downloading the past 7 days of prices")
+        self.assertEqual(out["offline"]["title"], "Can't reach the shared prices")
+        self.assertEqual(out["offline"]["action"]["act"], "refresh")
+        self.assertEqual(out["soon"]["title"], "Getting the shared prices")
+        self.assertIsNone(out["live"])  # live from the shared prices: no key nag
+        self.assertIn("The shared prices have no newer hour yet", out["stale"]["body"])
+        self.assertIn("Can't reach the shared prices", out["staleOffline"]["body"])
+        for k in ("first", "offline", "soon", "stale", "staleOffline"):
+            self.assertNotIn("API key", json.dumps(out[k]), k)
+        self.assertIn("API key", out["off"]["body"])  # switched off: as before
+        self.assertEqual(out["notCovered"]["title"], "Add your Blizzard API key")
+        self.assertIn("Downloading the past 7 days of prices", out["noData"])
+        self.assertRegex(out["line"], r"^last hour \d\d:\d\d · next check \d\d:\d\d$")
+        self.assertEqual(out["lineOff"], "off")
+        self.assertRegex(out["card"], r"^Last hour \d\d:\d\d")
+        self.assertFalse(out["cardHidden"])
+        self.assertTrue(out["unavailable"])
+
     def test_old_tab_names_lead_to_the_new_tabs(self):
         """Bookmarks and stored tabs from before the regrouping still work."""
         out = self.js(("OLD_TABS",), "out = OLD_TABS;")
@@ -404,7 +451,7 @@ class WebHelpers(unittest.TestCase):
         dr = {"from": None, "to": None, "newest": now - 3600, "live": True,
               "filter": {"preset": "custom", "from": now - 30 * 86400, "to": now - 29 * 86400}}
         st = {"has_credentials": True, "houses": {"home": {"last_ts": now - 3600}}, "job": {"running": False}}
-        out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function noData", "AUCTION_TABS", "function tabBlocked",
+        out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function feedBanner", "function noData", "AUCTION_TABS", "function tabBlocked",
                              "DEALS", "TAB_TABLE", "tabTable", "SUB_CARDS", "SUB_TEXT", "function hideSubCards", "function loadTab"),
                       "$('#market-meta').innerHTML = 'showing 300 of 8,447';"
                       "\nawait loadTab(); out.market = $('#market-table').innerHTML; out.called = called; out.meta = $('#market-meta').innerHTML;"

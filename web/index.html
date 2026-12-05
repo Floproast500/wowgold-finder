@@ -508,6 +508,14 @@
       <div popover id="pop-bg" class="info-pop"><h4>Collect prices in the background</h4><p>Starts silently (no window) whenever you log in to your PC and saves every new hourly auction snapshot, so your price history, patterns and sales numbers keep growing even when this page is closed. Open the app any time with WoWGold.sh or WoWGold.bat; it connects to the background copy instantly.</p></div>
       <div id="bg-msg" class="small"></div>
     </section>
+    <section class="card pc-only" id="feed-card" hidden>
+      <div class="switch-row">
+        <div class="section-head"><h3>Shared prices</h3><button class="info" popovertarget="pop-feed" aria-label="About: shared prices"></button><span class="section-meta" id="feed-meta"></span></div>
+        <label class="switch" title="Shared prices"><input type="checkbox" id="f-feed"><span></span></label>
+      </div>
+      <div popover id="pop-feed" class="info-pop"><h4>Shared prices</h4><p>Every hour the app's own collector saves the auction snapshot to GitHub and keeps the past 7 days. The app fills the hours this PC missed from them; with no API key, they are where all your prices come from.</p><p>It only downloads: your key, characters and settings never leave this PC.</p></div>
+      <div id="feed-msg" class="small"></div>
+    </section>
     <section class="card">
       <div class="section-head"><h3>Data</h3></div>
       <div id="data-status"></div>
@@ -543,6 +551,8 @@
       </div>
     </details>
   </section>
+  <footer class="app-foot">Auction data: Blizzard Entertainment <button class="info" popovertarget="pop-privacy" aria-label="About: your data"></button></footer>
+  <div popover id="pop-privacy" class="info-pop"><h4>Your data</h4><p>Your API key goes only to Blizzard. Your characters, settings and price history stay on this PC. The shared prices are downloads only: the app uploads nothing.</p><p>Sites the app downloads from (Blizzard, GitHub, wago.tools) see your IP address, like any download.</p><p>Auction data and World of Warcraft belong to Blizzard Entertainment. This app is not made or endorsed by Blizzard.</p></div>
 </main>
 
 <!-- ITEM DRAWER -->
