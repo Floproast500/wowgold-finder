@@ -57,6 +57,7 @@ class App:
         self.db = DB(config.DB_PATH)
         self.job = Job()
         self._cache = collections.OrderedDict()  # small LRU of computed analyses
+        self._cache_keep = 0  # the most results any caller asked to keep
         self._cache_lock = threading.Lock()
         self._inflight = {}
         self._clients = {}
@@ -477,7 +478,9 @@ class App:
 
     def cached(self, key, fn, keep=12):
         """Compute once per key (concurrent requests wait for the first), keep the most
-        recently used results. Keys include the snapshot time, so new data = new key."""
+        recently used results. Keys include the snapshot time, so new data = new key. The cache
+        is shared: it holds as many results as any caller asked for (a caller asking for few
+        mustn't throw out the big tables others keep, e.g. the map or the bestiary)."""
         with self._cache_lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
@@ -491,7 +494,8 @@ class App:
             with self._cache_lock:
                 self._cache[key] = val
                 self._cache.move_to_end(key)
-                while len(self._cache) > keep:
+                self._cache_keep = max(self._cache_keep, keep)
+                while len(self._cache) > self._cache_keep:
                     self._cache.popitem(last=False)
                 self._inflight.pop(key, None)
             return val
