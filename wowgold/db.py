@@ -144,6 +144,26 @@ CREATE TABLE IF NOT EXISTS quests (id INTEGER PRIMARY KEY, name TEXT, level INTE
 -- it out (exclusive) and the quest it's a breadcrumb for
 CREATE TABLE IF NOT EXISTS quest_reqs (quest_id INTEGER PRIMARY KEY, races INTEGER, classes INTEGER,
     pre_single TEXT, pre_group TEXT, exclusive TEXT, breadcrumb_for INTEGER);
+-- what a quest gives (forever-db qrw, plus rew for rewards only recorded in game): choice=1 when you
+-- pick one of several (rewards seen in game but not in the quest data count as a choice too)
+CREATE TABLE IF NOT EXISTS quest_rewards (quest_id INTEGER, item_id INTEGER, choice INTEGER);
+CREATE INDEX IF NOT EXISTS quest_rewards_quest ON quest_rewards(quest_id);
+-- who a quest is handed in to (enders: JSON list of "c<npc>" / "o<object>") and what it asks of you
+CREATE TABLE IF NOT EXISTS quest_info (quest_id INTEGER PRIMARY KEY, enders TEXT, objective TEXT);
+-- what a container (clam, trunk, lockbox) holds: chance per opening. src 'db' = 1.12 loot tables,
+-- 'rec' = WoW: Forever recordings of 20+ openings (n of opens); chance 0 = rate unknown
+CREATE TABLE IF NOT EXISTS container_loot (container_id INTEGER, item_id INTEGER, chance REAL, src TEXT, n INTEGER,
+    opens INTEGER);
+-- zones: whose land it is (A / H, C = contested), the level range, continent and world bounds (yards)
+CREATE TABLE IF NOT EXISTS zone_info (map_id INTEGER PRIMARY KEY, faction TEXT, min_level INTEGER, max_level INTEGER,
+    cont INTEGER, min_x REAL, min_y REAL, max_x REAL, max_y REAL);
+-- mailboxes (map position 0-1000 and world yards)
+CREATE TABLE IF NOT EXISTS mailboxes (id INTEGER PRIMARY KEY, map_id INTEGER, x INTEGER, y INTEGER, cont INTEGER,
+    wx REAL, wy REAL);
+-- the game client's item table (wago.tools ItemSparse): vendor price, binding and lock for items the
+-- auction house never showed (quest rewards, what containers hold)
+CREATE TABLE IF NOT EXISTS client_items (id INTEGER PRIMARY KEY, name TEXT, quality TEXT, sell_price INTEGER,
+    binding TEXT, locked INTEGER);
 CREATE TABLE IF NOT EXISTS vendor_items (item_id INTEGER, npc_id INTEGER);
 CREATE INDEX IF NOT EXISTS vendor_items_item ON vendor_items(item_id);
 CREATE TABLE IF NOT EXISTS taxi_nodes (id INTEGER PRIMARY KEY, name TEXT, cont INTEGER, x REAL, y REAL,

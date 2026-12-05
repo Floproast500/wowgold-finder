@@ -126,6 +126,22 @@ def load_items(db):
     return items
 
 
+def load_item_facts(db, items=None):
+    """{item: {name, quality, sell_price, binding, locked}} from the game client's item table, with
+    what the Blizzard API said (items) winning: for items the auction house never showed."""
+    out = {r[0]: {"id": r[0], "name": r[1], "quality": r[2], "sell_price": r[3] or 0, "binding": r[4],
+                  "locked": bool(r[5])}
+           for r in db.rows("SELECT id, name, quality, sell_price, binding, locked FROM client_items")}
+    for iid, it in (items or {}).items():
+        if it.get("source") in ("missing", "forever-db"):  # Blizzard didn't know it: no price or binding
+            continue
+        f = out.setdefault(iid, {"id": iid, "locked": False})
+        for k in ("name", "quality", "sell_price", "binding"):
+            if it.get(k) is not None:
+                f[k] = it[k]
+    return out
+
+
 def vendor_item_ids():
     try:
         return set(json.loads(config.VENDOR_ITEMS_PATH.read_text())["items"])
@@ -300,7 +316,7 @@ def sync_skill_thresholds(db, force=False):
                     if r.get("Type") == "5" and names.get(r.get("Value_0"))]
     except Exception as e:  # noqa: BLE001 - optional extras
         db.kv_set("bonus_names_error", str(e))
-    no_de, no_vendor, client_items = [], [], {}
+    no_de, no_vendor, client_items, client_facts = [], [], {}, []
     try:
         quality = {0: "POOR", 1: "COMMON", 2: "UNCOMMON", 3: "RARE", 4: "EPIC", 5: "LEGENDARY"}
         binding = {1: "ON_ACQUIRE", 2: "ON_EQUIP", 3: "ON_USE", 4: "QUEST"}
@@ -313,6 +329,11 @@ def sync_skill_thresholds(db, force=False):
             client_items[iid] = (r.get("Display_lang"), quality.get(_int(r.get("OverallQualityID"))),
                                  _int(r.get("ItemLevel")), _int(r.get("SellPrice")), _int(r.get("BuyPrice")),
                                  binding.get(_int(r.get("Bonding"))))
+            # vendor price, binding and lock of every item, for the ones the auction house never shows
+            # (quest rewards, what clams and lockboxes hold)
+            client_facts.append((iid, r.get("Display_lang") or None, quality.get(_int(r.get("OverallQualityID"))),
+                                 0 if (_int(r.get("Flags_1")) & 0xFFFFFFFF) & NO_VENDOR_VALUE else _int(r.get("SellPrice")),
+                                 binding.get(_int(r.get("Bonding"))), 1 if _int(r.get("LockID")) else 0))
     except Exception as e:  # noqa: BLE001 - optional extras
         db.kv_set("item_sparse_error", str(e))
     with db.tx():
@@ -323,6 +344,8 @@ def sync_skill_thresholds(db, force=False):
             db.x("DELETE FROM no_vendor")
             db.many("INSERT OR IGNORE INTO no_vendor VALUES (?)", no_vendor)
             db.kv_set("no_vendor_checked", int(time.time()))
+            db.x("DELETE FROM client_items")
+            db.many("INSERT OR REPLACE INTO client_items VALUES (?,?,?,?,?,?)", client_facts)
         # items Blizzard's API doesn't know (404): take name/prices from the game client
         for iid, in db.q("SELECT id FROM items WHERE source='missing'"):
             c = client_items.get(iid)

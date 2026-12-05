@@ -14,7 +14,7 @@ import math
 from collections import defaultdict
 from pathlib import Path
 
-from . import terrain
+from . import terrain, world
 
 PATH = Path(__file__).with_name("gathering.json")
 NODE_PROFESSIONS = ("Mining", "Herbalism")
@@ -108,7 +108,8 @@ def load_geo(db):
             npc_spawns[mid][nid] += 1
     by_name = {z["name"]: mid for mid, z in zones.items()}
     return {"zones": zones, "nodes": nodes, "spawns": spawns, "npcs": npcs, "skins": skins,
-            "npc_spawns": npc_spawns, "zone_by_name": by_name, "loot": node_loot(db, nodes, spawns)}
+            "npc_spawns": npc_spawns, "zone_by_name": by_name, "loot": node_loot(db, nodes, spawns),
+            "zinfo": world.load_zone_info(db), "mailboxes": world.load_mailboxes(db)}
 
 
 def node_loot(db, nodes, spawns):

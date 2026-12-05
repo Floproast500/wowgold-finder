@@ -89,21 +89,25 @@ def _money_by_level(mobs):
     return out
 
 
-def _unit(prices, items, iid, world=()):
+def _unit(prices, items, iid, world=(), opened=None):
     """(value of one, proven, kind): kind "grey" (a merchant buys it), "world" (in forever-db's
-    world drops: random, level-based) or "goods"."""
+    world drops: random, level-based) or "goods". opened: {container: copper inside} - a clam,
+    trunk or lockbox is worth the better of selling it and opening it (containers.py)."""
     it = items.get(iid) or {}
     vendor = it.get("sell_price") or 0
     if it.get("quality") == "POOR":
         return vendor, True, "grey"
+    inside = (opened or {}).get(iid) or 0
     if iid in world:
         sale, sold = prices.unit(iid)
-        return (max(vendor, sale * WORLD_DROP_HAIRCUT) if sold else vendor), True, "world"
+        return max(inside, max(vendor, sale * WORLD_DROP_HAIRCUT) if sold else vendor), True, "world"
     unit, proven = prices.unit(iid)
+    if inside > unit:
+        return inside, False, "goods"  # an estimate of what's inside: not a price anyone paid
     return unit, proven, "goods"
 
 
-def _world_by_level(data, prices, items):
+def _world_by_level(data, prices, items, opened=None):
     """World drops per kill, pooled over every recorded kill of normal creatures within 2 levels
     (one creature's few kills can't tell which random piece it drops)."""
     value, kills = defaultdict(float), defaultdict(int)
@@ -113,7 +117,7 @@ def _world_by_level(data, prices, items):
             continue
         kills[lv] += mob["kills"]
         for iid, count, _k in data["drops"].get(nid, ()):
-            unit, _p, kind = _unit(prices, items, iid, data.get("world") or ())
+            unit, _p, kind = _unit(prices, items, iid, data.get("world") or (), opened)
             if kind == "world":
                 value[lv] += count * unit
     out = {}
@@ -134,14 +138,15 @@ def _spacing(zone, cells, spawns_in_cells):
 
 
 def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
-            below=LEVEL_BELOW, above=LEVEL_ABOVE, top=40):
+            below=LEVEL_BELOW, above=LEVEL_ABOVE, top=40, opened=None):
     """The best creatures to farm at this level. combat: what the addon measured
-    {"ratio": fight length vs the model, "downtime": seconds between kills, "kills": n}."""
+    {"ratio": fight length vs the model, "downtime": seconds between kills, "kills": n}.
+    opened: {container: copper inside} (containers.opened_values)."""
     level = int(level or 1)
     prices = gathering.Prices(m, items, cut)
     competition = p.get("node_competition", 0.5)
     money_lv = _money_by_level(data["mobs"])
-    world_lv = _world_by_level(data, prices, items)
+    world_lv = _world_by_level(data, prices, items, opened)
     measured = combat if combat and (combat.get("kills") or 0) >= 10 else None
     ratio = (measured or {}).get("ratio") or 1.0
     skins = geo.get("skins") or {}
@@ -156,7 +161,7 @@ def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
         # items: recorded drops, shrunk toward zero
         loot, world_seen = [], []
         for iid, count, k in data["drops"].get(nid, ()):
-            unit, proven, kind = _unit(prices, items, iid, data.get("world") or ())
+            unit, proven, kind = _unit(prices, items, iid, data.get("world") or (), opened)
             it = items.get(iid) or {}
             if kind == "world":
                 world_seen.append(it.get("name") or f"Item #{iid}")
