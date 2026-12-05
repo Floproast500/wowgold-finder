@@ -173,7 +173,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(analysis.variant_name("2075:b6.1702", "Priest's Mace"), "Priest's Mace of the Owl")
 
     def test_crafting_explains_rows_below_minimums(self):
-        strict = config.validate_profile({**self.p, "min_profit_gold": 1000})
+        strict = config.for_tab(config.validate_profile({**self.p, "crafting_min_profit": 1000}), "crafting")
         rows, meta = self.app.run_crafting(strict)
         self.assertEqual(rows, [])
         self.assertGreater(meta["skipped"].get("below your minimums", 0), 0)
@@ -185,7 +185,7 @@ class Pipeline(unittest.TestCase):
         each with the points to go. Training (M6): the next rank, "train now" only with both the
         skill and the level, from the maximum the addon reports when it has."""
         from wowgold import addon
-        p = config.validate_profile({**self.p, "min_profit_gold": 0.01, "professions": [{"id": 171, "skill": 30}]})
+        p = config.for_tab(config.validate_profile({**self.p, "crafting_min_profit": 0.01, "professions": [{"id": 171, "skill": 30}]}), "crafting")
         soon, meta = self.app.run_crafting_soon(p)
         self.assertEqual(meta["lookahead"], addon.CRAFT_LOOKAHEAD)
         now = {r["recipe_id"] for r in self.app.run_crafting(p)[0]}
@@ -223,7 +223,7 @@ class Pipeline(unittest.TestCase):
 
     def test_cooldown_recipe_item_and_station(self):
         # one transmute per cooldown is only a few silver here, so lower the minimum profit
-        rows, _ = self.app.run_crafting(config.validate_profile({**self.p, "min_profit_gold": 0.01}))
+        rows, _ = self.app.run_crafting(config.for_tab(config.validate_profile({**self.p, "crafting_min_profit": 0.01}), "crafting"))
         tr = [r for r in rows if r["recipe"] == "Transmute: Tin to Silver"]
         self.assertTrue(tr, [r["recipe"] for r in rows])
         self.assertEqual(tr[0]["crafts"], 1)

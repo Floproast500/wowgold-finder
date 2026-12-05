@@ -355,22 +355,22 @@ class Handler(BaseHTTPRequestHandler):
 
             if route == ("GET", "/api/crafting"):
                 if qs.get("view") == "soon":  # "Coming up": what your next skill points unlock
-                    rows, meta = app.run_crafting_soon(p)
+                    rows, meta = app.run_crafting_soon(config.for_tab(p, "crafting"))
                 else:
-                    rows, meta = app.run_crafting(p)
+                    rows, meta = app.run_crafting(config.for_tab(p, "crafting"))
                 return data({"rows": rows, "meta": meta, "view": "soon" if qs.get("view") == "soon" else "now",
                              "trainers": {str(k): v for k, v in app.run_trainers(p).items()},
                              "training": {str(k): v for k, v in app.training(p).items()}})
             if route == ("GET", "/api/flips"):
-                return data({"rows": app.run_flips(p, self._house(qs))})
+                return data({"rows": app.run_flips(config.for_tab(p, "deals"), self._house(qs))})
             if route == ("GET", "/api/vendor"):
                 if qs.get("dir") == "buy":  # buy from an NPC vendor, sell on the auction house
-                    return data({"rows": app.run_vendor_buy(p, self._house(qs)), "dir": "buy"})
-                return data({"rows": app.run_vendor(p, self._house(qs))})
+                    return data({"rows": app.run_vendor_buy(config.for_tab(p, "deals"), self._house(qs)), "dir": "buy"})
+                return data({"rows": app.run_vendor(config.for_tab(p, "deals"), self._house(qs))})
             if route == ("GET", "/api/forever"):
-                return data(app.run_forever(p))
+                return data(app.run_forever(config.for_tab(p, "deals")))
             if route == ("GET", "/api/arbitrage"):
-                return data({"rows": app.run_arbitrage(p)})
+                return data({"rows": app.run_arbitrage(config.for_tab(p, "deals"))})
             tz = _int(qs.get("tz"), 0, -900, 900)
             if route == ("GET", "/api/trends"):
                 d = app.run_trends(p, self._house(qs), tz)
@@ -386,30 +386,30 @@ class Handler(BaseHTTPRequestHandler):
                 house = qs.get("house") if qs.get("house") in ("home", "other", "blackwater") else "home"
                 return data(app.item_detail(p, qs["key"][:64], house, tz))
             if route == ("GET", "/api/farming"):
-                return data(app.run_farming(p, _int(qs.get("level"), 0, 0, 80) or None))
+                return data(app.run_farming(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None))
             if route == ("GET", "/api/bestiary"):
                 rank = qs.get("rank")
                 return data(app.run_bestiary(
-                    p, qs.get("q", "")[:60], _int(qs.get("lo"), None, 0, 80), _int(qs.get("hi"), None, 0, 80),
+                    config.for_tab(p, "enemies"), qs.get("q", "")[:60], _int(qs.get("lo"), None, 0, 80), _int(qs.get("hi"), None, 0, 80),
                     int(rank) if rank and rank.isdigit() else None, _int(qs.get("zone"), None, 0, 100000),
                     qs.get("type", "")[:30] or None, qs.get("sort", "ease"), qs.get("then", "gold_h"),
                     _int(qs.get("level"), 0, 0, 80) or None, qs.get("drops") == "1"))
             if route == ("GET", "/api/creature"):
-                c = app.creature_detail(p, _int(qs.get("id"), 0, 0, 10 ** 7), _int(qs.get("level"), 0, 0, 80) or None)
+                c = app.creature_detail(config.for_tab(p, "enemies"), _int(qs.get("id"), 0, 0, 10 ** 7), _int(qs.get("level"), 0, 0, 80) or None)
                 return data(c) if c else self._send(404, {"error": "unknown creature"})
             if route == ("GET", "/api/xp"):
-                return data(app.run_xp(p, _int(qs.get("level"), 0, 0, 80) or None))
+                return data(app.run_xp(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None))
             if route == ("GET", "/api/quests"):
-                return data(app.run_quests(p, _int(qs.get("level"), 0, 0, 80) or None, qs.get("sort", "xp")))
+                return data(app.run_quests(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None, qs.get("sort", "xp")))
             if route == ("GET", "/api/containers"):
                 return data({"rows": app.run_containers(p)["rows"]})
             if route == ("GET", "/api/gathering"):
-                out = dict(app.run_gathering(p, party=qs.get("party") == "1"))
+                out = dict(app.run_gathering(config.for_tab(p, "gathering"), party=qs.get("party") == "1"))
                 out["trainers"] = {str(k): v for k, v in app.run_trainers(p).items()}
                 out["training"] = {str(k): v for k, v in app.training(p).items()}
                 return data(out)
             if route == ("GET", "/api/plan"):
-                out = app.run_plan(p, qs.get("mode", "gold"), party=qs.get("party") == "1",
+                out = app.run_plan(config.for_tab(p, "plan"), qs.get("mode", "gold"), party=qs.get("party") == "1",
                                    include_unproven=qs.get("unproven") == "1")
                 return data(dict(out, paper=papertrade.summary(app.db, user)))
             if route == ("GET", "/api/search"):

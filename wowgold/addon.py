@@ -36,11 +36,16 @@ CRAFT_LOOKAHEAD = 50  # recipes up to this many points above your skill show as 
 # GetItemInfo's quality and bind type numbers
 ADDON_QUALITY = {0: "POOR", 1: "COMMON", 2: "UNCOMMON", 3: "RARE", 4: "EPIC", 5: "LEGENDARY", 6: "ARTIFACT"}
 ADDON_BINDING = {1: "ON_ACQUIRE", 2: "ON_EQUIP", 3: "ON_USE", 4: "QUEST"}
-# app settings the in-game Settings tab can change (applied at the next /reload)
-ADDON_SETTINGS = ("min_profit_gold", "min_roi", "max_crafts", "own_value", "use_known_recipes", "node_competition",
+# app settings the addon can change: the tabs' own controls (each tab filters by them at once)
+# and the Settings tab's Advanced page. The app picks changes up from the saved variables.
+ADDON_SETTINGS = ("crafting_min_profit", "crafting_min_roi", "deals_min_profit", "deals_min_roi",
+                  "plan_min_profit", "plan_min_roi", "max_crafts", "own_value", "use_known_recipes",
+                  "gathering_competition", "farming_competition", "enemies_competition", "kill_rate",
                   # the Advanced page
                   "faction_cut", "blackwater_cut", "deposit_faction", "deposit_blackwater", "post_hours", "history_days",
-                  "kill_rate", "track_other_faction")
+                  "track_other_faction")
+UNDER_MINIMUM_ROWS = 40  # deals under your minimums sent per section (after the ones over them)
+CRAFTS_SENT = 100        # the most crafts of a recipe the Crafting tab can show (its Max crafts goes up to it)
 
 
 # ---- finding WoW: Forever ------------------------------------------------------------------
@@ -321,11 +326,14 @@ def crafting_tab(app, p):
     """Profitable crafts for the in-game Crafting tab: everything you can craft now and what
     unlocks in the next CRAFT_LOOKAHEAD points (the addon filters by your live skill), each as
     a quest the addon can start, with the skill-up colours of the recipe. The crafts under your
-    minimum profit and return come too: the tab filters by your minimums itself (from each row's
-    total profit and return), so changing them in game shows at once."""
+    minimum profit and return come too, worked out for up to CRAFTS_SENT crafts with your own
+    materials at their market value (each reagent says how many you have): the tab applies your
+    minimums, Max crafts and Own materials itself, so changing them in game shows at once."""
     if not p["professions"]:
         return []
-    rows, _meta = app.run_crafting(dict(lookahead(p), min_profit_gold=0, min_roi=0))
+    p = config.for_tab(p, "crafting")
+    rows, _meta = app.run_crafting(dict(lookahead(p), min_profit_gold=0, min_roi=0, own_value="market",
+                                        max_crafts=max(p["max_crafts"], CRAFTS_SENT)))
     markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
     tasks = {t["id"]: t for t in planner.tasks_from({"crafting": rows}, markets, time.time())}
     planner.calibrate(list(tasks.values()), planner.calibration(quest_stats(app.db)))
@@ -370,7 +378,7 @@ def crafting_tab(app, p):
         if teach:
             c["learn"] = {"item": teach["item_id"], "price": teach.get("price") or 0}
         c["reagents"] = [[g["item_id"], g["qty"], g.get("unit_cost") or 0, g.get("source") or "",
-                          1 if g.get("gatherable") else 0] for g in r["reagents"]]
+                          1 if g.get("gatherable") else 0, g.get("owned") or 0] for g in r["reagents"]]
         out.append(c)
     return out
 
@@ -380,7 +388,7 @@ def crafting_meta(app, p):
     and the best craft under your minimums."""
     if not p["professions"]:
         return None
-    _rows, meta = app.run_crafting(p)
+    _rows, meta = app.run_crafting(config.for_tab(p, "crafting"))
     b = meta.get("best_below_minimum") or {}
     return {"craftable": meta.get("craftable") or 0, "skipped": dict(meta.get("skipped") or {}),
             "best": {"recipe": b.get("recipe"), "total": b.get("total_profit")} if b else None,
@@ -408,9 +416,27 @@ def _deal(t, r, names):
     return c
 
 
+def with_under(over, under, cap=UNDER_MINIMUM_ROWS):
+    """The rows over your minimums, then up to `cap` of the rows only a zero minimum lets in
+    (most profit first): the in-game tab hides or shows those by your minimums at once."""
+    ident = lambda r: (r.get("direction"), r.get("key"), r.get("item_id"))  # noqa: E731
+    have = {ident(r) for r in over}
+    extra = sorted((r for r in under if ident(r) not in have), key=lambda r: -(r.get("profit") or 0))
+    return list(over) + extra[:cap]
+
+
 def deals_tab(app, p, names):
     """Flips, vendor flips, Cross-AH and disenchanting as quests, plus crates and writs, the
-    same rows the app's tabs show."""
+    same rows the app's tabs show. Each section also carries up to UNDER_MINIMUM_ROWS deals
+    under your minimums (after the others), so the in-game Min profit and Min return filter
+    both ways at once."""
+    p = config.for_tab(p, "deals")
+    p0 = dict(p, min_profit_gold=0, min_roi=0)
+    lowest = not (p["min_profit_gold"] or p["min_roi"])  # already every deal: nothing more to add
+
+    def both(run):
+        over = run(p)
+        return over if lowest else with_under(over, run(p0))
     markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
     now = time.time()
     stats = planner.calibration(quest_stats(app.db))
@@ -427,15 +453,15 @@ def deals_tab(app, p, names):
         return out
 
     out = {}
-    flips = {h: app.run_flips(p, h) for h in ("home", "blackwater")}
+    flips = {h: both(lambda q, h=h: app.run_flips(q, h)) for h in ("home", "blackwater")}
     out["flips"] = convert({"flips": flips}, [("flip", h, r) for h in flips for r in flips[h]])
-    vendor = {h: app.run_vendor(p, h) for h in ("home", "blackwater")}
+    vendor = {h: both(lambda q, h=h: app.run_vendor(q, h)) for h in ("home", "blackwater")}
     out["vendor"] = convert({"vendor": vendor}, [("vendor", h, r) for h in vendor for r in vendor[h]])
-    cross = app.run_arbitrage(p)
+    cross = both(app.run_arbitrage)
     out["cross"] = convert({"arbitrage": cross},
                            [("cross", "blackwater" if r["direction"] == "blackwater_to_home" else "home", r) for r in cross])
     forever = app.run_forever(p)
-    de = forever["disenchant"]
+    de = forever["disenchant"] if lowest else with_under(forever["disenchant"], app.run_forever(p0)["disenchant"])
     out["disenchant"] = convert({"disenchant": de}, [("disenchant", "home", r) for r in de])
     out["enchanter"] = bool(forever["has_enchanting"])
     crates = []
@@ -469,7 +495,7 @@ def deals_tab(app, p, names):
     # buy from an NPC vendor, sell on the auction house (proven sales, everyday goods)
     vb = []
     for h in ("home", "blackwater"):
-        for r in app.run_vendor_buy(p, h):
+        for r in both(lambda q, h=h: app.run_vendor_buy(q, h)):
             names[r["item_id"]] = r.get("name")
             vb.append({"item": r["item_id"], "name": r.get("name"), "house": h, "units": r["units"],
                        "vendor": r["vendor_price"], "sell": r["sell_price"], "cost": r["cost"], "profit": r["profit"],
@@ -858,7 +884,20 @@ def build_data(app, p, user="local"):
         rows.sort(key=lambda r: -r[0])
         return {int(k) if k.isdigit() else k: v for _q, k, v in rows[:limit]}  # (limit None: all)
 
+    full = p
+    p = config.for_tab(p, "plan")  # the Plan's minimums (and Gathering's competition) for what's shared
     tasks, members = app.plan_pool(p)
+    if p["min_profit_gold"] or p["min_roi"]:
+        # the tasks under the Plan's minimums too (up to UNDER_MINIMUM_ROWS of each kind, after the
+        # others): the in-game Plan applies its Min profit and Min return itself, at once
+        have = {t["id"] for t in tasks}
+        extra = {}
+        for t in app.plan_pool(dict(p, min_profit_gold=0, min_roi=0))[0]:
+            if t["id"] not in have:
+                extra.setdefault(t["kind"], []).append(t)
+        for rows in extra.values():
+            rows.sort(key=lambda t: -(t.get("expected") or 0))
+            tasks += rows[:UNDER_MINIMUM_ROWS]
     pick = {}
     for key in ("return_per_day", "gold_per_hour", "profit_24h"):
         ranked = sorted((t for t in tasks if t.get(key) is not None), key=lambda t: t[key] or 0, reverse=True)
@@ -923,8 +962,8 @@ def build_data(app, p, user="local"):
     char = p.get("character") or {}
     # names for the items the addon lists and searches (your game only knows names it has seen)
     names = {}
-    deals = deals_tab(app, p, names)
-    farm = farming_tab(app, p, names)
+    deals = deals_tab(app, full, names)
+    farm = farming_tab(app, config.for_tab(full, "farming"), names)
     market = market_tab(app, p, names, user)
     prices = price_table(home, None)
     shown = staticdata.referenced_item_ids(app.db) | {i for i in prices if isinstance(i, int)}
@@ -941,7 +980,7 @@ def build_data(app, p, user="local"):
     named_by_recipe = {i for i, it in items.items() if it.get("source") == "recipe"}
     unknown = sorted(i for i in shown | named_by_recipe
                      if (items.get(i) or {}).get("source") in (None, "missing", "forever-db", "recipe"))
-    quests, quest_more = quests_export(app, p, names)
+    quests, quest_more = quests_export(app, config.for_tab(full, "farming"), names)
     containers = containers_export(app, p, names)
     names = {k: v for k, v in names.items() if isinstance(k, int) and k > 0 and v}
     pr = app.provenance(p)
@@ -963,7 +1002,7 @@ def build_data(app, p, user="local"):
         "shopping": [{"item": s["item_id"], "house": s["house"], "qty": s["qty"], "max": s["max_price"]}
                      for s in solo_plan["shopping"]],
         "crafts": crafts,
-        "crafting": crafting_tab(app, p), "crafting_meta": crafting_meta(app, p),
+        "crafting": crafting_tab(app, full), "crafting_meta": crafting_meta(app, full),
         "deals": deals, "market": market, "farming": farm,
         "settings": dict({k: p[k] for k in ADDON_SETTINGS}, date_range=p["date_range"]["preset"],
                          date_from=p["date_range"].get("from"), date_to=p["date_range"].get("to")),
@@ -1108,9 +1147,10 @@ def gather_extras(g, geo, prices, p):
     hears about it."""
     a = g.get("assumptions") or {}
     level = (p.get("character") or {}).get("level")
-    skins = _skinning_every_skill(geo, prices, p.get("kill_rate", 40), level)
+    # skinning at a fixed rate: the addon scales gold an hour to your kills an hour (measured or set)
+    skins = _skinning_every_skill(geo, prices, config.KILL_RATE, level)
     fish = gathering.fishing(geo, 300, prices, limit=None)  # every zone: the addon keeps the ones your skill can fish
-    pools = gathering.fishing_pools(geo, 300, prices, p.get("node_competition", 0.5), level)
+    pools = gathering.fishing_pools(geo, 300, prices, p.get("gathering_competition", 0.5), level)
     return {
         "leveling": {prof: [[x["zone"], x["map_id"], x["skillups_h"], x["gold_h"]] for x in rows]
                      for prof, rows in (g.get("leveling") or {}).items()},
@@ -1322,7 +1362,8 @@ def bestiary_lua(app, p):
     zones = {}
     mobs = {}
     names = {}
-    comp = p.get("node_competition", 0.5)
+    p = config.for_tab(p, "enemies")
+    comp = p["node_competition"]
     for c in data["creatures"].values():
         if not bestiary.hostile(c, p["faction"], bestiary.has_loot(data, c["id"])):
             continue
@@ -1375,7 +1416,7 @@ def write_bestiary(app, p, force=False):
     m = app.market(p, "home")
     stamp = (f"{(app.db.kv_get('foreverdb_meta') or {}).get('fetched_at')}|{m.ts}|{app.xp_state(p)['level']}|"
              f"{app.db.scalar('SELECT COUNT(*) || COALESCE(SUM(n), 0) FROM mob_spells', default=0)}|{p['faction']}"
-             f"|{p.get('node_competition')}")
+             f"|{p['enemies_competition']}")
     dest = addon_dir(root) / BESTIARY_FILE
     if not force and st.get("bestiary_for") == stamp and _still_ours(dest, st, "bestiary_file"):
         return None
