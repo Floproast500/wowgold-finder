@@ -726,11 +726,16 @@ function ns.SessionLines(now)
   return out
 end
 
--- the details (a click on the line): this session, the recent ones, the Plan's estimate
+-- the details (a click on the line), in the shared detail layout: the header ("Your sessions"),
+-- this session's gold and gold an hour beside the picture, then sections of one fact a line: this
+-- session (each source a row), the last week against the Plan's estimate, and the sessions before
+-- (a row each: when and how long, the gold). -> the row it opens from (its tip: the sections)
 function ns.SessionDetails(now)
   now = now or time()
   local s = current()
   if not s then return nil end
+  local secs = played(s, now)
+  local rate = perHour(s.gold or 0, secs)
   local lines = { "Your sessions", "This session, since " .. date("%d %b %H:%M", s.start) .. ":" }
   for _, l in ipairs(sessionFacts(s, now)) do lines[#lines + 1] = l end
   local page = ns.main and ns.main.pages and ns.main.pages.quests
@@ -741,25 +746,24 @@ function ns.SessionDetails(now)
   end
   local done = me.sessions or {}
   if #done > 0 then
-    lines[#lines + 1] = " "
     lines[#lines + 1] = "Before this one:"
     for k = #done, math.max(1, #done - 7), -1 do
       local x = done[k]
-      local secs = played(x, now)
-      local rate = perHour(x.gold or 0, secs)
-      lines[#lines + 1] = string.format("  %s: %s, %s%s%s", date("%d %b %H:%M", x.start or 0), ns.Minutes(secs / 60), signed(x.gold),
-        rate and string.format(" (%s an hour)", ns.Money(rate)) or "", (x.xp or 0) > 0 and string.format(", %d XP", x.xp) or "")
+      lines[#lines + 1] = string.format("%s, %s: %s%s", date("%d %b %H:%M", x.start or 0), ns.Minutes(played(x, now) / 60),
+        signed(x.gold), (x.xp or 0) > 0 and string.format(", %d XP", x.xp) or "")
     end
   end
-  return lines
+  local sub = ns.Minutes(secs / 60) .. " of play"
+  if rate then sub = ns.Money(rate) .. " an hour  -  " .. sub end
+  return { left = "Your sessions", icon = "gold", right = signed(s.gold), sub = sub, tip = lines }
 end
 
--- the details open on the Plan tab (Back goes to its list)
+-- the details open on the Plan tab (the arrow back goes to its list)
 function ns.OpenSession()
-  local lines = ns.SessionDetails()
-  if not lines then return end
+  local it = ns.SessionDetails()
+  if not it then return end
   ns.ShowTab("quests")
-  ns.OpenDetails(ns.main.pages.quests.list, { left = lines[1], tip = lines })
+  ns.OpenDetails(ns.main.pages.quests.list, it)
 end
 
 -- the one line sits in the window's title bar, between the title and the prices' age, in the

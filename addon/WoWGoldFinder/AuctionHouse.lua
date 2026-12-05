@@ -977,6 +977,8 @@ end)
 --   The post log (ns.LogPost): every auction you post with the auction house's ID for it, from our
 --     Post button or Blizzard's Sell tab, for the Yours view and the app (it looks for the IDs in its
 --     hourly snapshots and says when one is undercut or gone).
+--   Each auction made fires WGF_POSTED (item, units, auction ID) once: the one place a post is
+--     seen (Quests.lua ticks post steps off with it), whether the undercut watch is on or not.
 --   At the auction house: your auctions are asked for once a visit, then their items are searched,
 --     one a second when the auction house is ready, for units listed cheaper than yours. Undercut
 --     ones say whether to keep or repost (the plan's sell-through against the lost deposit).
@@ -1021,7 +1023,8 @@ end
 -- dropped when the next one starts.
 expectPost = function(id, k, loc, dur, qty, price, confirm)
   id, qty, price = ns.Plain(id), ns.Plain(qty), ns.Plain(price)
-  if not ns.FeatureOn("undercut") or type(id) ~= "number" or type(price) ~= "number" or price < 1 then return end
+  if not (ns.FeatureOn("undercut") or ns.FeatureOn("autoSteps")) then return end
+  if type(id) ~= "number" or type(price) ~= "number" or price < 1 then return end
   qty = type(qty) == "number" and qty > 0 and qty or 1
   local now = GetTime()
   for i = #posting, 1, -1 do
@@ -1156,8 +1159,10 @@ local function askOwned()
 end
 
 local function visit()
-  if not ns.FeatureOn("undercut") or not C_AuctionHouse then return end
-  hookPosts()
+  if not C_AuctionHouse then return end
+  -- posts are seen for the undercut watch and for quest steps ticking themselves
+  if ns.FeatureOn("undercut") or ns.FeatureOn("autoSteps") then hookPosts() end
+  if not ns.FeatureOn("undercut") then return end
   if C_Timer then C_Timer.After(1.5, askOwned) else askOwned() end
 end
 local function leave()
@@ -1234,6 +1239,7 @@ ns.On("AUCTION_HOUSE_AUCTION_CREATED", function(auctionID)
   p.n = p.n - 1
   if p.n <= 0 then table.remove(posting, 1) end
   local qty = p.k == "item" and 1 or p.qty
+  ns.Fire("WGF_POSTED", p.item, qty, auctionID)
   local e = ns.LogPost(auctionID, { item = p.item, qty = qty, price = p.price, k = p.k, hours = p.hours, dep = p.dep })
   if e and atAH() and ownedRead then
     owned[e.id] = { id = e.id, item = e.item, qty = e.qty, unit = e.price, ends = e.ends, k = e.k, dep = e.dep }
@@ -1367,12 +1373,14 @@ local function ownedRow(a)
   local under = (a.ahead or 0) > 0
   local kind, line = verdict(a)
   local facts = {}
-  if not a.checked then facts[1] = "not checked yet"
+  if not a.checked then facts[1] = "checking for cheaper listings"
   elseif under then facts[1] = string.format("%d cheaper, lowest %s", a.ahead, ns.Money(a.lowest))
   else facts[1] = "the cheapest listed" end
   facts[2] = "ends in " .. ns.Hours(math.max(0, (a.ends or 0) - time()) / 3600)
+  -- keep or repost: a fact of its own (on hover, and beside the picture in the details)
+  if kind then facts[3] = line end
   local title = a.qty > 1 and string.format("%s x%d", name, a.qty) or name
-  local tip = { title, string.format("Your auction: %d at %s each.", a.qty, ns.Money(a.unit)), " ", line }
+  local tip = { title, string.format("Your auction: %d at %s each.", a.qty, ns.Money(a.unit)) }
   if kind == "repost" then tip[#tip + 1] = "Cancel below: the items come back by mail." end
   return {
     icon = "post", item = a.item, undercut = under, value = a.unit * a.qty,
@@ -1392,7 +1400,8 @@ ownedCount = function()
 end
 
 yoursRows = function()
-  if not ns.FeatureOn("undercut") then return { { left = "The undercut watch is off (Settings)." } } end
+  if not ns.FeatureOn("undercut") then return { { left = "The undercut watch is off.", right = "|cff40ff40Turn on|r", tip = { "Undercut watch (Yours)", "Click: turn it on (a switch in Settings)." },
+    onClick = function() ns.SetFeature("undercut", true) ns.UndercutSwitch(true) ns.UpdateAHPanel() end } } end
   if not ownedRead then return { { left = "Looking up your auctions...", sub = "The auction house answers in a moment." } } end
   local rows = {}
   for _, a in pairs(owned) do rows[#rows + 1] = ownedRow(a) end
