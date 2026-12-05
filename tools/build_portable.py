@@ -84,22 +84,13 @@ def sha256(path):
 FEED_BASES = []  # [(path, "snapshot/feed/<name>")]: set by main() when GitHub could be reached
 
 
-class _NoCache:
-    """feed.list_files keeps the listing's ETag in the app's database; a build has none."""
-    def kv_get(self, key):
-        return None
-
-    def kv_set(self, key, value):
-        pass
-
-
 def feed_bases(cache):
     """The newest daily file of each shared ruleset, for a first start without internet. -> [(path,
     relative path)], or [] when GitHub can't be reached (the older snapshot/ ships instead)."""
     from wowgold import feed
     try:
         newest = {}
-        for a in feed.list_files(_NoCache()):
+        for a in feed.list_files(None):
             kind, region, ruleset, ts = feed.parse(a["name"])
             if kind == "base" and ts > newest.get((region, ruleset), (0, None))[0]:
                 newest[(region, ruleset)] = (ts, a)

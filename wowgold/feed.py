@@ -222,11 +222,11 @@ def _open(url, headers=None, timeout=60):
 def list_files(db, api=None, now=None):
     """The feed's files [{name, size, updated, url, sha256}], from one unauthenticated GitHub API call.
     With the ETag an unchanged listing is cheap (GitHub doesn't count it against the 60-an-hour
-    limit). Empty when the feed has no release yet."""
+    limit; db None: no ETag kept). Empty when the feed has no release yet."""
     api = API if api is None else api
     if not api:
         raise FeedError("the shared prices are off")
-    last = db.kv_get(K_LISTING) or {}
+    last = (db.kv_get(K_LISTING) if db else None) or {}
     headers = {"Accept": "application/vnd.github+json"}
     if last.get("etag") and last.get("api") == api:
         headers["If-None-Match"] = last["etag"]
@@ -239,7 +239,8 @@ def list_files(db, api=None, now=None):
         if e.code == 304:
             return last.get("assets") or []
         if e.code == 404:
-            db.kv_set(K_LISTING, {"api": api, "assets": [], "at": int(now or time.time())})
+            if db:
+                db.kv_set(K_LISTING, {"api": api, "assets": [], "at": int(now or time.time())})
             return []
         raise FeedError(f"GitHub answered {e.code}") from None
     except (urllib.error.URLError, OSError) as e:
@@ -254,7 +255,8 @@ def list_files(db, api=None, now=None):
         assets.append({"name": a["name"], "size": int(a.get("size") or 0), "updated": a.get("updated_at") or "",
                        "url": a["browser_download_url"],
                        "sha256": digest[7:].lower() if digest.startswith("sha256:") else None})
-    db.kv_set(K_LISTING, {"api": api, "etag": etag, "assets": assets, "at": int(now or time.time())})
+    if db:
+        db.kv_set(K_LISTING, {"api": api, "etag": etag, "assets": assets, "at": int(now or time.time())})
     return assets
 
 
