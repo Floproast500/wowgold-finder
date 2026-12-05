@@ -2634,19 +2634,27 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   if label(b) ~= "Checking price..." or b.enabled ~= false then error("while the price comes: " .. label(b)) end
   press(b)
   if count("StartCommoditiesPurchase") ~= 1 then error("a second click asked for the price again") end
+  local q0 = count("SendSearchQuery")
   fire("COMMODITY_PRICE_UPDATED", 120, 1800)
   if count("CancelCommoditiesPurchase") ~= 1 or count("ConfirmCommoditiesPurchase") ~= 0 then error("a price over the limit wasn't refused and cancelled") end
   if not said(n, "over your") then error("no message for a price over the limit") end
-  if label(b) ~= "Buy 15" then error("after a refusal Buy should be back: " .. label(b)) end
-  -- an average under the limit with a total over it is refused too
+  -- (H5) the listings are looked up again (as for a total over what was listed, below)
+  if count("SendSearchQuery") ~= q0 + 1 or label(b) ~= "Searching..." then
+    error("after a price over the limit the listings should be looked up again: " .. label(b))
+  end
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 990001)
+  if label(b) ~= "Buy 15" then error("after a refusal and fresh listings Buy should be back: " .. label(b)) end
+  -- an average under the limit with a total over it is refused too (and looked up again)
   press(b)
   fire("COMMODITY_PRICE_UPDATED", 100, 1600)
   if count("CancelCommoditiesPurchase") ~= 2 then error("a total over 15 x the limit wasn't refused") end
+  if count("SendSearchQuery") ~= q0 + 2 then error("after a total over 15 x the limit the listings should be looked up again") end
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 990001)
   -- (H2) a total over what the listed 15 came to (10 at 80c and 5 at 1s: 13s) is refused, though
   -- its average (93c) and total (14s) are under the limit: cheaper ones went first, so some of these
   -- cost over 1s each. The listings are looked up again.
   n = #printed
-  local q0 = count("SendSearchQuery")
+  q0 = count("SendSearchQuery")
   press(b)
   fire("COMMODITY_PRICE_UPDATED", 93, 1400)
   if count("CancelCommoditiesPurchase") ~= 3 or count("ConfirmCommoditiesPurchase") ~= 0 then
@@ -2802,6 +2810,53 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   -- a warning while nothing of ours is posting is Blizzard's: its popup stays
   fire("AUCTION_HOUSE_POST_WARNING")
   if #nextFrame > 0 or #hidden > 0 then error("Blizzard's own post warning was hidden") end
+
+  -- (H5) an error after our post: we say "Not posted.", and Blizzard's popup for it is hidden on the
+  -- next frame; Post is back
+  ah.PostItem = keepPostItem
+  d, b = open(gear)
+  n = #printed
+  press(b)
+  fire("AUCTION_HOUSE_POST_ERROR")
+  if not said(n, "Not posted%.") then error("no message for a post error") end
+  if #hidden > 0 or #nextFrame == 0 then error("Blizzard's post error popup should be hidden on the next frame") end
+  for _, fn in ipairs(nextFrame) do fn() end
+  nextFrame = {}
+  if hidden[1] ~= "AUCTION_HOUSE_POST_ERROR" or #hidden ~= 1 then error("Blizzard's post error popup wasn't hidden: " .. tostring(hidden[1])) end
+  hidden = {}
+  if label(b) ~= "Post 1 at " .. plainText(ns.Money(2500)) or b.enabled == false then error("after a post error Post should be back: " .. label(b)) end
+  -- an error while nothing of ours is posting is Blizzard's: its popup stays
+  fire("AUCTION_HOUSE_POST_ERROR")
+  if #nextFrame > 0 or #hidden > 0 then error("Blizzard's own post error was hidden") end
+
+  -- (H5) a Confirm post nobody clicks runs out after 10 seconds: said in one short line, and Post is
+  -- back. The warning comes with the post (needsConfirmation) or after it (the event)
+  local timers = {}
+  C_Timer.After = function(delay, fn) if delay == 0 then nextFrame[#nextFrame + 1] = fn else timers[#timers + 1] = fn end end
+  for _, how in ipairs({ "needsConfirmation", "event" }) do
+    ah.PostItem = function(...)
+      keepPostItem(...)
+      return how == "needsConfirmation"
+    end
+    d, b = open(gear)
+    local c0 = count("ConfirmPostItem")
+    press(b)
+    if how == "event" then fire("AUCTION_HOUSE_POST_WARNING") end
+    if label(b) ~= "Confirm post" then error("a post to confirm (" .. how .. ") should offer Confirm post: " .. label(b)) end
+    nextFrame, hidden = {}, {}
+    n = #printed
+    NOW = NOW + 10
+    local due = timers
+    timers = {}
+    for _, fn in ipairs(due) do fn() end
+    if #printed ~= n + 1 or not plainText(printed[n + 1]):find("Confirm post timed out: nothing posted%.$") then
+      error("a Confirm post that ran out should be said in one line (" .. how .. "): " .. tostring(printed[n + 1]))
+    end
+    if label(b) ~= "Post 1 at " .. plainText(ns.Money(2500)) or b.enabled == false then
+      error("after Confirm post ran out, Post should be back (" .. how .. "): " .. label(b))
+    end
+    if count("ConfirmPostItem") ~= c0 then error("a Confirm post that ran out was confirmed (" .. how .. ")") end
+  end
   ah.PostItem, C_Timer.After, StaticPopup_Hide = keepPostItem, keepAfter2, keepHide
 
   -- (H1) auction lengths come from the game's own names for them: with 12, 24 and 48 hours, a
