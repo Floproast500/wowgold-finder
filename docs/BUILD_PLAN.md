@@ -209,8 +209,10 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
   rebuilt on it. Layout by construction: toolbar rows wrap, the lines under them chain and wrap (`ns.Wrap`,
   `ns.Stack`), lists start under them, a row's amount column fits its text; detail views hide the list's controls.
   Fullscreen (title-bar button, `/wgf full`, remembered). The harness sweeps every tab and state at 620×480 to
-  fullscreen 2560×1440 for overlaps, text cut short and tooltips too big for the screen. In-game check still to do.
-  App side to do.*
+  fullscreen 2560×1440 for overlaps, text cut short and tooltips too big for the screen. Glance, hover, click: one-line
+  rows (name, the sorted-by number, one short tag), the rest on hover, a click opens the row's details with its
+  actions as buttons; short hints with hovers. Settings: a switch for every in-game feature (47, all on by default),
+  each walked off and on by the harness. In-game check still to do. App side to do.*
 - ◐ D2 Quest times for unmeasured quests (#3); fishing pools (#8); travel times (#19).
   *All built and tested (app and addon); waits for an in-game check: flight map names and known paths, the line to
   the flight master and on after landing, quest stops moving on as objectives complete, pool loops. Quest estimates

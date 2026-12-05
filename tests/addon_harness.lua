@@ -3128,12 +3128,17 @@ step("every switch in Settings turns its feature off and on again", function()
       NOW = NOW + 1
       fire("UNIT_SPELLCAST_SUCCEEDED", "target", "Cast-probe-" .. NOW, 133)
       TARGET_GUID = nil
-      return ((ns.db.mobSpells[2000] or {}).Fireball or 0) > before
+      local recorded = ((ns.db.mobSpells[2000] or {}).Fireball or 0) > before
+      -- leave the record as it was (the app checks it later)
+      if ns.db.mobSpells[2000] then ns.db.mobSpells[2000].Fireball = before > 0 and before or nil end
+      return recorded
     end,
     recordNodes = function()
       local n = #(ns.db.mined or {})
       fire("LOOT_OPENED")
-      return #(ns.db.mined or {}) > n
+      local recorded = #(ns.db.mined or {}) > n
+      while ns.db.mined and #ns.db.mined > n do table.remove(ns.db.mined) end
+      return recorded
     end,
   }
   -- every switch has a check, every check a switch

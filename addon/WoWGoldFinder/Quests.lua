@@ -717,6 +717,8 @@ local function summaryLines(page)
     lines[#lines + 1] = string.format("Spend %s (%s of it deposits, back when things sell), make about %s.", ns.Money(t.cost + (t.deposits or 0)),
       ns.Money(t.deposits or 0), ns.Money(t.profit))
     lines[#lines + 1] = string.format("Profit within a day: %s. Play time: %s. Left over: %s.", ns.Money(t.ev24 or 0), ns.Minutes(t.play), ns.Money(t.left or 0))
+    if (t.promised or 0) > t.profit + 0.5 then lines[#lines + 1] = "If it all sells: +" .. ns.Money(t.promised) .. "." end
+    if (t.slowest or 0) > 0 then lines[#lines + 1] = "All sold within " .. ns.Hours(t.slowest) .. "." end
   end
   local c = page.choices
   if c then
@@ -892,10 +894,9 @@ local function refresh(page)
   })
   page.totals = totals
   if #chosen > 0 then
-    local all = (totals.promised or 0) > totals.profit + 0.5 and (", +" .. ns.Money(totals.promised) .. " if it all sells") or ""
-    page.summary:SetText(string.format("Spend %s now, make about |cff40ff40+%s|r (%s within a day%s) in %s of play%s; %s left over",
-      ns.Money(totals.cost + (totals.deposits or 0)), ns.Money(totals.profit), ns.Money(totals.ev24 or 0), all, ns.Minutes(totals.play),
-      totals.slowest > 0 and (", all sold within " .. ns.Hours(totals.slowest)) or "", ns.Money(totals.left or 0)))
+    -- the glance; within a day, if it all sells, how soon and what's left over are in the hover
+    page.summary:SetText(string.format("Spend %s now, make about |cff40ff40+%s|r in %s of play",
+      ns.Money(totals.cost + (totals.deposits or 0)), ns.Money(totals.profit), ns.Minutes(totals.play)))
   else
     page.summary:SetText("Nothing worth doing right now with these choices.")
   end
