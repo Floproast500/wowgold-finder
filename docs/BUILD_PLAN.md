@@ -577,6 +577,106 @@ on real data once your copy holds a few days of those records (`vendor_seen`, `l
   the model box, which has no switch, and they record nothing.
 - Decided 6 Dec: your saved kill rate (36 an hour) was reset, so kill speed is measured from your fights.
 
+## 8. Consistency audit (6 Dec, your ask: "all data displayed must be consistent with where else it is displayed")
+Seven read-only audits compared every number across the web app, the API, Data.lua and the addon on your real data
+(frozen copy, 6 Dec 08:2x), and checked values against your own in-game records. Most numbers already agree. The
+mismatches come from a few numbers worked out twice with different rules. Each fix gives a number one source, and a
+test fails if two places disagree. Notes per area: `scratchpad/consistency/findings/<area>/` (session scratchpad).
+
+**Decisions (recommendation first; ☐ until you answer):**
+- ☐ D1 Profit: expected profit (what sells in 48 h) is the number everywhere, the minimums included; "if it all
+  sells" on hover. Today the web Deals and Crafting show if-it-all-sells and the game and Plans show expected (18 of 35
+  crafts differ, some flip sign; 9 cross deals over the minimums expect a loss).
+- ☐ D2 Sell price: one rule under one label. Now: clear labels; then, after a backtest, floor the 24 h projection
+  (Linen: tooltip 15c, buyers paid 31c, cheapest 25c) and share it with patterns and flips.
+- ☐ D3 The in-game Plan is the app's Plan: task scaling ported; the AH Buy list and "Your plan: buy ≤ X" come from
+  it (today web 3 tasks for 9g 87s expected, game 5 others for 8g 24s; one Blackwater trip shared in both).
+- ☐ D4 Creature gold (your rule: estimate, then recorded kills correct it):
+  - classic 1.12 drop rates (from cMaNGOS) blended with recorded kills, rate = (50 * c * classic + n) / (50 + kills);
+    classic runs at 0.73x of Forever's recordings overall and 0.57x for elementals;
+  - creatures that drop no coin get none (99.7% agreement);
+  - reachable spawns and demand caps everywhere;
+  - a basis tag: "estimate" or "N kills".
+  - Whirlwind Shredder: 26g 32s/h now, about 4g 73s/h blended.
+- ☐ D5 Kill time from enemy HP, armour and resistances against your gear and your recorded fights. The research is
+  done and it is built after D4. Estimates are marked "~", with a switch "Kill time from enemy health and armour".
+  In-game checks, 6 Dec:
+  - out of combat the addon can read an enemy's max HP and MP and your own damage, speed, crit and hit;
+  - Bloodsail Raider (level 41) has 2,473 HP in Forever against cMaNGOS's 1,902, exactly x1.3. So the classic table
+    is the baseline times a Forever factor, set from the max HP the addon records (one factor, per type if they differ);
+  - the hand check against your 77-105 damage at 1.90 speed gives about 90 s a kill (the tooltip says 97 s).
+  Still unknown: whether the values are hidden mid-fight. The addon reads them before the pull and on the corpse.
+- ☐ D6 Required skill: the game's trainer lists, then the Forever client, then classic only up to Forever's yellow.
+  Today 13 recipes you know at 109 read 110-130, and 358 item views disagree with Crafting.
+- ☐ D7 Own materials: use what you own first, buy the rest. Batch size: the one with the best total.
+- ☐ D8 Gathering:
+  - the calibration counts minutes played, skips idle quests and runs per profession (today x0.31 makes the
+    Alterac loop about 1g/h in the Plan against 3g 26s on the Gathering tab);
+  - forever-db node chances fill items gathering.json misses (Arcane Crystal on Small Thorium);
+  - empty visits are weighed by how likely a node was.
+- ☐ D9 Quests:
+  - a measured time counts from 3 runs and is never below the fights alone;
+  - quest XP/h includes the quest's own kills;
+  - objective counts come from the quest text;
+  - no estimate for escort or dungeon quests;
+  - the addon saves completed quests so the app hides them too.
+- ☐ D10 Party: one party skinning rule everywhere; party crafts skip materials another task already buys; a recipe
+  counts if any member knows it.
+- ☐ D11 Character: the newest wins per field, so skills and level never go down. Today the hourly Blizzard check
+  turns Mining 183 into 175 until /reload. XP and kill speed are kept per character.
+- ☐ D12 Materials you add by hand in My Character stay until the addon sees that item in your bags.
+
+**Bugs, fixed without a decision:**
+- Prices:
+  - gear with random suffixes is looked up by its variant in game (249 of 251 Market rows showed another variant);
+  - daily candles stop counting your own buys;
+  - "buyers paid" only where someone bought;
+  - the tooltip's Blackwater line respects "nobody bought";
+  - the AH Sell view at Blackwater uses Blackwater's price and 15% cut (Thug Shirt: 96s posted against 2g 45s);
+  - alerts keep their house;
+  - the addon's live value is trimmed like the app's;
+  - copper rounded the same everywhere.
+- Deals and Plan:
+  - one argument gives cross tasks the real Blackwater trip;
+  - scaled tasks are no longer one short;
+  - return per day is recomputed;
+  - "+-" is gone;
+  - the cross minimum return is checked on the final row;
+  - "(big deposits)" only where it's true;
+  - raw step names gone.
+- Crafting:
+  - Coming up isn't emptied by "Known recipes only";
+  - Max crafts in game uses the same deposit risk as the app;
+  - tooltip craft lines follow the Crafting tab's minimums;
+  - in-game merchant prices count.
+- Gathering:
+  - the addon gets solo and party routes;
+  - a party member who can't mine doesn't speed the loop;
+  - the next unlock and its best zone are worked out once;
+  - spot counts are the reachable ones;
+  - the in-game Plan follows Competition;
+  - trainers are sorted the same way.
+- Creatures and XP:
+  - one valuation for the Gold list, the XP list, Enemies, tooltips and quests;
+  - one skinning value;
+  - opened container value, but only what your class can open;
+  - rested XP and "level in" worked out right (your example: ~4h shown, about 6.5h true; kills to level 102 shown,
+    184 true);
+  - quest kills use the creature's own spawns (fixes 5c5e781's walk: still +16%);
+  - one XP rounding;
+  - HP and MP in the creature view (cMaNGOS, then what the addon reads in game).
+- Character and status:
+  - snapshots counted by hour;
+  - gold in copper;
+  - one price-age rule;
+  - "measured" from 10 kills on the web too;
+  - the quest record text says what the calibration uses;
+  - one time format ("1h 60m" gone).
+
+**Build:** six builders by area: creatures and XP; prices; deals and Plan; crafting; gathering; character, quests
+and travel. Then the kill-time model, then one release (1.13.0). Each builder adds the cross-surface test for its
+numbers, gets the full suite green and does a real-data check, and I merge in order.
+
 ## Standing rules
 - Python stdlib only; tests import `_isolate` first and never touch `data/`.
 - Never ship or commit the API key or `config.json`.
