@@ -337,9 +337,10 @@ def retract_reposted(prev_lots, now, prev_ids):
     return out
 
 
-def _anchor(db, region, house):
+def _anchor(db, region, house, ts):
     """The cheapest reference for each item at the other tracked auction houses: its latest
-    market value, its cheapest listing right now, or what buyers paid there in the last day."""
+    market value, its cheapest listing right now, or what buyers paid there in the day before
+    ts (the snapshot's time, so replaying the same hours later gives the same sales)."""
     anchor = {}
 
     def take(key, v):
@@ -353,7 +354,7 @@ def _anchor(db, region, house):
     for key, ask in db.rows("SELECT item_key, MIN(unit_price) FROM listings WHERE region=? AND house_id<>? "
                             "GROUP BY item_key", (region, house)):
         take(key, ask)
-    since = int(time.time()) - 86400
+    since = int(ts) - 86400
     for key, u, v in db.rows("SELECT item_key, SUM(units), SUM(value) FROM sales WHERE region=? AND house_id<>? "
                              "AND ts>=? GROUP BY item_key", (region, house, since)):
         if u:
@@ -384,7 +385,7 @@ def ingest(db, region, house, feed, ts, parsed, keep=()):
             "WHERE region=? AND house_id=? AND feed=?", (region, house, feed))]
         vendor = {r[0]: r[1] for r in db.rows("SELECT id, sell_price FROM items")}
         lots = []
-        sold = infer_sales(prev, parsed, feed, coverage, _anchor(db, region, house), vendor, lots)
+        sold = infer_sales(prev, parsed, feed, coverage, _anchor(db, region, house, ts), vendor, lots)
         survival = survival_counts(prev, parsed, coverage)
         # sales booked last hour whose goods came back this hour were cancellations
         retract = retract_reposted([tuple(x) for x in (db.kv_get(f"vanished:{region}:{house}:{feed}") or [])],

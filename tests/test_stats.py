@@ -130,6 +130,32 @@ class WhatCountsAsASale(unittest.TestCase):
                         stacks + [(100, 3464, "3464", 4563, 43, "VERY_LONG"), (101, 3464, "3464", 4408, 43, "VERY_LONG")])
         self.assertEqual(db.scalar("SELECT COALESCE(SUM(units), 0) FROM sales"), 0)  # taken back
 
+    def test_replaying_the_same_hours_later_gives_the_same_sales(self):
+        """The anchor's "what buyers paid at another house in the last day" counts back from the
+        snapshot's own time, not the clock: the same hours replayed a week later give the same sales."""
+        from unittest import mock
+        base = 1_765_000_800  # a fixed hour
+        lone = [(1, 600, "600", 1, 500_000, "VERY_LONG")]  # 50g lone gear, vendor price 1s: needs an anchor
+
+        def replay(clock):
+            db = temp_db()
+            db.x("INSERT INTO items (id, name, sell_price, source, fetched_at) VALUES (600, 'Gear', 100, 'forever', 0)")
+            # another house sold it at 40g two hours before the first snapshot
+            db.x("INSERT INTO sales VALUES ('us', 111, 'items', '600', ?, 1, 400000, 1)", (base - 7200,))
+            with mock.patch("wowgold.auctions.time.time", return_value=clock):
+                auctions.ingest(db, "us", 116, "items", base, lone)
+                anchor = auctions._anchor(db, "us", 116, base + 3600)
+                auctions.ingest(db, "us", 116, "items", base + 3600, [])  # it vanished: sold, thanks to the anchor
+            return anchor, db.q("SELECT house_id, feed, item_key, ts, units, value, auctions FROM sales "
+                                "WHERE house_id=116 ORDER BY ts, item_key")
+
+        now = replay(base + 3700)
+        later = replay(base + 7 * 86400)
+        self.assertEqual(now[0], {"600": 400_000})
+        self.assertEqual([tuple(r) for r in now[1]], [(116, "items", "600", base + 3600, 1, 500_000, 1)])
+        self.assertEqual(later[0], now[0])
+        self.assertEqual([tuple(r) for r in later[1]], [tuple(r) for r in now[1]])
+
 
 class VendorValue(unittest.TestCase):
     def test_items_vendors_wont_buy_are_never_vendor_flips(self):
