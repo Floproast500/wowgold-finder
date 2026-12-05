@@ -71,7 +71,11 @@ assets are:
 ### 1c. Run the installer (unattended)
 
 Installer options: `--yes` (ask nothing), `--wow-dir DIR`, `--no-addon`, `--no-desktop`, `--no-start`,
-`--prefix DIR`, `--uninstall`, `--purge`.
+`--no-prices` (don't download the past 7 days of prices now), `--no-background` (don't switch on background
+collection), `--prefix DIR`, `--uninstall`, `--purge`.
+
+The installer asks nothing when it finds WoW. A new install downloads the past 7 days of shared prices and
+switches on background collection.
 
 **Windows** (no admin rights needed): unzip the windows-installer zip, then from inside the unzipped folder run the
 bundled Python directly. `Install.bat` ends with a `pause`, which would block you.
@@ -138,6 +142,8 @@ Walk the user through these in order and tick each one off. Items marked (you) y
     region to choose.
   - Factions are Horde and Alliance.
   - If the addon has already seen the character, both are pre-filled.
+  - If the user tells you their ruleset and faction, you can save them yourself:
+    `POST /api/settings {"ruleset":1,"faction":"horde"}` (ruleset 1 is PvP), then `{"setup_done":true}`.
 - [ ] **(user)** Blizzard API key. It's optional but recommended: it gives the user's own price check every hour.
   Without it, the shared prices fill in (PvP only).
   1. Go to <https://develop.battle.net/access/clients> and log in with the Battle.net account.
@@ -184,7 +190,7 @@ Its tabs, the same in the web app and the addon:
 
 | Tab | What it shows |
 |---|---|
-| **Plan** | The best tasks for the gold you have. Rank by return on gold (default), profit per hour, or quickest gold. Plan for you alone or your party. Accepted tasks become in-game quests with a tracker. |
+| **Plan** | The best tasks for the gold you have. Rank by return on gold (default), profit per hour, or quickest gold. Plan for you alone or your party. Accepted tasks become in-game quests with a tracker. In game, the title bar shows this session's gold and gold an hour. |
 | **Deals** | Flips; Sell to vendor / Buy from vendor; Cross-AH trades (same faction only on PvP); disenchanting; the cheapest Merchant's Favor per Waylaid Crate; Craftsman's Writs. |
 | **Crafting** | Profitable crafts for the player's skill, what unlocks next, skill-up colours, and recipes still to learn. Filters (minimum profit and return, most crafts, known recipes only, how to value own materials) sit on the tab. |
 | **Gathering** | Mining, Herbalism, Skinning and Fishing: the best zones and routes for the player's skill, the next unlock, and trainers. |
@@ -216,6 +222,8 @@ Addons have no internet, so they exchange files:
   and 400 days daily.
 - **Gaps:** any hour missing in the last 7 days (PC off, no key) is filled from the feed.
 - **No key:** every hour comes from the feed.
+- **Switch:** Settings → Shared prices (on by default; `POST /api/feed {"on":false}` turns it off). The app checks
+  the feed at :13, :33 and :53 past each hour.
 - Clients only read the feed; nothing is uploaded. Auction data © Blizzard Entertainment.
 
 ### In game
@@ -255,6 +263,8 @@ Addons have no internet, so they exchange files:
 | `POST /api/import-character` `{"name","surname"}` | import the character (needs the key) |
 | `POST /api/addon` `{"action":"path"/"install"/"uninstall"/"sync"}` | the in-game addon |
 | `POST /api/background` `{"on":true/false}` | background collection |
+| `POST /api/feed` `{"on":true/false}` | the shared prices |
+| `GET /api/chart?key=&house=&tf=` | an item's candles (tf: auto, 1h, 3h, 12h, 1d, 3d, 1w) |
 | `POST /api/settings` | profile settings |
 | `GET /api/update`, `POST /api/update` | check for an update and install it |
 | `POST /api/app` `{"action":"restart"/"quit"}` | restart or quit the app |
