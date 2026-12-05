@@ -404,6 +404,25 @@ the big tables.
   - The character key survives an empty realm name.
   - Warn on `SAVED_VARIABLES_TOO_LARGE`.
 
+- ☑ H1–H4 merged 5 Dec (9f0ca1c).
+- H5 Follow-ups the H builder proposed (best practice, so taken):
+  - Hide Blizzard's post-error popup when the error is ours.
+  - A Confirm post that times out says so.
+  - An over-limit refusal searches again.
+  - Half-received party quests are dropped after a minute.
+  - Party surnames get the same empty-realm fallback.
+  - The Sell row shows the whole-silver price Post will use (F's row text).
+- In-game checks for the 1.12 notes:
+  - `SupportsCopperValues` and the AUCTION_DURATION strings.
+  - A copper-priced gear post through Blizzard's Sell tab.
+  - The post warning: Blizzard's popup flashes and closes, then Confirm post.
+  - `/console taintLog 1` and a Post: no "action failed".
+  - A COMMODITY_PRICE_UPDATED logger and a multi-price buy.
+  - QueryOwnedAuctions from a timer (is buyoutAmount per unit?).
+  - In a party: InChatMessagingLockdown in the world and a dungeon; 12 SendAddonMessage results; loadDeprecationFallbacks.
+  - The UnitFullName realm, GetRealmName and the CHAT_MSG_ADDON sender format.
+  - COMMODITY_PURCHASED and ITEM_PURCHASED fire on buys.
+
 **I. New users: keyless, nothing to set up** (roadmap research)
 - I1 Snapshot hygiene:
   - Strip `update_check`, `update_result`, `flights`, `prof_caps` and `party_roster_tried` (other players' names)
