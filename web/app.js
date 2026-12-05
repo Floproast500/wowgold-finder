@@ -472,7 +472,7 @@ function renderStatus() {
     $('#key-steps').open = !st.has_credentials;
   }
   renderBackground(st.background);
-  renderFeed(st.feed);
+  renderFeed(st.mode === 'server' ? null : st.feed);
   renderAddon(st.addon);
   renderUpdate(st.update);
   document.body.classList.toggle('remote', !!st.remote_session);

@@ -366,6 +366,9 @@ def build_base(store, assets, region, ruleset, client, now, work, snapshot_dir, 
     for hour in sorted(hours):
         if hour + 3600 <= start:
             continue
+        if time.time() > deadline - 60:  # a real hour takes about 4 s: a base made from scratch
+            log("base: out of time; the next one replays the rest")  # can't finish in one run
+            break
         last = {(h, f): db.scalar("SELECT MAX(ts) FROM snapshots WHERE region=? AND house_id=? AND feed=?",
                                   (region, h, f)) or 0 for h in houses for f in auctions.FEEDS}
         if all(v >= hour + 3600 for v in last.values()):

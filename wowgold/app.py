@@ -210,16 +210,16 @@ class App:
         return cb
 
     def refresh(self):
-        """Fill any gaps from the shared prices, download new auction snapshots for every tracked
-        house (with an API key), then make sure the game data (professions, recipes, item
-        names/prices) needed to analyse them exists."""
+        """Download new auction snapshots for every tracked house, then make sure the game data
+        (professions, recipes, item names/prices) needed to analyse them exists. Without an API
+        key, the shared prices are the only source: this checks them instead (with a key they are
+        checked at :13, :33 and :53, and only fill gaps)."""
         tracked = self.tracked()
         profiles = self.active_profiles()
         keep = {k for prof in profiles for k in prof["watchlist"]}
         cid, secret = config.credentials()
-        self.sync_feed(tracked, keep, has_key=bool(cid and secret))  # catch up first, then check Blizzard
         if not (cid and secret):
-            # no key: the shared prices are the only source (refresh skips Blizzard)
+            self.sync_feed(tracked, keep, has_key=False)
             self.after_new_data(tracked)
             return
         for region, houses in sorted(tracked.items()):

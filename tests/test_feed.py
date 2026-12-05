@@ -195,6 +195,22 @@ class HourFiles(unittest.TestCase):
                                    (hour[4][c][0],)), 3600)
 
 
+    def test_snapshots_never_carry_this_copys_shared_state(self):
+        from wowgold import snapshot
+        db = DB(S["tmp"] / "kv.db")
+        feed.set_enabled(db, False)
+        db.kv_set(feed.K_STATE, {"ok_at": 1})
+        db.kv_set("listings_ts:us:111:items", 5)
+        snapshot.make(S["tmp"] / "kv.db", S["tmp"] / "kv-snap", log=lambda m: None, preset=0)
+        snapshot.restore_if_missing(S["tmp"] / "kv-restored.db", S["tmp"] / "kv-snap", log=lambda m: None)
+        con = sqlite3.connect(str(S["tmp"] / "kv-restored.db"))
+        try:
+            self.assertEqual([r[0] for r in con.execute("SELECT key FROM kv WHERE key LIKE 'shared:%'")], [])
+            self.assertEqual(con.execute("SELECT value FROM kv WHERE key='listings_ts:us:111:items'").fetchone(), ("5",))
+        finally:
+            con.close()
+
+
 class Collector(unittest.TestCase):
     def test_runs_publish_new_hours_and_one_base(self):
         self.assertEqual(S["run1"]["uploaded"], [name_at(NOW1)])

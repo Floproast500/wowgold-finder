@@ -228,6 +228,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(500, {"error": f"Couldn't change the background setting: {e}"})
                 return self._send(200, {"background": st})
             if route == ("POST", "/api/feed"):  # Settings: the shared prices on or off
+                if self.server_mode:
+                    return self._send(403, {"error": "Only available in the desktop version."})
                 feed.set_enabled(app.db, bool(body.get("on")))
                 if body.get("on"):
                     app.next_feed_at = 0  # check right away

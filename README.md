@@ -55,6 +55,7 @@ The installer:
 - installs the app for your user (Windows: `%LOCALAPPDATA%\Programs\WoW Gold Finder`; Linux: `~/.local/share/wowgold-finder`). No admin rights are needed, and Python comes included.
 - adds shortcuts: the Start menu and the desktop on Windows; the app menu and a `wowgold-finder` command on Linux.
 - **installs the in-game addon**: it looks for WoW: Forever by itself (the Battle.net install location, the usual folders, and Wine/Proton/Lutris/Bottles prefixes on Linux). If it can't find it, or you say no, it asks for the folder: type or paste it, or pick it in a window. Choose the `_forever_` folder inside your World of Warcraft folder; the World of Warcraft folder itself works too. Leave it empty to skip the addon. Options for scripts: `--wow-dir DIR`, `--no-addon`, `--yes`.
+- **downloads the past 7 days of prices** (the shared prices), so the app has them on its first start (`--no-prices` skips it; the app then gets them itself).
 - adds an uninstaller: Windows Settings → Apps → WoW Gold Finder; on Linux `wowgold-finder-uninstall`.
 
 Prefer not to install? The Windows zip also runs straight from its folder (double-click **`WoWGold.bat`**), and so does the Linux `…-linux-x64.tar.gz` (run **`./WoWGold.sh`**). Keep the folder somewhere you can write to (not *Program Files*).
