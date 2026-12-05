@@ -1505,6 +1505,15 @@ step("price chart", function()
   if not ns.RangeText(r.newest + 600):find("prices") or ns.RangeText(r.newest + 600):find("not live") then error("fresh data should not say 'not live'") end
   if not ns.RangeText(r.newest + 5 * 86400):find("not live") then error("old data must say 'not live'") end
   if #ns.RangeLines(r.newest) < 3 then error("range tooltip too short") end
+  -- the shared prices' newest hour shows on hover (E3), and not when they're off
+  local was = r.shared
+  r.shared = r.newest
+  local said = false
+  for _, l in ipairs(ns.RangeLines(r.newest)) do said = said or (l:find("^Shared prices: last hour %d%d:%d%d$") ~= nil) end
+  if not said then error("the range tooltip should say the shared prices' last hour") end
+  r.shared = nil
+  for _, l in ipairs(ns.RangeLines(r.newest)) do if l:find("Shared prices") then error("shared prices off: no line") end end
+  r.shared = was
 end)
 
 step("quest stops, fishing pools, flight paths (D2)", function()

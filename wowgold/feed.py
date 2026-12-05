@@ -698,7 +698,10 @@ def merge_static(db, path):
 
 def bundled_bases(folder=None):
     """Bases that came with a package (the offline fallback): {(region, ruleset): newest path}."""
-    folder = Path(folder or os.environ.get("WOWGOLD_FEED_BUNDLE") or config.ROOT / "snapshot" / "feed")
+    env = os.environ.get("WOWGOLD_FEED_BUNDLE")
+    if folder is None and env == "":
+        return {}  # switched off (tests)
+    folder = Path(folder or env or config.ROOT / "snapshot" / "feed")
     out = {}
     for p in sorted(folder.glob("base-*.db.xz")) if folder.is_dir() else ():
         n = parse(p.name)

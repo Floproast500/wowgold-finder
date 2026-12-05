@@ -21,7 +21,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import addon, config, papertrade, remote, service, updater
+from . import addon, config, feed, papertrade, remote, service, updater
 from .app import App
 from .blizzard import ApiError, BlizzardClient
 from .version import VERSION  # noqa: F401  (also read by tools and the installer)
@@ -227,6 +227,11 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:  # noqa: BLE001 - shown in the UI
                     return self._send(500, {"error": f"Couldn't change the background setting: {e}"})
                 return self._send(200, {"background": st})
+            if route == ("POST", "/api/feed"):  # Settings: the shared prices on or off
+                feed.set_enabled(app.db, bool(body.get("on")))
+                if body.get("on"):
+                    app.next_feed_at = 0  # check right away
+                return self._send(200, {"feed": feed.status(app.db, app.profile(user))})
             if route == ("POST", "/api/app"):
                 action = body.get("action")
                 if self.server_mode or action not in ("restart", "quit"):

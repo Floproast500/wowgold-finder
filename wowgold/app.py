@@ -12,9 +12,9 @@ import time
 import traceback
 import urllib.parse
 
-from . import (addon, alerts, analysis, auctions, bestiary, config, containers, farming, foreverdb, gathering,
-               papertrade, planner, questtime, service, snapshot, staticdata, terrain, travel, trends, updater,
-               world)
+from . import (addon, alerts, analysis, auctions, bestiary, config, containers, farming, feed, foreverdb,
+               gathering, papertrade, planner, questtime, service, snapshot, staticdata, terrain, travel, trends,
+               updater, world)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -69,6 +69,7 @@ class App:
         self.pending_refresh = False
         self.last_addon_check = 0
         self.last_open_check = 0
+        self.next_feed_at = 0  # the shared prices: checked right after startup, then at :13, :33 and :53
         self.pending_update = False
         self.restart_hook = None  # set by the server: restarts the app into new code
         self._stop = threading.Event()
@@ -207,10 +208,18 @@ class App:
         return cb
 
     def refresh(self):
-        """Download new auction snapshots for every tracked house, then make sure the
-        game data (professions, recipes, item names/prices) needed to analyse them exists."""
+        """Fill any gaps from the shared prices, download new auction snapshots for every tracked
+        house (with an API key), then make sure the game data (professions, recipes, item
+        names/prices) needed to analyse them exists."""
         tracked = self.tracked()
         profiles = self.active_profiles()
+        keep = {k for prof in profiles for k in prof["watchlist"]}
+        cid, secret = config.credentials()
+        self.sync_feed(tracked, keep, has_key=bool(cid and secret))  # catch up first, then check Blizzard
+        if not (cid and secret):
+            # no key: the shared prices are the only source (refresh skips Blizzard)
+            self.after_new_data(tracked)
+            return
         for region, houses in sorted(tracked.items()):
             client = self.client(region)
             self.job.update(message=f"Checking {region.upper()} auction houses", done=0, total=0)
@@ -224,7 +233,6 @@ class App:
             except ApiError as e:
                 if e.status in (401, 403):
                     raise
-            keep = {k for prof in profiles for k in prof["watchlist"]}
             for rs, hid in sorted(houses):
                 auctions.refresh_house(client, self.db, region, rs, hid, keep=keep,
                                        progress=lambda msg: self.job.update(message=msg, done=0, total=0))
@@ -246,12 +254,47 @@ class App:
         if staticdata.missing_item_ids(self.db, ids):
             staticdata.sync_items(client, self.db, ids, progress=self._progress("Looking up item names & vendor prices"))
         self.db.kv_set("last_refresh", int(time.time()))
-        auctions.apply_own_buys(self.db)  # your purchases the addon saved aren't other people's demand
         try:
             self.update_characters()
         except Exception:  # noqa: BLE001 - never let this stop price collection
             traceback.print_exc()
-        self.sync_terrain()
+        self.after_new_data(tracked)
+
+    def sync_feed(self, tracked=None, keep=None, has_key=None):
+        """Fill hours of the past 7 days this copy lacks from the shared prices (when they're on).
+        -> snapshots added. Never raises: the status shows what went wrong."""
+        if not feed.enabled(self.db):
+            return 0
+        tracked = self.tracked() if tracked is None else tracked
+        if keep is None:
+            keep = {k for prof in self.active_profiles() for k in prof["watchlist"]}
+        if has_key is None:
+            has_key = all(config.credentials())
+        self.job.update(message="Shared prices: checking for new hours", done=0, total=0)
+        try:
+            added = feed.sync(self.db, tracked, keep=keep, has_key=has_key,
+                              progress=lambda msg: self.job.update(message=msg, done=0, total=0))
+        except Exception:  # noqa: BLE001 - feed.sync records its own errors; never stop the refresh
+            traceback.print_exc()
+            return 0
+        if added:
+            self._unsaved = None  # a new install's region and ruleset can now come from these prices
+        if not has_key and (feed.status(self.db).get("ok_at") or 0) >= time.time() - 600:
+            self.db.kv_set("last_refresh", int(time.time()))  # without a key, this was the check
+        return added
+
+    def refresh_feed(self):
+        """At :13, :33 and :53: the shared prices only (your own key's checks run on their own times)."""
+        tracked = self.tracked()
+        if self.sync_feed(tracked):
+            self.after_new_data(tracked)
+
+    def after_new_data(self, tracked):
+        """After new auction data: your own purchases out of the sales, terrain, and (only when new
+        snapshots arrived) alerts, paper trades and the addon's data."""
+        auctions.apply_own_buys(self.db)  # your purchases the addon saved aren't other people's demand
+        if all(config.credentials()):
+            self.sync_terrain()
         stamp = json.dumps({f"{r}:{h}": self._snapshot_ts(r, h) for r, hs in tracked.items() for _rs, h in hs})
         if stamp != self.db.kv_get("alerts_stamp"):  # only when new auction data arrived
             self.job.update(message="Checking alerts and patterns", done=0, total=0)
@@ -508,10 +551,15 @@ class App:
             if time.time() - self.last_addon_check >= ADDON_CHECK_SECONDS:
                 self.last_addon_check = time.time()
                 self.sync_addon(import_first=True)
+            # the shared prices: right after startup (a new install gets the past 7 days), then at
+            # :13, :33 and :53, after the feed has published the hour
+            if feed.enabled(self.db) and time.time() >= self.next_feed_at:
+                if self.start("Checking shared prices", self.refresh_feed):
+                    self.next_feed_at = feed.next_slot()
             if not cid or not secret:
                 # no Blizzard login yet: keep the game data that needs none current (checked hourly)
-                if time.time() - self.last_open_check >= OPEN_DATA_CHECK_SECONDS:
-                    self.last_open_check = time.time()
+                if time.time() - self.last_open_check >= OPEN_DATA_CHECK_SECONDS and not self.job.state["running"]:
+                    self.last_open_check = time.time()  # (not while the shared prices download: next tick)
                     try:
                         due = any(self.open_data_due())
                     except Exception:  # noqa: BLE001 - checked again next hour
@@ -527,7 +575,8 @@ class App:
                 due = self.last_auto + config.REFRESH_MINUTES * 60
             if time.time() >= due:
                 self.last_auto = time.time()
-                self.start("Checking for new auction data", self.refresh)
+                if not self.start("Checking for new auction data", self.refresh):
+                    self.pending_refresh = True  # right after the running job (e.g. the shared prices)
 
     # ---- cached analyses ---------------------------------------------------------------
     def _snapshot_ts(self, region, house):
@@ -593,7 +642,13 @@ class App:
         return {"filter": p.get("date_range") or {"preset": "all"}, "from": lo, "to": hi, "newest": newest,
                 "age_s": int(age) if age is not None else None,
                 "live": age is not None and age < config.LIVE_SECONDS,
-                "listings_ts": newest, "houses": houses, "source": "Blizzard auction house API"}
+                "listings_ts": newest, "houses": houses, "source": "Blizzard auction house API",
+                "shared": self.shared_newest(p)}
+
+    def shared_newest(self, p):
+        """The newest hour the shared prices have for your ruleset, or None (off, or not covered)."""
+        st = feed.status(self.db, p)
+        return st["newest"] if st["on"] and st["covered"] else None
 
     def market(self, p, house_label):
         hid = config.houses_for(p, other=True)[house_label]
@@ -1414,10 +1469,10 @@ class App:
         download_errors = []
         names = self.house_names(p)
         for label, hid in houses.items():
-            for feed in auctions.FEEDS:
-                h = self.db.kv_get(f"feed:{p['region']}:{hid}:{feed}") or {}
+            for chain in auctions.FEEDS:
+                h = self.db.kv_get(f"feed:{p['region']}:{hid}:{chain}") or {}
                 if h.get("error") and (h.get("error_at", 0) > h.get("ok_at", 0)):
-                    download_errors.append({"house": names.get(label, label), "feed": feed, "error": str(h["error"]),
+                    download_errors.append({"house": names.get(label, label), "feed": chain, "error": str(h["error"]),
                                             "at": h.get("error_at")})
         if p["ruleset"] not in live_ids:
             warnings.append(f"The {config.RULESETS.get(p['ruleset'], 'chosen')} ruleset isn't live in this "
@@ -1456,4 +1511,5 @@ class App:
             "regions": config.REGIONS,
             "now": int(time.time()),
             "data_range": self.provenance(p),
+            "feed": feed.status(self.db, p),
         }
