@@ -67,7 +67,7 @@ end
 -------------------------------------------------------------------------------
 -- the detail view
 -------------------------------------------------------------------------------
-local SRC = { rec = "recorded", few = "few kills", db = "classic data" }
+local SRC = { rec = "recorded", few = "few kills", db = "classic data", own = "addon records" }
 
 local function showDetail(page, npc)
   local m = ns.Mob(npc)

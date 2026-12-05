@@ -1190,7 +1190,7 @@ async function loadBestiary(force) {
     empty: d.has_data === false ? 'No creature data yet (forever-db downloads on the next refresh).' : 'No creature matches these filters.',
   });
 }
-const SRC_LABEL = { rec: ['recorded', 'WoW: Forever kill recordings (20+ kills)'], few: ['few kills', 'WoW: Forever recordings of fewer than 20 kills'], db: ['classic', '1.12 server databases (no Forever recordings yet)'] };
+const SRC_LABEL = { rec: ['recorded', 'WoW: Forever kill recordings (20+ kills)'], few: ['few kills', 'WoW: Forever recordings of fewer than 20 kills'], db: ['classic', '1.12 server databases (no Forever recordings yet)'], own: ['addon', 'Looted in WoW: Forever, recorded by the Gold Finder addon'] };
 /* ---------- arbitrage ---------- */
 async function loadArbitrage(force) {
   const d = await cached('arbitrage', 'arbitrage', force);
@@ -2709,7 +2709,8 @@ function craftReagents(r) {
 function craftExpand(r) {
   const notes = [
     r.raw_value ? `<div class="note-line">${icon('gold')}<span>Selling these materials raw would net about ${money(r.raw_value)} per craft; crafting turns them into ${money(r.value)} (${r.vs_raw >= 0 ? `<span class="up">${money(r.vs_raw)} more</span>` : `<span class="down">${money(-r.vs_raw)} less</span>`}).</span></div>` : '',
-    r.teach_item ? `<div class="note-line">${icon('learn')}<span>Learned from <span class="item q-${esc(r.teach_item.quality)}" data-item="${esc(String(r.teach_item.item_id))}">${esc(r.teach_item.name)}</span>${r.teach_item.price ? ` (on the auction house from ${money(r.teach_item.price)})` : ''}. Check you know this recipe before buying reagents.</span></div>` : '',
+    r.teach_item ? `<div class="note-line">${icon('learn')}<span>Learned from <span class="item q-${esc(r.teach_item.quality)}" data-item="${esc(String(r.teach_item.item_id))}">${esc(r.teach_item.name)}</span>${r.teach_item.price ? ` (on the auction house from ${money(r.teach_item.price)})` : ''}.${r.teach_item.where ? ` ${esc(r.teach_item.where)}.` : ''} Check you know this recipe before buying reagents.</span></div>`
+      : r.learn ? `<div class="note-line">${icon('learn')}<span>${esc(r.learn)}.${r.learn === 'Not on Forever' ? ' No trainer or recipe teaches it on WoW: Forever.' : ''}</span></div>` : '',
     r.station ? `<div class="note-line">${icon('craft')}<span>Needs a <b>${esc(r.station)}</b> nearby.</span></div>` : '',
     r.cooldown_h ? `<div class="note-line">${icon('time')}<span>${r.cooldown_h}h cooldown${r.cooldown_group ? `, shared with other ${esc(r.cooldown_group)} recipes` : ''}: one craft per cooldown.</span></div>` : '',
   ].join('');

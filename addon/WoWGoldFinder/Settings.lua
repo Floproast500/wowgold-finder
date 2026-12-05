@@ -259,6 +259,10 @@ local ADVANCED_SWITCHES = {
     own("recordMoves", "Record enemy moves", "Remembers the moves enemies use (for their tooltips).", true),
     feature("recordCreatures", "Record enemy levels", "Remembers each enemy's level and elite or rare mark, for the ones the app has no data on."),
     feature("recordNodes", "Record nodes you gather", "Remembers where you gathered, so routes skip empty spots."),
+    feature("recordLoot", "Record what enemies drop", "Counts what enemies drop, for the ones the app has no loot data on."),
+    feature("recordRecipes", "Read the recipes you know", "Reads them when a profession window opens, so Crafting lists only those."),
+    feature("recordTrainers", "Record trainer lists", "Remembers what profession trainers teach, at what skill and cost."),
+    feature("recordVendors", "Record merchant lists", "Remembers what merchants sell and for how much."),
   } },
 }
 -- every switch, for the harness and /wgf: {key, label, hover, get, set, page}

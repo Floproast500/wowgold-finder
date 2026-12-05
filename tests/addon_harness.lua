@@ -198,6 +198,7 @@ function CombatLogGetCurrentEventInfo() fail("called CombatLogGetCurrentEventInf
 function UnitGUID(u)
   if u == "player" then return "Player-1-00000001" end
   if u == "target" then return TARGET_GUID end
+  if u == "npc" then return NPC_GUID end
   return nil
 end
 function UnitIsDead(u) return u == "target" and TARGET_DEAD or false end
@@ -525,8 +526,34 @@ step("crafting tab", function()
   for _, e in ipairs(ns.CraftRows("now", {}, {}, true)) do
     if e.task == now[1].task then error("known-recipes setting ignored in game") end
   end
+  -- where a recipe you don't know is learned (I5): on hover only, no new tag on the row
+  ns.db.appSettings = { use_known_recipes = false, ts = time() + 1 }
+  local function tipOf(task)
+    ns.RefreshOpen()
+    for _, row in ipairs(page.list.rows) do
+      local text = table.concat(row.tip or {}, "\n")
+      if text:find(task.recipe, 1, true) then return text, row end
+    end
+    error("no row for " .. task.recipe)
+  end
+  local t1, keepLearn = now[1].task, now[1].task.learn
+  t1.how = "From a trainer at 125"
+  local text, row = tipOf(t1)
+  if not text:find("From a trainer at 125.", 1, true) or text:find("learn it from your trainer", 1, true) then
+    error("learn label in the hover: " .. text) end
+  for _, k in ipairs({ "left", "right", "badge", "sub" }) do
+    local v = row[k]
+    v = type(v) == "table" and (v.text or "") or tostring(v or "")
+    if v:find("trainer at 125", 1, true) then error("the learn label belongs in the hover, not on the row (" .. k .. ")") end
+  end
+  t1.how = "Not on Forever"
+  if not tipOf(t1):find("Not on Forever: no trainer or recipe teaches it here.", 1, true) then error("not on Forever hover") end
+  t1.how, t1.learn = nil, { item = 2589, price = 0, where = "Drops from Defias Thug (0.3%)" }
+  if not tipOf(t1):find("Drops from Defias Thug (0.3%)", 1, true) then error("where the recipe item comes from") end
+  t1.learn = keepLearn
   ns.db.appSettings = keepApp
   now[1].task.known = keepKnown
+  ns.RefreshOpen()
   ns.Accept(now[1].task)
   if not ns.db.quests[now[1].task.id] then error("craft quest not accepted") end
   ns.Finish(now[1].task.id, true)
@@ -1867,6 +1894,97 @@ step("forever-db extras: quest gold and turn-ins, zones, mailboxes, containers, 
   local about = ns.main.pages.settings.about:GetText() or ""
   ns.db.updateOps = keepOps
   if not about:find("forever-db build 2026-12-01", 1, true) then error("about: " .. about) end
+end)
+
+-- what the game's windows show (recipes you know, trainer and merchant lists) and what enemies drop
+LOOT = nil  -- the loot window: {{item link or nil for money, corpse guid, another corpse's guid...}}
+GetNumLootItems = function() return LOOT and #LOOT or 0 end
+GetLootSlotLink = function(slot) return LOOT and LOOT[slot] and LOOT[slot][1] or nil end
+local nodeSource = GetLootSourceInfo
+GetLootSourceInfo = function(slot)
+  if not LOOT then return nodeSource(slot) end
+  local out = {}
+  for k = 2, #LOOT[slot] do out[#out + 1] = LOOT[slot][k]; out[#out + 1] = 1 end
+  return unpack(out)
+end
+C_TradeSkillUI = {
+  GetAllRecipeIDs = function() return { 8324, 6848, 6599 } end,  -- Smelt Copper, Tin (known) and Silver
+  GetRecipeInfo = function(id) return { recipeID = id, learned = id ~= 6599 } end,
+  GetBaseProfessionInfo = function() return { professionID = 186 } end,
+  IsTradeSkillLinked = function() return LINKED end,
+}
+-- a mining trainer: the window shows only what you can learn now (the filter you left it on)
+TRAINER = { { "Smelt Silver", "unavailable", 100, 500, 2842 }, { "Smelt Tin", "used", 50, 50, 3576 },
+            { "Journeyman Mining", "available", 50, 500 } }
+SERVICE_FILTER = { available = true, unavailable = false, used = false }
+local function shown()
+  local out = {}
+  for _, s in ipairs(TRAINER) do if SERVICE_FILTER[s[2]] then out[#out + 1] = s end end
+  return out
+end
+IsTradeskillTrainer = function() return true end
+GetNumTrainerServices = function() return #shown() end
+GetTrainerServiceInfo = function(i) local s = shown()[i]; return s[1], s[2] end
+GetTrainerServiceSkillReq = function(i) return "Mining", shown()[i][3], true end
+GetTrainerServiceCost = function(i) return shown()[i][4], true end
+GetTrainerServiceItemLink = function(i) local s = shown()[i]; return s[5] and ("|Hitem:" .. s[5] .. "::|h[x]|h") or nil end
+GetTrainerServiceTypeFilter = function(f) return SERVICE_FILTER[f] end
+SetTrainerServiceTypeFilter = function(f, on) SERVICE_FILTER[f] = on and true or false end
+-- an innkeeper's goods: water, thread (5 left) and something bought with tokens
+MERCHANT = { { 159, 25, 1, -1 }, { 2320, 10, 1, 5 }, { 4470, 0, 1, -1, true } }
+GetMerchantNumItems = function() return #MERCHANT end
+GetMerchantItemID = function(i) return MERCHANT[i][1] end
+C_MerchantFrame = { GetItemInfo = function(i)
+  local m = MERCHANT[i]
+  return { price = m[2], stackCount = m[3], numAvailable = m[4], hasExtendedCost = m[5] or false }
+end }
+
+step("what the game's windows show, and what enemies drop", function()
+  local c = ns.Char()
+  c.recipes = nil
+  fire("TRADE_SKILL_SHOW")
+  if not (c.recipes and c.recipes[186] and #c.recipes[186] == 2) then error("the recipes you know weren't read") end
+  LINKED = true  -- someone's linked profession: not your recipes
+  C_TradeSkillUI.GetRecipeInfo = function(id) return { recipeID = id, learned = true } end
+  fire("TRADE_SKILL_SHOW")
+  LINKED = nil
+  if #c.recipes[186] ~= 2 then error("a linked profession's recipes were taken as yours") end
+  C_TradeSkillUI.GetRecipeInfo = function(id) return { recipeID = id, learned = id ~= 6599 } end
+  -- the trainer's whole list, not only what its window shows; the window's filter put back
+  NPC_GUID = "Creature-0-1-2-3-2008-0001"
+  fire("TRAINER_SHOW")
+  local t = ns.db.trainers and ns.db.trainers[2008]
+  if not t or #t.s ~= 3 or t.s[1][1] ~= "Smelt Silver" or t.s[1][2] ~= "Mining" or t.s[1][3] ~= 100 or t.s[1][5] ~= 2842 then
+    error("trainer list not recorded") end
+  if t.s[3][5] ~= 0 then error("a service without an item should save 0") end
+  if not SERVICE_FILTER.available or SERVICE_FILTER.unavailable or SERVICE_FILTER.used then error("trainer filter not put back") end
+  -- the merchant: what it sells for gold
+  NPC_GUID = "Creature-0-1-2-3-2007-0001"
+  fire("MERCHANT_SHOW")
+  NPC_GUID = nil
+  local v = ns.db.vendors and ns.db.vendors[2007]
+  if not v or #v.i ~= 2 or v.i[1][1] ~= 159 or v.i[1][2] ~= 25 or v.i[2][4] ~= 5 then error("merchant list not recorded") end
+  -- three Young Wolves looted (one had only money), one skinned, one corpse opened twice
+  ns.db.loot = nil
+  local wolf = function(n) return "Creature-0-1-2-3-1000-000" .. n end
+  LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", wolf(1) }, { nil, wolf(1) } }
+  fire("LOOT_OPENED")
+  LOOT = { { nil, wolf(2) } }
+  fire("LOOT_OPENED")
+  LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", wolf(3) }, { "|Hitem:2770::|h[Copper Ore]|h", wolf(3) } }
+  fire("LOOT_OPENED")
+  fire("LOOT_OPENED")                                        -- the same corpse again
+  fire("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-skin", 8613)  -- skinning it: not its drops
+  LOOT = { { "|Hitem:2318::|h[Light Leather]|h", wolf(3) }, { "|Hitem:2318::|h[Light Leather]|h", wolf(4) } }
+  fire("LOOT_OPENED")
+  NOW = NOW + 5
+  LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", "Player-1-00000002" } }  -- not a creature
+  fire("LOOT_OPENED")
+  LOOT = nil
+  local w = ns.db.loot and ns.db.loot[1000]
+  if not w or w.k ~= 3 or w.i[2589] ~= 2 or w.i[2770] ~= 1 or w.i[2318] then
+    error("wolf loot: " .. (w and (w.k .. " corpses, " .. tostring(w.i[2589]) .. " cloth, " .. tostring(w.i[2318]) .. " leather") or "none"))
+  end
 end)
 
 step("item names", function()
@@ -3403,6 +3521,43 @@ step("every switch in Settings turns its feature off and on again", function()
       TARGET_GUID, TARGET_LEVEL = nil, nil
       local recorded = ns.db.mobFacts[2000] == "0.12.12"
       ns.db.mobFacts[2000] = keep  -- leave the record as it was
+      return recorded
+    end,
+    recordLoot = function()
+      ns.db.loot = ns.db.loot or {}
+      local keep = ns.db.loot[1001]
+      ns.db.loot[1001] = nil
+      NOW = NOW + 1
+      LOOT = { { "|Hitem:2589::|h[Linen Cloth]|h", "Creature-0-1-2-3-1001-" .. NOW } }  -- a fresh Coyote
+      fire("LOOT_OPENED")
+      LOOT = nil
+      local recorded = ns.db.loot[1001] ~= nil
+      ns.db.loot[1001] = keep  -- leave the records as they were
+      return recorded
+    end,
+    recordRecipes = function()
+      local c = ns.Char()
+      local keep = c.recipes
+      c.recipes = nil
+      fire("TRADE_SKILL_SHOW")
+      local recorded = c.recipes ~= nil
+      c.recipes = keep
+      return recorded
+    end,
+    recordTrainers = function()
+      local keep = ns.db.trainers
+      ns.db.trainers, NPC_GUID = nil, "Creature-0-1-2-3-2008-0001"
+      fire("TRAINER_SHOW")
+      local recorded = ns.db.trainers ~= nil
+      ns.db.trainers, NPC_GUID = keep, nil
+      return recorded
+    end,
+    recordVendors = function()
+      local keep = ns.db.vendors
+      ns.db.vendors, NPC_GUID = nil, "Creature-0-1-2-3-2007-0001"
+      fire("MERCHANT_SHOW")
+      local recorded = ns.db.vendors ~= nil
+      ns.db.vendors, NPC_GUID = keep, nil
       return recorded
     end,
     recordNodes = function()

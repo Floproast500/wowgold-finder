@@ -49,5 +49,7 @@ swaps it in and restarts; your data/ folder (API key, settings, history) is kept
 
 Node locations and other community data: forever-db (GPL-3.0),
 https://github.com/Woulve/forever-db
+Where recipes are learned and vendor stock limits: cMaNGOS classic-db (GPL-3.0),
+https://github.com/cmangos/classic-db
 
 Everything else, including troubleshooting: README.md

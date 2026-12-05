@@ -120,6 +120,15 @@ EXCEPTIONS = {
         "skinning routes are open-world loops; the creature is in the encyclopedia with its dungeon",
     "professions: recipe item with no known source":
         "the recipe item isn't sold, dropped or rewarded in any source (removed or event recipes)",
+    "professions: learned from a trainer":
+        "no recipe item: trainers teach it (cMaNGOS classic-db, or a trainer list the addon read)",
+    "professions: learned from a quest":
+        "no recipe item: a quest teaches it (cMaNGOS classic-db)",
+    "professions: learned with the profession":
+        "no recipe item: you know it once you learn the profession (the client's SkillLineAbility)",
+    "professions: every recipe item is missing from the Forever client":
+        "only Classic Era or Season of Discovery data has the recipe item: it can't be learned on WoW: Forever "
+        "(the app says \"Not on Forever\")",
 }
 
 CITIES = {1453, 1454, 1455, 1456, 1457, 1458}
@@ -164,6 +173,14 @@ def _ids(conn, sql, params=()):
 
 def _rows(conn, sql, params=()):
     return conn.execute(sql, params).fetchall()
+
+
+def _maybe_ids(conn, sql):
+    """_ids, or nothing when an older database lacks the table."""
+    try:
+        return _ids(conn, sql)
+    except sqlite3.OperationalError:
+        return set()
 
 
 def _gathering_json():
@@ -700,6 +717,7 @@ def audit_gathering(conn, zones):
 
 def audit_professions(conn):
     """Every recipe of every profession: reagents, the skill it needs and where it's learned."""
+    from wowgold import staticdata
     c = Cls("professions")
     profs = {r[0]: r[1] for r in _rows(conn, "SELECT id, name FROM professions")}
     listed = {r[0]: r[1] for r in _rows(conn, "SELECT profession_id, recipe_count FROM profession_sync")}
@@ -719,13 +737,23 @@ def audit_professions(conn):
         else:
             c.check(f"profession {name}", [])
     thresholds = {r[0]: r for r in _rows(conn, "SELECT recipe_id, min_rank, yellow FROM skill_thresholds")}
-    teach = {r[0]: r[1] for r in _rows(conn, "SELECT recipe_id, teach_item FROM recipe_meta WHERE teach_item IS NOT NULL")}
     sourced = (_ids(conn, "SELECT item_id FROM vendor_items") | _ids(conn, "SELECT item_id FROM creature_drops")
                | _ids(conn, "SELECT item_id FROM quest_rewards") | _ids(conn, "SELECT item_id FROM container_loot")
                | _ids(conn, "SELECT DISTINCT CAST(item_key AS INTEGER) FROM price_history")
-               | _ids(conn, "SELECT item_id FROM world_drops"))  # drops anywhere around its level
+               | _ids(conn, "SELECT item_id FROM world_drops")      # drops anywhere around its level
+               | _maybe_ids(conn, "SELECT item_id FROM recipe_sources")  # rare drops and chests
+               | _maybe_ids(conn, "SELECT item_id FROM vendor_seen"))    # merchants the addon read
     for (its,) in _rows(conn, "SELECT items FROM quest_api WHERE items IS NOT NULL"):
         sourced |= {x[0] for x in json.loads(its)}
+    # where each recipe is learned: a trainer, a quest, with the profession, an item (any of the ones that
+    # teach it), or nowhere on Forever (wowgold/recipe_learn.json and the client's item table)
+    try:
+        learn = staticdata.learn_info(_DBShim(conn))
+    except sqlite3.OperationalError:  # an older database: the first teach item only
+        learn = {r[0]: {"how": "item", "items": [r[1]]} for r in _rows(
+            conn, "SELECT recipe_id, teach_item FROM recipe_meta WHERE teach_item IS NOT NULL")}
+    ways = {"trainer": "learned from a trainer", "quest": "learned from a quest",
+            "auto": "learned with the profession", "missing": "every recipe item is missing from the Forever client"}
     for rid, pid, name, crafted, reagents in _rows(
             conn, "SELECT id, profession_id, name, crafted_item, reagents FROM recipes ORDER BY id"):
         miss = []
@@ -733,8 +761,10 @@ def audit_professions(conn):
             miss.append("no reagents")
         if rid not in thresholds:
             miss.append("no skill level")
-        t = teach.get(rid)
-        if t and t not in sourced:
+        how = (learn.get(rid) or {}).get("how")
+        if how in ways:
+            miss.append(ways[how])  # named exceptions: nothing to find
+        elif how == "item" and not set(learn[rid].get("items") or ()) & sourced:
             miss.append("recipe item with no known source")
         c.check(f"recipe {name} ({rid})", miss)
     return c

@@ -27,7 +27,7 @@ from collections import defaultdict
 URL = os.environ.get("WOWGOLD_FOREVERDB_URL",
                      "https://github.com/Woulve/forever-db/releases/latest/download/forever.json.gz")
 REFRESH_DAYS = 7
-DATA_VERSION = 7  # bump when extract() keeps more: the next start downloads again
+DATA_VERSION = 8  # bump when extract() keeps more: the next start downloads again
 # 5: who can take a quest (qx), never-implemented quests (nyi), node loot chances (odrop)
 # 6: quest reward items (qrw, rew), quest enders and objectives (qe, qtext), container contents
 #    (idrop), zone faction and levels (area, spf Zones), mailboxes (spf), extra creature spots (spm),
@@ -38,7 +38,9 @@ DATA_VERSION = 7  # bump when extract() keeps more: the next start downloads aga
 #    placeholder quests (<UNUSED>, <TXT>, <TEST>) dropped, quests an item starts (start), objective
 #    items' sources from every known spot (spm too), zone levels from the creatures living there
 #    where Shortest Path Forever has none, quest objectives whole (were cut at 400 characters)
-MIN_DB_CHANCE = 50  # 1.12 drop rates under 0.5% (per 10000) are left out: random world drops
+# 8: where recipe items come from: rare drops (under MIN_DB_CHANCE) and chests (recipe_sources)
+MIN_DB_CHANCE = 50  # 1.12 drop rates under 0.5% (per 10000) are left out: random world drops (recipe
+                    # items keep theirs in recipe_sources: a rare pattern is still where you learn it)
 MIN_OPENS = 20      # container recordings replace the 1.12 rates from the first opening: trusted from 20
 SPOT_NEAR = 15      # extra creature spots (spm) closer than this to a known one (map units) add nothing
 RETRY_HOURS = 24
@@ -332,9 +334,11 @@ def extract(t):
     out.update(extract_world(t))
     detail, quest_objs = extract_quest_detail(t)
     pools, pool_objs = extract_pools(t)
+    recipe_sources, recipe_objs = extract_recipe_sources(t)
     out.update(detail)
     out.update(pools)
-    out.update(extract_objects(t, quest_objs | pool_objs))
+    out["recipe_sources"] = recipe_sources
+    out.update(extract_objects(t, quest_objs | pool_objs | recipe_objs))
     from . import travel
     out.update(travel.extract(t))
     return out
@@ -412,6 +416,31 @@ def extract_quest_detail(t):
                 if kind == "o":
                     objs.add(r[0])
     return {"quest_objectives": info, "quest_items": sources, "quest_starters": starters}, objs
+
+
+MAX_RECIPE_SOURCES = 10  # creatures / objects kept per recipe item (the likeliest ones)
+
+
+def extract_recipe_sources(t):
+    """Where recipe items (item class 9) come from that the drop table leaves out: creature drops
+    under MIN_DB_CHANCE (a rare pattern is still the only way to learn it) and chests and other
+    objects. Only sources with a known spot (or inside a dungeon). -> rows, object ids."""
+    item, nyi = t.get("item") or {}, t.get("nyi") or {}
+    recipes = {k for k, v in item.items() if isinstance(v, list) and len(v) > 4 and v[4] == 9 and f"i{k}" not in nyi}
+    out, objs, maps = [], set(), dungeon_maps(t)
+    for kind, table in (("c", t.get("drop") or {}), ("o", t.get("odrop") or {})):
+        for iid, rows in table.items():
+            if iid not in recipes or not isinstance(rows, list):
+                continue
+            keep = [r for r in rows if isinstance(r, list) and len(r) >= 2 and isinstance(r[0], int) and _num(r[1])
+                    and (kind == "o" or r[1] < MIN_DB_CHANCE)
+                    and (spots(t, f"{kind}{r[0]}") or inside(t, f"{kind}{r[0]}", maps))]
+            keep.sort(key=lambda r: -r[1])
+            for r in keep[:MAX_RECIPE_SOURCES]:
+                out.append((int(iid), kind, r[0], min(10000, max(0, r[1])) / 10000))
+                if kind == "o":
+                    objs.add(r[0])
+    return out, objs
 
 
 def quest_starters(t):
@@ -862,6 +891,8 @@ def store(db, rows):
             if data:
                 db.many(f"INSERT OR REPLACE INTO {table} VALUES ({','.join('?' * len(data[0]))})", data)
     apply_item_names(db)
+    from . import learned
+    learned.apply_loot(db)  # loot recorded in game, for the creatures this download has none for
 
 
 def apply_item_names(db):

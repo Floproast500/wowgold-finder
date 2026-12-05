@@ -18,8 +18,8 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import (analysis, auctions, config, farming, foreverdb, gathering, luaparse, papertrade, planner, questtime,
-               staticdata, travel, trends, updater)
+from . import (analysis, auctions, config, farming, foreverdb, gathering, learned, luaparse, papertrade, planner,
+               questtime, staticdata, travel, trends, updater)
 
 NAME = "WoWGoldFinder"
 SOURCE = config.ROOT / "addon" / NAME
@@ -342,8 +342,7 @@ def crafting_tab(app, p):
     markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
     tasks = {t["id"]: t for t in planner.tasks_from({"crafting": rows}, markets, time.time())}
     planner.calibrate(list(tasks.values()), planner.calibration(quest_stats(app.db)))
-    thresholds = app.cached(("thresholds", json.dumps(app.db.kv_get("thresholds_meta"))),
-                            lambda: staticdata.load_thresholds(app.db))
+    thresholds, _meta = app.recipe_data()
     prof_ids = {x["name"]: x["id"] for x in app.professions_by_id().values()}
     have = {x["id"]: x["skill"] for x in p["professions"]}
     out = []
@@ -382,6 +381,10 @@ def crafting_tab(app, p):
         teach = r.get("teach_item")
         if teach:
             c["learn"] = {"item": teach["item_id"], "price": teach.get("price") or 0}
+            if teach.get("where"):
+                c["learn"]["where"] = teach["where"]  # where the recipe item comes from
+        if r.get("learn"):
+            c["how"] = r["learn"]  # "From a trainer at 125", "Not on Forever"...
         c["reagents"] = [[g["item_id"], g["qty"], g.get("unit_cost") or 0, g.get("source") or "",
                           1 if g.get("gatherable") else 0] for g in r["reagents"]]
         out.append(c)
@@ -1610,6 +1613,8 @@ def import_saved(app, user="local", force=False):
                           foreverdb.ITEM_CLASS.get(f[2]) if f else None, sell, binding, ts))
         named += len(rows)
     summary["names"] = named
+    # creature loot, trainers' and merchants' lists the addon read in game (learned.py)
+    summary.update(learned.import_saved(app, saved, mtime))
     # settings changed in game (newer than the last ones applied: the web app's changes stay)
     sets = saved.get("appSettings")
     if isinstance(sets, dict) and isinstance(sets.get("ts"), int) and sets["ts"] > st.get("settings_ts", 0):

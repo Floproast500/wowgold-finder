@@ -28,14 +28,18 @@ CACHE_TABLES = ("terrain_tiles",)    # rebuilt or shipped separately: not worth 
 # (rebuilt, or an error worth retrying), or yours.
 MARKET_KV = ("rulesets:%", "house_index:%", "last_refresh", "last_refresh:%", "feed:%", "vanished:%",
              "daily_sold_recounted", "signal_scoring_version", "thresholds_meta", "no_vendor_checked", "quest_api_at",
-             "foreverdb_meta", "nav", "learned_pack")
+             "foreverdb_meta", "nav")
+# (learned_pack: which pack of in-game facts was merged; a fresh install merges the shipped one again)
 CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_error", "thresholds_error",
-            "nav_error", "recipe_meta_error", "bonus_names_error", "item_sparse_error", "papertrade_error")
+            "nav_error", "recipe_meta_error", "bonus_names_error", "item_sparse_error", "papertrade_error",
+            "learned_pack")
 # yours, not the market's: your profile (character, gold, where you are, party), alerts, quest
 # results, kill speed, XP, bags, the spots you gathered and your Plan's paper trades, the app's own
 # update checks, the flight paths you know, your skill caps and the names of players in your party
-# or raid. A fresh install starts without them.
-PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan_log", "own_buys")
+# or raid. A fresh install starts without them. What your addon recorded at trainers, merchants and
+# corpses (with when) is yours too: the shipped pack (learned.json.gz) carries the same facts, timeless.
+PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan_log", "own_buys",
+                   "loot_seen", "trainer_services", "vendor_seen")
 PERSONAL_KV = ("addon", "alert_state:%", "alerts_stamp", "alerts_error", "quest_results", "combat_stats", "xp_state",
                "xp_calibration", "bag_items", "chart_wanted", "update_check", "update_result", "flights", "prof_caps",
                "party_roster_tried")
