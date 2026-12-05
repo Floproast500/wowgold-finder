@@ -692,8 +692,9 @@ ns.On("WGF_READY", function()
 end)
 
 -------------------------------------------------------------------------------
--- steps that tick themselves (Settings: Steps tick themselves): posting (at the auction house,
--- the item leaves your bags as an auction is made), crafting (the made item reaches your bags)
+-- steps that tick themselves (Settings: Steps tick themselves): posting (each auction the auction
+-- house makes, from our Post button or Blizzard's: WGF_POSTED, AuctionHouse.lua's post tracker, the
+-- same one the post log uses, so a post counts once), crafting (the made item reaches your bags)
 -- and selling to a vendor (at a merchant, the item leaves your bags and your money goes up).
 -- A click on the step still ticks it off by hand.
 -------------------------------------------------------------------------------
@@ -734,14 +735,12 @@ local function handOut(kind, seen)
   return any
 end
 
-local atAH, ahSeen = false, {}
 local atMerchant, merchantSeen, merchantMoney = false, {}, 0
 
 -- the quest steps your bags and money say are done
 function ns.AutoTickSteps()
   if not ns.db or not ns.FeatureOn("autoSteps") then return false end
   local any = false
-  if atAH and handOut("post", ahSeen) then any = true end
   if atMerchant and GetMoney() > merchantMoney then
     if handOut("vendor", merchantSeen) then any = true end
     merchantMoney = GetMoney()
@@ -759,9 +758,19 @@ function ns.AutoTickSteps()
   return any
 end
 
-ns.On("AUCTION_HOUSE_SHOW", function() atAH = true snapshot("post", ahSeen) end)
-ns.On("AUCTION_HOUSE_CLOSED", function() ns.AutoTickSteps() atAH = false end)
-ns.On("AUCTION_HOUSE_AUCTION_CREATED", function() ns.AutoTickSteps() end)
+-- an auction made: its units go to the post steps for that item, in turn
+ns.On("WGF_POSTED", function(item, units)
+  if not ns.db or not ns.FeatureOn("autoSteps") or type(item) ~= "number" then return end
+  local left, any = units or 1, false
+  eachStep("post", function(q, i, st)
+    local n = math.min(left, (st.qty or 1) - ((q.auto or {})[i] or 0))
+    if st.item == item and n > 0 then
+      credit(q, i, st, n)
+      left, any = left - n, true
+    end
+  end)
+  if any then ns.UpdateTracker() end
+end)
 ns.On("MERCHANT_SHOW", function() atMerchant = true merchantMoney = GetMoney() snapshot("vendor", merchantSeen) end)
 ns.On("MERCHANT_CLOSED", function() ns.AutoTickSteps() atMerchant = false end)
 ns.On("PLAYER_MONEY", function() ns.AutoTickSteps() end)

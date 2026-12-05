@@ -3068,16 +3068,36 @@ step("quest steps tick themselves: crafting, posting, selling to a vendor (F6)",
   BAGS[3][2].stackCount = 3
   fire("BAG_UPDATE_DELAYED")
   if not q.done[1] then error("crafting 3 should tick the craft step") end
-  -- posting: at the auction house the made items leave your bags as auctions are made
-  fire("AUCTION_HOUSE_SHOW")
-  BAGS[3][2].stackCount = 1
-  fire("AUCTION_HOUSE_AUCTION_CREATED", 1)
-  if (q.auto or {})[2] ~= 2 or q.done[2] then error("2 of 3 posted: " .. tostring((q.auto or {})[2])) end
+  -- posting: each auction the auction house makes (from our Post or Blizzard's window: the post
+  -- tracker the post log uses too), counted once, with the undercut watch on or off
+  local ah = C_AuctionHouse
+  local keepPost, keepConfirm, keepItem = ah.PostCommodity, ah.ConfirmPostCommodity, C_Item.GetItemID
+  ah.PostCommodity, ah.ConfirmPostCommodity = function() return true end, function() end
+  C_Item.GetItemID = function(loc) return loc.item end
+  for _, watch in ipairs({ false, true }) do
+    ns.SetFeature("undercut", watch)
+    q.auto[2], q.done[2] = nil, nil
+    fire("AUCTION_HOUSE_SHOW")
+    BAGS[3][2].stackCount = 1
+    fire("BAG_UPDATE_DELAYED")
+    if (q.auto or {})[2] then error("items leaving your bags at the auction house counted as posted") end
+    -- 2 that need confirming (a warning, then the same post again): one auction
+    ah.PostCommodity({ item = MADE }, 3, 2, 500)
+    fire("AUCTION_HOUSE_POST_WARNING")
+    ah.ConfirmPostCommodity({ item = MADE }, 3, 2, 500)
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 9001)
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 9002)  -- (no post waiting: nothing)
+    if (q.auto or {})[2] ~= 2 or q.done[2] then error("2 of 3 posted (undercut watch " .. tostring(watch) .. "): " .. tostring((q.auto or {})[2])) end
+    ah.PostCommodity({ item = MADE }, 3, 1, 500)
+    fire("AUCTION_HOUSE_AUCTION_CREATED", 9003)
+    if not q.done[2] or q.auto[2] ~= 3 then error("posting 3 should tick the post step: " .. tostring(q.auto[2])) end
+    if not q.done[1] then error("posting the made items un-ticked the craft step") end
+    fire("AUCTION_HOUSE_CLOSED")
+    BAGS[3][2].stackCount = 3
+  end
   table.remove(BAGS[3], 2)
   fire("BAG_UPDATE_DELAYED")
-  if not q.done[2] then error("posting 3 should tick the post step") end
-  if not q.done[1] then error("posting the made items un-ticked the craft step") end
-  fire("AUCTION_HOUSE_CLOSED")
+  ah.PostCommodity, ah.ConfirmPostCommodity, C_Item.GetItemID = keepPost, keepConfirm, keepItem
   -- selling to a vendor: at a merchant the item leaves your bags and your money goes up
   fire("MERCHANT_SHOW")
   BAGS[3][1].stackCount = 1
@@ -3170,6 +3190,19 @@ step("pages: 200 creatures, 80 a page; a filter goes back to page 1, a tab switc
     if pager.shown then error("the pager shows for one page (" .. shownRows(page.list) .. " rows)") end
   end)
 end)
+
+-- everything a details view says, as plain text: its title, the facts beside the picture and each
+-- section (a heading with its colon, then its lines; a row as "name: number")
+local function detailText(d)
+  local parts = { plainText(d.header.title.text), plainText(d.facts.text) }
+  for _, sec in ipairs(d.sections.list or {}) do
+    if sec.title and sec.title ~= "" then parts[#parts + 1] = plainText(sec.title) .. ":" end
+    for _, l in ipairs(sec.lines or {}) do
+      parts[#parts + 1] = type(l) == "table" and (plainText(l[1]) .. ": " .. plainText(l[2])) or plainText(l)
+    end
+  end
+  return table.concat(parts, "\n")
+end
 
 -- one detail layout (F9, F10): the shared header (the arrow back left of the title, no text Back),
 -- the portrait (an item's icon, a creature's model, an icon) shown, the facts beside it
@@ -3930,8 +3963,7 @@ step("session tracker: gold by source, reload and relog, AFK paused, the one lin
   local r0 = ns.SessionRecord()
   if not r0 then error("no session record after 10 minutes") end
   local afk0 = c.session.afk or 0
-  AFK = true
-  UnitIsAFK = function() return AFK end
+  AFK = true  -- (UnitIsAFK, the fake game's, says AFK)
   fire("PLAYER_FLAGS_CHANGED", "player")
   NOW = NOW + 1200
   if ns.SessionRecord().secs ~= r0.secs then error("time AFK counted as play") end
@@ -3940,7 +3972,7 @@ step("session tracker: gold by source, reload and relog, AFK paused, the one lin
   NOW = NOW + 60
   if ns.SessionRecord().secs ~= r0.secs + 60 then error("play after AFK should count again") end
   if (c.session.afk or 0) - afk0 ~= 1200 then error("the session should say 20 minutes AFK") end
-  UnitIsAFK, AFK = nil, nil
+  AFK = false
   -- a /reload (however long) and a login within 10 minutes carry on; the time away isn't play
   local keepXP = ns.db.xp  -- (a login saves your XP for the app; the app checks the earlier one)
   local start = c.session.start
@@ -3987,9 +4019,11 @@ step("session tracker: gold by source, reload and relog, AFK paused, the one lin
   f.session.hover.scripts.OnMouseUp(f.session.hover)
   local d = rawget(f.pages.quests, "details")
   if not d or d.shown == false then error("a click on the session line should open its details") end
-  local body = plainText(d.text.text)
-  if not body:find("Before this one:", 1, true) or not body:find("Your sessions, last 7 days:", 1, true) then
-    error("the session details: " .. body)
+  -- the shared detail layout: the header, gold beside the picture, one fact a line, sources as rows
+  detailCheck("session details", d, "gold")
+  local body = detailText(d)
+  for _, want2 in ipairs({ "^Your sessions\n%+2g 50s\n15g.- an hour\n10 min of play", "This session, since .-:\n", "\nLoot: %+2g 50s", "Before this one:", "Your sessions, last 7 days:" }) do
+    if not body:find(want2) then error("the session details should have '" .. want2 .. "': " .. body) end
   end
   for _, sz in ipairs(SIZES) do
     sizeMain(sz)
@@ -4157,8 +4191,10 @@ step("undercut watch: your auctions, undercut, keep or repost, one cancel per cl
   r.scripts.OnClick(r, "LeftButton")
   local d = rawget(panel.body, "details")
   if not d or d.shown == false then error("a click on a Yours row should open its details") end
-  if not plainText(d.text.text):find("Keep:", 1, true) and not plainText(d.text.text):find("Repost at", 1, true) then
-    error("the details should say keep or repost: " .. plainText(d.text.text))
+  detailCheck("Yours details", d, "item")
+  -- keep or repost: one of the facts beside the picture
+  if not plainText(d.facts.text):find("Keep:", 1, true) and not plainText(d.facts.text):find("Repost at", 1, true) then
+    error("the details should say keep or repost: " .. detailText(d))
   end
   local b
   for _, x in ipairs(d.actions) do if x.shown ~= false and x.trade then b = x end end
