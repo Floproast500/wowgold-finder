@@ -435,6 +435,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"error": "key required"})
                 house = qs.get("house") if qs.get("house") in ("home", "other", "blackwater") else "home"
                 return data(app.item_detail(p, qs["key"][:64], house, tz))
+            if route == ("GET", "/api/chart"):
+                if not qs.get("key"):
+                    return self._send(400, {"error": "key required"})
+                house = qs.get("house") if qs.get("house") in ("home", "other", "blackwater") else "home"
+                return data(app.chart_data(p, qs["key"][:64], house, qs.get("tf", "auto")[:4]))
             if route == ("GET", "/api/farming"):
                 return data(app.run_farming(p, _int(qs.get("level"), 0, 0, 80) or None))
             if route == ("GET", "/api/bestiary"):

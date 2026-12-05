@@ -18,17 +18,16 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import (analysis, auctions, config, farming, foreverdb, gathering, learned, luaparse, papertrade, planner,
-               questtime, staticdata, travel, trends, updater)
+from . import (analysis, auctions, charts, config, farming, foreverdb, gathering, learned, luaparse, papertrade,
+               planner, questtime, staticdata, travel, trends, updater)
 
 NAME = "WoWGoldFinder"
 SOURCE = config.ROOT / "addon" / NAME
 DATA_FILE = "Data.lua"
 NAV_FILE = "Nav.lua"
 BESTIARY_FILE = "Bestiary.lua"
-CHART_STEP = 3 * 3600  # one candle per 3 hours
-CHART_DAYS = 7
-DAILY_DAYS = 90       # daily candles for the "30 days" / "All" ranges (your faction's house)
+CHART_DAYS = 7        # hourly prices the addon gets (charts.game_windows); its numbers use the same days
+CHART_FORMAT = 2      # Data.lua's chart strings: the series in fields 7-9 (Chart.lua checks charts.fmt)
 BOOK_LEVELS = 12      # listings shown per auction house
 SAVED_FILE = f"{NAME}.lua"
 DATA_VERSION = 1
@@ -643,78 +642,6 @@ def b36(n):
             return out
 
 
-def pack_bars(t0, step, bars):
-    """Candles as a compact string (Chart.lua's ns.DecodeCandles): "~t0;step;bar,bar,..." in base 36.
-    A bar is "gap.close.cheapest.listed.sold.paid": gap = candles since the previous one (empty: 1),
-    close = change from the previous close, or "change:open-close:high-close:close-low" when the
-    bar moved; cheapest = low minus the cheapest listing (empty: the low), listed = average units
-    listed, sold = units sold, paid = average price buyers paid (empty: 0, and empty fields at the
-    end are left out). An empty bar repeats the one before, a candle later. Lossless; about half the
-    size of the plain form, so every item's chart fits. bars: [(index, o, h, l, c, v, m, p, q)]."""
-    out, prev, pi, pc = [], None, -1, 0
-    for i, o, h, lo, c, v, m, pd, q in bars:
-        o, h, lo, c, v, m, pd, q = (int(round(x or 0)) for x in (o, h, lo, c, v, m, pd, q))
-        gap, pi = i - pi, i
-        key = (o, h, lo, c, v, m, pd, q)
-        if key == prev and gap == 1:
-            out.append("")
-            continue
-        prev = key
-        price = b36(c - pc) if o == h == lo == c else f"{b36(c - pc)}:{b36(o - c)}:{b36(h - c)}:{b36(c - lo)}"
-        pc = c
-        f = ["" if gap == 1 else b36(gap), price, "" if m == lo else b36(lo - m), b36(q) if q else "",
-             b36(v) if v else "", b36(pd) if pd else ""]
-        while f[-1] == "":
-            f.pop()
-        out.append(".".join(f))
-    return f"~{b36(t0)};{b36(step)};" + ",".join(out)
-
-
-def candles(points, sales, step=CHART_STEP):
-    """Price history for the in-game chart (pack_bars): open/high/low/close market value, units sold,
-    the cheapest listing, the average price buyers paid in the bar and the average units listed."""
-    bars, qty = {}, {}
-    for ts, mn, mv, q in points:
-        if mv is None:
-            continue
-        b = ts // step
-        x = bars.get(b)
-        if not x:
-            bars[b] = [mv, mv, mv, mv, 0, mn if mn is not None else mv, 0]
-        else:
-            x[1], x[2], x[3] = max(x[1], mv), min(x[2], mv), mv
-            if mn is not None:
-                x[5] = min(x[5], mn)
-        qty.setdefault(b, []).append(q or 0)
-    paid = {}
-    for ts, units, value in sales:
-        b = ts // step
-        if b in bars:
-            bars[b][4] += units or 0
-            pu = paid.setdefault(b, [0, 0])
-            pu[0] += units or 0
-            pu[1] += value or 0
-    if not bars:
-        return None
-    for b, (u, v) in paid.items():
-        bars[b][6] = v / u if u else 0
-    first = min(bars)
-    return pack_bars(first * step, step, [(k - first, *bars[k], sum(qty[k]) / len(qty[k])) for k in sorted(bars)])
-
-
-def daily_candles(days):
-    """Daily candles from price_daily (kept for a year), one a day (UTC days): v = units sold that
-    day, q = average units listed (pack_bars)."""
-    rows = [d for d in days if d.get("close")]
-    if not rows:
-        return None
-    first = rows[0]["day"] // 86400
-    return pack_bars(first * 86400, 86400, [
-        (d["day"] // 86400 - first, d["open"] or 0, d["high"] or 0, d["low"] or 0, d["close"] or 0, d["sold"] or 0,
-         d.get("min_low") or d["low"] or 0, 0, (d.get("qty_sum") or 0) / d["points"] if d.get("points") else 0)
-        for d in rows])
-
-
 def _house_stats(pts):
     """The item drawer's numbers for one house: median, high, low, trend a day, RSI,
     volatility, 24h and 7-day change (None where there's too little history)."""
@@ -728,12 +655,13 @@ def _house_stats(pts):
 def chart_keys(series, ladders, daily, first=()):
     """The chart key of every item with price history or listings: its plain key ("2589") when it has
     one, else its gear variant with the most history; plus the exact keys the addon lists (your bags,
-    materials, watchlist and the Market tab's rows). series / ladders / daily: {house: {key: ...}}."""
+    materials, watchlist and the Market tab's rows). series / ladders / daily: {house: {key: points
+    (a list, or how many)}}."""
     weight = defaultdict(int)
     for by in (series, ladders, daily):
         for h, keys in by.items():
             for k, v in keys.items():
-                weight[k] += len(v) or 1
+                weight[k] += (v if isinstance(v, int) else len(v)) or 1
     best = {}
     for k, n in weight.items():
         iid = k.split(":")[0]
@@ -748,67 +676,96 @@ def chart_keys(series, ladders, daily, first=()):
     return out
 
 
+def _last_seen_before(app, region, hid, day):
+    """{key: [day start (unix), close, cheapest]}: each item's last day at a house before `day`
+    (price_daily keeps 400 days); worked out once a day."""
+    def load():
+        return {k: [int(d), c, m] for k, d, c, m in app.db.rows(
+            "SELECT item_key, MAX(day), close, min_low FROM price_daily WHERE region=? AND house_id=? AND day<? "
+            "AND close>0 GROUP BY item_key", (region, hid, day))}
+    return app.cached(("last_seen", region, hid, day), load, keep=16)
+
+
 def charts_tab(app, p, names, keys_first=()):
-    """Price charts for the in-game chart window (Alt+click an item): every item with price history or
-    listings, with candles for your faction's house, the other faction's and Blackwater, daily candles
-    (your faction's house), current listings with quantities (newest snapshot), the app's numbers and
-    the "where to sell" verdict. History is read in bulk (one query per house)."""
+    """Price charts for the in-game item view (Alt+click an item): every item with prices in the last
+    two weeks (hourly) or 60 days (daily), or listed now. Your faction's house gets full candles, the
+    other faction's and Blackwater close prices (the window draws them as lines): hourly for the last
+    week, 14 ready-made 12h candles before that, and 60 days of days (charts.game_series), from which
+    Chart.lua builds every timeframe. Plus listings with quantities (newest snapshot), when each house
+    last listed it (a house with nothing listed now), the app's numbers and where to sell."""
     houses = config.houses_for(p, other=True)
     markets = {h: app.market(p, h) for h in houses}
     home = markets["home"]
+    region = p["region"]
     bag = (app.db.kv_get("bag_items") or {}).get("items") or []
     first = list(p["own_materials"]) + [str(i) for i in bag] + list(p["watchlist"]) + list(keys_first)
     items = app.items()
     names_h = app.house_names(p)
     tz = _tz()
     sigs = {r["key"]: r.get("signals") or [] for r in app.run_trends(p, "home", tz)["rows"]}
-    series, sales, lows = {}, {}, {}
+    end_ts = int(home.ts or max([m.ts or 0 for m in markets.values()]) or time.time())
+    end_h, end_d = end_ts // charts.HOUR, end_ts // charts.DAY
+    h0, t0, d0 = charts.game_windows(end_h, end_d)
+    span, counts, dcounts, seen = {}, {}, {}, {}
     for h, m in markets.items():
-        lo = (m.ts or time.time()) - CHART_DAYS * 86400
+        hid = houses[h]
+        lo, dlo = t0 * charts.HOUR, (d0 - 7) * charts.DAY  # (a week before the days: the first one's open)
         if m.filtered:
-            lo = max(lo, m.since)
-        lows[h] = lo
-        series[h] = trends.load_series(app.db, p["region"], houses[h], lo, until=m.until)
-        by = defaultdict(list)
-        for k, ts, units, value in app.db.rows(
-                "SELECT item_key, ts, units, value FROM sales WHERE region=? AND house_id=? AND ts>=? AND ts<=? "
-                "ORDER BY ts", (p["region"], houses[h], lo, int(m.until) if m.until else 2 ** 40)):
-            by[k].append((ts, units, value))
-        sales[h] = by
-    daily = defaultdict(list)
-    since = (home.ts or time.time()) - DAILY_DAYS * 86400
-    for r in app.db.q("SELECT item_key, day, open, high, low, close, min_low, qty_sum, points, sold FROM price_daily "
-                      "WHERE region=? AND house_id=? AND day>=? AND day<=? ORDER BY day",
-                      (p["region"], houses["home"], int(since) - int(since) % 86400,
-                       int(home.until) if home.until else 2 ** 40)):
-        daily[r["item_key"]].append(dict(r))
-    keys = chart_keys(series, {h: m.ladders for h, m in markets.items()}, {"home": daily}, first)
+            lo, dlo = max(lo, m.since), max(dlo, int(m.since) - int(m.since) % charts.DAY)
+        until = int(m.until) if m.until else 2 ** 40
+        span[h] = (hid, lo, dlo, until)
+        counts[h] = dict(app.db.rows("SELECT item_key, COUNT(*) FROM price_history WHERE region=? AND house_id=? "
+                                     "AND ts>=? AND ts<=? GROUP BY item_key", (region, hid, lo, until)))
+        dcounts[h] = dict(app.db.rows("SELECT item_key, COUNT(*) FROM price_daily WHERE region=? AND house_id=? "
+                                      "AND day>=? AND day<=? AND close>0 GROUP BY item_key", (region, hid, dlo, until)))
+        seen[h] = _last_seen_before(app, region, hid, dlo) if not m.filtered else {}
+    keys = chart_keys(counts, {h: m.ladders for h, m in markets.items()}, dcounts, first)
+    stats_from = end_ts - CHART_DAYS * charts.DAY
     out = {}
     for key in keys:
         entry = {}
         for h, m in markets.items():
-            pts = series[h].get(key) or []
+            hid, lo, dlo, until = span[h]
+            pts = list(app.db.rows("SELECT ts, min_price, market_value, quantity FROM price_history WHERE region=? "
+                                   "AND house_id=? AND item_key=? AND ts>=? AND ts<=? ORDER BY ts",
+                                   (region, hid, key, lo, until))) if key in counts[h] else []
+            sold = list(app.db.rows("SELECT ts, units, value FROM sales WHERE region=? AND house_id=? AND item_key=? "
+                                    "AND ts>=? AND ts<=? ORDER BY ts", (region, hid, key, lo, until))) if pts else []
+            days = [dict(r) for r in app.db.q(
+                "SELECT day, open, high, low, close, min_low, qty_sum, points, sold FROM price_daily WHERE region=? "
+                "AND house_id=? AND item_key=? AND day>=? AND day<=? ORDER BY day",
+                (region, hid, key, dlo, until))] if key in dcounts[h] else []
             book = m.ladders.get(key, [])
-            c = candles(pts, sales[h].get(key) or ())
-            dl = daily_candles(daily.get(key) or []) if h == "home" else None
-            if not c and not book and not dl:
+            hs, ts12, ds = charts.game_series(charts.hourly_rows(pts, sold), charts.daily_rows(days), end_h, end_d,
+                                              full=h == "home")
+            last = None
+            if not book:
+                if pts:
+                    last = [int(pts[-1][0]), pts[-1][2], pts[-1][1]]
+                elif days:
+                    last = [int(days[-1]["day"]), days[-1]["close"], days[-1]["min_low"]]
+                elif seen[h].get(key):
+                    last = seen[h][key]
+            if not (hs or ts12 or ds or book or last):
                 continue
-            entry[h] = {"c": c, "b": ",".join(f"{b36(pr)}.{b36(q)}" for pr, q in book[:BOOK_LEVELS]),
+            entry[h] = {"h": hs, "t": ts12, "dd": ds,
+                        "b": ",".join(f"{b36(pr)}.{b36(q)}" for pr, q in book[:BOOK_LEVELS]),
                         "n": len(book), "u": sum(q for _p, q in book),
                         "s": [m.mv.get(key) or 0, m.min_price(key) or 0, round(m.sold_per_day.get(key) or 0, 1),
                               int(m.sold_price.get(key) or 0), {"sold": 1, "no-sales": 2}.get(m.evidence(key), 0)]}
-            stats = _house_stats(pts)
+            if last:
+                entry[h]["last"] = last
+            recent = [x for x in pts if x[0] >= stats_from]
+            stats = _house_stats(recent)
             if stats:
                 entry[h]["st"] = stats
-            if dl:
-                entry[h]["d"] = dl
             if h == "home":
-                prof = trends.hour_profile({key: pts}, tz)
+                prof = trends.hour_profile({key: recent}, tz)
                 if prof and sum(1 for x in prof["hours"] if x is not None) >= 12:
                     entry[h]["hp"] = [None if x is None else round(x * 1000) for x in prof["hours"]]
                     entry[h]["hpm"] = bool(prof["meaningful"])
-        if not entry:
-            continue
+        if not any(x.get("h") or x.get("t") or x.get("dd") or x.get("b") for x in entry.values()):
+            continue  # listed long ago at most: the item index says when (item_index)
         iid = int(key.split(":")[0])
         own = int((p.get("own_materials") or {}).get(str(iid)) or 0)
         w = analysis.sell_where(markets, items, p, key, units=max(1, min(own, 200)) if own else 1,
@@ -826,7 +783,111 @@ def charts_tab(app, p, names, keys_first=()):
         it = items.get(iid) or {}
         if it.get("name"):
             names[iid] = analysis.variant_name(key, it["name"])
-    return {"items": out, "labels": names_h, "step": CHART_STEP, "listings_ts": home.listings_ts}
+    first_ts = app.db.scalar("SELECT MIN(ts) FROM snapshots WHERE region=?", (region,), default=None)
+    return {"items": out, "labels": names_h, "listings_ts": home.listings_ts, "fmt": CHART_FORMAT,
+            "eh": end_h, "ed": end_d, "since": int(first_ts) if first_ts else None, "seen": seen}
+
+
+INFO_QUESTS = 3  # quest rewards named for an item in the item index
+INFO_BOXES = 3   # containers named for an item
+
+
+def _info_text(s):
+    """A name for the item index: none of its separators."""
+    return " ".join(str(s or "").replace("|", " ").replace(";", " ").split())
+
+
+def item_sources(app, p):
+    """{item: [merchant (name,price), crafting (profession,skill,cost now), world drop (the lowest
+    creature level), containers (id,chance per 10000;...), quest rewards (name;...), "p" when it binds
+    when picked up]}: where every item comes from, worked out once a snapshot (the item index and the
+    web app's item drawer)."""
+    m = app.market(p, "home")
+    key = ("item_sources", p["region"], p["faction"], m.ts, m.since, m.until, p["faction_cut"], app._fdb_key(),
+           app.db.scalar("SELECT COUNT(*) FROM recipes", default=0))
+    return app.cached(key, lambda: _item_sources(app, p, m), keep=4)
+
+
+def _item_sources(app, p, m):
+    items = app.items()
+    out = defaultdict(lambda: [""] * 6)
+    for iid, vs in app.vendor_places(p["faction"]).items():
+        it = items.get(iid) or {}
+        if vs and it.get("purchase_price"):
+            v = min(vs, key=lambda v: v["name"] or "")
+            out[iid][0] = f"{_info_text(v['name'])},{round(it['purchase_price'] / max(1, it.get('purchase_quantity') or 1))}"
+    # crafting: what the materials cost now (bought, from a merchant or crafted, the cheapest)
+    profs = {pid: x.get("name") for pid, x in app.professions_by_id().items()}
+    recipes = staticdata.load_recipes(app.db, [r[0] for r in app.db.rows("SELECT DISTINCT profession_id FROM recipes")])
+    thresholds = staticdata.load_thresholds(app.db)
+    cm = analysis.CostModel(m, items, recipes, p["faction"], cut=p["faction_cut"])
+    for iid, prs in cm.producers.items():
+        best = None
+        for pr in prs:
+            c = cm.recipe_cost(pr, frozenset({iid}))
+            if c is not None and (best is None or c / max(1, pr["crafted_qty"] or 1) < best[0]):
+                best = (c / max(1, pr["crafted_qty"] or 1), pr)
+        if best:
+            pr = best[1]
+            skill = staticdata.estimated_required_skill(thresholds.get(pr["id"]))
+            out[iid][1] = f"{_info_text(profs.get(pr['profession_id']) or 'Crafting')},{_n(skill)},{round(best[0])}"
+    for iid, lv in app.db.rows("SELECT item_id, min_level FROM world_drops"):
+        if lv:
+            out[iid][2] = str(int(lv))
+    boxes = defaultdict(list)
+    for cid, iid, chance in app.db.rows("SELECT container_id, item_id, chance FROM container_loot WHERE chance>0"):
+        boxes[iid].append((chance, cid))
+    for iid, bs in boxes.items():
+        bs.sort(key=lambda b: (-b[0], b[1]))
+        out[iid][3] = ";".join(f"{cid},{int(round(ch * 10000))}" for ch, cid in bs[:INFO_BOXES])
+    quests = defaultdict(list)
+    for iid, name, _level in app.db.rows("SELECT r.item_id, q.name, q.level FROM quest_rewards r JOIN quests q "
+                                         "ON q.id=r.quest_id WHERE q.name IS NOT NULL ORDER BY q.level, q.name"):
+        if _info_text(name) not in quests[iid]:
+            quests[iid].append(_info_text(name))
+    for iid, qs in quests.items():
+        out[iid][4] = ";".join(qs[:INFO_QUESTS])
+    facts = app.item_facts()
+    for iid, f in out.items():
+        if (facts.get(iid) or {}).get("binding") == "ON_ACQUIRE":
+            f[5] = "p"
+    return dict(out)
+
+
+def item_index(app, p, charted, seen, names):
+    """Where every item comes from, for the item view's Sources and the tooltip (Chart.lua
+    ns.ItemInfo), one string an item: "when each house last listed it (day,close,cheapest per house,
+    ;-separated; items with no chart)|a merchant who sells it (name,price)|crafting (profession,skill,
+    cost now)|world drop (the lowest creature level)|containers (id,chance per 10000;...)|quest rewards
+    (name;...)|p: binds when picked up". Items with nothing to say aren't listed; the creatures that
+    drop an item come from Bestiary.lua. charted: the chart keys; seen: {house: {key: [day, close,
+    cheapest]}} (charts_tab)."""
+    items = app.items()
+    charted_ids = {int(k.split(":")[0]) for k in charted if k.split(":")[0].isdigit()}
+    last = {}
+    for i, h in enumerate(CHART_HOUSES):
+        for key, row in (seen.get(h) or {}).items():
+            base = key.split(":")[0]
+            if not base.isdigit() or int(base) in charted_ids:
+                continue
+            cur = last.setdefault(int(base), [None, None, None])
+            if cur[i] is None or row[0] > cur[i][0]:
+                cur[i] = row
+    sources = item_sources(app, p)
+    res = {}
+    for iid in set(last) | set(sources):
+        per = last.get(iid)
+        f = [";".join(",".join(_n(v) for v in x) if x else "" for x in per).rstrip(";") if per else ""]
+        f += sources.get(iid) or [""] * 6
+        text = "|".join(f).rstrip("|")
+        if text:
+            res[iid] = text
+        for b in (f[4].split(";") if f[4] else ()):
+            cid = int(b.split(",")[0])
+            it = items.get(cid) or {}
+            if cid not in names and it.get("name"):
+                names[cid] = it["name"]
+    return res
 
 
 UPDATE_DONE_DAYS = 7  # "updated to x.y.z" stays in game this long
@@ -945,6 +1006,7 @@ def build_data(app, p, user="local"):
     prices = price_table(home, None)
     shown = staticdata.referenced_item_ids(app.db) | {i for i in prices if isinstance(i, int)}
     charts = charts_tab(app, p, names, [r["key"] for r in market.get("rows", []) + market.get("bw_rows", [])])
+    iteminfo = item_index(app, p, charts["items"], charts.pop("seen", {}), names)
     for k, v in gather_names.items():
         names.setdefault(k, v)
     # every item the app shows anywhere (drops, rewards, vendors, containers, recipes, the auction
@@ -968,6 +1030,7 @@ def build_data(app, p, user="local"):
                   "shared": pr.get("shared")},
         "track": p.get("track"),
         "charts": charts,
+        "iteminfo": iteminfo,
         "version": DATA_VERSION, "generated": int(time.time()), "snapshot": home.ts or 0,
         "update": update_export(app.db),
         "faction": p["faction"], "ruleset": config.RULESETS.get(p["ruleset"]),
@@ -1256,16 +1319,18 @@ def _clean(text):
 def pack_chart(e, texts=None):
     """One item's chart as one string (Chart.lua's ns.ChartEntry decodes it when the chart opens, so
     thousands of charts cost little memory): tab-separated, the three houses (your faction's, the
-    other faction's, Blackwater: candles!daily candles!listings!levels listed!units listed!numbers!
-    stats!hour profile!profile meaningful), where to sell (tone!units!hours!your house!Blackwater!
-    the other faction's price), its verdict, and the signals (tone:text, one a line). texts: {verdict:
+    other faction's, Blackwater: !!listings!levels listed!units listed!numbers!stats!hour profile!
+    profile meaningful!last listed (time,value,cheapest)), where to sell (tone!units!hours!your house!
+    Blackwater!the other faction's price), its verdict, the signals (tone:text, one a line), then each
+    house's price series (hourly, 12h and daily, one a line: charts.game_series). texts: {verdict:
     number} - verdicts many items share are sent once (charts.vt) and the number stands in."""
     parts = []
     for h in CHART_HOUSES:
         x = e.get(h)
-        parts.append("!".join([x.get("c") or "", x.get("d") or "", x.get("b") or "", _n(x.get("n")), _n(x.get("u")),
+        parts.append("!".join(["", "", x.get("b") or "", _n(x.get("n")), _n(x.get("u")),
                                ",".join(_n(v) for v in x.get("s") or ()), ",".join(_n(v) for v in x.get("st") or ()),
-                               ",".join(_n(v) for v in x.get("hp") or ()), "1" if x.get("hpm") else ""]) if x else "")
+                               ",".join(_n(v) for v in x.get("hp") or ()), "1" if x.get("hpm") else "",
+                               ",".join(_n(v) for v in x.get("last") or ())]).rstrip("!") if x else "")
     w = e.get("w") or {}
     parts.append("!".join([w.get("tone") or "", _n(w.get("units")), _n(w.get("hours")),
                            ",".join(_n(v) for v in w.get("h") or ()), ",".join(_n(v) for v in w.get("b") or ()),
@@ -1273,6 +1338,9 @@ def pack_chart(e, texts=None):
     t = _clean(w.get("t"))
     parts.append(f"#{texts[t]}" if texts and t in texts else t)
     parts.append("\n".join(f"{_clean(x.get('tone'))}:{_clean(x.get('text'))}" for x in e.get("sig") or ()))
+    for h in CHART_HOUSES:
+        x = e.get(h) or {}
+        parts.append("\n".join([x.get("h") or "", x.get("t") or "", x.get("dd") or ""]).rstrip("\n"))
     return "\t".join(parts).rstrip("\t")
 
 
@@ -1285,14 +1353,22 @@ def data_lua(data):
     shared = collections.Counter(_clean((e.get("w") or {}).get("t")) for e in items.values())
     vt = [t for t, n in shared.most_common() if n > 1 and t]
     texts = {t: i + 1 for i, t in enumerate(vt)}
+    info = data.get("iteminfo") or {}
     parts = ["-- Written by the WoW Gold Finder app. Don't edit: it's replaced after every new auction snapshot.\n"
              "-- WoW reads it when you log in or type /reload.\n"
-             "WoWGoldFinderData = ", luaparse.dumps(dict(data, charts=dict(charts, items={}, vt=vt)), compact_depth=2), "\n"]
+             "WoWGoldFinderData = ", luaparse.dumps(dict(data, charts=dict(charts, items={}, vt=vt), iteminfo={}),
+                                                    compact_depth=2), "\n"]
     keys = list(items)
     for i in range(0, len(keys), CHART_CHUNK):
         parts.append("do local function charts(I)\n")
         parts += [f"I[{luaparse.dumps(k)}]={luaparse.dumps(pack_chart(items[k], texts))}\n" for k in keys[i:i + CHART_CHUNK]]
         parts.append("end charts(WoWGoldFinderData.charts.items) end\n")
+    # the item index, the same way (ns.ItemInfo)
+    ids = sorted(info)
+    for i in range(0, len(ids), CHART_CHUNK):
+        parts.append("do local function info(I)\n")
+        parts += [f"I[{int(k)}]={luaparse.dumps(info[k])}\n" for k in ids[i:i + CHART_CHUNK]]
+        parts.append("end info(WoWGoldFinderData.iteminfo) end\n")
     return "".join(parts)
 
 
