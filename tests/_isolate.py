@@ -1,7 +1,9 @@
 """Imported first by every test module: tests must never read or write the real data/ folder
 (your API key, profile and price history). Points the app at a throwaway folder and sets
 WOWGOLD_TESTING, which makes the app refuse to touch the real folder at all."""
+import atexit
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -12,6 +14,11 @@ if str(ROOT) not in sys.path:
 
 if not os.environ.get("WOWGOLD_TESTING"):
     TMP = tempfile.mkdtemp(prefix="wowgold-tests-")
+    # every temp folder a test (or an app it starts) makes goes inside TMP, and TMP is removed
+    # when the run ends: test databases used to pile up in /tmp (17 GB of RAM disk)
+    tempfile.tempdir = TMP
+    os.environ["TMPDIR"] = TMP
+    atexit.register(shutil.rmtree, TMP, True)
     os.environ["WOWGOLD_TESTING"] = "1"
     os.environ["WOWGOLD_DATA_DIR"] = TMP
     os.environ["WOWGOLD_CONFIG"] = os.path.join(TMP, "config.json")

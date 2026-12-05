@@ -235,6 +235,137 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
 **Later:** AH price notices, mailbox helper, level-up planner, food and drink vendors, class trainers, reputation items,
 `vend` replacing vendor_items.json, names in your language. **No:** exploration XP.
 
+## 6. Approved 5 Dec, evening (research round)
+
+Five research reports (feed, UX, charts, addon limits, roadmap) came back. Your call: "take all recommended courses of
+action … so long as it all meets the end product". Where a report left a question open, the best-practice answer
+below was taken. Blocks E–H run in parallel and each ends merged, tested and checked on real data.
+
+**Scope rule (5 Dec):** the addon shows the core data for every item: price, sales and a recent chart, never blank.
+Deep views stay in the web app only, with no link or copy in the addon: a year of daily history, every auction, and
+the big tables.
+
+**E. Shared price feed (GitHub Actions, read-only for clients)**
+- E1 A workflow in this repo runs `9,29,49 * * * *` plus manual runs, with `concurrency: feed` (no cancel),
+  `contents: write`, a 10-minute timeout and no PR triggers.
+  - It uses the BLIZZARD_CLIENT_ID/SECRET repo secrets and masks the OAuth token (`::add-mask::`).
+  - It sends If-Modified-Since, so a run with nothing new does nothing.
+  - One collector DB per ruleset. Default us ruleset 1 (houses 110/113/116); adding a ruleset is one line.
+- E2 It publishes to one prerelease with the fixed tag `feed`, so the updater's `releases/latest` never sees it.
+  - Each hour: `ah-<region>-r<ruleset>-YYYYMMDDHH.tsv.xz`, the raw snapshot (~3 MB), kept **7 days**.
+  - Daily: `base-<region>-r<ruleset>-YYYYMMDD.db.xz`, built by replaying the day's hour files into the last base,
+    allowlisted market tables only, keep 2.
+  - State lives in the release, so no actions/cache is needed.
+- E3 Every client replays the hour files with the unchanged `ingest()`.
+  - At hh:13, :33 and :53 it lists the assets (1 call) and replays new hours in order.
+  - On a new install or a gap over 7 days it merges the base, then replays.
+  - It works with no key (refresh skips Blizzard).
+  - A user with a key also keeps polling for live data; in-game scans stay local.
+  - The feed is on by default, with a switch in Settings.
+- E4 Two `ingest` fixes:
+  - A stored `listings_ts`: diff only when the stored listings belong to the previous snapshot.
+  - On a baseline, clear the `vanished:` lots.
+  - Together these stop feed hours and your own polls inventing sales when they are mixed.
+- E5 Retention:
+  - The feed keeps 7 days, inside Blizzard's 30-day rule for what is published.
+  - Your own app keeps hourly 14 days and daily 400 days. The year of history is part of the end product, and only the
+    web app shows it.
+- E6 New installs:
+  - Packages bundle the newest feed base at build time (preloaded).
+  - A git checkout fetches the base at first start, automatically.
+  - `snapshot/` is no longer refreshed in git.
+- E7 Credit "Auction data: Blizzard Entertainment" in the app footer and the README, plus a short privacy note.
+- E8 Once it's on GitHub, test and validate it:
+  - Runs land on schedule.
+  - The hour files replay into a copy and match your own polls for the same hour.
+  - A keyless install fills itself.
+  - Old files are deleted on time.
+
+**F. Filters on their tab, glance/hover/click everywhere** (addon and web app the same)
+- F1 Each tab gets its own value: Min profit and Min return for Crafting, Deals and Plan, and Competition for
+  Gathering, Farming and Enemies.
+  - The defaults stay 1g, 15% and 50%.
+  - Your current shared values are copied to every tab once.
+- F2 Everything filters at once, in both directions.
+  - The app sends every deal and craft with any profit (capped per section, those under your minimums last); the addon
+    and the web filter.
+  - Max crafts and Own materials work at once too (the app sends both material costs).
+  - No "the app's next lists use it" text.
+- F3 Spend moves to the Plan. Kills an hour moves to Gathering (Skinning) and is measured from your kills, with an
+  override.
+  - Competition stays a control on each tab (taken nodes can't be measured).
+  - The Plan drops its separate Sort and shows plan order, with expected profit as the number.
+- F4 Empty states:
+  - At most ~8 words naming the filter, with a one-click fix button.
+  - No "check back", "/reload", "Settings ->" or "later" text.
+  - A harness lint enforces this, with an allowlist for install messages.
+- F5 Web desktop tables become name / one number / one tag, like the addon and phones. The rest goes in the hover and
+  drill-down.
+  - The same names, sections and tag words as the addon (the web's "Sell to vendor / Buy from vendor"; Patterns first
+    in Market; Setup → Settings).
+  - Assumptions loses the fields that moved.
+- F6 New prices reach the game by themselves.
+  - The addon reloads when you're AFK and out of combat, behind a switch that is on by default.
+  - The "prices are old" note has a one-click Update.
+  - Party sync uses the same path.
+  - Tracker steps tick themselves (posts from AH events, crafts from bag counts, vendoring from money).
+- F7 Rule fixes:
+  - No level numbers in titles.
+  - One tag a row on Enemies.
+  - Market shows its sorted-by number.
+  - Opening the Plan respects the auto-scan switch.
+  - Switches for XP calibration and node recording.
+  - A web layout sweep.
+
+**G. Charts and the item view: never empty**
+- G1 Every item's recent chart ships in Data.lua. With the smaller scope it fits: about 20 MB and 33 MiB at full
+  history, a fixed size, with no extra addon folders and no WoW restart.
+  - Your faction's house gets full candles. The other two get close-price lines, which is what the window draws.
+  - In game that means 7 days of hourly points, 14 ready-made 12h candles and 60 days of daily rows.
+  - Prices are packed losslessly in the "E2" columnar varint format, with chart wrapper functions ≤2k constants.
+- G2 Timeframes:
+
+  | Timeframe | In game |
+  |---|---|
+  | 1h | 72 candles (3 d) |
+  | 3h | 56 (7 d) |
+  | 12h | 28 (14 d) |
+  | 1d | 30 |
+  | 3d | 20 (60 d) |
+  | 1w | 8 |
+
+  - They are built in Lua and in Python the same way (a parity test).
+  - Open is the previous close.
+  - Days are UTC; weeks start at the Tuesday reset.
+  - Auto picks the finest timeframe with at least 12 candles where a third move or sell.
+  - Your pick is remembered.
+  - A timeframe with nothing in its window is greyed, with "last listed <when> at <price>" on hover.
+  - The web app (`/api/chart`) has the same timeframes, scrolling back through 14 days of hours and 400 days of days.
+- G3 Every item has a view. If it was never listed, the view says why and shows:
+  - binding, vendor sell and buy price, craft cost;
+  - drops (top creatures and chance), quest rewards and containers.
+  An all-items index ships in Data.lua. The tooltip always shows a Gold Finder line.
+- G4 Candles keep sales made in hours with no listing point. A sales index makes the web chart fast.
+- G5 The item view resizes and goes fullscreen like the main window.
+
+**H. Auction house and party fixes (from the client research)**
+- H1 Post:
+  - Round gear prices to whole silver.
+  - Hide Blizzard's own post-warning popup when the warning is ours.
+  - Build the item location when the button is painted, not in the click.
+  - Use `needsConfirmation`.
+- H2 Buy:
+  - Refuse when the quoted total is above the expected cost; the average unit price check alone isn't enough.
+  - Skip your own alts' listings (`containsAccountItem`).
+  - Record purchases from `ITEM_PURCHASED` and `COMMODITY_PURCHASED`.
+- H3 Party:
+  - Send at most 10 messages, then 1 a second, and check results and lockdown.
+  - Use `C_ChatInfo.SendChatMessage`.
+  - Match the sender's exact name.
+- H4 Guards:
+  - The character key survives an empty realm name.
+  - Warn on `SAVED_VARIABLES_TOO_LARGE`.
+
 ## Standing rules
 - Python stdlib only; tests import `_isolate` first and never touch `data/`.
 - Never ship or commit the API key or `config.json`.
