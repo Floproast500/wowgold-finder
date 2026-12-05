@@ -1330,7 +1330,8 @@ def bestiary_lua(app, p):
     kills recorded|world-drop value a kill|zones|spots on its other maps|models
     drops: item.chance(per 10000).value each.src.seen.of.grey;...   spots: map:x.y.x.y... (every spawn point)
     moves: name~count;...   zones: map~spawns;...   other spots: map:x.y.x.y;map:x.y...
-    models: display.display... (its 3D models, for SetDisplayInfo; see creature_models)"""
+    models: display.display...[~look-alike] (its 3D models, for SetDisplayInfo; see creature_models; after ~
+    the model of the classic creature it's named after, the addon's last resort)"""
     from . import bestiary
     xs = app.xp_state(p)
     level = xs["level"]
@@ -1341,7 +1342,7 @@ def bestiary_lua(app, p):
     mobs = {}
     names = {}
     comp = p.get("node_competition", 0.5)
-    models = creature_models(app.db)
+    models, alike = creature_models(app.db), staticdata.creature_lookalikes()
     for c in data["creatures"].values():
         if not bestiary.hostile(c, p["faction"], bestiary.has_loot(data, c["id"])):
             continue
@@ -1377,7 +1378,8 @@ def bestiary_lua(app, p):
                   {"neutral": "n", "Alliance": "A", "Horde": "H"}.get(e["reaction"], ""),
                   c.get("family") or "", c.get("respawn") or "", coin, (c.get("note") or "").replace("\n", " "),
                   c.get("kills") or 0, round(e.get("world_value") or 0), ";".join(f"{m}~{n}" for m, n in all_zones),
-                  elsewhere, ".".join(str(d) for d in models.get(c["id"], ()))]
+                  elsewhere, ".".join(str(d) for d in models.get(c["id"], ()))
+                  + (f"~{alike[c['id']]}" if c["id"] in alike else "")]
         mobs[c["id"]] = "|".join(str(f).replace("|", "/") for f in fields)
     return {"made": int(time.time()), "level": level, "mobs": mobs, "zones": zones, "names": names,
             "model": {"elite_hp": bestiary.ELITE_HP, "loot_s": farming.LOOT_SECONDS, "rest": farming.REST_SHARE,
@@ -1404,7 +1406,7 @@ def write_bestiary(app, p, force=False):
     learned = app.db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(display_id), 0) FROM creature_models", default=0)
     stamp = (f"{(app.db.kv_get('foreverdb_meta') or {}).get('fetched_at')}|{m.ts}|{app.xp_state(p)['level']}|"
              f"{app.db.scalar('SELECT COUNT(*) || COALESCE(SUM(n), 0) FROM mob_spells', default=0)}|{p['faction']}|"
-             f"{len(staticdata.creature_displays())}.{learned}")
+             f"{len(staticdata.creature_displays())}.{len(staticdata.creature_lookalikes())}.{learned}")
     dest = addon_dir(root) / BESTIARY_FILE
     if not force and st.get("bestiary_for") == stamp and _still_ours(dest, st, "bestiary_file"):
         return None

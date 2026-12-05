@@ -1534,6 +1534,58 @@ step("creature models: by display ID or by creature, a spinner until it draws, a
   open(bare[1])  -- ...or the note when it never draws
   for _ = 1, 11 do tick(0.5) end
   if m.state ~= "none" or m.note.shown == false or m.spinner.shown ~= false then error("no note for a creature that never drew") end
+  -- 4b. a WoW: Forever creature named after a classic one (the Harvest Golem here: test_addon_round_trip
+  -- gives it look-alike 7700): its own model first, the classic one only when nothing drew by the wait
+  local golem = 2001
+  local own, alike = ns.MobDisplays(golem)
+  if #own ~= 0 or alike ~= 7700 then error("look-alike not decoded: " .. table.concat(own, ",") .. " ~" .. tostring(alike)) end
+  if golem == bare[1] or golem == bare[2] then error("the look-alike creature is one the checks above need without one") end
+  local function hover()
+    GameTooltip.lines = {}
+    m.scripts.OnEnter(m)
+    return table.concat(GameTooltip.lines, "\n")
+  end
+  open(golem)  -- the game draws it (a creature it knows): never the classic model
+  if calls() ~= "creature:" .. golem then error("a look-alike tried before the creature itself: " .. calls()) end
+  CACHED_CREATURES[golem] = 4343
+  tick(0.6)
+  CACHED_CREATURES[golem] = nil
+  for _ = 1, 12 do tick(0.5) end
+  if m.state ~= "shown" or calls():find("display:7700") then error("the classic model replaced the creature's own: " .. calls()) end
+  if hover():find("classic") then error("the hover says classic for the creature's own model") end
+  open(golem)  -- nothing of its own draws: SetCreature until the wait, then the classic model
+  for _ = 1, 9 do tick(0.5) end
+  if calls():find("display:") or not loading() then error("the classic model came before the wait: " .. calls()) end
+  tick(0.6)
+  local want = { "creature:" .. golem }
+  for _ = 1, 9 do want[#want + 1] = "creature:" .. golem end
+  want[#want + 1] = "display:7700"
+  if calls() ~= table.concat(want, " ") then error("not creature, its retries, then the classic model: " .. calls()) end
+  if not loading() then error("no spinner while the classic model loads") end
+  m._file = 5555
+  m.scripts.OnModelLoaded(m)
+  if m.state ~= "shown" or m.note.shown ~= false then error("the classic model didn't show") end
+  if not hover():find("Model of the classic Harvest Golem.", 1, true) then error("the hover doesn't say it's the classic model: " .. hover()) end
+  open(golem)  -- ...and when that doesn't draw either, the note
+  for _ = 1, 10 do tick(0.5) end
+  if calls():sub(-12) ~= "display:7700" or not loading() then error("the classic model wasn't tried: " .. calls()) end
+  tick(1.6)
+  if m.state ~= "none" or m.note.shown == false then error("no note when the classic model didn't draw either") end
+  if hover():find("classic") then error("the hover says classic with no model shown") end
+  local n = #modelCalls
+  tick(2)
+  if #modelCalls ~= n then error("kept trying after the classic model") end
+  -- its own model noted in game (a look-alike doesn't stop that) comes first of all
+  TARGET_GUID, UNIT_DISPLAYS.target = "Creature-0-1-2-3-" .. golem .. "-0008", 6300
+  fire("PLAYER_TARGET_CHANGED")
+  TARGET_GUID, UNIT_DISPLAYS.target = nil, nil
+  if not ns.db.mobModels or ns.db.mobModels[golem] ~= 6300 then error("a look-alike creature's own model wasn't noted") end
+  open(golem)
+  for _ = 1, 4 do tick(0.5) end
+  if not calls():find("^display:6300 creature:" .. golem .. " ") then error("not the noted model, then the creature: " .. calls()) end
+  for _ = 1, 8 do tick(0.5) end
+  if calls():sub(-12) ~= "display:7700" then error("the classic model wasn't last: " .. calls()) end
+  ns.db.mobModels[golem] = nil
   -- 5. a client without the game's spinner: a turning icon instead
   NO_SPINNER_TEMPLATE = true
   local m2 = ns.CreatureModel(UIParent)

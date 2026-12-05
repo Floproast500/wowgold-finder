@@ -53,6 +53,10 @@ EXCEPTIONS = {
         "Alterac Valley, Arathi Basin and Warsong Gulch creatures: the app never sends you into a battleground",
     "creatures: no loot recorded or in the 1.12 tables":
         "nobody recorded a kill and the 1.12 loot tables list nothing (wards, totems, event creatures)",
+    "creatures: no 3D model in any source (the addon records it in game)":
+        "creatures cMaNGOS classic-db lacks (WoW: Forever's own, ids from 200000, and a few it took from later "
+        "expansions) and that aren't named like a classic creature with one model: the Enemies tab asks the game "
+        "to draw it by creature, and the addon saves its model the first time you target or mouse over it",
     "quests: no giver in any source":
         "started by an event, an escort or a server script: forever-db (QuestieDB) names no giver or item",
     "places: vendor has no spawn point":
@@ -312,6 +316,14 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
     ref |= _ids(conn, "SELECT npc_id FROM vendor_items") | _ids(conn, "SELECT npc_id FROM trainers") | skin
     ref |= _ids(conn, "SELECT id FROM mobs")
     bmobs = (exports or {}).get("bestiary")
+    # 3D models: shipped (classic-db), noted by the addon in game, or a classic look-alike's
+    from wowgold import staticdata
+    shipped, alike = staticdata.creature_displays(), staticdata.creature_lookalikes()
+    try:
+        learned = _ids(conn, "SELECT npc_id FROM creature_models WHERE display_id > 0")
+    except sqlite3.Error:
+        learned = set()
+    models = Counter()
     hostile_n = 0
     for nid in sorted(set(cre) | ref):
         r = cre.get(nid)
@@ -340,6 +352,13 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
                 miss.append("no elite or rare mark in any source (the addon records it in game)")
             if not drops.get(nid) and nid not in looted:
                 miss.append("no loot recorded or in the 1.12 tables")
+        # the encyclopedia's creatures (its model box): the ones it got, or any placed one you can fight
+        if (nid in bmobs) if bmobs is not None else (fight and (spawns.get(nid) or inside)):
+            model =("noted in game" if nid in learned else "shipped" if nid in shipped
+                     else "classic look-alike" if nid in alike else "none")
+            models[model] += 1
+            if model == "none":
+                miss.append("no 3D model in any source (the addon records it in game)")
         if nid in skin and not placed and not inside:
             miss.append("skinnable but not placed")
         if bmobs is not None and fight and not fac and nid not in bmobs and (spawns.get(nid) or inside):
@@ -357,6 +376,7 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
         c.check(nid, miss)
     c.notes.append({"hostile": hostile_n, "skinnable": len(skin), "inside a dungeon (placed at its entrance)":
                     sum(1 for n in entrance if not spawns.get(n))})
+    c.notes.append({"3D models of the encyclopedia's creatures": dict(models)})
     return c
 
 
