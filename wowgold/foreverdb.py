@@ -23,8 +23,9 @@ import urllib.request
 URL = os.environ.get("WOWGOLD_FOREVERDB_URL",
                      "https://github.com/Woulve/forever-db/releases/latest/download/forever.json.gz")
 REFRESH_DAYS = 7
-DATA_VERSION = 5  # bump when extract() keeps more: the next start downloads again
+DATA_VERSION = 6  # bump when extract() keeps more: the next start downloads again
 # 5: who can take a quest (qx), never-implemented quests (nyi), node loot chances (odrop)
+# 6: quest objectives and enders (quest times), fishing pools, travel (flight paths, boats, map bounds)
 MIN_DB_CHANCE = 50  # 1.12 drop rates under 0.5% (per 10000) are left out: random world drops
 RETRY_HOURS = 24
 MAX_BYTES = 400 * 1024 * 1024
@@ -85,8 +86,10 @@ def _valid(name, v):
     if name == "world":
         return k.isdigit() and isinstance(x, int)
     if name in ("oskill", "umap", "item", "npc", "obj", "skin", "gold", "umaa", "drop", "ctype",
-                "quest", "qrw", "qwk", "qg", "vend", "taxi", "dng", "hol", "qx", "odrop"):
+                "quest", "qrw", "qwk", "qg", "vend", "taxi", "dng", "hol", "qx", "odrop", "qcount", "qe"):
         return k.lstrip("-").isdigit() and isinstance(x, list)
+    if name == "qsp":
+        return k.isdigit() and isinstance(x, dict)
     if name == "nyi":
         return k[:1] in ("i", "q") and k[1:].isdigit()
     if name == "seen":
@@ -105,7 +108,7 @@ def _valid(name, v):
 # tables only some features need: missing ones are empty (the rest still works)
 OPTIONAL = ("seen", "gold", "nfac", "spf", "walls", "zcross", "zcrossDel", "umaa",
             "drop", "ctype", "resp", "ind", "dng", "world", "quest", "qrw", "qwk", "qg", "vend", "taxi", "note", "hol",
-            "qx", "nyi", "odrop")
+            "qx", "nyi", "odrop", "qcount", "qe", "qsp")
 
 
 def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", "npc"), optional=OPTIONAL):
@@ -239,7 +242,129 @@ def extract(t):
            "node_loot": node_loot, "skin_sources": skin, "npcs": npcs, "npc_spawns": npc_spawns,
            "mobs": mobs, "mob_drops": mob_drops, "mob_spawns": mob_spawns}
     out.update(extract_world(t))
+    detail, quest_objs = extract_quest_detail(t)
+    pools, pool_objs = extract_pools(t)
+    out.update(detail)
+    out.update(pools)
+    out.update(extract_objects(t, quest_objs | pool_objs))
+    from . import travel
+    out.update(travel.extract(t))
     return out
+
+
+# ---- quest objectives, fishing pools and the objects they use --------------------------
+
+MAX_SPOTS = 40          # objective spots kept per quest and map
+MAX_SOURCES = 25        # creatures / objects kept per quest item (the likeliest ones)
+MAX_OBJECT_SPAWNS = 400  # spawn points kept per object and map
+POOL_WORDS = ("School", "Swarm", "Floating Wreckage", "Floating Debris", "Oil Spill", "Patch of Elemental Water")
+MIN_POOL_SPOTS = 3      # fewer: a quest pool or a one-off (School of Fish -> Peacebloom)
+
+
+def _ref_ids(refs, kind):
+    return {int(r[1:]) for r in refs or () if isinstance(r, str) and r[:1] == kind and r[1:].isdigit()}
+
+
+def _spots(by_map, into):
+    """{map: [x, y, ...]} -> into {map: [[x, y]]} (a few per map)."""
+    for mid, coords in (by_map or {}).items():
+        if str(mid).isdigit() and isinstance(coords, list):
+            pts = into.setdefault(str(mid), [])
+            for x, y in _pairs(coords):
+                if _num(x, y) and len(pts) < MAX_SPOTS:
+                    pts.append([int(x), int(y)])
+
+
+def _num(*vs):
+    return all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vs)
+
+
+def extract_quest_detail(t):
+    """What each quest asks for (QuestieDB via forever-db): objectives with counts (qcount, else the
+    creature/object/item lists of qx), objective spots (exploration, extra spots, where players
+    progressed: qsp), enders (qe) and the item the giver hands you. Plus where quest items drop
+    (1.12 loot tables, including the quest-only rates other views leave out). -> rows, object ids"""
+    qx, qc, qe, qsp = t.get("qx") or {}, t.get("qcount") or {}, t.get("qe") or {}, t.get("qsp") or {}
+    spz, qg = t.get("spz") or {}, t.get("qg") or {}
+    info, items, objs = [], set(), set()
+    for k in t.get("quest") or {}:
+        if not k.isdigit():
+            continue
+        row = qx.get(k) if isinstance(qx.get(k), list) else []
+        get = lambda i: row[i - 1] if len(row) >= i else None  # noqa: E731  (QuestieDB fields are 1-based)
+        src = get(18) if isinstance(get(18), int) else None
+        objectives = []
+        for o in qc.get(k) or ():
+            if (isinstance(o, list) and len(o) >= 3 and o[0] in ("c", "o", "i") and isinstance(o[1], int)
+                    and isinstance(o[2], int) and o[2] > 0 and not (o[0] == "i" and o[1] == src)):
+                objectives.append([o[0], o[1], min(o[2], 250)])
+        if not objectives:  # no counts recorded: one of each
+            for kind, i in (("c", 8), ("o", 9), ("i", 10)):
+                objectives += [[kind, x, 1] for x in get(i) or () if isinstance(x, int) and not (kind == "i" and x == src)]
+        spots = {}
+        for by_map in (get(16), get(22), qsp.get(k)):
+            if isinstance(by_map, dict):
+                _spots(by_map, spots)
+        enders = [x for x in qe.get(k) or () if isinstance(x, str)][:4]
+        if not objectives and not spots and not enders:
+            continue
+        info.append((int(k), json.dumps(enders), json.dumps(objectives), json.dumps(spots) if spots else None, src))
+        items |= {o[1] for o in objectives if o[0] == "i"}
+        objs |= {o[1] for o in objectives if o[0] == "o"} | _ref_ids(enders, "o") | _ref_ids(qg.get(k), "o")
+    sources = []
+    for kind, table in (("c", t.get("drop") or {}), ("o", t.get("odrop") or {})):
+        for iid in items:
+            rows = [r for r in table.get(str(iid)) or () if isinstance(r, list) and len(r) >= 2 and isinstance(r[0], int)
+                    and spz.get(f"{kind}{r[0]}") and _num(r[1])]
+            rows.sort(key=lambda r: -r[1])
+            for r in rows[:MAX_SOURCES]:
+                sources.append((iid, kind, r[0], min(10000, max(0, r[1])) / 10000))
+                if kind == "o":
+                    objs.add(r[0])
+    return {"quest_info": info, "quest_items": sources}, objs
+
+
+def _bad_item(t, iid):
+    """Loot no one fishes for: quest items, test and deprecated items, items never in Forever."""
+    v = (t.get("item") or {}).get(str(iid)) or []
+    name = v[0] if v and isinstance(v[0], str) else ""
+    return ((len(v) > 4 and v[4] == 12) or "(Test)" in name or "Deprecated" in name or name.startswith("[")
+            or f"i{iid}" in (t.get("nyi") or {}))
+
+
+def extract_pools(t):
+    """Fishing pools (schools, swarms, floating wreckage): what a catch gives (1.12 loot tables;
+    rates of 0 mean unknown and are left out) -> rows, pool object ids."""
+    obj, spz = t.get("obj") or {}, t.get("spz") or {}
+    pools = set()
+    for k, v in obj.items():
+        name = v[0] if isinstance(v, list) and v and isinstance(v[0], str) else ""
+        if k.isdigit() and any(w in name for w in POOL_WORDS) and "(Test)" not in name:
+            n = sum(len(c) // 2 for c in (spz.get(f"o{k}") or {}).values() if isinstance(c, list))
+            if n >= MIN_POOL_SPOTS:
+                pools.add(int(k))
+    loot = []
+    for iid, rows in (t.get("odrop") or {}).items():
+        if not iid.isdigit() or _bad_item(t, int(iid)):
+            continue
+        for r in rows if isinstance(rows, list) else ():
+            if isinstance(r, list) and len(r) >= 2 and r[0] in pools and _num(r[1]) and r[1] > 0:
+                loot.append((r[0], int(iid), min(10000, r[1]) / 10000))
+    pools = {o for o, _i, _c in loot}
+    return {"pool_loot": loot}, pools
+
+
+def extract_objects(t, ids):
+    """Names and spawn points of the objects quests and fishing use."""
+    obj, spz = t.get("obj") or {}, t.get("spz") or {}
+    names, spawns = [], []
+    for oid in sorted(ids):
+        v = obj.get(str(oid))
+        names.append((oid, v[0] if isinstance(v, list) and v and isinstance(v[0], str) else None))
+        for mid, coords in (spz.get(f"o{oid}") or {}).items():
+            if str(mid).isdigit() and isinstance(coords, list):
+                spawns += [(oid, int(mid), x, y) for x, y in _pairs(coords)[:MAX_OBJECT_SPAWNS] if _num(x, y)]
+    return {"objects": names, "object_spawns": spawns}
 
 
 def extract_world(t):

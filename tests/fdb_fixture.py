@@ -112,6 +112,89 @@ DATA = {
     },
 }
 
+# ---- D2: quest objectives, fishing pools, travel ------------------------------------------
+# quest objectives: counts (qcount), enders (qe), where players progressed (qsp); QuestieDB qx
+# fields 8-10 list creature / object / item objectives, 16 exploration spots, 18 the item the
+# giver hands you
+DATA["qcount"] = {"3000": [["c", 2000, 10], ["i", 900005, 5]],     # 10 Defias Thugs, 5 bandanas
+                  "3001": [["c", 1000, 6]],                         # 6 Young Wolves in Elwynn
+                  "3002": [["i", 900006, 1]],                       # orders from a strongbox
+                  "3006": [["i", 900007, 1]]}                       # a letter the giver hands you
+DATA["qe"] = {"3000": ["c2007"], "3001": ["c2002"], "3002": ["c2006"], "3004": ["o1618"], "3006": ["c2007"],
+              "3011": ["c2002"]}
+DATA["qsp"] = {"3001": {"1429": [400, 410, 420, 420]}}
+DATA["qx"]["3000"] = [0, None, None, None, None, None, None, [2000], None, [900005]]
+DATA["qx"]["3006"] = [8589934770, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+                      None, None, 900007]
+DATA["qx"]["3011"] = [0, None, [3000], None, [3001], None, None, None, None, None, None, None, None, None, None,
+                      {"1436": [700, 300]}]  # explore a spot in Westfall
+DATA["item"].update({"900006": ["Defias Orders", 1, None, 10, 12, 0, 0, 1, None],
+                     "900007": ["Sealed Letter", 1, None, 10, 12, 0, 0, 1, None],
+                     "6358": ["Oily Blackmouth", 1, None, 15, 7, 8, 0, 1, None],
+                     "3820": ["Stranglekelp", 1, None, 20, 7, 9, 0, 1, None],
+                     "20708": ["Tightly Sealed Trunk", 1, None, 20, 15, 0, 0, 1, None],
+                     "1018": ["Chows Blade of DOOM! (Test)", 1, None, 1, 2, 7, 0, 1, None],
+                     "15843": ["Filled Dreadmist Peak Sampler", 1, None, 1, 12, 0, 0, 1, None]})
+DATA["obj"].update({"1619": ["Defias Strongbox"], "180582": ["Oily Blackmouth School"],
+                    "19464": ["Dreadmist Peak Pool"]})
+# a fishing pool (and its catch), and a one-spot quest pool that isn't one
+DATA["odrop"].update({"900006": [[1619, 10000]], "6358": [[180582, 8500]], "3820": [[180582, 500]],
+                      "20708": [[180582, 500]], "1018": [[180582, 1000]], "15843": [[19464, 0]]})
+DATA["spz"].update({"o1619": {"1436": [450, 450, 460, 455]},
+                    "o180582": {"1436": [100, 900, 150, 905, 200, 900, 250, 910, 300, 900]},
+                    "o19464": {"1436": [600, 900]}})
+DATA["drop"]["900005"] = [[2000, 8000]]
+# travel: world bounds of each map (client UiMapAssignment) and Shortest Path Forever's flight
+# masters, flight paths (measured seconds), docks and a zeppelin timetable (milliseconds)
+DATA["umap"].update({"1411": ["Durotar", 1414, 3, 2], "1446": ["Tanaris", 1414, 3, 2],
+                     "1434": ["Stranglethorn Vale", 1415, 3, 2]})
+DATA["umaa"] = {
+    "1": [1429, 0, 12, 0, 0, 1, 1, -10254.17, -1935.42, -1e6, -7939.58, 1535.42, 1e6],
+    "2": [1436, 0, 40, 0, 0, 1, 1, -11733.33, -483.33, -1e6, -9400, 3016.67, 1e6],
+    "3": [1418, 0, 3, 0, 0, 1, 1, -7547.92, -4566.67, -1e6, -5889.58, -2079.17, 1e6],
+    "4": [1411, 1, 14, 0, 0, 1, 1, -1716.67, -7250.0, -1e6, 1808.33, -1962.5, 1e6],
+    "5": [1446, 1, 440, 0, 0, 1, 1, -10475, -7118.75, -1e6, -5875, -218.75, 1e6],
+    "6": [1434, 0, 33, 0, 0, 1, 1, -15422.92, -4160.42, -1e6, -11168.75, 2220.83, 1e6],
+}
+DATA["spf"].update({
+    "TaxiNodes": {
+        "23": {"faction": "Horde", "map": 1, "name": "Orgrimmar, Durotar", "x": 1678, "y": -4316, "z": 0},
+        "25": {"faction": "Horde", "map": 1, "name": "Crossroads, The Barrens", "x": -442, "y": -2596, "z": 0},
+        "40": {"faction": "Horde", "map": 1, "name": "Gadgetzan, Tanaris", "x": -7049, "y": -3780, "z": 0},
+        "39": {"faction": "Alliance", "map": 1, "name": "Gadgetzan, Tanaris", "x": -7224, "y": -3735, "z": 0},
+        "32": {"faction": "Alliance", "map": 1, "name": "Theramore, Dustwallow Marsh", "x": -3825, "y": -4517, "z": 0},
+        "20": {"faction": "Horde", "map": 0, "name": "Grom'gol, Stranglethorn", "x": -12414, "y": 146, "z": 0},
+        "21": {"faction": "Horde", "map": 0, "name": "Kargath, Badlands", "x": -6634, "y": -2180, "z": 0},
+        "4": {"faction": "Alliance", "map": 0, "name": "Sentinel Hill, Westfall", "x": -10629, "y": 1037, "z": 0},
+        "63": {"faction": "Horde", "map": 1, "class": "DRUID", "name": "Nighthaven, Moonglade", "x": 7788, "y": -2404, "z": 0},
+    },
+    "TaxiPaths": {
+        "1": {"from": 23, "to": 25, "seconds": 120, "points": {}},
+        "2": {"from": 25, "to": 23, "seconds": 118, "points": {}},
+        "3": {"from": 25, "to": 40, "seconds": 200, "points": {}},
+        "4": {"from": 40, "to": 25, "seconds": 205, "points": {}, "estimated": True},
+        "5": {"from": 32, "to": 39, "seconds": 150, "points": {}},
+        "6": {"from": 39, "to": 32, "seconds": 150, "points": {}},
+        "7": {"from": 25, "to": 32, "seconds": 90, "points": {}},   # to the other faction's: never for the Horde
+        "8": {"from": 20, "to": 21, "seconds": 300, "points": {}},
+        "9": {"from": 21, "to": 20, "seconds": 300, "points": {}},
+        "10": {"from": 4, "to": 20, "seconds": 100, "points": {}},
+        "11": {"from": 23, "to": 63, "seconds": 400, "points": {}},
+    },
+    "Docks": {"3": {"map": 0, "x": -12464, "y": 231.6, "z": 49.5},
+              "4": {"map": 1, "walk": {"map": 1, "x": 1405, "y": -4605, "z": 68}, "x": 1360.9, "y": -4631.3, "z": 71.9},
+              "5": {"map": 0, "walk": {"map": 0, "x": -10500, "y": 1100, "z": 6}, "x": -10510, "y": 1110, "z": 0},
+              "6": {"map": 1, "walk": {"map": 1, "x": -4008, "y": -4732.3, "z": 6}, "x": -4016.4, "y": -4740.6, "z": 0}},
+    "Routes": {
+        "285": {"faction": "Horde", "kind": "zeppelin", "period": 300000, "frames": {},
+                "stops": {"1": {"arrive": 40000, "depart": 100000, "dock": 3}, "2": {"arrive": 200000, "depart": 260000, "dock": 4}}},
+        "292": {"faction": "Alliance", "kind": "boat", "period": 300000, "frames": {},
+                "stops": {"1": {"arrive": 0, "depart": 60000, "dock": 5}, "2": {"arrive": 150000, "depart": 210000, "dock": 6}}},
+        "118981": {"kind": "lift", "period": 30000, "frames": {},
+                   "stops": {"1": {"arrive": 0, "depart": 5000, "dock": 3}, "2": {"arrive": 15000, "depart": 20000, "dock": 4}}},
+    },
+})
+
 
 def raw():
     return json.dumps(DATA, separators=(",", ":"), sort_keys=True).encode()
