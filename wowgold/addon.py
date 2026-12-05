@@ -923,6 +923,25 @@ def trainers_export(app, p):
             for sl, rows in app.run_trainers(p).items()}
 
 
+SKILL_STEPS = (1, 25, 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300)
+
+
+def _skinning_every_skill(geo, prices, kill_rate, level):
+    """Skinning zones for the addon to choose from at whatever skill you have by then: the best
+    zones at each step from 1 to 300 (with their best creatures at that step), merged. The best
+    zones at 300 alone left a new skinner with nothing (5 Dec: the same for Fishing at 1)."""
+    zones = {}
+    for skill in SKILL_STEPS:
+        for r in gathering.skinning(geo, [None], skill, 1, prices, kill_rate, level):
+            z = zones.setdefault(r["map_id"], dict(r, mobs=[]))
+            seen = {m["npc_id"] for m in z["mobs"]}
+            z["mobs"] += [m for m in r["mobs"] if m["npc_id"] not in seen]
+    out = sorted(zones.values(), key=lambda r: -r["gold_h"])
+    for z in out:
+        z["mobs"].sort(key=lambda m: -m["spawns"] * m["value_skin"])
+    return out
+
+
 def gather_extras(g, geo, prices, p):
     """The Gathering tab's other lists, for you alone: zones to level each profession fastest,
     skinning and fishing, and the assumptions. Skinning and fishing are listed for any skill
@@ -930,8 +949,8 @@ def gather_extras(g, geo, prices, p):
     hears about it."""
     a = g.get("assumptions") or {}
     level = (p.get("character") or {}).get("level")
-    skins = gathering.skinning(geo, [None], 300, 1, prices, p.get("kill_rate", 40), level)
-    fish = gathering.fishing(geo, 300, prices)
+    skins = _skinning_every_skill(geo, prices, p.get("kill_rate", 40), level)
+    fish = gathering.fishing(geo, 300, prices, limit=None)  # every zone: the addon keeps the ones your skill can fish
     return {
         "leveling": {prof: [[x["zone"], x["map_id"], x["skillups_h"], x["gold_h"]] for x in rows[:5]]
                      for prof, rows in (g.get("leveling") or {}).items()},

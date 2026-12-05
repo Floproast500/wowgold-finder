@@ -1080,6 +1080,17 @@ end)
 step("settings tab", function()
   ns.ShowTab("settings")
   local page = ns.main.pages.settings
+  -- the General / Advanced buttons switch the page (5 Dec: Advanced lit up but General stayed)
+  local function press(value)
+    for _, b in ipairs(page.pageChoice.buttons) do
+      if b.value == value then b.scripts.OnClick(b) return end
+    end
+    error("no " .. value .. " button")
+  end
+  press("advanced")
+  if page.general:IsShown() or not page.advanced:IsShown() then error("Advanced didn't switch the settings page") end
+  press("general")
+  if not page.general:IsShown() or page.advanced:IsShown() then error("General didn't switch back") end
   ns.db.settings.budget = "all"
   if ns.Budget() ~= MONEY then error("budget all") end
   ns.db.settings.budget = "keep"

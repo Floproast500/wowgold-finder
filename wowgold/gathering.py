@@ -561,7 +561,7 @@ def skinning(geo, members, skill, skinners, prices, kill_rate, level):
     return rows[:15]
 
 
-def fishing(geo, skill, prices):
+def fishing(geo, skill, prices, limit=15):
     if skill is None:
         return []
     casts = data()["assumptions"]["fishing_casts_per_hour"]
@@ -577,4 +577,4 @@ def fishing(geo, skill, prices):
                          "gold_h": round(per_catch * casts * land),
                          "catches": [{"item_id": i, "share": s} for i, s in tier["catch"]]})
     rows.sort(key=lambda r: -r["gold_h"])
-    return rows[:15]
+    return rows[:limit] if limit else rows
