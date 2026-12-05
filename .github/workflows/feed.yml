@@ -42,3 +42,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/feed.yml/enable" --silent
+
+  next:
+    # GitHub's scheduler may never start this workflow (it didn't in Dec 2026), so each run starts the next one:
+    # the feed-wait environment's wait timer (19 minutes) holds this job without a runner, then
+    # tools/feed_next.py starts the next run. Stop it with the repository variable FEED_CHAIN=off.
+    needs: collect
+    if: ${{ !cancelled() && vars.FEED_CHAIN != 'off' && github.repository == 'Floproast500/wowgold-finder' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: feed-wait
+      deployment: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/feed_next.py

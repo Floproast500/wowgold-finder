@@ -347,10 +347,18 @@ class Collector(unittest.TestCase):
         self.assertIn('run: python3 tools/collect_feed.py --gh "$GITHUB_REPOSITORY"', text)
         # GitHub pauses schedules after 60 days without commits: each scheduled run switches it on again,
         # in a step that never sees the Blizzard key
-        keep = text[text.index("- name: Keep the schedule on"):]
+        keep = text[text.index("- name: Keep the schedule on"):text.index("\n  next:")]
         self.assertIn("actions: write", text)
         self.assertIn('actions/workflows/feed.yml/enable', keep)
         self.assertNotIn("secrets.", keep)
+        # GitHub's scheduler may never fire: each run starts the next after the feed-wait environment's wait
+        # timer, without making a deployment, and never sees the Blizzard key
+        nxt = text[text.index("\n  next:"):]
+        self.assertIn("needs: collect", nxt)
+        self.assertIn("vars.FEED_CHAIN != 'off'", nxt)
+        self.assertRegex(nxt, r"environment:\n      name: feed-wait\n      deployment: false")
+        self.assertIn("run: python3 tools/feed_next.py", nxt)
+        self.assertNotIn("secrets.", nxt)
 
 
 class Client(unittest.TestCase):
