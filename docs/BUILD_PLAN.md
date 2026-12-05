@@ -679,8 +679,29 @@ test fails if two places disagree. Notes per area: `scratchpad/consistency/findi
 
 **Also fixed on 6 Dec, from your in-game reports:** the map line ends when its pin goes or when you get there; a
 drop's details stay on their own through a loading screen (the Enemies list came back under them).
-**Open:** map lines in towns built on models (Booty Bay's tunnel and docks) loop over the ridge, because the walkable
-ground has no buildings, tunnels, docks or bridges. Research is under way into reading them from the game files.
+**Open: walkways in the walk grid (researched 6 Dec, ☐ awaiting your go).** Map lines in towns built on models loop
+over the ridge, because the walkable ground has no buildings, tunnels, docks or bridges. The research says it can be
+done from the same game files (wago.tools build 1.60.1.71309):
+- **How:** read each tile's model placements (obj0) and the models' floors (WMO groups). Keep triangles the game
+  collides with and that are gentle enough to walk. One level per square, chosen by flooding out from the zone's main
+  ground. Levels the grid can't show become "walk" links (a 6-line change in Navigate.lua; drawn cyan, not as a
+  lift). Prebuilt into the shipped grids like today, never downloaded while you play.
+- **Results in the prototype:**
+  - Booty Bay: tunnel (28.2, 73.0) to Nixxrax is 240 yd, all cyan (today it loops, then goes orange).
+  - Road (29.2, 71.7) to Nixxrax: 368 yd through the tunnel (today 506 yd, swimming across the bay).
+  - Ratchet: along the pier. Thousand Needles: over the rope bridge to the west needle.
+  - Orgrimmar: all cyan, needs an in-game check.
+- **Cost:**
+  - The shipped grids grow 3-8%; the addon's Nav.lua 3-10%.
+  - The first full build downloads about 1-1.5 GB (about 14,500 requests, 2-2.5 h, cached afterwards).
+- **Limits:**
+  - Upper floors of buildings aren't drawn.
+  - Roofs touching a hillside could become walkable.
+  - Ironforge and Undercity (floors under the ground) wait for a phase 2.
+  - Surface cities only go in after an in-game check.
+  - Gathering spots next to walkways can change reachability (cave nodes gained, a few edge squares lost).
+- **Tests:** parsers on hand-built bytes, the collision flags, the transform, synthetic tunnel, bridge and roof cases,
+  a Lua route test, and real routes (Booty Bay, Ratchet, Thousand Needles).
 
 **Build:** six builders by area: creatures and XP; prices; deals and Plan; crafting; gathering; character, quests
 and travel. Then the kill-time model, then one release (1.13.0). Each builder adds the cross-surface test for its
