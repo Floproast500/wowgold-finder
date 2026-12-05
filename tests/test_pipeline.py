@@ -566,12 +566,28 @@ class OpportunityMath(unittest.TestCase):
         # cheaper units in front of you, so there is no flip
         m = StubMarket({"999": [(700, 300), (1000, 50), (1010, 50)]}, sold_price={"999": 1000}, rate=9)
         self.assertEqual(analysis.flips(m, {}, self.profile(), 0.05), [])
-        # a small underpriced batch within ~3 days of demand is a flip, relisted no higher than
+        # a small underpriced batch within ~2 days of demand is a flip, relisted no higher than
         # what buyers have actually paid
-        m = StubMarket({"999": [(700, 20), (1000, 50), (1010, 50)]}, sold_price={"999": 990}, rate=9)
+        m = StubMarket({"999": [(700, 5), (1000, 50), (1010, 50)]}, sold_price={"999": 990}, rate=9)
         rows = analysis.flips(m, {}, self.profile(), 0.05)
-        self.assertEqual(rows[0]["units"], 20)
+        self.assertEqual(rows[0]["units"], 5)
         self.assertEqual(rows[0]["sell_price"], 990)
+        # positions are sized to 2 days of cautious demand (the Plan's horizon), not 3
+        # (3 days would take all 18 cheap units; 2 days of 6/day stops after the first 12)
+        m = StubMarket({"999": [(500, 6), (600, 6), (700, 6), (1000, 500)]}, sold_price={"999": 990}, rate=6)
+        row = analysis.flips(m, {}, self.profile(), 0.05)[0]
+        self.assertEqual((row["units"], row["sell_price"]), (12, 699))
+
+    def test_crash_guard_goods_never_relisted_above_market_value(self):
+        # buyers paid 9.9s, but the market has dropped to 7.5s since: the relist price follows
+        # the market down, never what buyers used to pay
+        m = StubMarket({"999": [(500, 5), (750, 200), (760, 200)]}, sold_price={"999": 990}, rate=50)
+        rows = analysis.flips(m, {}, self.profile(), 0.05)
+        self.assertTrue(rows)
+        self.assertLessEqual(rows[0]["sell_price"], m.mv["999"])
+        # gear isn't capped (its market value is usually just the cheapest piece)
+        m = StubMarket({"999": [(700, 1), (1000, 1), (1010, 1)]}, feed="items", sold_price={"999": 990}, rate=2)
+        self.assertEqual(analysis.flips(m, {}, self.profile(), 0.05)[0]["sell_price"], 990)
 
     def test_flip_partial_level_not_relisted_above_leftovers(self):
         # budget runs out inside the 700c level: the rest of it stays listed below any higher price

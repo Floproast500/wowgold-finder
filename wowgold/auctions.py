@@ -14,6 +14,7 @@ import statistics
 import time
 from collections import Counter, defaultdict
 
+from . import config
 from .blizzard import ApiError
 
 FEEDS = ("items", "commodities")
@@ -43,8 +44,14 @@ COMMON_STACKS = {1, 5, 10, 20, 25, 50, 100, 200, 250, 1000}
 HIST_MIN_POINTS = 3
 HIST_MAX_AGE = 6 * 3600     # the newest history point must be this recent to count
 RECENT_HOURS = 6
-GEAR_HAIRCUT = 0.5          # gear sales rates are halved until there are two days of data
-FULL_DATA_HOURS = 48
+# The cautious sales rate is meant to be beaten 80% of the time. Measured over every hour of
+# 2-5 Dec 2026 (docs/BACKTEST.md): proven gear beat its raw bound only 53% of the time (78%
+# at x0.6), Blackwater goods 69% (82% at x0.6); faction goods were fine (87%).
+GEAR_RATE = 0.6
+BLACKWATER_RATE = 0.6
+# Market value is never far above the cheapest listing: past this, buyers paid near the cheapest
+# (5 Dec sales: gear above 3x sold near the cheapest 30 of 36 times; goods only past 10x)
+MV_CHEAPEST_CAP = {"items": 3, "commodities": 10}
 
 
 def typical_price(weighted, hourly):
@@ -102,10 +109,11 @@ def parse_auctions(rows):
 
 # ---- price math --------------------------------------------------------------------
 
-def market_value(ladder):
+def market_value(ladder, feed=None):
     """Robust 'typical cheapest price' from a sorted [(unit_price, qty)] ladder, similar
     to TSM's market value: average the cheapest 15-30% of units, stop at a >20% price
-    jump, then drop outliers beyond 1.5 standard deviations."""
+    jump, then drop outliers beyond 1.5 standard deviations. With a feed, capped at a multiple of
+    the cheapest listing so a wall of silly asks can't set it."""
     total = sum(q for _, q in ladder)
     if not total:
         return None
@@ -123,7 +131,8 @@ def market_value(ladder):
     mean = sum(p * q for p, q in picked) / n
     sd = math.sqrt(sum(q * (p - mean) ** 2 for p, q in picked) / n)
     kept = [(p, q) for p, q in picked if abs(p - mean) <= 1.5 * sd] or picked
-    return round(sum(p * q for p, q in kept) / sum(q for _, q in kept))
+    mv = round(sum(p * q for p, q in kept) / sum(q for _, q in kept))
+    return min(mv, MV_CHEAPEST_CAP[feed] * ladder[0][0]) if feed in MV_CHEAPEST_CAP else mv
 
 
 def build_ladders(rows):
@@ -219,6 +228,7 @@ def infer_sales(prev, now, feed, coverage, anchor=None, vendor=None, lots=None):
         stacks = sorted(q for _a, _k, q, _p, _t in rows)
         usual = stacks[len(stacks) // 2]
         qty_count = Counter(stacks)
+        vanished_at = Counter(pr for aid, _k, _q, pr, _t in rows if aid not in now_by_id)
         lone_gear = feed == "items" and len(rows) <= 2 and not (anchor and anchor.get(key))
         vend = (vendor or {}).get(int(key.split(":")[0])) if vendor is not None else None
         units = value = auctions = 0
@@ -232,7 +242,7 @@ def infer_sales(prev, now, feed, coverage, anchor=None, vendor=None, lots=None):
                 if lone_gear and vendor is not None and (not vend or price > vend * LONE_VENDOR_MULTIPLE):
                     continue  # nothing to judge a lone listing by: assume cancelled
                 if _reposted(feed, key, rows, fresh.get(key, ()), qty, price, usual, qty_count,
-                             cheapest_prev, cheapest_new):
+                             cheapest_prev, cheapest_new, vanished_at):
                     continue
                 sold = qty
                 if lots is not None and _watch_lot(feed, key, rows, qty, usual):
@@ -248,12 +258,21 @@ def infer_sales(prev, now, feed, coverage, anchor=None, vendor=None, lots=None):
     return out
 
 
-def _reposted(feed, key, rows, fresh, qty, price, usual, qty_count, cheapest_prev, cheapest_new):
+def _reposted(feed, key, rows, fresh, qty, price, usual, qty_count, cheapest_prev, cheapest_new, vanished_at=Counter()):
     """Did the seller cancel this vanished listing and list it again in the same hour?
     Marks the matching new listings as used."""
     if feed == "items":
         if len(rows) > THIN_GEAR_LISTINGS:
-            return False  # busy gear market (random suffix or not): others post identical items all the time
+            # busy gear market: others post identical items all the time, so one piece coming
+            # back proves nothing. But several vanishing at one price and as many coming back
+            # at exactly that price is one seller cancelling and relisting.
+            if vanished_at[price] < 2:
+                return False
+            c = next((c for c in fresh if not c[2] and c[0] == qty and c[1] == price), None)
+            if c:
+                c[2] = True
+                return True
+            return False
         # the same item back on a thin market at a similar or lower price (undercut repost)
         c = next((c for c in fresh if not c[2] and c[0] == qty and c[1] <= price * 1.10), None)
         if c:
@@ -365,7 +384,7 @@ def ingest(db, region, house, feed, ts, parsed, keep=()):
 
     ladders = build_ladders((k, q, p) for _a, _i, k, q, p, _t in parsed)
     counts = Counter(k for _a, _i, k, _q, _p, _t in parsed)
-    stats = [(region, house, k, ts, lad[0][0], market_value(lad), sum(q for _, q in lad), counts[k])
+    stats = [(region, house, k, ts, lad[0][0], market_value(lad, feed), sum(q for _, q in lad), counts[k])
              for k, lad in ladders.items()]
     # Hourly history only for markets worth charting: all stackable goods, gear with several
     # listings, and watched items. Single-listing gear (most keys) only gets daily candles.
@@ -631,6 +650,7 @@ class Market:
         """since/until: the date filter (unix times). Sales, history and rates come only from
         snapshots in that range; listings are always the newest snapshot (the only one kept)."""
         self.region, self.house = region, house
+        self.blackwater = house in {h["blackwater"] for h in config.HOUSES.values()}
         self.filtered = bool(since or until)
         rows = db.q("SELECT item_key, item_id, feed, quantity, unit_price, time_left FROM listings "
                     "WHERE region=? AND house_id=?", (region, house))
@@ -648,7 +668,7 @@ class Market:
                 cheapest[k] = r["unit_price"]
                 self.cheapest_tl[k] = r["time_left"]
         self.ladders = build_ladders((r["item_key"], r["quantity"], r["unit_price"]) for r in rows)
-        self.mv = {k: market_value(lad) for k, lad in self.ladders.items()}
+        self.mv = {k: market_value(lad, self.feed_of[k]) for k, lad in self.ladders.items()}
         self.listings_ts = db.scalar("SELECT MAX(ts) FROM snapshots WHERE region=? AND house_id=?",
                                      (region, house))
         U = int(until) if until else 2 ** 40  # newest snapshot time the date filter allows
@@ -810,11 +830,17 @@ class Market:
     def has_sales_data(self):
         return any(h >= MIN_SALES_HOURS for h in self.coverage_hours.values())
 
+    def stale(self, key):
+        """Proven once, but nobody has bought it for a day (while it's listed): the proof
+        has gone stale, e.g. the price fell away under it."""
+        return key in self.sold_price and key in self.ladders and key not in self.sold_recent
+
     def evidence(self, key):
-        """"sold": proven by several real purchases; "no-sales": listed for a long time and
-        nobody bought at a market price; "unproven": not enough watching yet."""
+        """"sold": proven by several real purchases, the latest within a day; "no-sales":
+        listed for a long time and nobody bought at a market price; "unproven": not enough
+        watching yet, or the proof has gone stale."""
         if key in self.sold_price:
-            return "sold"
+            return "unproven" if self.stale(key) else "sold"
         feed = self.feed_of.get(key, "items" if ":" in key else "commodities")
         if key not in self.sold and self.exposure_h.get(key, 0) >= NO_SALES_HOURS[feed]:
             return "no-sales"
@@ -823,9 +849,9 @@ class Market:
     def rate_lower(self, key):
         """A cautious (80% lower-bound) daily sales rate, so a few lucky sales don't size a big
         position. Sales come in bursts, so the bound uses the effective number of independent
-        observations (n_eff), not the raw count; gear is halved until there are two days of
-        data (proven gear sells about half as much in the following hours). None when the
-        item hasn't been watched long enough."""
+        observations (n_eff), not the raw count. Gear and anything at Blackwater are scaled
+        down further (GEAR_RATE, BLACKWATER_RATE: measured, see above). None when the item
+        hasn't been watched long enough."""
         spd = self.sold_per_day.get(key)
         if spd is None:
             return None
@@ -833,8 +859,10 @@ class Market:
         if not n or not spd:
             return 0.0
         rate = spd * poisson_lower(n) / n
-        if self.feed_of.get(key, "items" if ":" in key else "commodities") == "items" and self.data_hours < FULL_DATA_HOURS:
-            rate *= GEAR_HAIRCUT
+        if self.feed_of.get(key, "items" if ":" in key else "commodities") == "items":
+            rate *= GEAR_RATE
+        if self.blackwater:
+            rate *= BLACKWATER_RATE
         return rate
 
     def competitor_price(self, key):
@@ -862,7 +890,10 @@ class Market:
             if x:
                 sp = min(sp, x)
         g = self.drift.get(key, self.drift_feed.get(self.feed_of.get(key, "items" if ":" in key else "commodities"), 0.0))
-        return sp * min(1.0, math.exp(g * min(hours, 48)))
+        sp *= min(1.0, math.exp(g * min(hours, 48)))
+        if self.stale(key) and self.mv.get(key):
+            sp = min(sp, self.mv[key])  # no sale for a day: no more than today's market value
+        return sp
 
     def unproven_cap(self, key):
         """For items without proven sales: the typical ask (current or recent), never above

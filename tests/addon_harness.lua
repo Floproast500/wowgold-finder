@@ -807,6 +807,10 @@ step("market tab", function()
   if ns.SignalOpportunity({ type = "spike" }) then error("spikes have no opportunity") end
   d.market.track = { dip = { n = 10, hits = 7, median = 0.04 } }
   if not ns.TrackText("dip"):find("7 of 10") then error("track record text") end
+  d.market.track.dip.tone = "buy"   -- buy patterns are judged on what real buyers paid
+  if not ns.TrackText("dip"):find("resale to a buyer within a day %+4%.0%%") then error("buy track text: " .. ns.TrackText("dip")) end
+  d.market.track.dip.median = nil   -- nobody bought: no move to report
+  if ns.TrackText("dip") ~= "Track record here: worked 7 of 10 times (70%)." then error("track text without a move") end
   ns.db.settings.marketChip = "signals"
   ns.RefreshOpen()
   for _, t in ipairs(page.pattern.options) do

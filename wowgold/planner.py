@@ -21,7 +21,7 @@ CONCENTRATION = 0.5          # one task may use at most half your gold...
 SOLID_EVIDENCE = 10          # ...unless its sales evidence is this solid (effective sales)
 TRIP_MINUTES = 20            # buying across the world: SHORT listings will have expired
 UNKNOWN_SELL_HOURS = 48      # when we can't tell how fast something sells
-MAX_TASKS = 12
+MAX_TASKS = 200              # a safety bound only: your gold decides how many tasks fit (was 12: gold sat idle)
 # play-time assumptions (minutes)
 AH_VISIT = 5                 # search, buy, post at one auction house
 BLACKWATER_TRIP = 20         # fly/ride to a Blackwater auction house and back

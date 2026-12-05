@@ -164,6 +164,12 @@ class PlannerTest(unittest.TestCase):
         quickest = planner.plan([gather, quick, slow], 5000, "quick")["tasks"]
         self.assertEqual(quickest[0]["id"], "t9")  # 600 a day vs 300 vs 180
 
+    def test_gold_not_left_idle_after_a_dozen_tasks(self):
+        tasks = [task(i, 1000, 300) for i in range(30)]
+        out = planner.plan(tasks, 30_000, "gold")
+        self.assertEqual(len(out["tasks"]), 30)
+        self.assertEqual(out["totals"]["idle_gold"], 0)
+
     def test_unproven_hidden_by_default(self):
         out = planner.plan([task(1, 100, 50, verified=False)], 1000, "gold")
         self.assertFalse(out["tasks"])

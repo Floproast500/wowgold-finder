@@ -126,6 +126,23 @@ class Indicators(unittest.TestCase):
         self.assertTrue(trends.hour_profile(cyc)["meaningful"])
 
 
+class Screener(unittest.TestCase):
+    def test_gainers_need_a_sale_in_the_last_day(self):
+        from unittest import mock
+        from wowgold import config
+        from wowgold.app import App
+        with mock.patch.object(config, "DB_PATH", Path(tempfile.mkdtemp()) / "screener.db"):
+            app = App()
+        rows = [{"key": "1", "name": "Bait", "change_24h": 3.0, "liquid": True, "sold_24h": False},
+                {"key": "2", "name": "Real", "change_24h": 0.4, "liquid": True, "sold_24h": True},
+                {"key": "3", "name": "Fall", "change_24h": -0.2, "liquid": True, "sold_24h": True}]
+        d = {"rows": rows, "liquid": 3, "snapshots": 10}
+        p = app.save_profile("local", {"ruleset": 1, "faction": "horde"})
+        with mock.patch.object(app, "run_trends", return_value=d):
+            self.assertEqual([r["key"] for r in app.run_market(p, "home", chip="gainers")["rows"]], ["2"])
+            self.assertEqual([r["key"] for r in app.run_market(p, "home", chip="losers")["rows"]], ["3"])
+
+
 class Storage(unittest.TestCase):
     def test_single_listing_gear_has_no_hourly_history_and_untracked_houses_are_pruned(self):
         db = DB(Path(tempfile.mkdtemp()) / "t.db")

@@ -494,7 +494,8 @@ def _market_rows(d, p, names, limit, thin=0):
             pick.setdefault(r["key"], r)
     take(sorted((r for r in rows if r["key"] in set(p["watchlist"])), key=lambda r: r["name"]), 100)
     take(sorted((r for r in rows if r.get("signals")), key=lambda r: -(r.get("strength") or 0)), 120)
-    take(sorted((r for r in rows if (r.get("change_24h") or 0) > 0), key=lambda r: -(r.get("change_24h") or 0)), 80)
+    take(sorted((r for r in rows if (r.get("change_24h") or 0) > 0 and r.get("sold_24h")),
+                key=lambda r: -(r.get("change_24h") or 0)), 80)
     take(sorted((r for r in rows if (r.get("change_24h") or 0) < 0), key=lambda r: r.get("change_24h") or 0), 80)
     take(sorted((r for r in rows if r.get("sold_per_day")), key=lambda r: -(r.get("sold_per_day") or 0)), 80)
     take(sorted(rows, key=lambda r: -(r.get("qty") or 0)), 80)
@@ -508,6 +509,8 @@ def _market_rows(d, p, names, limit, thin=0):
         names[r["item_id"]] = r["name"]
         row = {"key": r["key"], "item": r["item_id"], "name": r["name"], "price": r.get("price") or 0,
                "min": r.get("min_price") or 0, "qty": r.get("qty") or 0, "proven": 1 if r.get("evidence") == "sold" else 0}
+        if r.get("sold_24h"):
+            row["s24"] = 1  # sold in the last 24 hours (Gainers need it)
         if r.get("thin"):
             row["thin"] = 1
         for k_in, k_out in (("change_24h", "c24"), ("change_7d", "c7"), ("sold_per_day", "spd"), ("median", "median"),
@@ -548,7 +551,7 @@ def market_tab(app, p, names, user="local"):
     return {"rows": out, "bw_rows": bw_rows, "watch": list(p["watchlist"]),
             "profile": {"hours": [None if x is None else round(x * 1000) for x in prof["hours"]],
                         "meaningful": bool(prof["meaningful"]), "items": prof.get("items")} if prof else None,
-            "track": {k: {"n": v.get("n"), "hits": v.get("hits"), "median": v.get("median_move")}
+            "track": {k: {"n": v.get("n"), "hits": v.get("hits"), "median": v.get("median_move"), "tone": v.get("tone")}
                       for k, v in (d.get("track_record") or {}).items()},
             "liquid": d.get("liquid"), "first_ts": d.get("first_ts"), "bw_snapshots": bw.get("snapshots"),
             "alerts": [{"id": a["id"], "key": a["key"], "house": a["house"], "kind": a["kind"], "value": a["value"],

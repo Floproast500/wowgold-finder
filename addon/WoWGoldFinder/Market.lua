@@ -8,7 +8,7 @@ local MAX_ROWS = 60
 
 local CHIPS = {
   { value = "signals", label = "Signals", tip = "Items with a buy or sell signal: dips, swings, breakouts (the app's Trends tab)." },
-  { value = "gainers", label = "Gainers", tip = "Biggest price rises in the last 24 hours." },
+  { value = "gainers", label = "Gainers", tip = "Biggest price rises in the last 24 hours, among items that sold in that time." },
   { value = "losers", label = "Losers", tip = "Biggest price drops in the last 24 hours." },
   { value = "sellers", label = "Best sellers", tip = "Most units sold a day." },
   { value = "listed", label = "Most listed", tip = "The items with the most units on the auction house." },
@@ -41,7 +41,6 @@ ns.SIGNAL_TYPES = {
   { "overbought", "Overbought", "RSI 75 or more: rose fast, often pulls back." },
   { "golden_cross", "Golden cross", "6-hour average crossed above the 24-hour one." },
   { "death_cross", "Death cross", "6-hour average crossed below the 24-hour one." },
-  { "supply_drop", "Low supply", "Far fewer listed than usual: a good time to post." },
   { "supply_flood", "Flooded", "Far more listed than usual: good to buy, bad to sell." },
   { "range", "Range", "Swings between a low and high band: buy near the low end." },
 }
@@ -66,8 +65,13 @@ end
 function ns.TrackText(kind)
   local r = (market().track or {})[kind]
   if not r or not r.n or r.n == 0 then return nil end
-  return string.format("Track record here: worked %d of %d times (%d%%), median move a day later %+.1f%%.",
-    r.hits or 0, r.n, math.floor((r.hits or 0) / r.n * 100 + 0.5), (r.median or 0) * 100)
+  local head = string.format("Track record here: worked %d of %d times (%d%%)", r.hits or 0, r.n,
+    math.floor((r.hits or 0) / r.n * 100 + 0.5))
+  if not r.median then return head .. "." end
+  if r.tone == "buy" then  -- judged on what real buyers paid within a day, after the cut
+    return head .. string.format(", typical best resale to a buyer within a day %+.1f%%.", r.median * 100)
+  end
+  return head .. string.format(", median move a day later %+.1f%%.", r.median * 100)
 end
 
 -- "cheapest around 06:00 (-1.2%), dearest around 20:00 (+1.5%)" for the whole auction house
@@ -171,7 +175,7 @@ local function chipRows(chip)
   for _, r in ipairs(marketRows()) do rows[#rows + 1] = r end
   local keep, order
   if chip == "gainers" then
-    keep, order = function(r) return (r.c24 or 0) > 0 end, function(a, b) return (a.c24 or 0) > (b.c24 or 0) end
+    keep, order = function(r) return (r.c24 or 0) > 0 and r.s24 == 1 end, function(a, b) return (a.c24 or 0) > (b.c24 or 0) end
   elseif chip == "losers" then
     keep, order = function(r) return (r.c24 or 0) < 0 end, function(a, b) return (a.c24 or 0) < (b.c24 or 0) end
   elseif chip == "sellers" then

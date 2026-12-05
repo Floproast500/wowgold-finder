@@ -28,6 +28,18 @@ class WhatCountsAsASale(unittest.TestCase):
         # the 15g one vanished while an identical 10g one stayed: a cancellation
         self.assertEqual(auctions.infer_sales(prev, now, "items", 3600), {})
 
+    def test_busy_gear_relisted_at_one_price_is_a_cancellation(self):
+        # 8 identical pieces; 3 vanish at 5g and 3 new ones appear at exactly 5g: one seller relisting
+        others = [(i, "700", 1, 60_000 + i, "VERY_LONG") for i in range(10, 15)]
+        prev = [(1, "700", 1, 50_000, "VERY_LONG"), (2, "700", 1, 50_000, "VERY_LONG"), (3, "700", 1, 50_000, "VERY_LONG")] + others
+        now = now_rows(others + [(21, "700", 1, 50_000, "VERY_LONG"), (22, "700", 1, 50_000, "VERY_LONG"),
+                                 (23, "700", 1, 50_000, "VERY_LONG")])
+        self.assertEqual(auctions.infer_sales(prev, now, "items", 3600), {})
+        # one piece vanishing and another seller's piece appearing at that price still counts as a sale
+        prev1 = [(1, "700", 1, 50_000, "VERY_LONG")] + others
+        now1 = now_rows(others + [(21, "700", 1, 50_000, "VERY_LONG")])
+        self.assertEqual(auctions.infer_sales(prev1, now1, "items", 3600), {"700": [1, 50_000, 1]})
+
     def test_lone_gear_needs_an_anchor_or_a_sane_price(self):
         prev = [(1, "600", 1, 500_000, "VERY_LONG")]  # 50g lone listing, vendor price 1s
         vendor = {600: 100}
@@ -160,10 +172,32 @@ class SalesRateAndPrice(unittest.TestCase):
         self.assertLess(bursty.rate_lower("a"), steady.rate_lower("a") * 0.6)
         self.assertLess(steady.rate_lower("a"), steady.sold_per_day["a"])
 
-    def test_gear_rate_is_halved_early_on(self):
+    def test_gear_and_blackwater_rates_are_scaled_down(self):
         goods = self.market("commodities", "g", [(h, 1, 100, 1) for h in range(1, 9)])
         gear = self.market("items", "g", [(h, 1, 100, 1) for h in range(1, 9)])
-        self.assertAlmostEqual(gear.rate_lower("g"), goods.rate_lower("g") * auctions.GEAR_HAIRCUT, places=5)
+        self.assertAlmostEqual(gear.rate_lower("g"), goods.rate_lower("g") * auctions.GEAR_RATE, places=5)
+        goods.blackwater = True
+        self.assertAlmostEqual(goods.rate_lower("g"), gear.rate_lower("g") / auctions.GEAR_RATE * auctions.BLACKWATER_RATE, places=5)
+        self.assertTrue(auctions.Market(temp_db(), "us", 116).blackwater)
+        self.assertFalse(auctions.Market(temp_db(), "us", 113).blackwater)
+
+    def test_proof_goes_stale_after_a_day_without_a_sale(self):
+        sales = [(30, 5, 200, 2), (29, 5, 200, 2), (28, 5, 200, 2), (27, 5, 200, 2)]
+        m = self.market("commodities", "p", sales, listing_price=150)
+        self.assertIn("p", m.sold_price)
+        self.assertTrue(m.stale("p"))
+        self.assertEqual(m.evidence("p"), "unproven")          # no "sales ✓" any more
+        self.assertLessEqual(m.proven_cap("p"), m.mv["p"])      # and no more than today's value
+        fresh = self.market("commodities", "p", sales + [(2, 5, 200, 2)], listing_price=150)
+        self.assertEqual(fresh.evidence("p"), "sold")
+
+    def test_market_value_never_far_above_the_cheapest_listing(self):
+        # one piece at 1s under a wall of silly 50g asks: buyers pay near the cheapest
+        self.assertEqual(auctions.market_value([(100, 1), (500_000, 40)], "items"), 300)
+        self.assertEqual(auctions.market_value([(100, 1), (500_000, 40)], "commodities"), 1000)
+        # a lone cheap unit under a real wall of goods is a bargain, not the market (up to 10x)
+        self.assertEqual(auctions.market_value([(20, 1), (100, 30), (105, 30)], "commodities"), 100)
+        self.assertEqual(auctions.market_value([(100, 50), (110, 50)], "items"), 100)  # normal markets untouched
 
     def test_sell_price_follows_recent_sales_and_the_trend(self):
         sales = [(10, 5, 200, 2), (9, 5, 200, 2), (8, 5, 200, 2), (3, 5, 120, 2), (1, 5, 120, 2)]

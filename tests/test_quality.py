@@ -68,6 +68,36 @@ class TrackRecord(unittest.TestCase):
         self.assertEqual(r["hits"], 3)
 
 
+    def test_buy_patterns_judged_on_real_sales(self):
+        import time
+        from types import SimpleNamespace
+        db = DB(Path(tempfile.mkdtemp()) / "s.db")
+        t0 = int(time.time()) - 2 * D
+        for h in range(1, 25):  # the house was watched all day after the patterns
+            db.x("INSERT INTO snapshots(region, house_id, feed, ts, fetched_at, n_auctions, coverage) "
+                 "VALUES ('us', 1, 'commodities', ?, ?, 100, 3600)", (t0 + h * 3600, t0 + h * 3600))
+        # a: buyers paid 1s 20c (+14% after the cut); b: 1s 04c (a loss after the cut); c: no buyer
+        for key, price in (("a", 120), ("b", 104)):
+            db.x("INSERT INTO sales(region, house_id, feed, item_key, ts, units, value, auctions) "
+                 "VALUES ('us', 1, 'commodities', ?, ?, 5, ?, 1)", (key, t0 + 5 * 3600, price * 5))
+        # the asking price drifted up 10% for every one of them: the old scoring called all hits
+        for key in "abc":
+            db.x("INSERT INTO price_history(region, house_id, item_key, ts, min_price, market_value, quantity, "
+                 "num_auctions) VALUES ('us', 1, ?, ?, 100, 110, 50, 5)", (key, t0 + D))
+            db.x("INSERT INTO signal_log(region, house_id, item_key, type, tone, ts, price) "
+                 "VALUES ('us', 1, ?, 'dip', 'buy', ?, 100)", (key, t0))
+        db.x("INSERT INTO signal_log(region, house_id, item_key, type, tone, ts, price, outcome, hit) "
+             "VALUES ('us', 1, 'a', 'supply_drop', 'sell', ?, 100, -0.1, 1)", (t0,))
+        alerts.score_signals(SimpleNamespace(db=db))
+        got = {k: (o, h) for k, o, h in db.q("SELECT item_key, outcome, hit FROM signal_log WHERE type='dip'")}
+        self.assertAlmostEqual(got["a"][0], 0.14)
+        self.assertEqual((got["a"][1], got["b"][1], got["c"]), (1, 0, (None, 0)))
+        rec = alerts.track_record(db, "us", 1)
+        self.assertNotIn("supply_drop", rec)  # retired: no predictive value
+        self.assertEqual((rec["dip"]["n"], rec["dip"]["hits"], rec["dip"]["tone"]), (3, 1, "buy"))
+        self.assertAlmostEqual(rec["dip"]["median_move"], (0.14 - 0.012) / 2)
+
+
 class WatchedHours(unittest.TestCase):
     """Watched time starts where the window starts, not at midnight UTC."""
 

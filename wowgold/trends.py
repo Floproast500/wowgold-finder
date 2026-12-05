@@ -317,11 +317,9 @@ def signals(st, m, key, s, cut, budget, vendor_price=None):
         add("death_cross", "info", 30, "6-hour average crossed below the 24-hour average")
 
     qc = st["qty_change"]
-    if qc is not None and qty_med >= 10:
-        if qc <= -0.5:
-            add("supply_drop", "sell", -qc * 100, f"Listed supply down {-qc:.0%}: fewer sellers, good time to post")
-        elif qc >= 1.0:
-            add("supply_flood", "info", min(qc, 5) * 20, f"Listed supply up {qc:.0%}: prices may soften")
+    # (a "supply drop" sell signal was retired on 5 Dec: no predictive value in its track record)
+    if qc is not None and qty_med >= 10 and qc >= 1.0:
+        add("supply_flood", "info", min(qc, 5) * 20, f"Listed supply up {qc:.0%}: prices may soften")
 
     # Range: swings back and forth (crossed its 20th/80th percentile band several times in
     # 72h) without trending. Sell target capped by what buyers pay and the competition.

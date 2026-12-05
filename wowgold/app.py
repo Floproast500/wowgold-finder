@@ -917,7 +917,7 @@ class App:
             row = analysis._base(key, iid, items)
             row.update({"price": m.mv.get(key), "min_price": lad[0][0], "qty": m.quantity(key),
                         "sold_per_day": m.sold_per_day.get(key), "sold_price": m.sold_price.get(key),
-                        "liquid": key in liquid, "evidence": m.evidence(key)})
+                        "liquid": key in liquid, "evidence": m.evidence(key), "sold_24h": key in m.sold_recent})
             sigs = []
             if key in analyse:
                 st = trends.analyze(series.get(key, ()), now=m.ts)
@@ -960,7 +960,8 @@ class App:
         if q:
             rows = [r for r in rows if q in r["name"].lower()]
         sorters = {
-            "gainers": (lambda r: (r.get("change_24h") or 0) > 0, lambda r: -(r.get("change_24h") or 0)),
+            # a rise nobody bought into is just asks going up (one bait listing can do it)
+            "gainers": (lambda r: (r.get("change_24h") or 0) > 0 and r.get("sold_24h"), lambda r: -(r.get("change_24h") or 0)),
             "losers": (lambda r: (r.get("change_24h") or 0) < 0, lambda r: r.get("change_24h") or 0),
             "sellers": (lambda r: (r.get("sold_per_day") or 0) > 0, lambda r: -(r.get("sold_per_day") or 0)),
         }

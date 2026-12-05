@@ -151,6 +151,9 @@ def _evidence_fields(m, key):
 
 # ---- 1. Flips: buy the cheap end of a market and relist ---------------------------------
 
+HORIZON_DAYS = 2  # positions are sized to what sells in the Plan's 48 hours
+
+
 def flips(m, items, s, cut, blackwater=False):
     budget, min_profit, min_roi = _filters(s)
     vendor_ids = staticdata.vendor_item_ids()
@@ -182,10 +185,16 @@ def flips(m, items, s, cut, blackwater=False):
         vcap = _vendor_price(iid, items, vendor_ids)
         if vcap:
             cap = min(cap, vcap)
+        if mv and m.feed_of.get(key) == "commodities":
+            # crash guard: goods are never relisted above today's market value. When a price is
+            # falling, "what buyers paid" lags behind; this kept 90% of goods flips profitable
+            # instead of 80% (5 Dec backtest). Gear isn't capped: its market value is usually
+            # just its cheapest listing.
+            cap = min(cap, mv)
         rate = m.rate_lower(key)
-        # don't buy more than ~3 days of (cautiously estimated) demand; unproven: a quarter
-        # of what's listed at most
-        max_units = math.ceil(rate * 3) if rate else max(1, total // 4)
+        # don't buy more than ~2 days of (cautiously estimated) demand, the Plan's horizon;
+        # unproven: a quarter of what's listed at most
+        max_units = math.ceil(rate * HORIZON_DAYS) if rate else max(1, total // 4)
         dep = _deposit(iid, items, s, blackwater)
         partial = m.feed_of.get(key) == "commodities"
         best = None
@@ -372,7 +381,7 @@ def arbitrage(buy_m, sell_m, items, s, sell_cut, direction, sell_blackwater=Fals
             dep = _deposit(iid, items, s, sell_blackwater)
         rate = sell_m.rate_lower(key)
         if rate:
-            max_units = max(1, math.ceil(rate * 3))   # ~3 days of cautiously estimated sales
+            max_units = max(1, math.ceil(rate * HORIZON_DAYS))   # ~2 days of cautiously estimated sales
         else:  # unproven: no more than has actually been seen selling there (or 1)
             max_units = max(1, (sell_m.sold.get(key) or {}).get("units", 0))
         _comp, ahead = sell_m.competitor_price(key)

@@ -238,7 +238,6 @@ const SIGNALS = {
   overbought: ['Overbought', 'RSI ≥ 75: prices rose fast and often pull back.'],
   golden_cross: ['Golden cross', 'The 6-hour average crossed above the 24-hour average: short-term momentum turned up.'],
   death_cross: ['Death cross', 'The 6-hour average crossed below the 24-hour average: short-term momentum turned down.'],
-  supply_drop: ['Low supply', 'Far fewer units listed than usual. Fewer competitors, so a good time to post.'],
   supply_flood: ['Flooded', 'Far more units listed than usual. Prices tend to soften; good time to buy, bad time to sell.'],
   range: ['Range', 'Crossed between its low (20th percentile) and high (80th percentile) band at least 3 times in 3 days without trending. Buy near the low end; the sell target is capped at what buyers have actually paid.'],
 };
@@ -1045,9 +1044,10 @@ async function loadTrends(force) {
   const rec = d.track_record || {};
   $('#signal-legend').innerHTML = Object.entries(SIGNALS).map(([k, [l, t]]) => {
     const r = rec[k];
-    const record = r && r.n ? `<div class="record">Track record on your auction house: worked ${r.hits} of ${r.n} times (${Math.round(r.rate * 100)}%), typical (median) price move a day later ${pct(r.median_move)}.</div>` : '';
+    const move = r && r.median_move != null ? (r.tone === 'buy' ? `, typical best resale to a real buyer within a day ${pct(r.median_move)}` : `, typical (median) price move a day later ${pct(r.median_move)}`) : '';
+    const record = r && r.n ? `<div class="record">Track record on your auction house: worked ${r.hits} of ${r.n} times (${Math.round(r.rate * 100)}%)${move}.</div>` : '';
     return `<dt><b>${esc(l)}</b></dt><dd>${esc(t)}${record}</dd>`;
-  }).join('') + '<dt></dt><dd class="muted small">"Worked" means the price moved 3%+ the way the pattern suggested within a day. Patterns are logged automatically, so this fills in over the days the app runs.</dd>';
+  }).join('') + '<dt></dt><dd class="muted small">"Worked", for a buy pattern: within a day someone actually paid 3%+ more than the price at the time, after the 5% cut. For a sell pattern: the market value fell 3%+ within a day. Patterns are logged automatically, so this fills in over the days the app runs.</dd>';
 
   const rows = d.rows.filter((r) => state.signalFilter === 'all' || r.signals.some((s) => s.type === state.signalFilter));
   table('trends', rows, [
