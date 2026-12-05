@@ -27,7 +27,7 @@ local function addLines(tt, id)
   local live = ns.ScanFor and ns.ScanFor(id)
   if live then
     line(tt, "Live (scanned " .. ns.Minutes((time() - ns.scan.ts) / 60) .. " ago)",
-      string.format("%s, %d listed", ns.Money(live.min), live.qty), 0.6, 0.9, 1)
+      string.format("%s, %d listed", ns.Money(live.min), live.qty), 0.25, 1, 0.25)
   end
   local vendor = ns.VendorPrice(id)
   if vendor and vendor > 0 then
@@ -41,7 +41,7 @@ local function addLines(tt, id)
     line(tt, "Craft (" .. (craft.recipe or "") .. ")", "costs " .. ns.Money(craft.cost) .. ", +" .. ns.Money(craft.profit), 0.4, 1, 0.4)
   end
   if shop then
-    line(tt, "Your plan", string.format("buy %d at <= %s", shop.qty, ns.Money(shop.max)), 1, 0.6, 0.2)
+    line(tt, "Your plan", string.format("buy %d at <= %s", shop.qty, ns.Money(shop.max)), 1, 0.82, 0)
   end
   local age = ns.DataAgeHours()
   if age and age > 3 then tt:AddLine(string.format("prices %s old - /reload after the app updates", ns.Hours(age)), 0.6, 0.6, 0.6) end

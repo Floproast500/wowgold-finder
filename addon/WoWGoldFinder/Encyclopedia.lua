@@ -9,7 +9,7 @@ local MAX_ROWS = 80
 
 local function settings() return ns.db.settings end
 
--- the level the numbers are for: yours, or the one typed in "As level"
+-- the level the numbers are for: yours, or the one typed in "At level"
 local function levelNow()
   local typed = tonumber(settings().mobLevel or "")
   if typed and typed >= 1 and typed <= 80 then return math.floor(typed) end
@@ -60,7 +60,7 @@ local function mobTip(r, level)
     local d = drops[i]
     lines[#lines + 1] = string.format("  %s: %.1f%%, %s each", ns.ItemName(d.item), d.chance * 100, ns.Money(d.unit))
   end
-  lines[#lines + 1] = "|cffaaaaaaClick: details, model and moves. Shift-click: track it.|r"
+  ns.TipFooter(lines, { click = "details, model and moves", shift = "track it (map pin and a line)" })
   return lines
 end
 
@@ -75,7 +75,8 @@ local function showDetail(page, npc)
   page.current = npc
   local f = page.detailFrame
   f:Show()
-  page.list:Hide()
+  page.listView:Hide()
+  page.hint:SetText("Drag the model to turn it, mouse wheel to zoom. Alt-click a drop: its price chart.")
   local level = levelNow()
   local r = ns.MobRow(m, level, ns.Rested())
   f.title:SetText(string.format("%s%s", m.name, m.sub and ("  |cffaaaaaa<" .. m.sub .. ">|r") or ""))
@@ -89,7 +90,7 @@ local function showDetail(page, npc)
     m.respawn and string.format(" Respawns in about %d min.", math.floor(m.respawn / 60 + 0.5)) or "",
     m.reaction == "neutral" and " Neutral: it won't attack first."
       or ((m.reaction == "Alliance" or m.reaction == "Horde") and (" Fights for the " .. m.reaction .. ".") or ""))
-  if m.note then lines[#lines + 1] = "|cffffd700Note: " .. m.note .. "|r" end
+  if m.note then lines[#lines + 1] = ns.Tone("info", "Note: " .. m.note) end
   lines[#lines + 1] = string.format("For you (level %d): |cff%s%s|r. A kill takes about %.0f s (%.0f s fighting%s).", level,
     ns.EASE_COLOR[r.easeLabel] or "ffffff", r.easeLabel, r.perKill, r.fight, ns.Combat and ns.Combat() and ", from your fights" or "")
   lines[#lines + 1] = string.format("|cff40ff40%s an hour|r: %.0f kills x %s (%s money%s, %s items)%s.", ns.Money(r.gold), r.kills,
@@ -114,7 +115,7 @@ local function showDetail(page, npc)
     for i = 1, math.min(8, #moves) do names[#names + 1] = moves[i][1] end
     lines[#lines + 1] = "Moves seen: " .. table.concat(names, ", ") .. "."
   else
-    lines[#lines + 1] = "|cffaaaaaaMoves: none seen yet (the addon notes them when you fight it).|r"
+    lines[#lines + 1] = ns.Tone("neutral", "Moves seen: none yet (the addon notes them when you fight it).")
   end
   f.body:SetText(table.concat(lines, "\n"))
   local rows = {}
@@ -135,138 +136,125 @@ local function showDetail(page, npc)
   pcall(f.model.ClearModel, f.model)
   pcall(f.model.SetCreature, f.model, npc)
   pcall(f.model.SetFacing, f.model, 0)
-  f.farm:SetText(ns.db.quests[ns.MobQuest(m, r.gold).id] and "Farming it" or "Farm it")
+  f.farm:Update()
 end
 
 local function build(page)
-  page.findLabel = ns.Text(page, "GameFontNormal")
-  page.findLabel:SetPoint("TOPLEFT", 2, -6)
-  page.findLabel:SetText("Find:")
-  page.search = CreateFrame("EditBox", nil, page, "InputBoxTemplate")
-  page.search:SetSize(150, 20)
-  page.search:SetPoint("LEFT", page.findLabel, "RIGHT", 10, 0)
-  page.search:SetAutoFocus(false)
-  page.search:SetScript("OnTextChanged", function(self, user)
-    if user then
-      settings().mobQuery = self:GetText()
-      page.detailFrame:Hide()
-      page.list:Show()
-      ns.RefreshOpen()
-    end
-  end)
-  page.search:SetScript("OnEscapePressed", function(self) self:SetText("") settings().mobQuery = nil self:ClearFocus() ns.RefreshOpen() end)
-  page.search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-  page.show = ns.Choice(page, "", {
+  -- the list's controls live in their own frame, hidden while one creature is open (H4)
+  local lv = CreateFrame("Frame", nil, page)
+  lv:SetAllPoints()
+  page.listView = lv
+  local function toList() page.detailFrame:Hide() lv:Show() end
+  -- row 1: which creatures (no caption), At level on the right
+  page.show = ns.Choice(lv, nil, {
     { value = "near", label = "Near my level", tip = "Creatures from 5 levels below you to 5 above." },
     { value = "zone", label = "This zone", tip = "Every creature in the zone you're in." },
     { value = "all", label = "All", tip = "Every hostile creature (search to narrow it down)." },
   }, function() return settings().mobShow or "near" end,
-     function(v) settings().mobShow = v page.detailFrame:Hide() page.list:Show() ns.RefreshOpen() end, 96)
-  page.show:SetPoint("LEFT", page.search, "RIGHT", 10, 0)
-  page.rank = ns.Choice(page, "Kind:", {
-    { value = "all", label = "All" },
-    { value = "normal", label = "Normal" },
-    { value = "elite", label = "Elite", tip = "Elites and bosses: hit harder, about three times the health, double XP." },
-    { value = "rare", label = "Rare", tip = "Rare spawns (and rare elites): hours between respawns." },
-    { value = "rareelite", label = "Rare elite", tip = "Rare elites only." },
-    { value = "boss", label = "Boss" },
-  }, function() return settings().mobRank or "all" end,
-     function(v) settings().mobRank = v page.detailFrame:Hide() page.list:Show() ns.RefreshOpen() end, 64)
-  page.rank:SetPoint("TOPLEFT", 2, -30)
-  page.sort = ns.Choice(page, "Sort:", {
-    { value = "ease", label = "Easy, gold", tip = "Easiest first; among the same ease, the most gold an hour." },
-    { value = "easexp", label = "Easy, XP", tip = "Easiest first; among the same ease, the most XP an hour." },
-    { value = "gold", label = "Gold/h", tip = "Most gold an hour first." },
-    { value = "xp", label = "XP/h", tip = "Most XP an hour first (counting your rested XP)." },
-    { value = "level", label = "Level" },
-    { value = "value", label = "Per kill", tip = "Most gold a kill first (money and drops)." },
-    { value = "name", label = "Name" },
-  }, function() return settings().mobSort or "ease" end,
-     function(v) settings().mobSort = v ns.RefreshOpen() end, 60)
-  page.sort:SetPoint("TOPLEFT", 2, -54)
-  -- the creature type, "has drops", your own level range and "as level"
-  page.type = ns.Cycle(page, "", { { value = nil, label = "Any type" } }, function() return settings().mobType end,
-    function(v) settings().mobType = v page.detailFrame:Hide() page.list:Show() ns.RefreshOpen() end, 100)
-  page.type:SetPoint("TOPRIGHT", -84, -30)
-  page.drops = ns.Button(page, "Has drops", 80, function() settings().mobDrops = not settings().mobDrops or nil ns.RefreshOpen() end)
-  page.drops:SetPoint("TOPRIGHT", -2, -30)
+     function(v) settings().mobShow = v toList() ns.RefreshOpen() end)
   local function smallBox(label, key, w, tip)
-    local box = ns.SearchBox(page, label, w, function(text) settings()[key] = text ~= "" and text or nil page.detailFrame:Hide() page.list:Show() ns.RefreshOpen() end)
+    local box = ns.SearchBox(lv, label, w, function(text) settings()[key] = text ~= "" and text or nil toList() ns.RefreshOpen() end)
     box:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_TOP")
-      GameTooltip:SetText(label, 1, 0.82, 0)
+      GameTooltip:SetText((label:gsub(":$", "")), 1, 0.82, 0)
       GameTooltip:AddLine(tip, 1, 1, 1, true)
       GameTooltip:Show()
     end)
     box:SetScript("OnLeave", function() GameTooltip:Hide() end)
     return box
   end
+  page.asLevel = smallBox("At level:", "mobLevel", 28, "Work out ease, gold and XP for another level (empty: your own).")
+  -- row 2: Find, Kind, Type, Has drops, Levels, Sort (they wrap when narrow)
+  page.search = ns.SearchBox(lv, "Find:", 130, function(text)
+    settings().mobQuery = text ~= "" and text or nil
+    toList()
+    ns.RefreshOpen()
+  end)
+  page.findLabel = page.search.label
+  page.rank = ns.Cycle(lv, "Kind:", {
+    { value = "all", label = "All" },
+    { value = "normal", label = "Normal" },
+    { value = "elite", label = "Elite" },
+    { value = "rare", label = "Rare" },
+    { value = "rareelite", label = "Rare elite" },
+    { value = "boss", label = "Boss" },
+  }, function() return settings().mobRank or "all" end,
+     function(v) settings().mobRank = v toList() ns.RefreshOpen() end)
+  page.type = ns.Cycle(lv, "", { { value = nil, label = "Any type" } }, function() return settings().mobType end,
+    function(v) settings().mobType = v toList() ns.RefreshOpen() end, 110)
+  page.type.tipTitle = "Creature type"
+  page.drops = ns.ToggleButton(lv, "Has drops", function() return settings().mobDrops end,
+    function(v) settings().mobDrops = v or nil ns.RefreshOpen() end, "Only creatures with recorded item drops.")
   page.lo = smallBox("Levels:", "mobLo", 28, "Lowest creature level to show (empty: any). Overrides \"Near my level\".")
   page.hi = smallBox("-", "mobHi", 28, "Highest creature level to show (empty: any).")
   page.hi.label:ClearAllPoints()
   page.hi.label:SetPoint("LEFT", page.lo, "RIGHT", 6, 0)
   page.hi:ClearAllPoints()
   page.hi:SetPoint("LEFT", page.hi.label, "RIGHT", 8, 0)
-  page.lo.label:SetPoint("TOPRIGHT", page, "TOPRIGHT", -100, -58)
-  page.asLevel = smallBox("As level", "mobLevel", 28, "Work out ease, gold and XP for another level (empty: your own).")
-  page.asLevel.label:SetPoint("TOPRIGHT", page, "TOPRIGHT", -2 - 36, -6)
-  page.detail = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
-  page.detail:SetPoint("TOPLEFT", 2, -80)
-  page.detail:SetPoint("TOPRIGHT", -2, -80)
-  page.list = ns.List(page, 38)
-  page.list:SetPoint("TOPLEFT", 0, -96)
+  page.sort = ns.Cycle(lv, "Sort:", {
+    { value = "ease", label = "Easy, gold" },
+    { value = "easexp", label = "Easy, XP" },
+    { value = "gold", label = "Gold an hour" },
+    { value = "xp", label = "XP an hour" },
+    { value = "level", label = "Level" },
+    { value = "value", label = "Gold a kill" },
+    { value = "name", label = "Name" },
+  }, function() return settings().mobSort or "ease" end,
+     function(v) settings().mobSort = v ns.RefreshOpen() end)
+  page.toolbar = ns.Toolbar(lv, 0)
+  page.toolbar:Add(page.show)
+  page.toolbar:Add(page.asLevel, { right = true })
+  page.toolbar:Add(page.search, { newLine = true })
+  page.toolbar:Add(page.rank)
+  page.toolbar:Add(page.type)
+  page.toolbar:Add(page.drops)
+  page.toolbar:Add(page.lo, { width = function()
+    return ns.StringWidth(page.lo.label) + 10 + page.lo:GetWidth() + 6 + ns.StringWidth(page.hi.label) + 8 + page.hi:GetWidth()
+  end })
+  page.toolbar:Add(page.sort)
+  page.detail = ns.OneLine(ns.Text(lv, "GameFontHighlightSmall"))
+  page.list = ns.List(lv, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
-  -- in a narrow window the type, "has drops", the level range and "as level" get a line of their own
-  -- instead of running into the choices on the left
   function page:Layout(w)
-    local function sw(fs) return fs:GetStringWidth() or 0 end
-    local row1 = 2 + sw(self.findLabel) + 10 + self.search:GetWidth() + 10 + self.show:GetWidth() + 8 <= w - 38 - sw(self.asLevel.label)
-    local row2 = 2 + self.rank:GetWidth() + 8 <= w - 84 - self.type:GetWidth()
-    local row3 = 2 + self.sort:GetWidth() + 8 <= w - 100 - sw(self.lo.label)
-    local narrow = not (row1 and row2 and row3)
-    for _, r in ipairs({ self.type, self.drops, self.lo.label, self.asLevel.label, self.detail, self.list }) do r:ClearAllPoints() end
-    if narrow then
-      self.type:SetPoint("TOPLEFT", 2, -80)
-      self.drops:SetPoint("LEFT", self.type, "RIGHT", 6, 0)
-      self.lo.label:SetPoint("LEFT", self.drops, "RIGHT", 16, 0)
-      self.asLevel.label:SetPoint("LEFT", self.hi, "RIGHT", 16, 0)
-    else
-      self.type:SetPoint("TOPRIGHT", -84, -30)
-      self.drops:SetPoint("TOPRIGHT", -2, -30)
-      self.lo.label:SetPoint("TOPRIGHT", self, "TOPRIGHT", -100, -58)
-      self.asLevel.label:SetPoint("TOPRIGHT", self, "TOPRIGHT", -2 - 36, -6)
-    end
-    local top = narrow and -26 or 0
-    self.detail:SetPoint("TOPLEFT", 2, -80 + top)
-    self.detail:SetPoint("TOPRIGHT", -2, -80 + top)
-    self.list:SetPoint("TOPLEFT", 0, -96 + top)
-    self.list:SetPoint("BOTTOMRIGHT", -24, 18)
+    local y = self.toolbar:Layout(w)
+    self.detail:ClearAllPoints()
+    self.detail:SetPoint("TOPLEFT", 2, y - 4)
+    self.detail:SetPoint("TOPRIGHT", -2, y - 4)
+    self.list:SetPoint("TOPLEFT", 0, y - 20)
   end
 
-  -- one creature
+  -- one creature: the whole page, with "Back · name · Farm it · Track" at the top
   local f = CreateFrame("Frame", nil, page)
-  f:SetPoint("TOPLEFT", 0, -28)
+  f:SetPoint("TOPLEFT", 0, 0)
   f:SetPoint("BOTTOMRIGHT", 0, 18)
   f:Hide()
-  f.title = ns.OneLine(ns.Text(f, "GameFontNormalLarge"))
-  f.title:SetPoint("TOPLEFT", 4, -4)
-  f.title:SetPoint("TOPRIGHT", -250, -4)
-  f.back = ns.Button(f, "Back", 60, function() f:Hide() page.list:Show() ns.RefreshOpen() end)
-  f.back:SetPoint("TOPRIGHT", -2, 0)
-  f.farm = ns.Button(f, "Farm it", 84, function()
+  f.back = ns.IconButton(f, "back", "Back to the list", function() f:Hide() lv:Show() ns.RefreshOpen() end, 24)
+  f.back:SetPoint("TOPLEFT", 0, 0)
+  f.track = ns.IconButton(f, "track", { "Track in game", "A map pin and a line to its nearest spawn." },
+    function() if page.current then ns.TrackCreature(page.current) end end, 24)
+  f.track:SetPoint("TOPRIGHT", -2, 0)
+  local function farmQuest()
     local m = page.current and ns.Mob(page.current)
-    if not m then return end
+    if not m then return nil end
     local r = ns.MobRow(m, ns.Plain(UnitLevel("player")) or 1)
-    local q = ns.MobQuest(m, r.gold)
-    if ns.db.quests[q.id] then ns.Finish(q.id, true) elseif q.map and #q.waypoints > 0 then ns.Accept(q) end
+    return ns.MobQuest(m, r.gold)
+  end
+  f.farm = ns.ToggleButton(f, "Farm it", function()
+    local q = farmQuest()
+    return q and ns.db.quests[q.id] and true or false
+  end, function(on)
+    local q = farmQuest()
+    if not q then return end
+    if not on and ns.db.quests[q.id] then ns.Finish(q.id, true) elseif on and q.map and #q.waypoints > 0 then ns.Accept(q) end
     showDetail(page, page.current)
-  end)
-  f.farm:SetPoint("RIGHT", f.back, "LEFT", -4, 0)
-  f.track = ns.Button(f, "Track", 70, function() if page.current then ns.TrackCreature(page.current) end end)
-  f.track:SetPoint("RIGHT", f.farm, "LEFT", -4, 0)
+  end, "Farm it as a quest: its spawn spots go on your map and a line leads you there. Click again to stop.")
+  f.farm:SetPoint("RIGHT", f.track, "LEFT", -6, 0)
+  f.title = ns.OneLine(ns.Text(f, "GameFontNormalLarge"))
+  f.title:SetPoint("LEFT", f.back, "RIGHT", 6, 0)
+  f.title:SetPoint("RIGHT", f.farm, "LEFT", -8, 0)
   f.model = CreateFrame("PlayerModel", nil, f)
   f.model:SetSize(190, 200)
-  f.model:SetPoint("TOPLEFT", 4, -28)
+  f.model:SetPoint("TOPLEFT", 4, -30)
   f.model.bg = f.model:CreateTexture(nil, "BACKGROUND")
   f.model.bg:SetAllPoints()
   f.model.bg:SetColorTexture(1, 1, 1, 0.04)
@@ -292,13 +280,17 @@ local function build(page)
     GameTooltip:Show()
   end)
   f.model:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  f.body = ns.Text(f, "GameFontHighlight")
+  f.body = ns.Text(f, "GameFontHighlightSmall")
   f.body:SetPoint("TOPLEFT", f.model, "TOPRIGHT", 10, 0)
-  f.body:SetPoint("TOPRIGHT", -4, -28)
+  f.body:SetPoint("TOPRIGHT", -4, -30)
   f.body:SetSpacing(3)
   f.dropsLabel = ns.Text(f, "GameFontNormal")
   f.dropsLabel:SetPoint("TOPLEFT", f.model, "BOTTOMLEFT", 0, -8)
-  f.dropsLabel:SetText("Drops (chance a kill, gold an hour at your kill speed)")
+  f.dropsLabel:SetText("Drops")
+  f.dropsHover = ns.HoverTip(f.dropsLabel, function()
+    return { "Drops", "Each drop's chance a kill (badge), and the gold an hour it makes at your kill speed (right).",
+      "Recorded: from players' kills. Classic data: the game's loot tables.", "|cffaaaaaaAlt-click a drop: its price chart|r" }
+  end)
   f.drops = ns.List(f, 34)
   f.drops:SetPoint("TOPLEFT", f.dropsLabel, "BOTTOMLEFT", -4, -4)
   f.drops:SetPoint("BOTTOMRIGHT", -24, 0)
@@ -316,12 +308,15 @@ local function refresh(page)
     page.type:SetOptions(opts)
   end
   page.type:Update()
-  page.drops:SetText(settings().mobDrops and "Drops: yes" or "Has drops")
+  page.drops:Update()
+  page:Layout(ns.PageWidth(page))
   for _, b in ipairs({ { page.lo, "mobLo" }, { page.hi, "mobHi" }, { page.asLevel, "mobLevel" } }) do
     if not b[1]:HasFocus() then b[1]:SetText(settings()[b[2]] or "") end
   end
   if not page.search:HasFocus() then page.search:SetText(settings().mobQuery or "") end
   if page.detailFrame:IsShown() and page.current then showDetail(page, page.current) return end
+  page.listView:Show()
+  page.hint:SetText("Click a creature for its details. Shift-click: track it (map pin and a line to its nearest spawn).")
   if not ns.Bestiary() then
     page.detail:SetText("No creature data from the app yet: in the app, Setup -> In-game addon -> Update, then type /reload.")
     page.list:Set({}, "Once the app has sent its encyclopedia (a new file: restart WoW once after updating the addon), every enemy appears here.")
@@ -346,6 +341,7 @@ local function refresh(page)
       left = string.format("|cff%02x%02x%02x[%s]|r %s%s", col[1] * 255, col[2] * 255, col[3] * 255, ns.MobLevelText(m), m.name,
         m.rank ~= 0 and (" |cffffd700(" .. (ns.RANK_NAME[m.rank] or "") .. ")|r") or ""),
       right = xpFirst and string.format("|cff9fd0ff%d XP/h|r", r.xpRested) or ("|cff40ff40" .. ns.Money(r.gold) .. "/h|r"),
+      icon = "farm",
       badge = string.format("|cff%s%s|r", ns.EASE_COLOR[r.easeLabel] or "ffffff", r.easeLabel),
       sub = string.format("%s  -  %.0f kills/h  -  %s a kill  -  %s%s", m.zone or "?", r.kills, ns.Money(m.value),
         r.xp > 0 and (r.xp .. " XP") or "no XP", #tops > 0 and ("  -  " .. table.concat(tops, ", ")) or ""),

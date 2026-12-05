@@ -1,5 +1,5 @@
--- WoW Gold Finder: price charts. Alt-click an item (in your bags, a chat link, the Market tab) for
--- its price history as candles (one per 3 hours) with units sold below, at your faction's auction
+-- WoW Gold Finder: the item view. Alt-click an item (in your bags, a chat link) or click one in the
+-- Market tab for what it costs now, its patterns, watch and alerts, and its price history as candles (one per 3 hours) with units sold below, at your faction's auction
 -- house, the other faction's and Blackwater; what's listed right now with quantities; and whether
 -- it's worth selling at Blackwater. History comes from the app's hourly snapshots: the dates say
 -- how old it is.
@@ -7,14 +7,15 @@ local ADDON, ns = ...
 ns = ns or {}
 
 local HOUSES = { "home", "other", "blackwater" }
-local COLORS = { home = { 1, 0.82, 0 }, other = { 0.45, 0.65, 1 }, blackwater = { 0.3, 0.9, 0.8 } }
+-- each auction house in its colour, like the app: Horde orange, Alliance blue, Blackwater pink
+local COLORS = setmetatable({}, { __index = function(_, h) return ns.HouseColor(h) end })
 local DAY = 86400
 local RANGES = { { value = DAY, label = "24h" }, { value = 3 * DAY, label = "3 days" }, { value = 7 * DAY, label = "7 days" },
                  { value = 30 * DAY, label = "30 days", tip = "Daily candles (your faction's house)." },
                  { value = 9999 * DAY, label = "All", tip = "Every day the app has, up to 90 days (daily candles, your faction's house)." } }
 local LINES = {
   { key = "paid", label = "Avg paid", color = { 0.4, 1, 0.4 }, tip = "What buyers paid on average in each bar (from sales the app saw)." },
-  { key = "min", label = "Cheapest", color = { 1, 0.5, 0.2 }, tip = "The cheapest listing in each bar." },
+  { key = "min", label = "Cheapest", color = { 0.58, 0.64, 0.72 }, tip = "The cheapest listing in each bar." },
   { key = "sma", label = "Average", color = { 0.85, 0.6, 1 }, tip = "Moving average of the closing value (8 bars)." },
 }
 local BOOK_ROWS = 12
@@ -155,9 +156,9 @@ local function when(ts) return ts and date("%d %b %H:%M", ts) or "?" end
 
 local function statText(h, c, label)
   local s = c.s or {}
-  local ev = s[5] == 1 and "|cff40ff40sales seen|r" or (s[5] == 2 and "|cffff6060nobody bought|r" or "|cffaaaaaaunproven|r")
+  local ev = s[5] == 1 and ns.Tone("pos", "sales seen") or (s[5] == 2 and ns.Tone("neg", "nobody bought") or ns.Tone("neutral", "unproven"))
   return string.format("|cff%02x%02x%02x%s|r: value %s, cheapest %s, %d listed%s, %s",
-    COLORS[h][1] * 255, COLORS[h][2] * 255, COLORS[h][3] * 255, label,
+    math.floor(COLORS[h][1] * 255), math.floor(COLORS[h][2] * 255), math.floor(COLORS[h][3] * 255), label,
     s[1] and s[1] > 0 and ns.Money(s[1]) or "-", s[2] and s[2] > 0 and ns.Money(s[2]) or "-", c.u or 0,
     (s[3] or 0) > 0 and string.format(", %g sold a day, paid %s", s[3], s[4] and s[4] > 0 and ns.Money(s[4]) or "-") or "", ev)
 end
@@ -290,7 +291,7 @@ local function draw()
   f.axis[2]:SetText(ns.Money(lo))
   f.axis[3]:SetText(when(tmin))
   f.axis[4]:SetText(when(newest))
-  f.axis[5]:SetText(vmax > 0 and string.format("%s (%s): up to %d a bar", listedVol and "listed" or "sold", (charts().labels or {})[main] or main, math.floor(vmax + 0.5))
+  f.axis[5]:SetText(vmax > 0 and string.format("%s (%s): up to %d a bar", listedVol and "listed" or "sold", ns.HouseName(main), math.floor(vmax + 0.5))
     or (listedVol and "nothing listed" or "no sales seen"))
   f.main = main
 end
@@ -298,7 +299,7 @@ end
 local function bookText(c)
   local h = ns.db.settings.chartBook or "home"
   local x = c and c[h]
-  local label = (charts().labels or {})[h] or h
+  local label = ns.HouseName(h)
   if not x or not x.b or x.b == "" then return string.format("%s: nothing listed", label) end
   local lines = { string.format("Listed now at %s:", label), "|cffaaaaaaprice  x units  (units so far: cost)|r" }
   local cum, cost = 0, 0
@@ -311,7 +312,7 @@ local function bookText(c)
   lines[#lines + 1] = string.format("|cffaaaaaasnapshot %s|r", when(charts().listings_ts))
   if h == "home" and ns.ScanFor then
     local live = ns.ScanFor(f.itemID, "home")
-    if live then lines[#lines + 1] = string.format("|cff40ff40live scan: %s, %d listed|r", ns.Money(live.min), live.qty) end
+    if live then lines[#lines + 1] = ns.Tone("pos", string.format("live scan: %s, %d listed", ns.Money(live.min), live.qty)) end
   end
   return table.concat(lines, "\n")
 end
@@ -334,59 +335,122 @@ function ns.WhereText(w, labels)
   return table.concat(lines, "\n")
 end
 
-local function update()
+-- the auction houses by name, the same everywhere in the addon ("Horde AH", "Alliance AH", "Blackwater")
+local function houseLabel(h) return ns.HouseName(h) end
+
+-- the patterns this item shows (the Market's row: with what to do and how often it worked), else
+-- the chart's own pattern notes
+local function patternLines(c)
+  local out = {}
+  local r = f.row
+  for _, s in ipairs(r and r.signals or {}) do
+    if #out >= 6 then break end
+    out[#out + 1] = ns.Tone(s.tone == "buy" and "pos" or (s.tone == "sell" and "caution" or "neutral"), s.text or "")
+    local opp = ns.SignalOpportunity and ns.SignalOpportunity(s)
+    if opp then out[#out + 1] = "    " .. opp end
+    local tr = s.type and ns.TrackText and ns.TrackText(s.type)
+    if tr then out[#out + 1] = "    " .. ns.Tone("neutral", tr) end
+  end
+  if #out == 0 then
+    for _, sg in ipairs(c and c.sig or {}) do
+      out[#out + 1] = ns.Tone(sg.tone == "buy" and "pos" or (sg.tone == "sell" and "caution" or "neutral"), sg.text or "")
+    end
+  end
+  return out
+end
+
+-- the line under the header: what it costs now, what buyers paid, how fast it sells
+local function nowText()
+  local id = f.itemID
+  local h = f.house or "home"
+  local now = ns.PriceNow and ns.PriceNow(id, h) or {}
+  local r = f.row
+  local parts = {}
+  parts[#parts + 1] = string.format("%s: cheapest %s%s", ns.HouseName(h), now.min and ns.Money(now.min) or "-",
+    now.qty and string.format(" (%d listed)", now.qty) or "")
+  parts[#parts + 1] = now.live and ns.Badge("live") or ns.Tone("neutral", "app data")
+  parts[#parts + 1] = "value " .. (now.mv and ns.Money(now.mv) or "-")
+  parts[#parts + 1] = "buyers paid " .. (now.sale and now.sale > 0 and ns.Money(now.sale) or "-")
+  parts[#parts + 1] = now.proven and ns.Badge("proven", "sales seen") or ns.Badge("unproven", "no sales seen yet")
+  if now.spd and now.spd > 0 then parts[#parts + 1] = string.format("%g sold a day", now.spd) end
+  if r and r.c24 and ns.Pct then parts[#parts + 1] = "24h " .. ns.Pct(r.c24) end
+  local vendor = ns.VendorPrice(id)
+  if vendor and vendor > 0 then parts[#parts + 1] = "a merchant pays " .. ns.Money(vendor) end
+  return table.concat(parts, "  -  ")
+end
+
+-- "More numbers": indicators, the usual price, time of day, each house's numbers
+function ns.ChartMoreLines()
+  if not f then return nil end
   local c = f.chart
-  for i, h in ipairs(HOUSES) do
-    local b = f.houseButtons[i]
-    local on = enabled(h)
-    b:SetText(((charts().labels or {})[h] or h) .. (c and not c[h] and " (none)" or ""))
-    if on then b:LockHighlight() else b:UnlockHighlight() end
-    local fs = b.GetFontString and b:GetFontString()
-    if fs then fs:SetTextColor(on and COLORS[h][1] or 0.5, on and COLORS[h][2] or 0.5, on and COLORS[h][3] or 0.5) end
-  end
-  f.range:Update()
-  f.bookChoice:Update()
-  f.vol:Update()
-  for _, b in ipairs(f.lineButtons) do
-    local on = lineOn(b.key)
-    if on then b:LockHighlight() else b:UnlockHighlight() end
-    local fs = b.GetFontString and b:GetFontString()
-    if fs then fs:SetTextColor(on and b.color[1] or 0.5, on and b.color[2] or 0.5, on and b.color[3] or 0.5) end
-  end
-  f.watch:SetText(f.key and ns.Watched and ns.Watched(f.key) and "Unwatch" or "Watch")
-  draw()
-  local stats = {}
-  if c then
-    for _, h in ipairs(HOUSES) do if c[h] then stats[#stats + 1] = statText(h, c[h], (charts().labels or {})[h] or h) end end
-  else
-    local p = ns.Price(f.itemID)
-    if p then stats[#stats + 1] = string.format("Your faction's house: value %s, cheapest %s, %s sold a day", ns.Money(p.mv), ns.Money(p.min), p.spd or 0) end
-  end
-  -- indicators for your faction's house (the app's item drawer)
+  local lines = { "More numbers" }
+  local r = f.row
+  local extra = {}
+  if r and r.c7 and ns.Pct then extra[#extra + 1] = "7 days " .. ns.Pct(r.c7) end
+  if r and r.median then extra[#extra + 1] = "usual price " .. ns.Money(r.median) .. (r.vsmed and ns.Pct and (" (now " .. ns.Pct(r.vsmed) .. ")") or "") end
+  if r and r.rsi then extra[#extra + 1] = string.format("RSI %.0f", r.rsi) end
+  if #extra > 0 then lines[#lines + 1] = table.concat(extra, ",  ") end
   local hs = c and c.home and c.home.st
   if hs then
     local function pc(x) return x and string.format("%+.1f%%", x * 100) or "-" end
-    stats[#stats + 1] = string.format("|cffaaaaaaYour faction's house, last %s:|r median %s, high %s, low %s, trend %s a day, RSI %s, volatility %s, 24h %s, 7 days %s",
-      "7 days", ns.Money(hs[1]), ns.Money(hs[2]), ns.Money(hs[3]), pc(hs[4]), hs[5] and string.format("%.0f", hs[5]) or "-",
+    lines[#lines + 1] = string.format("%s, last 7 days: median %s, high %s, low %s, trend %s a day, RSI %s, volatility %s, 24h %s, 7 days %s",
+      houseLabel("home"), ns.Money(hs[1]), ns.Money(hs[2]), ns.Money(hs[3]), pc(hs[4]), hs[5] and string.format("%.0f", hs[5]) or "-",
       hs[6] and string.format("%.1f%%", hs[6] * 100) or "-", pc(hs[7]), pc(hs[8]))
   end
   local lo, hi, lov, hiv = ns.HourExtremes(c and c.home and c.home.hp)
   if lo then
-    stats[#stats + 1] = string.format("|cffaaaaaaTime of day:|r usually cheapest around %02d:00 (%+.1f%%), dearest around %02d:00 (%+.1f%%)%s",
-      lo, lov / 10, hi, hiv / 10, c.home.hpm and "" or "  |cffaaaaaa(within normal noise)|r")
+    lines[#lines + 1] = string.format("Time of day: usually cheapest around %02d:00 (%+.1f%%), dearest around %02d:00 (%+.1f%%)%s",
+      lo, lov / 10, hi, hiv / 10, c.home.hpm and "" or " (within normal noise)")
   end
-  for _, sg in ipairs(c and c.sig or {}) do
-    stats[#stats + 1] = (sg.tone == "buy" and "|cff40ff40" or (sg.tone == "sell" and "|cffff9933" or "|cff9fd0ff")) .. (sg.text or "") .. "|r"
+  if c then
+    for _, h in ipairs(HOUSES) do if c[h] then lines[#lines + 1] = statText(h, c[h], houseLabel(h)) end end
+  end
+  if #lines == 1 then lines[#lines + 1] = "Nothing more for this item in the app's data yet." end
+  return lines
+end
+
+-- the alert editor covers the bottom of the window while it's open
+local function showBottom(on)
+  for _, w in ipairs({ f.stats, f.where, f.verdict, f.when }) do w:SetShown(on) end
+end
+
+local function update()
+  local c = f.chart
+  for i, h in ipairs(HOUSES) do
+    local b = f.houseButtons[i]
+    b:SetLabel(houseLabel(h) .. (c and not c[h] and " (none)" or ""))
+    b:Update()
+    local col = COLORS[h]
+    b.swatch:SetColorTexture(col[1], col[2], col[3], 1)
+  end
+  f.range:Update()
+  for _, b in ipairs(f.bookChoice.buttons) do f.bookChoice:SetLabel(b.value, houseLabel(b.value)) end
+  f.bookChoice:Update()
+  f.vol:Update()
+  for _, b in ipairs(f.lineButtons) do b:Update() end
+  local watched = f.key and ns.Watched and ns.Watched(f.key)
+  f.watch:SetAction(watched and "watch" or "watchOff")
+  f.watch:SetPressed(watched)
+  draw()
+  f.now:SetText(nowText())
+  local stats = patternLines(c)
+  if #stats == 0 then
+    if c then
+      for _, h in ipairs(HOUSES) do if c[h] then stats[#stats + 1] = statText(h, c[h], houseLabel(h)) end end
+    else
+      local p = ns.Price(f.itemID)
+      if p then stats[#stats + 1] = string.format("%s: value %s, cheapest %s, %s sold a day", ns.FactionAH(), ns.Money(p.mv), ns.Money(p.min), p.spd or 0) end
+    end
   end
   f.stats:SetText(table.concat(stats, "\n"))
   local w = c and c.w
   local tone = w and w.tone
-  f.verdict:SetText(w and ((tone == "good" and "|cff40ff40" or tone == "bad" and "|cffff6060" or "|cffffd700") .. w.t .. "|r") or "")
-  f.where:SetText(ns.WhereText(w, charts().labels or {}))
+  f.verdict:SetText(w and ns.Tone(tone == "good" and "pos" or tone == "bad" and "neg" or "neutral", w.t) or "")
+  f.where:SetText(ns.WhereText(w, setmetatable({}, { __index = function(_, k) return houseLabel(k) end })))
   f.book:SetText(bookText(c))
   local r = (ns.Data() or {}).range
   f.when:SetText(r and r.from and string.format("History %s - %s from the auction house API (hourly snapshots)%s", when(r.from), when(r.to),
-    (time() - (r.newest or r.to or 0)) > 2 * 3600 and "  |cffff9933not live|r" or "") or "")
+    (time() - (r.newest or r.to or 0)) > 2 * 3600 and ("  " .. ns.Tone("caution", "not live")) or "") or "")
 end
 
 local function build()
@@ -396,29 +460,61 @@ local function build()
   ns.Movable(f, "chart")
   ns.CloseButton(f)
   table.insert(UISpecialFrames, "WoWGoldFinderChart")
+  -- header: the item's name; Find at AH, watch, alert on the right
+  f.alert = ns.IconButton(f, "alert", { "Price alert", "Get told when this item gets cheap, dear, scarce or shows a buy pattern. "
+    .. "The app checks every hour; you see it here and at login." }, function()
+    if f.itemID then
+      showBottom(false)
+      f.editor:Open()
+    end
+  end, 22)
+  f.alert:SetPoint("TOPRIGHT", -34, -6)
+  f.watch = ns.IconButton(f, "watchOff", function()
+    local on = f.key and ns.Watched and ns.Watched(f.key)
+    return { on and "Watching" or "Watch", on and "On your watchlist (the app's Market tab too). Click: stop watching."
+      or "Add it to your watchlist (the app's Market tab too)." }
+  end, function()
+    if f.key and ns.ToggleWatch then ns.ToggleWatch(f.key) update() end
+  end, 22)
+  f.watch:SetPoint("RIGHT", f.alert, "LEFT", -4, 0)
+  f.find = ns.Button(f, "Find at AH", nil, function()
+    if f.itemID and ns.AtAH and ns.AtAH() and ns.SearchAH then ns.SearchAH(f.itemID) else ns.Print("Open an auction house to search for it.") end
+  end, { tip = { "Find at AH", "Searches the auction house for this item (when one is open)." } })
+  f.find:SetPoint("RIGHT", f.watch, "LEFT", -8, 0)
+  ns.OneLine(f.title)
+  f.title:SetPoint("RIGHT", f.find, "LEFT", -8, 0)
+  -- the toolbar: which auction houses (the first one on draws the candles) and the range
+  f.housesLabel = ns.Text(f, "GameFontNormal")
+  f.housesLabel:SetText("Auction house:")
+  f.housesLabel:SetPoint("LEFT", f, "TOPLEFT", 12, -43)
   f.houseButtons = {}
+  local prev = f.housesLabel
   for i, h in ipairs(HOUSES) do
-    local b = ns.Button(f, h, 130, function()
+    local b = ns.ToggleButton(f, ns.HouseName(h), function() return enabled(h) end, function()
       ns.db.settings.chartHouses = type(ns.db.settings.chartHouses) == "table" and ns.db.settings.chartHouses or {}
       ns.db.settings.chartHouses[h] = not enabled(h)
       update()
-    end)
-    b:SetPoint("TOPLEFT", 12 + (i - 1) * 134, -32)
+    end, "Show this auction house on the chart (the first one on draws the candles; the others are lines in their colour).")
+    b.swatch = b:CreateTexture(nil, "OVERLAY")
+    b.swatch:SetSize(8, 8)
+    b.swatch:SetPoint("RIGHT", -6, 0)
+    b.padW = 52
+    b:SetLabel(ns.HouseName(h))
+    b:SetPoint("LEFT", prev, "RIGHT", i == 1 and 8 or 4, 0)
+    prev = b
     f.houseButtons[i] = b
   end
-  f.range = ns.Choice(f, "", RANGES, function() return ns.db.settings.chartRange or 7 * DAY end,
-    function(v) ns.db.settings.chartRange = v update() end, 62)
-  f.range:SetPoint("TOPLEFT", 430, -32)
-  f.watch = ns.Button(f, "Watch", 70, function()
-    if f.key and ns.ToggleWatch then ns.ToggleWatch(f.key) update() end
-  end)
-  f.watch:SetPoint("TOPRIGHT", -110, -8)
-  f.alert = ns.Button(f, "Alert", 70, function()
-    if f.itemID and ns.ShowMarketItem then ns.ShowMarketItem(f.itemID, f.key, true) end
-  end)
-  f.alert:SetPoint("TOPRIGHT", -34, -8)
+  f.range = ns.Choice(f, nil, RANGES, function() return ns.db.settings.chartRange or 7 * DAY end,
+    function(v) ns.db.settings.chartRange = v update() end)
+  f.range:SetPoint("LEFT", f, "TOPRIGHT", -14 - f.range:GetWidth(), -43)
+  -- what it costs now (hover "More numbers" for the rest)
+  f.now = ns.OneLine(ns.Text(f, "GameFontHighlightSmall"))
+  f.more = ns.Button(f, "More numbers", nil, nil, { kind = "ghost", tip = function() return ns.ChartMoreLines() end })
+  f.more:SetPoint("RIGHT", f, "TOPRIGHT", -12, -66)
+  f.now:SetPoint("LEFT", f, "TOPLEFT", 12, -66)
+  f.now:SetPoint("RIGHT", f.more, "LEFT", -8, 0)
   f.canvas = CreateFrame("Frame", nil, f)
-  f.canvas:SetPoint("TOPLEFT", 12, -62)
+  f.canvas:SetPoint("TOPLEFT", 12, -80)
   f.canvas:SetPoint("BOTTOMRIGHT", -232, 250)
   f.canvas.bg = f.canvas:CreateTexture(nil, "BACKGROUND")
   f.canvas.bg:SetAllPoints()
@@ -459,42 +555,47 @@ local function build()
     if b.q > 0 then GameTooltip:AddDoubleLine("Listed (avg)", tostring(b.q), 0.8, 0.8, 0.8, 1, 1, 1) end
     GameTooltip:Show()
   end)
-  f.bookChoice = ns.Choice(f, "", {
-    { value = "home", label = "Mine" }, { value = "other", label = "Other" }, { value = "blackwater", label = "Blackw." },
-  }, function() return ns.db.settings.chartBook or "home" end, function(v) ns.db.settings.chartBook = v update() end, 70)
-  f.bookChoice:SetPoint("TOPRIGHT", -14, -62)
+  -- listings, by auction house name
+  f.bookChoice = ns.Choice(f, nil, {
+    { value = "home", label = ns.HouseName("home") }, { value = "other", label = ns.HouseName("other") },
+    { value = "blackwater", label = "Blackwater" },
+  }, function() return ns.db.settings.chartBook or "home" end, function(v) ns.db.settings.chartBook = v update() end)
+  f.bookChoice:FitWidth(214)
+  f.bookChoice:SetPoint("TOPLEFT", f.canvas, "TOPRIGHT", 8, 0)
   f.book = ns.Text(f, "GameFontHighlightSmall")
   f.book:SetPoint("TOPLEFT", f.canvas, "TOPRIGHT", 14, -28)
-  f.book:SetPoint("TOPRIGHT", -12, -90)
+  f.book:SetPoint("TOPRIGHT", -12, -108)
   f.book:SetSpacing(2)
-  -- under the chart: line toggles and sold/listed volume
+  -- under the chart: the lines (each toggle is its own legend) and the volume bars
   f.lineButtons = {}
+  local prevLine
   for i, ln in ipairs(LINES) do
-    local b = ns.Button(f, ln.label, 80, function()
+    local b = ns.ToggleButton(f, ln.label, function() return lineOn(ln.key) end, function()
       ns.db.settings.chartLines = type(ns.db.settings.chartLines) == "table" and ns.db.settings.chartLines or { paid = true }
       ns.db.settings.chartLines[ln.key] = not lineOn(ln.key)
       update()
-    end)
+    end, ln.tip)
     b.key, b.color = ln.key, ln.color
-    b:SetPoint("TOPLEFT", f.canvas, "BOTTOMLEFT", (i - 1) * 84, -18)
-    b:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_TOP")
-      GameTooltip:SetText(ln.label, 1, 0.82, 0)
-      GameTooltip:AddLine(ln.tip, 1, 1, 1, true)
-      GameTooltip:Show()
-    end)
-    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    b.swatch = b:CreateTexture(nil, "OVERLAY")
+    b.swatch:SetSize(10, 3)
+    b.swatch:SetPoint("RIGHT", -6, 0)
+    b.swatch:SetColorTexture(ln.color[1], ln.color[2], ln.color[3], 1)
+    b.padW = 54
+    b:SetLabel(ln.label)
+    if prevLine then b:SetPoint("LEFT", prevLine, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", f.canvas, "BOTTOMLEFT", 0, -18) end
+    prevLine = b
     f.lineButtons[i] = b
   end
-  f.vol = ns.Choice(f, "Bars below:", {
+  f.vol = ns.Choice(f, "Volume:", {
     { value = "sold", label = "Sold", tip = "Units sold in each bar (sales the app saw)." },
     { value = "listed", label = "Listed", tip = "Units listed on average in each bar." },
-  }, function() return ns.db.settings.chartVol or "sold" end, function(v) ns.db.settings.chartVol = v update() end, 60)
-  f.vol:SetPoint("TOPLEFT", f.canvas, "BOTTOMLEFT", 3 * 84 + 90, -18)
+  }, function() return ns.db.settings.chartVol or "sold" end, function(v) ns.db.settings.chartVol = v update() end)
+  f.vol:SetPoint("LEFT", prevLine, "RIGHT", 16, 0)
   f.stats = ns.Text(f, "GameFontHighlightSmall")
   f.stats:SetPoint("TOPLEFT", f.canvas, "BOTTOMLEFT", 0, -46)
   f.stats:SetPoint("RIGHT", f, "RIGHT", -12, 0)
   f.stats:SetSpacing(2)
+  if f.stats.SetMaxLines then f.stats:SetMaxLines(8) end
   f.where = ns.Text(f, "GameFontHighlightSmall")
   f.where:SetPoint("BOTTOMLEFT", 12, 48)
   f.where:SetPoint("BOTTOMRIGHT", -12, 48)
@@ -505,25 +606,46 @@ local function build()
   f.when = ns.OneLine(ns.Text(f, "GameFontDisableSmall"))
   f.when:SetPoint("BOTTOMLEFT", 12, 8)
   f.when:SetPoint("BOTTOMRIGHT", -12, 8)
+  -- the alert editor opens here, over the bottom of the window (M9)
+  f.editor = ns.AlertEditor(f, function()
+    if not f.itemID then return nil end
+    return { item = f.itemID, key = f.key, name = f.name }
+  end, function() showBottom(true) end)
+  f.editor:SetPoint("BOTTOMLEFT", 8, 8)
+  f.editor:SetPoint("BOTTOMRIGHT", -8, 8)
   f:Hide()
 end
 
--- open the chart for an item key ("2589" or a gear variant "15305:b12736")
-function ns.OpenChart(key, name)
+-- open the chart window (the addon's item view) for an item key ("2589" or a gear variant
+-- "15305:b12736"); opts.house = the auction house it was opened from, opts.row = its Market row
+function ns.OpenChart(key, name, opts)
   if not f then build() end
+  opts = opts or {}
   key = tostring(key)
   local id = tonumber(key:match("^(%d+)"))
   f.itemID, f.key = id, key
+  f.name = name or ns.ItemName(id)
+  f.house = opts.house == "blackwater" and "blackwater" or "home"
+  f.row = opts.row or (ns.MarketRow and (ns.MarketRow(key, f.house) or ns.MarketRow(key, "home"))) or nil
   f.chart = (charts().items or {})[key]
-  f.title:SetText((name or ns.ItemName(id)) .. "  |cffaaaaaaprice chart|r")
+  f.title:SetText(f.name)
   if not f.chart then
     ns.db.chartWanted = ns.db.chartWanted or {}
     ns.db.chartWanted[key] = time()
     f.empty:SetText("No chart for this item in the app's data yet. It's now on the app's list: the app adds it "
       .. "after your next /reload, and it shows here after the reload after that (a minute or two later).")
   end
+  f.editor:Hide()
+  showBottom(true)
   f:Show()
   update()
+end
+
+-- the alert editor of the open item (Market's "alert" shortcut)
+function ns.OpenAlertEditor()
+  if not f or not f:IsShown() or not f.itemID then return end
+  showBottom(false)
+  f.editor:Open()
 end
 
 function ns.ChartModifierDown()

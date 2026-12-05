@@ -499,7 +499,7 @@ end
 function ns.Switch(parent, caption, get, set, tip)
   local f = CreateFrame("Frame", nil, parent)
   f:SetHeight(22)
-  f.caption = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  f.caption = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   f.caption:SetText(caption or "")
   f.caption:SetPoint("LEFT", f, "LEFT", 0, 0)
   local cw = (caption and caption ~= "") and (stringWidth(f.caption) + 8) or 0
@@ -707,7 +707,7 @@ end
 -- it. No caption (nil or "") for a tab's section switch. buttonWidth caps each option's width.
 function ns.Choice(parent, caption, options, get, set, buttonWidth)
   local f = CreateFrame("Frame", nil, parent)
-  f.caption = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  f.caption = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   f.caption:SetText(caption or "")
   f.buttons = {}
   f:SetHeight(22)
@@ -833,7 +833,7 @@ end
 function ns.Cycle(parent, caption, options, get, set, width)
   local f = CreateFrame("Frame", nil, parent)
   f:SetHeight(22)
-  f.caption = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  f.caption = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   f.caption:SetText(caption or "")
   f.caption:SetPoint("LEFT", f, "LEFT", 0, 0)
   local cw = caption and caption ~= "" and (stringWidth(f.caption) + 6) or 0
