@@ -259,6 +259,7 @@ local function build(page)
   end)
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  page.pager = ns.Pager(page, page.list, "crafting", LIST_MAX)
   function page:Layout(w)
     local lines = { self.skills, self.detail }
     if (self.note:GetText() or "") ~= "" then table.insert(lines, 1, self.note) end
@@ -372,6 +373,7 @@ local function refresh(page)
   if not ns.HasData() or not d.crafting then
     page.skills:SetText("")
     page.detail:SetText("")
+    page.pager:Slice(0)
     page.list:Set({}, { title = "No crafting data from the app.", body = "The best crafts for your skill show here." })
     return
   end
@@ -431,7 +433,13 @@ local function refresh(page)
       if #entries > 0 then rows[#rows + 1] = { header = "Recipes coming up" } end
     end
   end
-  for i = 1, math.min(LIST_MAX, #entries) do
+  -- a page of them (back to the first when a filter, the sort or the search changes)
+  local sig = { show, by, q or "", tostring(ns.db.settings.unproven) }
+  for _, k in ipairs({ "crafting_min_profit", "crafting_min_roi", "max_crafts", "use_known_recipes", "own_value" }) do
+    sig[#sig + 1] = tostring(ns.AppSetting(k))
+  end
+  local first, last = page.pager:Slice(#entries, table.concat(sig, "|"))
+  for i = first, last do
     local e = entries[i]
     local t = e.task
     local active = ns.db.quests[t.id]

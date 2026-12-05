@@ -2430,6 +2430,76 @@ local function sweepTab(key, where)
   return n
 end
 
+-- 200 more creatures in the encyclopedia (copies of the Defias Thug, "Pager Rat 1".."Pager Rat 200"),
+-- for the pages; fn runs with them, then the encyclopedia is as it was
+local function withManyCreatures(fn)
+  local B = WoWGoldFinderBestiary
+  local keep, keepS = B.mobs, deepCopy(ns.db.settings)
+  local mobs = {}
+  for npc, s in pairs(keep) do mobs[npc] = s end
+  for i = 1, 200 do mobs[90000 + i] = keep[2000]:gsub("^[^|]*", "Pager Rat " .. i) end
+  B.mobs = mobs
+  local s = ns.db.settings
+  s.mobShow, s.mobRank, s.mobQuery, s.mobType, s.mobDrops, s.mobLo, s.mobHi, s.mobSort = "all", "all", "pager rat", nil, nil, nil, nil, "ease"
+  local ok, err = pcall(fn)
+  B.mobs = keep
+  ns.db.settings = keepS
+  ns.RefreshOpen()
+  if not ok then error(err, 0) end
+end
+
+step("pages: 200 creatures, 80 a page; a filter goes back to page 1, a tab switch keeps the page (F8)", function()
+  ns.ShowTab("bestiary")
+  local page = ns.main.pages.bestiary
+  withManyCreatures(function()
+    ns.db.settings.pages = nil
+    ns.RefreshOpen()
+    local pager = page.pager
+    if not pager.shown then error("no pager for 200 creatures") end
+    if plainText(pager.text.text) ~= "1–80 of 200" then error("page 1 says " .. tostring(pager.text.text)) end
+    if shownRows(page.list) ~= 80 then error("page 1 shows " .. shownRows(page.list) .. " rows") end
+    if not (page.detail.text or ""):find("^200 creatures at level %d+") then error("the status line: " .. tostring(page.detail.text)) end
+    local names = {}
+    local function collect()
+      for _, r in ipairs(page.list.rows) do
+        if r.shown ~= false and r.data then
+          local n = plainText(r.data.left)
+          if names[n] then error(n .. " on two pages") end
+          names[n] = true
+        end
+      end
+    end
+    collect()
+    if pager.prev.enabled ~= false then error("< should be off on page 1") end
+    pager.next.scripts.OnClick(pager.next, "LeftButton")
+    if plainText(pager.text.text) ~= "81–160 of 200" then error("page 2 says " .. tostring(pager.text.text)) end
+    if shownRows(page.list) ~= 80 then error("page 2 shows " .. shownRows(page.list) .. " rows") end
+    collect()
+    -- its hover: the page number
+    local tip = pager.hover.getLines()
+    if not table.concat(tip, "\n"):find("Page 2 of 3") then error("the pager's hover: " .. table.concat(tip, " / ")) end
+    -- another tab and back: still page 2
+    ns.ShowTab("deals")
+    ns.ShowTab("bestiary")
+    if plainText(pager.text.text) ~= "81–160 of 200" then error("a tab switch lost the page: " .. tostring(pager.text.text)) end
+    pager.next.scripts.OnClick(pager.next, "LeftButton")
+    if plainText(pager.text.text) ~= "161–200 of 200" or shownRows(page.list) ~= 40 then error("page 3: " .. tostring(pager.text.text)) end
+    if pager.next.enabled ~= false then error("> should be off on the last page") end
+    collect()
+    local n = 0
+    for _ in pairs(names) do n = n + 1 end
+    if n ~= 200 then error("the three pages show " .. n .. " creatures, not 200") end
+    -- a filter change: back to page 1
+    ns.db.settings.mobRank = "normal"
+    ns.RefreshOpen()
+    if plainText(pager.text.text) ~= "1–80 of 200" then error("a filter change should go back to page 1: " .. tostring(pager.text.text)) end
+    -- a search with one page: no pager
+    ns.db.settings.mobQuery = "pager rat 17"
+    ns.RefreshOpen()
+    if pager.shown then error("the pager shows for one page (" .. shownRows(page.list) .. " rows)") end
+  end)
+end)
+
 local SIZES = { { 620, 480 }, { 800, 600 }, { 1000, 700 }, { 1400, 1100 }, { 1920, 1080, full = true }, { 2560, 1440, full = true } }
 
 -- sets the main window to a size (or fullscreen on a screen that size) and lays it out
@@ -2521,6 +2591,14 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
       states = states + 1
       bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
     end
+    -- the pager under a list with pages (page 2 of 3: both arrows on)
+    withManyCreatures(function()
+      ns.RefreshOpen()
+      if bp.pager.shown and plainText(bp.pager.text.text):find("^1") then bp.pager.next.scripts.OnClick(bp.pager.next, "LeftButton") end
+      if not bp.pager.shown then fail(where .. ": no pager to check") end
+      checkMain(where .. " bestiary (page 2 of 3)")
+      states = states + 1
+    end)
     -- the Party tab while a sync waits for step 2 (the button and the line count down)
     ns.ShowTab("party")
     ns.db.partySync = { ts = time() }

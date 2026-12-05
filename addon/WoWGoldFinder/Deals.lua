@@ -4,6 +4,8 @@
 local ADDON, ns = ...
 if not CreateFrame then return end
 
+local MAX_ROWS = 60  -- deals a page
+
 local VIEWS = {
   { value = "flips", label = "Flips", tip = "Buy below the usual price and relist on the same auction house." },
   { value = "cross", label = "Cross-AH", tip = "Buy on one auction house (yours or Blackwater) and sell on the other." },
@@ -108,6 +110,7 @@ local function build(page)
   end)
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  page.pager = ns.Pager(page, page.list, "deals", MAX_ROWS)
   page.hint = ns.Hint(page, "Click a deal for details. Shift-click: post to party.",
     { "Start a deal as a quest from its details.", "At an auction house, Scan checks the deals live." })
   function page:Layout(w)
@@ -216,7 +219,10 @@ local function taskRows(page, view)
   if view == "disenchant" and not (ns.Data().deals or {}).enchanter then parts[#parts + 1] = ns.Badge("warn", "needs Enchanting") end
   page.detail:SetText(table.concat(parts, ".  ") .. ".")
   local rows = {}
-  for i = 1, math.min(60, #list) do
+  -- a page of them (back to the first when the section, house, search, sort or a filter changes)
+  local first, last = page.pager:Slice(#list, table.concat({ view, where, ns.db.settings.dealQuery or "", by,
+    tostring(ns.db.settings.unproven), tostring(ns.AppSetting("deals_min_profit")), tostring(ns.AppSetting("deals_min_roi")) }, "|"))
+  for i = first, last do
     local t = list[i]
     local active = ns.db.quests[t.id]
     local tip = ns.TaskTip and ns.TaskTip(t, {}, active) or { t.title or "?" }
@@ -405,10 +411,12 @@ local function refresh(page)
   if (page.search:GetText() or "") ~= (ns.db.settings.dealQuery or "") then page.search:SetText(ns.db.settings.dealQuery or "") end
   if not ns.HasData() or not ns.Data().deals then
     page.detail:SetText("")
+    page.pager:Slice(0)
     page.list:Set({}, { title = "No deals from the app.", body = "Every deal it finds shows here." })
     return
   end
   local rows, empty
+  if not taskView then page.pager:Slice(0) end
   if taskView then
     rows, empty = taskRows(page, view)
   elseif view == "crates" then
