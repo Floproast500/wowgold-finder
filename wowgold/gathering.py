@@ -587,7 +587,7 @@ def skinning(geo, members, skill, skinners, prices, kill_rate, level):
     return rows
 
 
-def fishing(geo, skill, prices, limit=15):
+def fishing(geo, skill, prices, limit=None):
     if skill is None:
         return []
     casts = data()["assumptions"]["fishing_casts_per_hour"]

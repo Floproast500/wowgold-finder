@@ -115,6 +115,64 @@ def sync_items(client, db, ids, progress=None):
     return saved
 
 
+QUEST_API_RETRY_DAYS = 7  # ask again about quests the API didn't know (Blizzard keeps adding Forever data)
+
+
+def parse_quest_rewards(qid, d):
+    """(quest, found, xp, money, items JSON) from the API's quest answer."""
+    r = d.get("rewards") or {}
+    money = (r.get("money") or {}).get("value")
+    items = []
+    for key, choice in (("items", 0), ("choice_of", 1)):
+        for x in (r.get("items") or {}).get(key) or ():
+            iid = (x.get("item") or {}).get("id")
+            if isinstance(iid, int):
+                items.append([iid, choice])
+    xp = r.get("experience")
+    return (qid, 1, xp if isinstance(xp, int) else 0, money if isinstance(money, int) else None,
+            json.dumps(items) if items else None, int(time.time()))
+
+
+def sync_quest_rewards(client, db, progress=None):
+    """XP, money and reward items from Blizzard's API for the quests forever-db has no XP for
+    (forever-db lacks a reward row for many of WoW: Forever's own quests and some 1.12 ones). Each
+    quest is asked once; the ones the API doesn't know again after a week. -> quests saved."""
+    retry = time.time() - QUEST_API_RETRY_DAYS * 86400
+    todo = [r[0] for r in db.q(
+        "SELECT q.id FROM quests q LEFT JOIN quest_api a ON a.quest_id = q.id "
+        "WHERE COALESCE(q.xp, 0) = 0 AND (a.quest_id IS NULL OR (a.found = 0 AND a.fetched_at < ?))", (retry,))]
+    if not todo:
+        return 0
+
+    def fetch(qid):
+        try:
+            return parse_quest_rewards(qid, client.get_json(f"/data/wow/quest/{qid}", "static"))
+        except ApiError as e:
+            if e.status != 404:
+                raise
+        return (qid, 0, None, None, None, int(time.time()))
+
+    saved, first_error = 0, None
+    for start in range(0, len(todo), 500):
+        batch = todo[start:start + 500]
+
+        def batch_progress(done, _total, base=start):
+            if progress:
+                progress(base + done, len(todo))
+
+        results = client.get_many(batch, fetch, workers=8, progress=batch_progress)
+        rows = [r for r in results.values() if not isinstance(r, Exception)]
+        first_error = first_error or next((r for r in results.values() if isinstance(r, Exception)), None)
+        with db.tx():
+            db.many("INSERT OR REPLACE INTO quest_api (quest_id, found, xp, money, items, fetched_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)", rows)
+        saved += len(rows)
+    if first_error and not saved:
+        raise first_error
+    db.kv_set("quest_api_at", int(time.time()))
+    return saved
+
+
 def referenced_item_ids(db):
     """Every item the app shows outside the auction house: what recipes teach with, quest rewards and
     the items quests start from, loot, container contents, vendor goods and gathering yields (their
@@ -130,6 +188,8 @@ def referenced_item_ids(db):
             ids |= {r[0] for r in db.rows(sql) if isinstance(r[0], int) and r[0] > 0}
         except Exception:  # noqa: BLE001 - a table an older download didn't fill
             continue
+    for (items,) in db.rows("SELECT items FROM quest_api WHERE items IS NOT NULL"):  # rewards the API named
+        ids |= {x[0] for x in json.loads(items) if x and isinstance(x[0], int) and x[0] > 0}
     return ids
 
 

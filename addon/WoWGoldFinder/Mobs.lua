@@ -234,6 +234,8 @@ function ns.MobRate(m, level)
   if c then perKill = fight + math.max(c.downtime or 0, between)
   else perKill = (fight + between) / (1 - (model.rest or 0.25)) end
   local bySpeed = 3600 / perKill
+  -- only ever inside a dungeon (no spawn point outside): not something to farm
+  if m.dungeon and (m.spawns or 0) == 0 and (m.raw.zones or "") == "" then return 0, fight, perKill, "dungeon" end
   local cap = (m.cap and m.cap > 0) and m.cap or nil
   local kills = cap and math.min(bySpeed, cap) or bySpeed
   return kills, fight, perKill, (cap and cap < bySpeed) and "respawns" or "kill speed"

@@ -32,6 +32,10 @@ EXCEPTIONS = {
         "summoned or scripted creatures (quest events, totems, wards): forever-db has no place for them",
     "quests: objective creature or object has no spawn point":
         "summoned for an escort or event: forever-db has no place for it",
+    "quests: objective item only from summoned creatures or objects":
+        "it drops from a creature or object an event or script summons (a gong, a ritual): no spot in any source",
+    "quests: objective item made by a script or spell":
+        "made by using another item or talking to someone (a sample, a whistle, a ticket): no loot table lists it",
     "creatures: no loot recorded or in the 1.12 tables":
         "nobody recorded a kill and the 1.12 loot tables list nothing (wards, totems, event creatures)",
     "quests: no giver in any source":
@@ -41,11 +45,36 @@ EXCEPTIONS = {
     "places: trainer has no spawn point":
         "a trainer forever-db has no place for",
     "quests: giver has no spawn point":
-        "the giver is summoned or stands inside a dungeon forever-db has no spot for",
+        "the giver is summoned by an event or script: forever-db has no spot for it (dungeon ones are "
+        "placed at the dungeon's entrance)",
+    "quests: no ender in any source":
+        "event, gossip (<CHANGE TO GOSSIP>) or removed quests: forever-db (QuestieDB) names no one to hand them in to",
+    "quests: a turn-in: nothing to do but talk to someone":
+        "giver and ender are known, and no source lists an objective: letters, reports and follow-ups you "
+        "hand straight in",
+    "quests: no objectives in any source":
+        "never offered on WoW: Forever (no giver and no ender either): no source describes it",
     "quests: ender has no spawn point":
-        "handed in to a summoned or dungeon creature forever-db has no spot for",
+        "handed in to a summoned or scripted creature forever-db has no spot for",
     "quests: no reward recorded":
-        "forever-db has no reward row: quests that give only reputation or a follow-up",
+        "neither forever-db nor Blizzard's API lists a reward: quests that give only reputation or a follow-up",
+    "quests: gives no XP (Blizzard's API agrees)":
+        "turn-ins, festivals, crafting writs, reputation and level-60 quests: the quest list ranks by XP, "
+        "so quests that give none aren't in it",
+    "quests: no XP in forever-db, and Blizzard's API doesn't know the quest":
+        "neither source has the quest's rewards (removed or never-implemented quests)",
+    "quests: for another race or class than this character":
+        "the addon and the web app are built for this character; your other characters get theirs",
+    "quests: needs an earlier quest this character can't take":
+        "its earlier quest is another race's or class's, or opens only above level 60",
+    "quests: only a hostile or other-faction creature gives it":
+        "you can't talk to the giver on this faction",
+    "drops: classic rate ruled out by the Forever kills":
+        "forever-db's 1.12 table gives a rate the creature's own recorded kills rule out (never seen in "
+        "20+ kills where that rate would show it with 99% odds): left out of its loot and gold an hour",
+    "zones: a second map id for a zone (its data is under the other id)":
+        "WoW: Forever's Zephras Isle has two map ids with the same ground; every spawn, level and faction "
+        "is under the first",
     "zones: no level range (city or battleground)":
         "capitals and battlegrounds have no level range in the game",
     "pathing: city (buildings, not terrain)":
@@ -56,6 +85,10 @@ EXCEPTIONS = {
         "an unused or dungeon-only node kind: forever-db has no spawn point for it",
     "gathering: zone has no water to fish":
         "no fishable water in the zone",
+    "gathering: no catch table in any source":
+        "Moonglade's lake: forever-db has no fishing tables, and no community source gives its catch",
+    "gathering: skinnable only inside a dungeon":
+        "skinning routes are open-world loops; the creature is in the encyclopedia with its dungeon",
     "professions: recipe item with no known source":
         "the recipe item isn't sold, dropped or rewarded in any source (removed or event recipes)",
 }
@@ -64,6 +97,7 @@ CITIES = {1453, 1454, 1455, 1456, 1457, 1458}
 INSTANCED_TYPES = {6}  # battlegrounds, instanced maps
 CRAFTING = {164, 165, 171, 185, 186, 197, 202, 333, 129, 755}  # crafting skill lines (smelting under Mining)
 DRY_ZONES = {1427, 1430}  # Searing Gorge (lava), Deadwind Pass: no fishable water
+NO_CATCH_TABLE = {1450}   # Moonglade: a lake, but no source gives its fishing level or catch
 
 
 class Cls:
@@ -158,9 +192,11 @@ def audit_items(conn, items, exports=None):
     if exports and exports.get("charts") is not None:
         charts = exports["charts"]
     history = defaultdict(set)  # item -> keys with history in the chart window
+    charted = set()  # items with a chart (a gear variant without its own opens the item's chart)
     if charts is not None:
         for k, in _rows(conn, "SELECT DISTINCT item_key FROM price_history WHERE ts>=?", (exports["chart_since"],)):
             history[int(k.split(":")[0])].add(k)
+        charted = {int(k.split(":")[0]) for k in charts if k.split(":")[0].isdigit()}
     by_group = {g: Cls(g) for g in groups}
     for iid in sorted(every):
         it = items.get(iid) or {}
@@ -173,8 +209,7 @@ def audit_items(conn, items, exports=None):
         if it.get("sell_price") is None or it.get("source") in (None, "missing", "forever-db"):
             miss.append("vendor price unknown until seen in game" if it.get("name") else "vendor price unknown")
         if iid in traded and charts is not None:
-            want = history.get(iid) or set()
-            if want and not all(k in charts for k in want):
+            if history.get(iid) and iid not in charted:
                 miss.append("chart doesn't reach the addon")
         c.check(iid, miss)
         for g, ids in groups.items():
@@ -184,21 +219,30 @@ def audit_items(conn, items, exports=None):
     return c
 
 
-def audit_creatures(conn, exports=None, zones=None):
-    """Every creature: name, level, elite/rare, faction or hostility, spawn points (zone + spot), loot
-    (creatures you fight), skinning (skinnable ones)."""
+def _entrances(conn):
+    """{creature: entrance map} for creatures only inside a dungeon with a known entrance."""
+    at = {r[0]: r[1] for r in _rows(conn, "SELECT area_id, map_id FROM dungeons WHERE map_id IS NOT NULL AND x IS NOT NULL")}
+    return {nid: at[d] for nid, d in _rows(conn, "SELECT id, dungeon FROM creatures WHERE dungeon IS NOT NULL") if d in at}
+
+
+def audit_creatures(conn, exports=None, zones=None, items=None):
+    """Every creature: name, level, elite/rare, faction or hostility, spawn points (zone + spot) or
+    the dungeon it's in, loot (creatures you fight), skinning (skinnable ones)."""
     from wowgold import bestiary, farming
     c = Cls("creatures")
     zones = zones or {}
+    items = items or {}
     cre = {r[0]: r for r in _rows(conn, "SELECT id, name, min_lv, max_lv, rank, fac, kills, gold_n FROM creatures")}
     spawns = defaultdict(lambda: defaultdict(int))
     for nid, mid, n in _rows(conn, "SELECT npc_id, map_id, COUNT(*) FROM creature_spawns GROUP BY npc_id, map_id"):
         spawns[nid][mid] = n
-    quest_items = _ids(conn, farming.QUEST_ITEMS)
-    drops = defaultdict(int)
-    for nid, iid in _rows(conn, "SELECT npc_id, item_id FROM creature_drops"):
-        if iid not in quest_items:
-            drops[nid] += 1
+    entrance = _entrances(conn)
+    # the drops the encyclopedia shows: no quest items, no classic rate the Forever kills rule out,
+    # no random world drops (valued per level instead; greys a merchant buys stay)
+    bdata = bestiary.load(_DBShim(conn))
+    world = farming.load_world(_DBShim(conn))
+    drops = {nid: sum(1 for d in ds if d[0] not in world or (items.get(d[0]) or {}).get("quality") == "POOR")
+             for nid, ds in bdata["drops"].items()}
     looted = _ids(conn, "SELECT npc_id FROM creature_drops")
     skin = _ids(conn, "SELECT npc_id FROM skin_sources")
     # creatures the app refers to elsewhere: quest givers / enders / objectives, vendors, trainers,
@@ -226,9 +270,10 @@ def audit_creatures(conn, exports=None, zones=None):
         if lo is None and hi is None:
             miss.append("no level")
         placed = {m: n for m, n in spawns.get(nid, {}).items() if not zones or m in zones}
-        if not spawns.get(nid):
+        inside = entrance.get(nid) in zones if zones else nid in entrance
+        if not spawns.get(nid) and not inside:
             miss.append("no spawn point in any source")
-        elif zones and not placed:
+        elif zones and not placed and not inside:
             miss.append("spawns only on maps the app has no size for")
         fight = bestiary.hostile({"fac": fac, "sub": None, "kills": kills, "gold_n": gold_n}, "horde", nid in looted) or \
             bestiary.hostile({"fac": fac, "sub": None, "kills": kills, "gold_n": gold_n}, "alliance", nid in looted)
@@ -238,9 +283,9 @@ def audit_creatures(conn, exports=None, zones=None):
                 miss.append("no rank (elite/rare)")
             if not drops.get(nid) and nid not in looted:
                 miss.append("no loot recorded or in the 1.12 tables")
-        if nid in skin and not placed:
+        if nid in skin and not placed and not inside:
             miss.append("skinnable but not placed")
-        if bmobs is not None and fight and not fac and nid not in bmobs and spawns.get(nid):
+        if bmobs is not None and fight and not fac and nid not in bmobs and (spawns.get(nid) or inside):
             miss.append("doesn't reach the addon's encyclopedia")
         if bmobs is not None and nid in bmobs:
             fields = bmobs[nid].split("|")
@@ -253,7 +298,35 @@ def audit_creatures(conn, exports=None, zones=None):
             if sent_spots < main:
                 miss.append("spawn points cut short in the addon")
         c.check(nid, miss)
-    c.notes.append({"hostile": hostile_n, "skinnable": len(skin)})
+    c.notes.append({"hostile": hostile_n, "skinnable": len(skin), "inside a dungeon (placed at its entrance)":
+                    sum(1 for n in entrance if not spawns.get(n))})
+    return c
+
+
+def audit_drop_rates(conn):
+    """Every creature drop (not quest items): a rate from Forever's kill recordings, or the 1.12
+    table's rate where the creature's own recorded kills don't rule it out. Also checks forever-db's
+    45% classic rates (the app agent found 41 rows): see the notes."""
+    from wowgold import bestiary, farming
+    c = Cls("drops")
+    bdata = bestiary.load(_DBShim(conn))
+    quest_items = _ids(conn, farming.QUEST_ITEMS)
+    names = {r[0]: r[1] for r in _rows(conn, "SELECT id, name FROM creatures")}
+    inames = dict(_rows(conn, "SELECT id, name FROM fdb_items"))
+    at45 = Counter()
+    for nid, iid, ch, src, kills in _rows(conn, "SELECT npc_id, item_id, chance, src, kills FROM creature_drops"):
+        if src == "db" and abs((ch or 0) - 0.45) < 1e-6:
+            at45["quest item (drops only on the quest)" if iid in quest_items else
+                 "ruled out by the Forever kills" if (nid, iid) in bdata["ruled_out"] else "kept (no recordings say otherwise)"] += 1
+        if iid in quest_items:
+            continue
+        if (nid, iid) in bdata["ruled_out"]:
+            ch0, k = bdata["ruled_out"][(nid, iid)]
+            c.check(f"{names.get(nid, nid)} -> {inames.get(iid, iid)} ({ch0:.0%}, 0 of {k} kills)",
+                    ["classic rate ruled out by the Forever kills"])
+        else:
+            c.check(f"{nid}:{iid}", [])
+    c.notes.append({"classic 45% rows": dict(at45)})
     return c
 
 
@@ -273,6 +346,8 @@ def audit_quests(conn, zones, exports=None, faction=None):
     cre_maps = defaultdict(set)
     for nid, mid in _rows(conn, "SELECT DISTINCT npc_id, map_id FROM creature_spawns"):
         cre_maps[nid].add(mid)
+    for nid, mid in _entrances(conn).items():  # inside a dungeon: placed at its entrance
+        cre_maps[nid].add(mid)
     obj_maps = defaultdict(set)
     for oid, mid in _rows(conn, "SELECT DISTINCT object_id, map_id FROM object_spawns"):
         obj_maps[oid].add(mid)
@@ -290,8 +365,12 @@ def audit_quests(conn, zones, exports=None, faction=None):
     for oid, iid in _rows(conn, "SELECT object_id, item_id FROM pool_loot"):
         item_src[iid].add(f"o{oid}")  # fished from a pool
     # crafted, or bought at the auction house: no walk to a spot, but you can get it
+    # (or handed to you by another quest, or found in a container you get)
     obtainable = (_ids(conn, "SELECT crafted_item FROM recipes")
-                  | _ids(conn, "SELECT DISTINCT CAST(item_key AS INTEGER) FROM price_history"))
+                  | _ids(conn, "SELECT DISTINCT CAST(item_key AS INTEGER) FROM price_history")
+                  | _ids(conn, "SELECT item_id FROM quest_rewards") | _ids(conn, "SELECT item_id FROM container_loot"))
+    for (its,) in _rows(conn, "SELECT items FROM quest_api WHERE items IS NOT NULL"):
+        obtainable |= {x[0] for x in json.loads(its)}
     starters = defaultdict(set)  # quest -> items that start it
     try:
         for iid, qid in _rows(conn, "SELECT item_id, quest_id FROM quest_starters"):
@@ -302,11 +381,14 @@ def audit_quests(conn, zones, exports=None, faction=None):
     info = {r[0]: (json.loads(r[1] or "[]"), r[2]) for r in _rows(conn, "SELECT quest_id, enders, objective FROM quest_info")}
     objs = {r[0]: (json.loads(r[1] or "[]"), json.loads(r[2] or "{}") if r[2] else {})
             for r in _rows(conn, "SELECT quest_id, objectives, spots FROM quest_objectives")}
-    rewarded = _ids(conn, "SELECT quest_id FROM quest_rewards")
+    rewarded = _ids(conn, "SELECT quest_id FROM quest_rewards") | _ids(conn, "SELECT quest_id FROM quest_api WHERE items IS NOT NULL")
+    api = {r[0]: r[1:] for r in _rows(conn, "SELECT quest_id, found, xp FROM quest_api")}
     reach_web = (exports or {}).get("web_quests")
     reach_addon = (exports or {}).get("addon_quests")
-    for qid, name, level, min_level, xp, money, givers in _rows(
-            conn, "SELECT id, name, level, min_level, xp, money, givers FROM quests ORDER BY id"):
+    why_not = _why_not_listed(conn, faction, (exports or {}).get("char") or (None, None)) if faction else None
+    for q in sorted(world.load_quests(_DBShim(conn)), key=lambda q: q["id"]):
+        qid, name, level, min_level, xp, money = q["id"], q["name"], q["level"], q["min"], q["xp"], q["money"]
+        givers = json.dumps(q["givers"])
         miss = []
         if not name:
             miss.append("no name")
@@ -321,12 +403,13 @@ def audit_quests(conn, zones, exports=None, faction=None):
             miss.append("giver has no spawn point")
         enders, objective = info.get(qid, ([], None))
         if not enders:
-            miss.append("no ender")
+            miss.append("no ender in any source")
         elif not any(_placed(x, cre_maps, obj_maps, zones) for x in enders):
             miss.append("ender has no spawn point")
         ob, spots = objs.get(qid, ([], {}))
         if not ob and not objective:
-            miss.append("no objectives or objective text")
+            miss.append("a turn-in: nothing to do but talk to someone" if (g or starters.get(qid)) and enders else
+                        "no objectives in any source")
         for o in ob:
             kind, oid = o[0], o[1]
             if kind in ("c", "o"):
@@ -334,17 +417,64 @@ def audit_quests(conn, zones, exports=None, faction=None):
             else:
                 ok = oid in obtainable or any(_placed(s, cre_maps, obj_maps, zones) for s in item_src.get(oid, ()))
             if not ok and not any(int(m) in zones for m in spots if str(m).isdigit()):
-                miss.append("objective with no place")
+                if kind in ("c", "o"):
+                    miss.append("objective creature or object has no spawn point")
+                elif item_src.get(oid):
+                    miss.append("objective item only from summoned creatures or objects")
+                else:
+                    miss.append("objective item made by a script or spell")
                 break
         if not xp and not money and qid not in rewarded:
             miss.append("no reward recorded")
+        if not xp:
+            a = api.get(qid)
+            miss.append("gives no XP (Blizzard's API agrees)" if a and a[0] else
+                        "no XP in forever-db, and Blizzard's API doesn't know the quest" if a else
+                        "no XP in forever-db (Blizzard's API not asked yet)")
         if faction and world.race_ok(races.get(qid), faction):
-            if reach_web is not None and qid not in reach_web and level and xp:
-                miss.append("doesn't reach the web app")
-            if reach_addon is not None and qid not in reach_addon:
-                miss.append("doesn't reach the addon")
+            web_miss = reach_web is not None and qid not in reach_web
+            addon_miss = reach_addon is not None and qid not in reach_addon
+            if web_miss or addon_miss:
+                reason = why_not(q)
+                if reason is not None:
+                    if reason:
+                        miss.append(reason)  # the quest list leaves it out on purpose, for this reason
+                else:
+                    if web_miss:
+                        miss.append("doesn't reach the web app")
+                    if addon_miss:
+                        miss.append("doesn't reach the addon")
         c.check(qid, miss)
     return c
+
+
+def _why_not_listed(conn, faction, char):
+    """f(quest) -> why the quest list leaves a quest of your faction out on purpose (the same checks
+    as world.quests), or None when it should be listed."""
+    from wowgold import bestiary, world
+    cls, race = char
+    shim = _DBShim(conn)
+    qs = world.load_quests(shim)
+    reqs = world.load_quest_reqs(shim)
+    starters = world.load_quest_starters(shim)
+    data = bestiary.load(shim)
+    shut = world.prereq_check({q["id"]: q for q in qs}, reqs, faction, cls, race)
+
+    def why(q):
+        r = reqs.get(q["id"]) or {}
+        if not world.race_ok(r.get("races"), faction, race) or not world.class_ok(r.get("classes"), cls):
+            return "for another race or class than this character"
+        if not q["name"] or not q["level"] or not q["xp"]:
+            return ""  # counted already ("no name", "no level", the XP reasons): the list ranks by XP
+        if r and shut(r, max(60, q["min"] or 1), frozenset({q["id"]})):
+            return "needs an earlier quest this character can't take"
+        if q["givers"] and not any(g[:1] == "o" or (g[1:].isdigit() and world.friendly(
+                (data["creatures"].get(int(g[1:])) or {}).get("fac"), faction)) for g in q["givers"]):
+            return "only a hostile or other-faction creature gives it"
+        if not q["givers"] and not starters.get(q["id"]):
+            return ""  # counted already ("no giver in any source")
+        return None
+    return why
 
 
 def audit_locations(conn, exports=None):
@@ -355,7 +485,15 @@ def audit_locations(conn, exports=None):
     zinfo = {r[0]: r for r in _rows(conn, "SELECT map_id, faction, min_level, max_level, cont, min_x FROM zone_info")}
     sizes = {r[0]: (r[1], r[2]) for r in _rows(conn, "SELECT map_id, width_yd, height_yd FROM zones")}
     addon_z = (exports or {}).get("zinfo")
+    with_info = {}  # zone name -> the map id its data is under
+    for mid, name, _p, _t in _rows(conn, "SELECT map_id, name, parent, type FROM zones ORDER BY map_id"):
+        z = zinfo.get(mid)
+        if z and (z[1] or z[2]):
+            with_info.setdefault(name, mid)
     for mid, name, parent, typ in _rows(conn, "SELECT map_id, name, parent, type FROM zones ORDER BY map_id"):
+        if with_info.get(name, mid) != mid and not (zinfo.get(mid) or (None, None, None))[1]:
+            c.check(mid, ["a second map id for a zone (its data is under the other id)"])
+            continue
         miss = []
         if not name:
             miss.append("no name")
@@ -499,11 +637,14 @@ def audit_gathering(conn, zones):
     for mid, name, typ in _rows(conn, "SELECT map_id, name, type FROM zones WHERE type=3 ORDER BY map_id"):
         miss = []
         if name not in tiers and mid not in pools:
-            miss.append("zone has no water to fish" if mid in DRY_ZONES else "no fishing data for the zone")
+            miss.append("zone has no water to fish" if mid in DRY_ZONES else
+                        "no catch table in any source" if mid in NO_CATCH_TABLE else "no fishing data for the zone")
         c.check(f"fishing {name}", miss)
     placed = _ids(conn, "SELECT DISTINCT npc_id FROM npc_spawns")
+    inside = _ids(conn, "SELECT id FROM creatures WHERE dungeon IS NOT NULL")
     for nid, n in _rows(conn, "SELECT npc_id, COUNT(*) FROM skin_sources GROUP BY npc_id"):
-        c.check(f"skinning {nid}", [] if nid in placed else ["skinnable creature with no spawn point"])
+        c.check(f"skinning {nid}", [] if nid in placed else
+                ["skinnable only inside a dungeon" if nid in inside else "skinnable creature with no spawn point"])
     return c
 
 
@@ -569,6 +710,8 @@ def collect_exports(app, p):
         web |= {r["id"] for r in app.run_quests(p, level)["rows"]}
     out["web_quests"] = web
     out["nav"] = app.db.kv_get("nav")
+    char = p.get("character") or {}
+    out["char"] = (char.get("class_id"), char.get("race_id"))
     return out
 
 
@@ -577,7 +720,8 @@ def audit(conn, items, exports=None, faction=None):
     zones = {r[0] for r in _rows(conn, "SELECT map_id FROM zones WHERE type=3 AND width_yd > 0 AND height_yd > 0")}
     out = {}
     out["items"] = audit_items(conn, items, exports)
-    out["creatures"] = audit_creatures(conn, exports, zones)
+    out["creatures"] = audit_creatures(conn, exports, zones, items)
+    out["drops"] = audit_drop_rates(conn)
     out["quests"] = audit_quests(conn, zones, exports, faction)
     out["zones"], out["places"] = audit_locations(conn, exports)
     out["pathing"] = audit_pathing(conn, (exports or {}).get("nav"))

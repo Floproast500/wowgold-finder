@@ -36,12 +36,17 @@ def quest_xp(xp, qlevel, level):
 
 
 def _place(npc, data, zones):
-    """(map, x, y, zone) where an NPC stands: its zone with the most spawn points."""
+    """(map, x, y, zone) where an NPC stands: its zone with the most spawn points; one inside a
+    dungeon: the dungeon's entrance (zone: the dungeon's name)."""
     best, pts = None, []
     for mid, xy in (data["spawns"].get(npc) or {}).items():
         if mid in zones and len(xy) > len(pts):
             best, pts = mid, xy
     if not best:
+        dungeon = (data["creatures"].get(npc) or {}).get("dungeon")
+        at = (data.get("entrances") or {}).get(dungeon)
+        if at and at[0] in zones:
+            return at[0], at[1], at[2], (data.get("dungeons") or {}).get(dungeon) or zones[at[0]]
         return None
     x, y = pts[0]
     return best, x, y, zones[best]
@@ -52,6 +57,9 @@ def load_quest_rewards(db):
     out = defaultdict(list)
     for qid, iid, choice in db.rows("SELECT quest_id, item_id, choice FROM quest_rewards"):
         out[qid].append((iid, bool(choice)))
+    for qid, items in db.rows("SELECT quest_id, items FROM quest_api WHERE items IS NOT NULL"):
+        if qid not in out:  # forever-db has none: the ones Blizzard's API names
+            out[qid] = [(iid, bool(choice)) for iid, choice in json.loads(items)]
     return dict(out)
 
 
@@ -141,9 +149,13 @@ def quest_text(text, name=None, cls=None, race=None, female=None):
 
 
 def load_quests(db):
+    """Every quest: forever-db's, with the XP and money Blizzard's API gives where forever-db has none."""
     return [{"id": r[0], "name": r[1], "level": r[2], "min": r[3], "xp": r[4], "money": r[5], "seconds": r[6],
              "runs": r[7], "givers": json.loads(r[8] or "[]")}
-            for r in db.q("SELECT id, name, level, min_level, xp, money, seconds, runs, givers FROM quests")]
+            for r in db.q("SELECT q.id, q.name, q.level, q.min_level, "
+                          "CASE WHEN COALESCE(q.xp, 0) > 0 THEN q.xp ELSE COALESCE(a.xp, q.xp) END, "
+                          "CASE WHEN COALESCE(q.xp, 0) > 0 OR q.money IS NOT NULL THEN q.money ELSE a.money END, "
+                          "q.seconds, q.runs, q.givers FROM quests q LEFT JOIN quest_api a ON a.quest_id = q.id")]
 
 
 def load_quest_reqs(db):

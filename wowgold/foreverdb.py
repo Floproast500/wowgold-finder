@@ -105,6 +105,8 @@ def _valid(name, v):
         return k.lstrip("-").isdigit() and isinstance(x, list)
     if name == "spm":
         return k[:1] in ("c", "o") and isinstance(x, dict)
+    if name == "spw":
+        return k[:1] in ("c", "o") and isinstance(x, list)
     if name in ("qtext", "qsp"):
         return k.isdigit() and isinstance(x, dict)
     if name == "meta":
@@ -127,9 +129,14 @@ def _valid(name, v):
 # tables only some features need: missing ones are empty (the rest still works)
 OPTIONAL = ("seen", "gold", "nfac", "spf", "walls", "zcross", "zcrossDel", "umaa",
             "drop", "ctype", "resp", "ind", "dng", "world", "quest", "qrw", "qwk", "qg", "vend", "taxi", "note", "hol",
-            "qx", "nyi", "odrop", "rew", "qe", "qtext", "idrop", "area", "spm", "meta", "qcount", "qsp", "start")
-# big tables cut down to what's used as soon as they're decoded (quest text: the objectives only)
-SLIM = {"qtext": lambda v: {k: x["o"] for k, x in v.items() if isinstance(x, dict) and isinstance(x.get("o"), str)}}
+            "qx", "nyi", "odrop", "rew", "qe", "qtext", "idrop", "area", "spm", "meta", "qcount", "qsp", "start",
+            "spw")
+# big tables cut down to what's used as soon as they're decoded (quest text: the objectives only;
+# world spawn points: only which maps a creature stands on, so one inside a dungeon is known)
+SLIM = {"qtext": lambda v: {k: x["o"] for k, x in v.items() if isinstance(x, dict) and isinstance(x.get("o"), str)},
+        "spw": lambda v: {k: sorted({p[0] for p in x if isinstance(p, list) and p and isinstance(p[0], int)})
+                          for k, x in v.items() if k[:1] in ("c", "o") and isinstance(x, list)}}
+CONTINENTS = (0, 1)  # Eastern Kingdoms, Kalimdor: the open world (every other map is an instance)
 
 
 def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", "npc"), optional=OPTIONAL):
@@ -224,6 +231,15 @@ def placeholder_quest(name):
     return not name or name.lstrip().startswith("<") or "UNUSED" in name
 
 
+def estimated_nodes():
+    """{node name: (profession, skill)} for nodes gathering.json gives an estimated skill (forever-db
+    has their spawns but no skill)."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gathering.json"), encoding="utf-8") as f:
+        g = json.load(f)
+    return {name: (n["profession"], int(n["skill_estimate"])) for name, n in (g.get("nodes") or {}).items()
+            if isinstance(n, dict) and n.get("skill_estimate") and n.get("profession")}
+
+
 def extract(t):
     """Rows for the app's tables from decoded forever-db tables."""
     items = []
@@ -241,6 +257,12 @@ def extract(t):
         if "Point Check" in name or "should not" in name.lower():
             continue
         nodes.append((int(oid), name, prof, int(skill or 0)))
+    # WoW: Forever's own nodes forever-db has spawns for but no skill: gathering.json's estimate
+    estimated = estimated_nodes()
+    for oid, v in t["obj"].items():
+        name = v[0] if isinstance(v, list) and v and isinstance(v[0], str) else None
+        if name in estimated and oid.isdigit() and oid not in t["oskill"] and t["spz"].get(f"o{oid}"):
+            nodes.append((int(oid), name, *estimated[name]))
     node_ids = {n[0] for n in nodes}
 
     sizes = zone_sizes(t["zbord"])
@@ -379,11 +401,11 @@ def extract_quest_detail(t):
         info.append((int(k), json.dumps(enders), json.dumps(objectives), json.dumps(where) if where else None, src))
         items |= {o[1] for o in objectives if o[0] == "i"}
         objs |= {o[1] for o in objectives if o[0] == "o"} | _ref_ids(enders, "o") | _ref_ids(qg.get(k), "o")
-    sources = []
+    sources, maps = [], dungeon_maps(t)
     for kind, table in (("c", t.get("drop") or {}), ("o", t.get("odrop") or {})):
         for iid in items:
             rows = [r for r in table.get(str(iid)) or () if isinstance(r, list) and len(r) >= 2 and isinstance(r[0], int)
-                    and spots(t, f"{kind}{r[0]}") and _num(r[1])]
+                    and (spots(t, f"{kind}{r[0]}") or inside(t, f"{kind}{r[0]}", maps)) and _num(r[1])]
             rows.sort(key=lambda r: -r[1])
             for r in rows[:MAX_SOURCES]:
                 sources.append((iid, kind, r[0], min(10000, max(0, r[1])) / 10000))
@@ -434,30 +456,71 @@ def extract_pools(t):
 
 
 def extract_objects(t, ids):
-    """Names and spawn points of the objects quests and fishing use."""
-    obj, spz = t.get("obj") or {}, t.get("spz") or {}
+    """Names and spawn points of the objects quests and fishing use (one only inside a dungeon: at
+    the dungeon's entrance)."""
+    obj, spz, dng = t.get("obj") or {}, t.get("spz") or {}, t.get("dng") or {}
+    maps = dungeon_maps(t)
     names, spawns = [], []
     for oid in sorted(ids):
         v = obj.get(str(oid))
         names.append((oid, v[0] if isinstance(v, list) and v and isinstance(v[0], str) else None))
-        for mid, coords in (spz.get(f"o{oid}") or {}).items():
+        by_map = spz.get(f"o{oid}") or {}
+        for mid, coords in by_map.items():
             if str(mid).isdigit() and isinstance(coords, list):
                 spawns += [(oid, int(mid), x, y) for x, y in _pairs(coords)[:MAX_OBJECT_SPAWNS] if _num(x, y)]
+        if not by_map:
+            aid = inside(t, f"o{oid}", maps)
+            at = (dng.get(str(aid)) or [None, None, None])[2] if aid else None
+            if isinstance(at, list) and len(at) >= 3 and _num(at[0], at[1], at[2]):
+                spawns.append((oid, at[0], at[1], at[2]))
     return {"objects": names, "object_spawns": spawns}
 
 
+def dungeon_maps(t):
+    """{instance map: dungeon area id}: each dungeon (dng) by the map its area is on, so a creature
+    forever-db only knows by a spot inside an instance gets its dungeon (and the entrance). An area
+    named like the dungeon wins (the 1.12 area table reuses some ids), then one with an entrance."""
+    area, dng = t.get("area") or {}, t.get("dng") or {}
+    names = {}
+    for k, v in dng.items():
+        if k.isdigit() and isinstance(v, list) and v and isinstance(v[0], str):
+            names.setdefault(v[0], []).append(int(k))
+    best = {}
+    for k, v in area.items():
+        if not k.isdigit() or not isinstance(v, list) or len(v) < 2 or not isinstance(v[1], int) or v[1] in CONTINENTS:
+            continue
+        for aid in ([int(k)] if k in dng else []) + names.get(v[0], []):
+            d = dng.get(str(aid)) or []
+            score = (d[:1] == [v[0]], len(d) > 2 and isinstance(d[2], list), -aid)
+            if v[1] not in best or score > best[v[1]][0]:
+                best[v[1]] = (score, aid)
+    return {m: aid for m, (_s, aid) in best.items()}
+
+
+def inside(t, key, maps=None):
+    """The dungeon a creature or object stands in when forever-db places it only inside instances
+    (never in the open world), else None."""
+    maps = dungeon_maps(t) if maps is None else maps
+    on = (t.get("spw") or {}).get(key) or ()
+    if not on or any(m in CONTINENTS for m in on):
+        return None
+    return next((maps[m] for m in on if m in maps), None)
+
+
 def extract_world(t):
-    """Every creature with a spawn point (for the encyclopedia, tooltips and XP), what it drops,
-    plus quests, vendors, flight masters and dungeons."""
+    """Every creature with a spawn point (for the encyclopedia, tooltips and XP), or inside a
+    dungeon (placed at its entrance), what it drops, plus quests, vendors, flight masters and dungeons."""
     npc, nfac, gold = t["npc"], t.get("nfac") or {}, t.get("gold") or {}
     seen, ctype, resp = t.get("seen") or {}, t.get("ctype") or {}, t.get("resp") or {}
     ind, notes = t.get("ind") or {}, t.get("note") or {}
+    maps = dungeon_maps(t)
     creatures, spawns = [], []
     for k, v in npc.items():
         if not k.isdigit() or not v or not isinstance(v[0], str):
             continue
         sp = spots(t, f"c{k}")
-        if not sp:
+        within = inside(t, f"c{k}", maps)
+        if not sp and not within:
             continue
         name = v[0]
         if "[UNUSED]" in name or "(Only GM" in name or name.startswith("[DNT]"):
@@ -470,6 +533,7 @@ def extract_world(t):
                     default=0)
         typ = ctype.get(k) or []
         dungeon = (ind.get(f"c{k}") or [None])[0]
+        dungeon = dungeon if isinstance(dungeon, int) else within
         creatures.append((int(k), name, v[1] if len(v) > 1 and isinstance(v[1], str) else None, get(2), get(3), get(4),
                           nfac.get(k) if isinstance(nfac.get(k), str) else None,
                           typ[0] if typ else None, typ[1] if len(typ) > 1 else None,

@@ -1,0 +1,200 @@
+"""Data coverage: the audit tool, dungeon creatures placed at the entrance, classic drop rates the
+Forever kills rule out, quest rewards from Blizzard's API, ranks from the game client's creature
+table, and the item names/prices fallback."""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _isolate  # noqa: F401  (must come first: keeps tests away from your real data/)
+import importlib.util
+import json
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import fdb_fixture
+
+from wowgold import bestiary, foreverdb, staticdata, world
+from wowgold.blizzard import ApiError
+from wowgold.db import DB
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("wowgold_coverage_tool", ROOT / "tools" / "coverage.py")
+coverage = importlib.util.module_from_spec(_spec)  # (not the coverage.py package: the audit tool)
+_spec.loader.exec_module(coverage)
+
+# a dungeon as forever-db has it: the area on its instance map, the entrance in Westfall
+DUNGEON = {
+    "area": {"1581": ["The Deadmines", 36, 0, 0, 2, 0], "206": ["Westfall", 36, 0, 0, 0, 0],
+             "40": ["Westfall", 0, 0, 0, 2]},
+    "dng": {"1581": ["The Deadmines", 40, [1436, 425, 717]], "206": ["Utgarde Keep", 495, None]},
+}
+
+
+def fresh_db(name):
+    db = DB(Path(tempfile.mkdtemp()) / name)
+    foreverdb.store(db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+    return db
+
+
+class Dungeons(unittest.TestCase):
+    def test_instance_map_to_dungeon(self):
+        # the 1.12 area table reuses id 206 (Westfall's sub-area there, Utgarde Keep in dng): the
+        # area named like the dungeon wins
+        self.assertEqual(foreverdb.dungeon_maps(DUNGEON), {36: 1581})
+        t = dict(DUNGEON, spw={"c639": [36], "c100": [0], "c7": [0, 36], "c8": [999]})
+        self.assertEqual(foreverdb.inside(t, "c639"), 1581)
+        self.assertIsNone(foreverdb.inside(t, "c100"))   # the open world
+        self.assertIsNone(foreverdb.inside(t, "c7"))     # outside too: not shut in
+        self.assertIsNone(foreverdb.inside(t, "c8"))     # an instance with no dungeon known
+        self.assertIsNone(foreverdb.inside(t, "c9"))     # nowhere
+
+    def test_the_spw_table_is_cut_to_maps(self):
+        slim = foreverdb.SLIM["spw"]({"c639": [[36, -87, -820], [36, 1, 2]], "o5": [[0, 1, 2]], "x": [[1]]})
+        self.assertEqual(slim, {"c639": [36], "o5": [0]})
+
+    def test_a_creature_only_inside_a_dungeon_is_kept(self):
+        t = dict(DUNGEON, npc={"639": ["Edwin VanCleef", "Defias Kingpin", 21, 21, 1], "640": ["Nowhere", None, 5, 5, 0]},
+                 spz={}, spw={"c639": [36]})
+        rows = foreverdb.extract_world(t)
+        cre = {r[0]: r for r in rows["creatures"]}
+        self.assertIn(639, cre)
+        self.assertNotIn(640, cre)  # no spot anywhere: still left out
+        self.assertEqual(cre[639][15], 1581)  # its dungeon
+        self.assertFalse([s for s in rows["creature_spawns"] if s[0] == 639])  # no open-world spawn
+
+    def test_placed_at_the_entrance(self):
+        data = {"creatures": {639: {"id": 639, "name": "Edwin VanCleef", "dungeon": 1581, "fac": None}},
+                "spawns": {}, "dungeons": {1581: "The Deadmines"}, "entrances": {1581: (1436, 425, 717)}}
+        self.assertEqual(world._place(639, data, {1436: "Westfall"}), (1436, 425, 717, "The Deadmines"))
+        self.assertIsNone(world._place(639, data, {1429: "Elwynn Forest"}))  # entrance in a zone not in use
+        self.assertIsNone(world._place(1, data, {1436: "Westfall"}))
+
+    def test_not_farmable_inside(self):
+        db = fresh_db("d.db")
+        db.x("INSERT INTO dungeons VALUES (1581, 'The Deadmines', 1436, 425, 717)")
+        db.x("INSERT INTO creatures (id, name, min_lv, max_lv, rank, dungeon) VALUES (639, 'Edwin VanCleef', 21, 21, 1, 1581)")
+        data = bestiary.load(db)
+        self.assertEqual(data["entrances"][1581], (1436, 425, 717))
+
+        class V:
+            def loot(self, drops, lv):
+                return [], 5000.0, 0.0
+
+            def money(self, c, lv):
+                return 100, True
+        row = bestiary.entry(data["creatures"][639], data, V(), {"zones": {}}, {"faction": "horde"}, 21)
+        self.assertEqual(row["kills_h"], 0)
+        self.assertEqual(row["gold_h"], 0)
+        self.assertEqual(row["limited_by"], "inside a dungeon")
+        self.assertEqual(row["dungeon"], "The Deadmines")
+
+
+class RuledOut(unittest.TestCase):
+    def test_a_classic_rate_the_kills_rule_out(self):
+        db = fresh_db("r.db")
+        db.x("INSERT INTO creatures (id, name, min_lv, max_lv, rank, kills) VALUES (2376, 'Torn Fin Oracle', 30, 31, 0, 53)")
+        db.many("INSERT INTO creature_drops VALUES (?,?,?,?,?,?)", [
+            (2376, 774, 0.45, "db", None, None),     # 45%, never seen in 53 kills: wrong
+            (2376, 3818, 0.02, "db", None, None),    # 2%: 34% odds of none in 53 kills, kept
+            (2376, 5500, 0.2, "rec", 11, 53),        # recorded: kept
+        ])
+        data = bestiary.load(db)
+        self.assertEqual(data["ruled_out"], {(2376, 774): (0.45, 53)})
+        self.assertEqual(sorted(d[0] for d in data["drops"][2376]), [3818, 5500])
+
+    def test_few_kills_rule_out_nothing(self):
+        db = fresh_db("r2.db")
+        db.x("INSERT INTO creatures (id, name, min_lv, max_lv, rank, kills) VALUES (1, 'Rare Thing', 30, 30, 4, 19)")
+        db.x("INSERT INTO creature_drops VALUES (1, 774, 0.45, 'db', NULL, NULL)")
+        data = bestiary.load(db)
+        self.assertFalse(data["ruled_out"])
+        self.assertEqual([d[0] for d in data["drops"][1]], [774])
+
+
+class FakeClient:
+    """get_json / get_many like BlizzardClient, from a dict of answers (404 for the rest)."""
+
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+    def get_json(self, path, kind, **kw):
+        self.asked.append((path, kind))
+        qid = int(path.rsplit("/", 1)[1])
+        if qid not in self.answers:
+            raise ApiError(404, "not found")
+        return self.answers[qid]
+
+    def get_many(self, jobs, fn, workers=12, progress=None):
+        out = {}
+        for j in jobs:
+            try:
+                out[j] = fn(j)
+            except Exception as e:  # noqa: BLE001
+                out[j] = e
+        return out
+
+
+class QuestRewardsFromTheApi(unittest.TestCase):
+    def test_quests_with_no_xp_get_the_apis(self):
+        db = fresh_db("q.db")
+        db.many("INSERT INTO quests (id, name, level, min_level, xp, money, givers) VALUES (?,?,?,?,?,?,?)", [
+            (95646, "Horrors in the Highland", 31, 28, None, None, '["c2007"]'),
+            (254, "Digging Through the Dirt", 35, 30, 0, None, "[]"),
+            (99999, "Gone", 10, 8, None, None, "[]"),
+        ])
+        client = FakeClient({
+            95646: {"rewards": {"experience": 6150, "money": {"value": 350},
+                                "items": {"choice_of": [{"item": {"id": 271667}}], "items": [{"item": {"id": 2589}}]}}},
+            254: {"rewards": {}},
+        })
+        self.assertEqual(staticdata.sync_quest_rewards(client, db), 3)
+        asked = {p for p, _k in client.asked}
+        self.assertNotIn("/data/wow/quest/3000", asked)  # forever-db has its XP: not asked
+        qs = {q["id"]: q for q in world.load_quests(db)}
+        self.assertEqual((qs[95646]["xp"], qs[95646]["money"]), (6150, 350))
+        self.assertEqual(qs[254]["xp"], 0)          # the API agrees: none
+        self.assertIsNone(qs[99999]["xp"])          # the API doesn't know it
+        self.assertEqual(qs[3000]["xp"], 1200)      # forever-db's own stays
+        rw = world.load_quest_rewards(db)
+        self.assertEqual(sorted(rw[95646]), [(2589, False), (271667, True)])
+        self.assertIn(271667, staticdata.referenced_item_ids(db))  # its names come from the API too
+        # asked once: nothing again until a week has passed for the unknown one
+        client.asked.clear()
+        self.assertEqual(staticdata.sync_quest_rewards(client, db), 0)
+        self.assertFalse(client.asked)
+
+
+class Audit(unittest.TestCase):
+    def test_audit_on_the_fixture(self):
+        db = fresh_db("a.db")
+        items = staticdata.load_items(db)
+        conn = sqlite3.connect(str(db.path))
+        self.addCleanup(conn.close)
+        rep = coverage.report(coverage.audit(conn, items))
+        for cls in ("items", "creatures", "drops", "quests", "zones", "places", "pathing", "gathering", "professions"):
+            self.assertIn(cls, rep)
+            r = rep[cls]
+            self.assertLessEqual(r["complete"], r["total"])
+            for reason, g in r["exceptions"].items():
+                self.assertTrue(g["why"], reason)  # every named exception says why
+        # items only forever-db names have no vendor price until seen in game: a named exception
+        self.assertIn("vendor price unknown until seen in game", rep["items"]["exceptions"])
+        text = coverage.text(rep)
+        self.assertIn("quests", text)
+        json.dumps(rep)  # the --json report
+
+    def test_the_tool_never_writes_the_database(self):
+        db = fresh_db("w.db")
+        before = Path(db.path).read_bytes()
+        out = Path(tempfile.mkdtemp()) / "rep.json"
+        res = subprocess.run([_sys.executable, str(ROOT / "tools" / "coverage.py"), "--db", str(db.path),
+                              "--no-exports", "--json", str(out)], capture_output=True, text=True,
+                             env=dict(_os.environ), timeout=300)
+        self.assertEqual(res.returncode, 0, res.stderr[-2000:])
+        self.assertEqual(Path(db.path).read_bytes(), before)
+        self.assertIn("items", json.loads(out.read_text()))
+
+
+if __name__ == "__main__":
+    unittest.main()

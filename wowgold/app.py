@@ -301,6 +301,10 @@ class App:
                 label = f"Loading {names.get(pid, 'profession')} recipes"
                 self.job.update(message=label, done=0, total=0)
                 staticdata.sync_recipes(client, self.db, pid, progress=self._progress(label), force=force)
+        # quests forever-db has no XP for: what Blizzard's API says they give
+        label = "Loading quest rewards"
+        self.job.update(message=label, done=0, total=0)
+        staticdata.sync_quest_rewards(client, self.db, progress=self._progress(label))
 
     def resync_static(self):
         profiles = self.active_profiles()
@@ -606,7 +610,8 @@ class App:
 
     def _fdb_key(self):
         """Cache key part for anything built from forever-db and the client item table."""
-        return json.dumps([self.db.kv_get("foreverdb_meta"), (self.db.kv_get("thresholds_meta") or {}).get("fetched_at")])
+        return json.dumps([self.db.kv_get("foreverdb_meta"), (self.db.kv_get("thresholds_meta") or {}).get("fetched_at"),
+                           self.db.kv_get("quest_api_at")])
 
     def run_containers(self, p):
         """Clams, trunks and lockboxes: what's inside (estimate), what it sells for, open or sell."""
@@ -913,7 +918,7 @@ class App:
 
     def world_data(self):
         """Quests, profession trainers and holidays (forever-db): loaded once per download."""
-        meta = json.dumps(self.db.kv_get("foreverdb_meta"))
+        meta = json.dumps([self.db.kv_get("foreverdb_meta"), self.db.kv_get("quest_api_at")])
         return self.cached(("world", meta), lambda: {"quests": world.load_quests(self.db),
                                                      "quest_reqs": world.load_quest_reqs(self.db),
                                                      "quest_rewards": world.load_quest_rewards(self.db),

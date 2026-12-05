@@ -59,8 +59,12 @@
     "Plaguebloom": {"yield": [[13466, 1, 2.0], [249274, "scarce", 1]]},
     "Icecap": {"yield": [[13467, 1, 2.0], [249274, "scarce", 1]]},
     "Black Lotus": {"yield": [[13468, 1, 1.0]]},
-    "Demonsage": {"yield": [[248821, 1, 2.0], [249274, 0.12, 1], [248822, 0.07, 1]]},
-    "Marefoil": {"yield": [[248823, 1, 2.0], [249274, 0.12, 1], [248822, 0.05, 1]]}
+    "Demonsage": {"yield": [[248821, 1, 2.0], [249274, 0.12, 1], [248822, 0.07, 1]],
+                  "profession": "Herbalism", "skill_estimate": 300,
+                  "_about": "WoW: Forever's own herb on Mount Hyjal: forever-db has its spawns but not the skill; 300 (the cap) is an estimate anyone at that skill can pick"},
+    "Marefoil": {"yield": [[248823, 1, 2.0], [249274, 0.12, 1], [248822, 0.05, 1]],
+                 "profession": "Herbalism", "skill_estimate": 300,
+                 "_about": "as Demonsage: the skill is an estimate"}
   },
   "skinning": {
     "_about": "Leather and hides come from forever-db's skinning table (creature -> item, chance). Extra materials Forever added to every skin, counted only for creatures forever-db has no measured Pristine Leather, Hide or Scale rate for (where it has one, that rate is used):",
@@ -76,6 +80,9 @@
        "catch": [[6291, 0.55], [6303, 0.35], [6289, 0.10]]},
       {"skill": 75, "zones": ["Westfall", "Loch Modan", "Silverpine Forest", "The Barrens", "Darkshore", "Redridge Mountains", "Duskwood", "Wetlands", "Ashenvale"],
        "catch": [[6289, 0.45], [6308, 0.25], [6361, 0.10], [6358, 0.10], [6522, 0.05], [6317, 0.05]]},
+      {"skill": 75, "estimated": true, "_about": "Capital cities' canals and ponds: Classic's -20 fishing level like Westfall; the catch is an estimate (no source lists city catch tables)",
+       "zones": ["Stormwind City", "Ironforge", "Darnassus", "Orgrimmar", "Thunder Bluff", "Undercity"],
+       "catch": [[6291, 0.40], [6289, 0.35], [6308, 0.15], [6303, 0.10]]},
       {"skill": 150, "zones": ["Stranglethorn Vale", "Dustwallow Marsh", "Arathi Highlands", "Hillsbrad Foothills", "Desolace", "Thousand Needles", "Alterac Mountains", "Swamp of Sorrows", "Stonetalon Mountains", "Riverglades", "Shen'dralas"],
        "catch": [[8365, 0.35], [6362, 0.25], [4603, 0.15], [6359, 0.10], [6358, 0.10], [21071, 0.05]]},
       {"skill": 225, "zones": ["Tanaris", "Feralas", "The Hinterlands", "Un'Goro Crater", "Felwood", "Azshara", "Western Plaguelands", "Searing Gorge", "Badlands"],
