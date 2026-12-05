@@ -29,8 +29,10 @@ end
 
 -- x, y of a map position (nil when the game hides it)
 function ns.XY(pos)
-  if not pos then return nil end
-  local x, y = pos:GetXY()
+  if type(pos) ~= "table" and type(pos) ~= "userdata" then return nil end
+  -- a position object (GetXY), or a plain {x, y} (what C_Map.GetUserWaypoint gives back)
+  local x, y
+  if type(pos.GetXY) == "function" then x, y = pos:GetXY() else x, y = pos.x, pos.y end
   x, y = ns.Plain(x), ns.Plain(y)
   if type(x) ~= "number" or type(y) ~= "number" then return nil end
   return x, y

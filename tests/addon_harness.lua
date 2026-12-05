@@ -342,7 +342,12 @@ C_Map = {
   GetBestMapForUnit = function() return MAP end,
   GetPlayerMapPosition = function() return { GetXY = function() return PX, PY end } end,
   HasUserWaypoint = function() return HAS_PIN end,
-  GetUserWaypoint = function() return HAS_PIN and PIN_POINT or nil end,
+  -- (the game gives the pin back as plain tables: no GetXY on its position)
+  GetUserWaypoint = function()
+    if not (HAS_PIN and PIN_POINT) then return nil end
+    local x, y = PIN_POINT.position:GetXY()
+    return { uiMapID = PIN_POINT.uiMapID, position = { x = x, y = y } }
+  end,
   GetMapInfo = function(id) return { name = "Zone" .. id, mapType = 3, parentMapID = 1415 } end,
   SetUserWaypoint = function(point) waypointsSet = waypointsSet + 1 PIN_POINT = point end,
 }
