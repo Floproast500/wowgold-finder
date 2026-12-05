@@ -330,6 +330,9 @@ class App:
         # (1.12: every item that teaches a recipe, not only the first)
         missing_extras = missing_extras or bool(self.db.scalar(
             "SELECT 1 FROM recipe_meta WHERE teach_item IS NOT NULL AND teach_items IS NULL LIMIT 1"))
+        # (1.12.1: the skill each recipe item needs)
+        missing_extras = missing_extras or not self.db.scalar(
+            "SELECT 1 FROM client_items WHERE skill_rank IS NOT NULL LIMIT 1")
         stale = meta.get("fetched_at", 0) < time.time() - staticdata.THRESHOLD_REFRESH_DAYS * 86400
         vendor_flags_missing = not self.db.kv_get("no_vendor_checked")  # added in 1.7.2: fetch right away
         client = stale or vendor_flags_missing or (missing_extras and meta.get("extras_checked", 0) < time.time() - 86400)
@@ -791,7 +794,8 @@ class App:
     def run_crafting_soon(self, p):
         """Crafts that unlock in your next addon.CRAFT_LOOKAHEAD skill points: the in-game Crafting
         tab's "Coming up", for the app. Same rows as the Crafting list, each with the skill you have
-        (`have`) and the points to go (`away`)."""
+        (`have`) and the points to go (`away`). A recipe you know is craftable now, whatever skill
+        the data says it needs: never "coming up"."""
         rows, meta = self.run_crafting(addon.lookahead(p))
         have = {x["id"]: x["skill"] for x in p["professions"]}
         ids = {x["name"]: x["id"] for x in self.professions_by_id().values()}
@@ -799,7 +803,7 @@ class App:
         for r in rows:
             skill = have.get(ids.get(r.get("profession")))
             need = r.get("required_skill") or 1
-            if skill is None or need <= skill:
+            if skill is None or need <= skill or r.get("known"):
                 continue  # craftable now: the main list has it
             out.append(dict(r, have=skill, away=need - skill))
         out.sort(key=lambda r: (r["away"], -(r.get("total_profit") or 0)))
@@ -995,17 +999,19 @@ class App:
         row["hostile"] = bestiary.hostile(c, p["faction"], bestiary.has_loot(data, c["id"]))
         return row
 
-    def run_xp(self, p, level=None):
+    def run_xp(self, p, level=None, top=bestiary.XP_TOP):
+        """The XP list: the `top` creatures giving the most XP an hour around your level."""
         xs = self.xp_state(p)
         level = int(level or xs["level"])
         combat = self.db.kv_get("combat_stats")
-        key = ("xp", p["region"], self.market(p, "home").ts, level, p["faction"], p["node_competition"],
+        key = ("xp", p["region"], self.market(p, "home").ts, level, top, p["faction"], p["node_competition"],
                json.dumps(combat, sort_keys=True), json.dumps(xs, sort_keys=True),
                json.dumps(self.db.kv_get("foreverdb_meta")), self.where_key(p))
 
         def compute():
             data = self.bestiary_data()
-            rows = bestiary.xp_farm(data, self._valuer(p), self.geo(), p, level, combat, xs["ratio"], xs["rested"])
+            rows = bestiary.xp_farm(data, self._valuer(p), self.geo(), p, level, combat, xs["ratio"], xs["rested"],
+                                    top=top)
             for r in rows:
                 self._zone_extras(r, p, self.geo())
             self.add_trips(p, rows)

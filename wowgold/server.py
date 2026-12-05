@@ -21,7 +21,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import addon, config, feed, papertrade, remote, service, tracker, updater
+from . import addon, bestiary, config, feed, papertrade, remote, service, tracker, updater
 from .app import App
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .version import VERSION  # noqa: F401  (also read by tools and the installer)
@@ -46,7 +46,7 @@ def _int(v, default, lo, hi):
 
 
 # rows a page of the Enemies, Market and Farming lists (the addon's pages are the same size)
-PAGE_LIMITS = {"bestiary": 80, "market": 60, "farming": 40}
+PAGE_LIMITS = {"bestiary": 80, "market": 60, "farming": 40, "xp": 40}
 # Farming's creatures from the app: its best this many around your level (the addon gets as many)
 FARMING_TOP = 160
 # the orders the Farming list takes from the page: a row's value (rows without one go last)
@@ -54,6 +54,18 @@ FARMING_SORTS = {
     "gold_h": lambda r: r.get("gold_h"),
     "value_kill": lambda r: r.get("value_kill"),
     "kills_h": lambda r: r.get("kills_h"),
+    "max_level": lambda r: r.get("max_level"),
+    "name": lambda r: (r.get("name") or "").lower(),
+    "trip": lambda r: (r.get("trip") or {}).get("min"),
+}
+# the orders Farming's XP list takes (to_level: the time to your next level, longest first like the
+# other columns, so the fewest XP an hour first)
+XP_SORTS = {
+    "xp_h": lambda r: r.get("xp_h"),
+    "xp": lambda r: r.get("xp"),
+    "kills_h": lambda r: r.get("kills_h"),
+    "to_level": lambda r: 1 / r["xp_h"] if r.get("xp_h") else None,
+    "gold_h": lambda r: r.get("gold_h"),
     "max_level": lambda r: r.get("max_level"),
     "name": lambda r: (r.get("name") or "").lower(),
     "trip": lambda r: (r.get("trip") or {}).get("min"),
@@ -504,7 +516,11 @@ class Handler(BaseHTTPRequestHandler):
                 c = app.creature_detail(config.for_tab(p, "enemies"), _int(qs.get("id"), 0, 0, 10 ** 7), _int(qs.get("level"), 0, 0, 80) or None)
                 return data(c) if c else self._send(404, {"error": "unknown creature"})
             if route == ("GET", "/api/xp"):
-                return data(app.run_xp(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None))
+                out = dict(app.run_xp(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None,
+                                      top=bestiary.XP_TOP))
+                out.update(_page(_sorted(out["rows"], qs, XP_SORTS), qs, "xp"))
+                out["top"] = bestiary.XP_TOP
+                return data(out)
             if route == ("GET", "/api/quests"):
                 return data(app.run_quests(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None, qs.get("sort", "xp")))
             if route == ("GET", "/api/containers"):

@@ -544,7 +544,21 @@ step("crafting tab", function()
   if #now == 0 then error("nothing craftable at the app's skill") end
   for _, e in ipairs(now) do if e.away > 0 then error("'now' shows a recipe above your skill") end end
   local hi = ns.CraftRows("now", {}, { [now[1].task.prof] = 1 }, true)
-  for _, e in ipairs(hi) do if e.task.prof == now[1].task.prof then error("live skill 1 should hide that profession's recipes") end end
+  for _, e in ipairs(hi) do
+    if e.task.prof == now[1].task.prof and e.task.known ~= true then error("live skill 1 should hide that profession's recipes you don't know") end
+  end
+  -- a recipe you know is craftable now whatever skill the data says (as in the app): never "Coming up"
+  local kt = now[1].task
+  local keepKnown = kt.known
+  kt.known = true
+  local function has(rows) for _, e in ipairs(rows) do if e.task == kt then return e end end end
+  local e1 = has(ns.CraftRows("now", {}, { [kt.prof] = 1 }, true))
+  if not e1 or e1.away ~= 0 then error("a known recipe above your live skill should be under Craft now") end
+  if has(ns.CraftRows("soon", {}, { [kt.prof] = 1 }, true)) then error("a known recipe should never be Coming up") end
+  if kt.yellow and kt.grey and ns.RecipeColor(kt, 1) ~= "orange" then error("a known recipe under its skill: " .. tostring(ns.RecipeColor(kt, 1))) end
+  kt.known = nil
+  if has(ns.CraftRows("now", {}, { [kt.prof] = 1 }, true)) then error("a recipe not known above your skill under Craft now") end
+  kt.known = keepKnown
   -- the app's details: output, return, raw value, gatherable materials; the meta line
   local c1 = d.crafting[1]
   if not (c1.out and c1.reagents[1][5] ~= nil and c1.raw ~= nil) then error("crafting details missing (out, raw, gatherable)") end
@@ -3191,6 +3205,60 @@ step("pages: 200 creatures, 80 a page; a filter goes back to page 1, a tab switc
   end)
 end)
 
+-- the XP view with 200 more creatures at level 10: its pages, page by page -> {creature names}, pages
+local function xpPages(fp, each)
+  ns.db.settings.farmGoal, ns.db.settings.farmLevel = "xp", "10"
+  ns.db.settings.pages = nil
+  ns.RefreshOpen()
+  local pager, n = fp.pager, 0
+  repeat
+    n = n + 1
+    each(n)
+    local more = pager.shown and pager.next.enabled ~= false
+    if more then pager.next.scripts.OnClick(pager.next, "LeftButton") end
+  until not more or n > 30
+  return n
+end
+
+step("XP view in pages: 40 a page, each creature once, the hover says what the app sends (1.12.1)", function()
+  ns.ShowTab("farming")
+  local fp = ns.main.pages.farming
+  withManyCreatures(function()
+    local names, total, pages = {}, nil, 0
+    pages = xpPages(fp, function(n)
+      if not fp.pager.shown then error("no pager for the XP view with 200 more creatures") end
+      local text = plainText(fp.pager.text.text)
+      local all = text:match("of ([%d,]+)$")
+      if not all then error("the XP pager says " .. text) end
+      all = all:gsub(",", "")
+      total = tonumber(all)
+      local rows = shownRows(fp.list)
+      if rows == 0 or rows > 40 then error("XP page " .. n .. " shows " .. rows .. " rows") end
+      for _, r in ipairs(fp.list.rows) do
+        if r.shown ~= false and r.data then
+          local name = plainText(r.data.left)
+          if names[name] then error(name .. " on two XP pages") end
+          names[name] = true
+        end
+      end
+      if n == 2 then
+        local tip = table.concat(fp.pager.hover.getLines(), "\n")
+        local sent = 0
+        for _ in pairs(d.farming.xp_routes or {}) do sent = sent + 1 end
+        if not tip:find("Page 2 of") or not tip:find(string.format("routes for the best %d%%.", sent)) then
+          error("the XP pager's hover: " .. tip)
+        end
+      end
+    end)
+    local seen = 0
+    for _ in pairs(names) do seen = seen + 1 end
+    if pages < 5 or seen ~= total then error(string.format("%d XP pages show %d of %s creatures", pages, seen, tostring(total))) end
+    if fp.pager.next.enabled ~= false then error("> should be off on the last XP page") end
+  end)
+  ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", nil
+  ns.RefreshOpen()
+end)
+
 -- everything a details view says, as plain text: its title, the facts beside the picture and each
 -- section (a heading with its colon, then its lines; a row as "name: number")
 local function detailText(d)
@@ -3339,6 +3407,15 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
       if not bp.pager.shown then fail(where .. ": no pager to check") end
       checkMain(where .. " bestiary (page 2 of 3)")
       states = states + 1
+    end)
+    -- every page of Farming's XP view (200 more creatures at level 10)
+    ns.ShowTab("farming")
+    withManyCreatures(function()
+      xpPages(f.pages.farming, function(n)
+        if not f.pages.farming.pager.shown then fail(where .. ": no XP pages to check") end
+        checkMain(where .. " farming XP (page " .. n .. ")")
+        states = states + 1
+      end)
     end)
     -- the Party tab while a sync waits for step 2 (the button and the line count down)
     ns.ShowTab("party")

@@ -18,7 +18,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import (analysis, auctions, charts, config, farming, foreverdb, gathering, learned, luaparse, papertrade,
+from . import (analysis, auctions, bestiary, charts, config, farming, foreverdb, gathering, learned, luaparse, papertrade,
                planner, questtime, staticdata, tracker, travel, trends, updater)
 
 NAME = "WoWGoldFinder"
@@ -661,7 +661,7 @@ def farming_tab(app, p, names):
     # the app's XP loops (spawn spots grouped and put in walking order) for the creatures giving
     # the most XP at your level, so an XP quest's line follows the same route as in the app
     xp_routes = {}
-    for r in app.run_xp(p, level)["rows"]:
+    for r in app.run_xp(p, level, top=bestiary.XP_TOP)["rows"]:
         if r.get("waypoints"):
             xp_routes[r["npc_id"]] = {"map": r["map_id"], "waypoints": [list(w) for w in r["waypoints"]]}
     return {"rows": rows, "level": level, "xp_routes": xp_routes,

@@ -758,7 +758,7 @@ class WebHelpers(unittest.TestCase):
                       "\nstate.opts.farmMode = 'quests'; await loadFarming(); out.quests = $('#farming-table').innerHTML;",
                       pre=f"const DATA = {{ xp: {json.dumps(xp)}, quests: {json.dumps(quests)} }};\n"
                           "const cached = async (k, path) => DATA[path.split('?')[0]];\n"
-                          "const state = { opts: {}, filters: {}, sort: {}, limit: {}, expanded: { has: () => true }, status: { profile: {} } };")
+                          "const state = { opts: {}, filters: {}, sort: {}, limit: {}, page: {}, pageSig: {}, expanded: { has: () => true }, status: { profile: {} } };")
         self.assertIn("log in with it once", out["never"])
         self.assertIn("hasn't sent your XP", out["heard"])
         self.assertNotIn("To level", out["xp"])
@@ -1121,6 +1121,7 @@ class ServerPages(unittest.TestCase):
             def __init__(self):
                 self.p = config.validate_profile({})
                 self.market_limits, self.market_chips, self.farming_tops = [], [], []
+                self.xp_tops = []
 
             def profile(self, user):
                 return self.p
@@ -1142,6 +1143,12 @@ class ServerPages(unittest.TestCase):
                 rows = [{"npc_id": i, "name": f"Mob {i}", "gold_h": 1000 - i, "kills_h": i % 50,
                          "trip": {"min": i} if i % 2 else None} for i in range(top)]
                 return {"rows": rows, "level": 10, "has_data": True}
+
+            def run_xp(self, p, level=None, top=30):
+                self.xp_tops.append(top)
+                rows = [{"npc_id": i, "name": f"Mob {i}", "xp_h": 5000 - i, "xp": i % 7, "kills_h": i % 50,
+                         "gold_h": i, "trip": {"min": i} if i % 2 else None} for i in range(min(top, 130))]
+                return {"rows": rows, "level": 10, "has_data": True, "to_level": 9000}
 
             def run_holidays(self):
                 return []
@@ -1205,3 +1212,23 @@ class ServerPages(unittest.TestCase):
         last = self.get("/api/farming?sort=trip&asc=1&offset=120")["rows"]
         self.assertTrue(all(r["trip"] is None for r in last))                  # no way known: last
         self.assertEqual(self.get("/api/farming?sort=bogus")["rows"][0]["npc_id"], 0)
+
+    def test_xp_pages(self):
+        """1.12.1: the XP list is the app's best 160 creatures (not 30), 40 a page, in the order the
+        page asks; the pager's hover says how many the app keeps."""
+        first = self.get("/api/xp")
+        self.assertEqual(self.stub.xp_tops[-1], 160)
+        self.assertEqual((first["total"], first["offset"], first["limit"], len(first["rows"]), first["top"]), (130, 0, 40, 40, 160))
+        self.assertEqual((first["rows"][0]["npc_id"], first["to_level"]), (0, 9000))  # the app's order: XP an hour
+        last = self.get("/api/xp?offset=120")
+        self.assertEqual((last["rows"][0]["npc_id"], len(last["rows"])), (120, 10))
+        kills = self.get("/api/xp?sort=kills_h")["rows"]
+        self.assertEqual([r["kills_h"] for r in kills[:3]], [49, 49, 48])     # highest first
+        quick = self.get("/api/xp?sort=to_level&asc=1")["rows"]                 # soonest to level first
+        self.assertEqual([r["npc_id"] for r in quick[:2]], [0, 1])
+        slow = self.get("/api/xp?sort=to_level")["rows"]
+        self.assertEqual(slow[0]["npc_id"], 129)
+        trip = self.get("/api/xp?sort=trip&asc=1&offset=80")["rows"]
+        self.assertTrue(all(r["trip"] is None for r in trip[-10:]))           # no way known: last
+        js = (Path(__file__).resolve().parent.parent / "web" / "app.js").read_text()
+        self.assertIn("The app keeps the ${num(d.top)} creatures giving the most XP around your level", js)

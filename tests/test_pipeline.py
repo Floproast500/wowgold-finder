@@ -192,7 +192,7 @@ class Pipeline(unittest.TestCase):
         ahead = {r["recipe_id"]: r for r in self.app.run_crafting(addon.lookahead(p))[0]}
         self.assertTrue(soon, list(ahead))
         self.assertEqual({r["recipe_id"] for r in soon},
-                         {k for k, r in ahead.items() if (r["required_skill"] or 1) > 30})
+                         {k for k, r in ahead.items() if (r["required_skill"] or 1) > 30 and not r.get("known")})
         for r in soon:
             self.assertNotIn(r["recipe_id"], now)
             self.assertEqual((r["have"], r["away"]), (30, r["required_skill"] - 30))
@@ -220,6 +220,87 @@ class Pipeline(unittest.TestCase):
         finally:
             db.kv_set("prof_caps", None)
             db.kv_set("xp_state", xs)
+
+    def test_known_recipes_craft_now_and_unlearnable_ones_stay_out(self):
+        """1.12.1: a recipe the character knows is craftable now whatever skill the data says it
+        needs (a stale saved skill showed known recipes under Coming up), in the app's Crafting,
+        its Coming up and the addon's rows alike. A recipe no one can learn on WoW: Forever ("Not
+        on Forever") is left out of Crafting, Coming up and the Plan unless the character knows it."""
+        from unittest import mock
+        from wowgold import addon
+        base = {**self.p, "crafting_min_profit": 0.01, "professions": [{"id": 171, "skill": 30}]}
+        p = config.for_tab(config.validate_profile(base), "crafting")
+        soon, _ = self.app.run_crafting_soon(p)
+        self.assertTrue(soon)
+        rid = soon[0]["recipe_id"]  # needs more than 30
+        for only_known in (True, False):
+            char = {"name": "X", "surname": "Y", "professions": [171], "known_recipes": [rid]}
+            pk = config.for_tab(config.validate_profile({**base, "character": char, "use_known_recipes": only_known}), "crafting")
+            now = {r["recipe_id"]: r for r in self.app.run_crafting(pk)[0]}
+            self.assertIn(rid, now, only_known)
+            self.assertTrue(now[rid]["known"] and now[rid]["required_skill"] > 30)
+            self.assertNotIn(rid, {r["recipe_id"] for r in self.app.run_crafting_soon(pk)[0]})
+            # the addon gets it as known, with the skill the data says (Crafting.lua puts it under Craft now)
+            rows = addon.crafting_tab(self.app, pk)
+            row = next(c for c in rows if c["id"] == f"craft:{rid}")
+            self.assertEqual((row["known"], row["have"]), (True, 30))
+            self.assertGreater(row["skill"], row["have"])
+            # the parity check: Crafting.lua's Craft now / Coming up on the rows the app sends, at the
+            # app's skill, is the app's own rule (known, or skilled enough: now), and has its Coming up
+            got = self._lua_craft_rows(rows, only_known)
+            if got is not None:
+                want = {c["id"]: "now" if (c.get("known") or c["skill"] <= c["have"]) else "soon" for c in rows
+                        if not (only_known and c.get("known") is False)}
+                self.assertEqual(got, want)
+                self.assertEqual(got[f"craft:{rid}"], "now")
+                self.assertLessEqual({f"craft:{r['recipe_id']}" for r in self.app.run_crafting_soon(pk)[0]},
+                                     {k for k, v in got.items() if v == "soon"})
+        # "Not on Forever": out of every list unless known
+        thresholds, rmeta = self.app.recipe_data()
+        gone = dict(rmeta)
+        gone[rid] = dict(gone.get(rid) or {}, learn={"how": "missing", "items": [], "skill": None})
+        pp = config.validate_profile({**base, "professions": [{"id": 171, "skill": 300}], "gold": 5000})
+        with mock.patch.object(self.app, "recipe_data", return_value=(thresholds, gone)):
+            rows, meta = self.app.run_crafting(config.for_tab(pp, "crafting"))
+            self.assertNotIn(rid, {r["recipe_id"] for r in rows})
+            self.assertGreaterEqual(meta["skipped"].get("not on Forever", 0), 1)
+            self.assertNotIn(rid, {r["recipe_id"] for r in self.app.run_crafting_soon(p)[0]})
+            self.assertNotIn(f"craft:{rid}", {c["id"] for c in addon.crafting_tab(self.app, p)})
+            self.assertNotIn(f"craft:{rid}", {t["id"] for t in self.app._tasks(pp, False)[0]})
+            char = {"name": "X", "surname": "Y", "professions": [171], "known_recipes": [rid]}
+            pk = config.validate_profile({**pp, "character": char, "use_known_recipes": False})
+            self.assertIn(rid, {r["recipe_id"] for r in self.app.run_crafting(config.for_tab(pk, "crafting"))[0]})
+        with_it, _ = self.app.run_crafting(config.for_tab(pp, "crafting"))
+        self.assertIn(rid, {r["recipe_id"] for r in with_it})  # (learnable: there)
+
+    def _lua_craft_rows(self, rows, only_known):
+        """{row id: "now" | "soon"}: Crafting.lua's ns.CraftRows (Lua 5.1) on the rows the app sends,
+        at the skill the app has for you, minimums 0 and unproven shown (None without lua5.1)."""
+        import shutil
+        import subprocess
+        from wowgold import luaparse
+        lua = shutil.which("lua5.1")
+        if not lua:
+            return None
+        src = Path(__file__).resolve().parent.parent / "addon" / "WoWGoldFinder" / "Crafting.lua"
+        prog = ("CreateFrame = function() end\n"
+                "local D = " + luaparse.dumps({"crafting": rows}) + "\n"
+                "local S = { use_known_recipes = " + ("true" if only_known else "false") + ", max_crafts = 20, own_value = 'market' }\n"
+                "local ns = { AddTab = function() end, On = function() end, Data = function() return D end,\n"
+                "  AppSetting = function(k) return S[k] end, Minimums = function() return { gold = 0, roi = 0 } end,\n"
+                "  ItemName = function() return '' end }\n"
+                "assert(loadfile(" + repr(str(src)) + "))('WoWGoldFinder', ns)\n"
+                "for _, show in ipairs({ 'now', 'soon' }) do\n"
+                "  for _, e in ipairs(ns.CraftRows(show, {}, {}, true)) do print(e.task.id .. ' ' .. show) end\n"
+                "end\n")
+        out = subprocess.run([lua, "-"], input=prog, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        got = {}
+        for line in out.stdout.splitlines():
+            k, v = line.rsplit(" ", 1)
+            self.assertNotIn(k, got)
+            got[k] = v
+        return got
 
     def test_cooldown_recipe_item_and_station(self):
         # one transmute per cooldown is only a few silver here, so lower the minimum profit

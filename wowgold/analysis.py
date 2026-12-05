@@ -438,14 +438,18 @@ COOLDOWN_CAP_HOURS = 3  # recipes with a cooldown at least this long are limited
 GATHERABLE = set()      # item ids gathering professions produce; filled from gathering.json
 
 
-def craftable_recipes(recipes, thresholds, s):
+def craftable_recipes(recipes, thresholds, s, recipe_meta=None):
     """Recipes this profile can craft: known ones if a character was imported, otherwise
-    everything at or below the (estimated) required skill. -> ([(recipe, req, known)], skipped)"""
+    everything at or below the (estimated) required skill. A recipe the character knows can
+    always be crafted, whatever skill the data says it needs. With recipe_meta, recipes no one
+    can learn on WoW: Forever (learn "missing") are left out unless the character knows them.
+    -> ([(recipe, req, known)], skipped)"""
     skills = {p["id"]: p["skill"] for p in s["professions"]}
     char = s.get("character") or {}
     known = set(char.get("known_recipes") or [])
     imported_profs = set(char.get("professions") or [])
     use_known = bool(s.get("use_known_recipes") and known)
+    recipe_meta = recipe_meta or {}
     out, skipped = [], defaultdict(int)
     for r in recipes:
         pid = r["profession_id"]
@@ -457,8 +461,11 @@ def craftable_recipes(recipes, thresholds, s):
             if not is_known:
                 skipped["not known"] += 1
                 continue
-        elif req is not None and req > skills[pid]:
+        elif req is not None and req > skills[pid] and not is_known:
             skipped["skill too low"] += 1
+            continue
+        if not is_known and ((recipe_meta.get(r["id"]) or {}).get("learn") or {}).get("how") == "missing":
+            skipped["not on Forever"] += 1
             continue
         out.append((r, req, is_known))
     return out, skipped
@@ -585,7 +592,7 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
     cut = s["faction_cut"]
     vendor_ids = staticdata.vendor_item_ids()
     recipe_meta = recipe_meta or {}
-    craftable, skipped = craftable_recipes(recipes, thresholds, s)
+    craftable, skipped = craftable_recipes(recipes, thresholds, s, recipe_meta)
     model = CostModel(m, items, [r for r, _req, _k in craftable], s["faction"], recipe_meta,
                       owned=s.get("own_materials"), own_value=s.get("own_value", "market"), cut=cut)
     output_item = model.output_item

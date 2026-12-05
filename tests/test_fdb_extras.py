@@ -233,7 +233,7 @@ class Zones(unittest.TestCase):
 class ClientItems(unittest.TestCase):
     def test_facts_with_the_api_winning(self):
         db = DB(Path(tempfile.mkdtemp()) / "c.db")
-        db.many("INSERT INTO client_items VALUES (?,?,?,?,?,?)", [
+        db.many("INSERT INTO client_items (id, name, quality, sell_price, binding, locked) VALUES (?,?,?,?,?,?)", [
             (1, "Pearl", "UNCOMMON", 500, None, 0), (2, "Iron Lockbox", "COMMON", 0, None, 1),
             (3, "Quest Sword", "UNCOMMON", 120, "QUEST", 0)])
         items = {1: {"name": "Pearl", "sell_price": 600, "binding": None, "source": "api"},

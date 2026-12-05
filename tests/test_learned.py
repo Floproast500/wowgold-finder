@@ -226,6 +226,13 @@ class Recipes(unittest.TestCase):
         db.x("INSERT INTO recipe_meta (recipe_id, teach_item, teach_items) VALUES (5, 9003, '[9003]')")
         for iid in (9002, 2589):
             db.x("INSERT INTO client_items (id, name) VALUES (?, 'x')", (iid,))  # 9001 and 9003: not in the client
+        # a recipe item that needs Blacksmithing 165, one with no skill (0), and one for a trainer recipe
+        db.x("INSERT INTO recipes (id, profession_id, name, reagents) VALUES (8, 164, 'Ranked Item Recipe', '[]')")
+        db.x("INSERT INTO skill_thresholds VALUES (8, 164, 5008, 1, 175, 200)")
+        db.x("INSERT INTO recipe_meta (recipe_id, teach_item, teach_items) VALUES (8, 9004, '[9004, 9005]')")
+        db.x("INSERT INTO client_items (id, name, skill_rank) VALUES (9004, 'x', 0), (9005, 'x', 165)")
+        db.x("INSERT INTO recipe_meta (recipe_id, teach_item, teach_items) VALUES (1, 9006, '[9006]')")
+        db.x("INSERT INTO client_items (id, name, skill_rank) VALUES (9006, 'x', 90)")
         creature(db, 77, "Pip Quickwit")
         db.x("INSERT INTO vendor_seen VALUES (77, 9002, 5000, 1, 0, 10)")      # seen at a merchant in game
         db.x("INSERT INTO trainer_services VALUES (88, 164, 'Forever Trainer Recipe', 140, 900, 0, 10)")
@@ -244,14 +251,18 @@ class Recipes(unittest.TestCase):
         self.assertEqual(info[5]["how"], "missing")
         self.assertEqual((info[6]["how"], info[6]["skill"], info[6]["src"]), ("trainer", 140, "game"))  # in game wins
         self.assertIsNone(info[7]["how"])
+        # an item recipe with no exact skill: the recipe item's own required skill (a trainer's still wins)
+        self.assertEqual((info[8]["how"], info[8]["skill"], info[8]["src"]), ("item", 165, "item"))
+        self.assertEqual((info[4]["skill"], info[1]["skill"]), (None, 125))
         words = {rid: staticdata.learn_text(i) for rid, i in info.items()}
         self.assertEqual(words, {1: "From a trainer at 125", 2: "From a quest at 200", 3: "Learned with the profession",
-                                 4: None, 5: "Not on Forever", 6: "From a trainer at 140", 7: None})
+                                 4: None, 5: "Not on Forever", 6: "From a trainer at 140", 7: None, 8: None})
         # the exact skill replaces the estimate (yellow - 25) where it's known
         th = staticdata.load_thresholds(self.db, info)
         self.assertEqual(staticdata.estimated_required_skill(th[1]), 125)
         self.assertEqual(staticdata.estimated_required_skill(th[3]), 1)
-        self.assertEqual(staticdata.estimated_required_skill(th[4]), 150)  # an item: still the estimate
+        self.assertEqual(staticdata.estimated_required_skill(th[4]), 150)  # an item with no skill: the estimate
+        self.assertEqual(staticdata.estimated_required_skill(th[8]), 165)  # the recipe item's own skill
         meta = staticdata.load_recipe_meta(self.db, info)
         self.assertEqual((meta[4]["teach_items"], meta[1]["learn"]["how"]), ([9001, 9002], "trainer"))
 
