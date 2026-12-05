@@ -36,6 +36,12 @@ EXCEPTIONS = {
         "it drops from a creature or object an event or script summons (a gong, a ritual): no spot in any source",
     "quests: objective item made by a script or spell":
         "made by using another item or talking to someone (a sample, a whistle, a ticket): no loot table lists it",
+    "creatures: no level in any source (the addon records it in game)":
+        "WoW: Forever's own creatures that forever-db gives no level (Blizzard's API answers 404 for creatures): "
+        "the addon saves it the first time you target, mouse over or see the creature's nameplate",
+    "creatures: no elite or rare mark in any source (the addon records it in game)":
+        "mostly WoW: Forever's own creatures (ids from 200000): forever-db has no rank and Blizzard's API answers "
+        "404; shown as normal until the addon saves the mark the first time you target, mouse over or see it",
     "creatures: no loot recorded or in the 1.12 tables":
         "nobody recorded a kill and the 1.12 loot tables list nothing (wards, totems, event creatures)",
     "quests: no giver in any source":
@@ -85,6 +91,9 @@ EXCEPTIONS = {
         "an unused or dungeon-only node kind: forever-db has no spawn point for it",
     "gathering: zone has no water to fish":
         "no fishable water in the zone",
+    "gathering: a quest object: gives only its quest item":
+        "Serpentbloom (Wailing Caverns) and the Beached Sea Creatures (Darkshore): an herb lock with no skill "
+        "that hands out a quest item, not loot",
     "gathering: no catch table in any source":
         "Moonglade's lake: forever-db has no fishing tables, and no community source gives its catch",
     "gathering: skinnable only inside a dungeon":
@@ -233,6 +242,12 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
     zones = zones or {}
     items = items or {}
     cre = {r[0]: r for r in _rows(conn, "SELECT id, name, min_lv, max_lv, rank, fac, kills, gold_n FROM creatures")}
+    # rank and levels the addon saw in game fill what forever-db lacks
+    for nid, rank, lo, hi in _rows(conn, "SELECT npc_id, rank, min_lv, max_lv FROM creature_facts"):
+        if nid in cre:
+            r = cre[nid]
+            cre[nid] = (r[0], r[1], r[2] if r[2] is not None or r[3] is not None else lo,
+                        r[3] if r[2] is not None or r[3] is not None else hi, r[4] if r[4] is not None else rank) + r[5:]
     spawns = defaultdict(lambda: defaultdict(int))
     for nid, mid, n in _rows(conn, "SELECT npc_id, map_id, COUNT(*) FROM creature_spawns GROUP BY npc_id, map_id"):
         spawns[nid][mid] = n
@@ -268,7 +283,7 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
         if not name:
             miss.append("no name")
         if lo is None and hi is None:
-            miss.append("no level")
+            miss.append("no level in any source (the addon records it in game)")
         placed = {m: n for m, n in spawns.get(nid, {}).items() if not zones or m in zones}
         inside = entrance.get(nid) in zones if zones else nid in entrance
         if not spawns.get(nid) and not inside:
@@ -280,7 +295,7 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
         if fight and not fac:
             hostile_n += 1
             if rank is None:
-                miss.append("no rank (elite/rare)")
+                miss.append("no elite or rare mark in any source (the addon records it in game)")
             if not drops.get(nid) and nid not in looted:
                 miss.append("no loot recorded or in the 1.12 tables")
         if nid in skin and not placed and not inside:
@@ -624,7 +639,7 @@ def audit_gathering(conn, zones):
         if not skill and prof != "Herbalism" or skill is None:
             miss.append("no skill")
         if oid not in loot and name not in (g.get("nodes") or {}):
-            miss.append("no yield")
+            miss.append("a quest object: gives only its quest item" if not skill else "no yield")
         c.check(f"node {name} ({oid})", miss)
     for name in (g.get("nodes") or {}):
         if name not in have_names:

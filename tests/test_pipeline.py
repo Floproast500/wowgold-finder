@@ -516,6 +516,7 @@ class Pipeline(unittest.TestCase):
             self.assertEqual((xs["level"], xs["rested"]), (10, 0))
             self.assertEqual(self.app.db.kv_get("xp_calibration")["kills"], 1)
             self.assertEqual(tuple(self.app.db.one("SELECT spell, n FROM mob_spells WHERE npc_id=2000")), ("Fireball", 1))
+            self.assertEqual(self.app.db.scalar("SELECT rank FROM creature_facts WHERE npc_id=2000"), 0)  # seen in game
             self.assertIn(2770, self.app.db.kv_get("bag_items")["items"])
             # your own auction house buys reached the app (they're taken out of the sales: not demand)
             self.assertEqual(sorted(r[0] for r in self.app.db.q("SELECT item_id FROM own_buys")), [2589, 15215])

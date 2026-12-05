@@ -1629,6 +1629,20 @@ def import_saved(app, user="local", force=False):
             app.db.many("INSERT INTO mob_spells VALUES (?,?,?,?) ON CONFLICT(npc_id, spell) DO UPDATE SET "
                         "n=MAX(n, excluded.n), ts=excluded.ts", rows)
             summary["moves"] = len(rows)
+    facts = saved.get("mobFacts")  # {npc: "rank.lowest.highest level"} seen in game
+    if isinstance(facts, dict):
+        rows = []
+        for npc, s in list(facts.items())[:5000]:
+            parts = s.split(".") if isinstance(npc, int) and isinstance(s, str) else []
+            if len(parts) == 3 and all(x.isdigit() and len(x) <= 3 for x in parts) and int(parts[0]) <= 4:
+                rank, lo, hi = (int(x) for x in parts)
+                if 1 <= lo <= hi <= 255:
+                    rows.append((npc, rank, lo, hi, mtime))
+        if rows:
+            app.db.many("INSERT INTO creature_facts VALUES (?,?,?,?,?) ON CONFLICT(npc_id) DO UPDATE SET "
+                        "rank=excluded.rank, min_lv=MIN(min_lv, excluded.min_lv), max_lv=MAX(max_lv, excluded.max_lv), "
+                        "ts=excluded.ts", rows)
+            summary["creatures"] = len(rows)
     ops = saved.get("watchOps")
     if isinstance(ops, list):
         last = st.get("watch_ts", 0)

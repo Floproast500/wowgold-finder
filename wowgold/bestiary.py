@@ -90,13 +90,24 @@ def ease(mob_level, level, rank, fight_s):
 
 def load(db):
     """Creatures, drops and spawns from the database: loaded once per forever-db download."""
-    creatures = {}
+    creatures, no_rank = {}, set()
     for r in db.rows("SELECT id, name, sub, min_lv, max_lv, rank, fac, type, family, gold_avg, gold_min, gold_max, "
                      "gold_n, kills, respawn_s, dungeon, note FROM creatures"):
         creatures[r[0]] = {"id": r[0], "name": r[1], "sub": r[2], "min": r[3], "max": r[4], "rank": r[5] or 0,
                            "fac": r[6], "type": r[7], "family": r[8], "gold": r[9], "gold_min": r[10],
                            "gold_max": r[11], "gold_n": r[12], "kills": r[13] or 0, "respawn": r[14],
                            "dungeon": r[15], "note": r[16]}
+        if r[5] is None:
+            no_rank.add(r[0])
+    # rank and levels the addon saw in game, for creatures forever-db has none for
+    for nid, rank, lo, hi in db.rows("SELECT npc_id, rank, min_lv, max_lv FROM creature_facts"):
+        c = creatures.get(nid)
+        if c is None:
+            continue
+        if nid in no_rank:
+            c["rank"] = rank
+        if c["min"] is None and c["max"] is None:
+            c["min"], c["max"] = lo, hi
     drops, looted, ruled_out = defaultdict(list), set(), {}
     quest_items = {r[0] for r in db.rows(farming.QUEST_ITEMS)}
     for nid, iid, ch, src, n, k in db.rows("SELECT npc_id, item_id, chance, src, n, kills FROM creature_drops"):

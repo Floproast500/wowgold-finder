@@ -181,6 +181,10 @@ CREATE TABLE IF NOT EXISTS trainers (npc_id INTEGER PRIMARY KEY, skill_line INTE
 -- the game's holiday calendar: hours = durations, dates = packed calendar times (year 31 = every year)
 CREATE TABLE IF NOT EXISTS holidays (id INTEGER PRIMARY KEY, name TEXT, hours TEXT, dates TEXT);
 -- moves the addon saw creatures cast (spellcast events; the combat log is off limits to addons)
+-- enemies' elite / rare mark (0 normal, 1 elite, 2 rare elite, 3 boss, 4 rare) and levels the addon saw in
+-- game: forever-db has neither for many of WoW: Forever's own creatures
+CREATE TABLE IF NOT EXISTS creature_facts (npc_id INTEGER PRIMARY KEY, rank INTEGER, min_lv INTEGER, max_lv INTEGER,
+    ts INTEGER);
 CREATE TABLE IF NOT EXISTS mob_spells (npc_id INTEGER, spell TEXT, n INTEGER, ts INTEGER, PRIMARY KEY (npc_id, spell));
 -- what a quest asks for (quest time estimates): enders and objectives ([kind c/o/i, id, count]) as
 -- JSON, objective spots {map: [[x, y]]}, the item the giver hands you (not an objective)

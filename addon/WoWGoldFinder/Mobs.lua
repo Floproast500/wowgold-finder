@@ -535,6 +535,49 @@ ns.On("UNIT_SPELLCAST_SUCCEEDED", recordCast)
 ns.On("UNIT_SPELLCAST_CHANNEL_START", recordCast)
 
 -------------------------------------------------------------------------------
+-- enemies' level and elite / rare mark, seen on your target, mouseover and nameplates: the app
+-- has neither for many of WoW: Forever's own creatures. Kept as "rank.lowest.highest level".
+-------------------------------------------------------------------------------
+local MAX_MOB_FACTS = 5000
+local RANK_OF = { normal = 0, trivial = 0, minus = 0, elite = 1, rareelite = 2, worldboss = 3, rare = 4 }
+local mobFactCount
+
+local function recordUnit(unit)
+  if not ns.db or not ns.FeatureOn("recordCreatures") then return end
+  unit = ns.Plain(unit)
+  if type(unit) ~= "string" then return end
+  local okp, isPlayer = pcall(UnitIsPlayer, unit)
+  if not okp or ns.Plain(isPlayer) ~= false then return end
+  local okg, guid = pcall(UnitGUID, unit)
+  local npc = okg and ns.NpcOf(ns.Plain(guid))
+  if not npc then return end
+  local okc, cls = pcall(UnitClassification, unit)
+  local okl, lv = pcall(UnitLevel, unit)
+  local rank = okc and RANK_OF[ns.Plain(cls) or ""]
+  lv = okl and ns.Plain(lv) or nil
+  if not rank or type(lv) ~= "number" or lv < 1 then return end  -- (-1: a skull, level unknown)
+  local all = ns.db.mobFacts or {}
+  ns.db.mobFacts = all
+  if not mobFactCount then
+    mobFactCount = 0
+    for _ in pairs(all) do mobFactCount = mobFactCount + 1 end
+  end
+  local have = all[npc]
+  local r, lo, hi = (have or ""):match("^(%d+)%.(%d+)%.(%d+)$")
+  if not have then
+    if mobFactCount >= MAX_MOB_FACTS then return end
+    mobFactCount = mobFactCount + 1
+  end
+  lo, hi = tonumber(lo), tonumber(hi)
+  local fact = string.format("%d.%d.%d", rank, math.min(lo or lv, lv), math.max(hi or lv, lv))
+  if fact ~= have then all[npc] = fact end
+end
+ns.RecordUnit = recordUnit
+ns.On("PLAYER_TARGET_CHANGED", function() recordUnit("target") end)
+ns.On("UPDATE_MOUSEOVER_UNIT", function() recordUnit("mouseover") end)
+ns.On("NAME_PLATE_UNIT_ADDED", recordUnit)
+
+-------------------------------------------------------------------------------
 -- your XP: level, XP, rested pool (for the app), and what your kills really give
 -------------------------------------------------------------------------------
 local last = {}

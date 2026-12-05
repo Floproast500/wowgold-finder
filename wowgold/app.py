@@ -843,7 +843,8 @@ class App:
     def bestiary_data(self):
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))
         spells = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(n), 0) FROM mob_spells", default="0")
-        return self.cached(("bestiary", meta, spells), lambda: bestiary.load(self.db), keep=16)
+        facts = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(MAX(ts), 0) FROM creature_facts", default="0")
+        return self.cached(("bestiary", meta, spells, facts), lambda: bestiary.load(self.db), keep=16)
 
     def _valuer(self, p):
         m = self.market(p, "home")

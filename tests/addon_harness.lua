@@ -3151,6 +3151,17 @@ step("every switch in Settings turns its feature off and on again", function()
       if ns.db.mobSpells[2000] then ns.db.mobSpells[2000].Fireball = before > 0 and before or nil end
       return recorded
     end,
+    recordCreatures = function()
+      ns.db.mobFacts = ns.db.mobFacts or {}
+      local keep = ns.db.mobFacts[2000]
+      ns.db.mobFacts[2000] = nil
+      TARGET_GUID, TARGET_LEVEL = "Creature-0-1-2-3-2000-0003", 12
+      fire("PLAYER_TARGET_CHANGED")
+      TARGET_GUID, TARGET_LEVEL = nil, nil
+      local recorded = ns.db.mobFacts[2000] == "0.12.12"
+      ns.db.mobFacts[2000] = keep  -- leave the record as it was
+      return recorded
+    end,
     recordNodes = function()
       local n = #(ns.db.mined or {})
       fire("LOOT_OPENED")

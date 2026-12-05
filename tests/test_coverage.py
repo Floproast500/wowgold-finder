@@ -1,6 +1,6 @@
 """Data coverage: the audit tool, dungeon creatures placed at the entrance, classic drop rates the
-Forever kills rule out, quest rewards from Blizzard's API, ranks from the game client's creature
-table, and the item names/prices fallback."""
+Forever kills rule out, quest rewards from Blizzard's API, enemy ranks and levels the addon saw in
+game, and the item names/prices fallback."""
 import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import _isolate  # noqa: F401  (must come first: keeps tests away from your real data/)
@@ -110,6 +110,25 @@ class RuledOut(unittest.TestCase):
         data = bestiary.load(db)
         self.assertFalse(data["ruled_out"])
         self.assertEqual([d[0] for d in data["drops"][1]], [774])
+
+
+class SeenInGame(unittest.TestCase):
+    def test_rank_and_level_fill_what_forever_db_lacks(self):
+        db = fresh_db("f.db")
+        db.many("INSERT INTO creatures (id, name, min_lv, max_lv, rank) VALUES (?,?,?,?,?)", [
+            (200001, "Riverglade Stalker", None, None, None),  # forever-db knows neither
+            (200002, "Known", 20, 21, 0),                       # forever-db's own stay
+            (200003, "Not Seen", 30, 30, None)])                # shown as normal till seen
+        db.many("INSERT INTO creature_facts VALUES (?,?,?,?,?)", [(200001, 1, 33, 34, 1), (200002, 4, 50, 50, 1)])
+        c = bestiary.load(db)["creatures"]
+        self.assertEqual((c[200001]["rank"], c[200001]["min"], c[200001]["max"]), (1, 33, 34))
+        self.assertEqual((c[200002]["rank"], c[200002]["min"], c[200002]["max"]), (0, 20, 21))
+        self.assertEqual(c[200003]["rank"], 0)
+        conn = sqlite3.connect(db.path)
+        self.addCleanup(conn.close)
+        gaps = coverage.audit_creatures(conn).to_dict()["exceptions"]
+        marks = gaps["no elite or rare mark in any source (the addon records it in game)"]["examples"]
+        self.assertEqual(marks, [200003])  # 200001 was seen in game
 
 
 class FakeClient:
