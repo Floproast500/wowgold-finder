@@ -984,6 +984,21 @@ def _terrain_lua(db):
     return "WoWGoldFinderTerrain = " + luaparse.dumps(data, compact_depth=3) + "\n", stamp, [k for _at, k, _z in zones]
 
 
+def _file_mark(path):
+    """[size, mtime] of a file the app wrote, to tell later whether it's still ours."""
+    s = path.stat()
+    return [s.st_size, s.st_mtime_ns]
+
+
+def _still_ours(path, st, key):
+    """False when the file is gone or something else replaced it since the app wrote it (a
+    reinstall, another copy of the app): then it's written again even if its inputs are the same."""
+    try:
+        return st.get(key) == _file_mark(path)
+    except OSError:
+        return False
+
+
 def write_nav(db, force=False):
     """Write Nav.lua (the route network and the walkable ground of the zones you use) when
     either changed. One file WoW already loads, so new ground only needs a /reload."""
@@ -995,7 +1010,7 @@ def write_nav(db, force=False):
     stamp = f"{meta.get('fetched_at')}|{ground_stamp}"
     st = db.kv_get("addon") or {}
     dest = addon_dir(root) / NAV_FILE
-    if not force and dest.exists() and st.get("nav_for") == stamp:
+    if not force and st.get("nav_for") == stamp and _still_ours(dest, st, "nav_file"):
         return None
     nav = db.kv_get("nav")
     if not nav and not zones:
@@ -1006,7 +1021,7 @@ def write_nav(db, force=False):
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(dest)
     st = db.kv_get("addon") or {}
-    st.update(nav_for=stamp, nav_bytes=len(text.encode()), terrain_zones=zones)
+    st.update(nav_for=stamp, nav_bytes=len(text.encode()), nav_file=_file_mark(dest), terrain_zones=zones)
     db.kv_set("addon", st)
     return len(text)
 
@@ -1112,7 +1127,7 @@ def write_bestiary(app, p, force=False):
     stamp = (f"{(app.db.kv_get('foreverdb_meta') or {}).get('fetched_at')}|{m.ts}|{app.xp_state(p)['level']}|"
              f"{app.db.scalar('SELECT COUNT(*) || COALESCE(SUM(n), 0) FROM mob_spells', default=0)}|{p['faction']}")
     dest = addon_dir(root) / BESTIARY_FILE
-    if not force and dest.exists() and st.get("bestiary_for") == stamp:
+    if not force and st.get("bestiary_for") == stamp and _still_ours(dest, st, "bestiary_file"):
         return None
     data = bestiary_lua(app, p)
     text = ("-- Written by the WoW Gold Finder app from forever-db and your auction prices. Don't edit.\n"
@@ -1121,7 +1136,7 @@ def write_bestiary(app, p, force=False):
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(dest)
     st = app.db.kv_get("addon") or {}
-    st.update(bestiary_for=stamp, bestiary_bytes=len(text.encode()))
+    st.update(bestiary_for=stamp, bestiary_bytes=len(text.encode()), bestiary_file=_file_mark(dest))
     app.db.kv_set("addon", st)
     return len(text)
 

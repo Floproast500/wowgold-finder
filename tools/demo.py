@@ -16,6 +16,17 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 
+def demo_env(data_dir):
+    """A scratch copy of the app that can't reach anything of yours: not your data folder or
+    API key, not your WoW folder (it would write simulated prices into the addon), not your
+    "collect in the background" startup entry (it once pointed it at a demo). WOWGOLD_TESTING
+    with the real service name makes the background switch refuse to change anything."""
+    j = os.path.join
+    return {"WOWGOLD_TESTING": "1", "WOWGOLD_DATA_DIR": data_dir, "WOWGOLD_CONFIG": j(data_dir, "config.json"),
+            "WOWGOLD_REFRESH_MINUTES": "0", "WOWGOLD_WOW_DIR": j(data_dir, "no-wow-here"),
+            "WOWGOLD_SERVICE_NAME": "wowgold-finder", "BLIZZARD_CLIENT_ID": "", "BLIZZARD_CLIENT_SECRET": ""}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8700)
@@ -24,8 +35,8 @@ def main():
     args = ap.parse_args()
 
     data_dir = tempfile.mkdtemp(prefix="wowgold-demo-")
-    os.environ["WOWGOLD_DATA_DIR"] = data_dir
-    os.environ["WOWGOLD_REFRESH_MINUTES"] = "0"
+    os.environ.pop("WOWGOLD_SYSTEMCTL", None)  # with a fake systemctl a copy may manage its own entry
+    os.environ.update(demo_env(data_dir))
 
     import fake_blizzard
     start = int(time.time()) // 3600 * 3600 - args.hours * 3600
