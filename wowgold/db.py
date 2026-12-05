@@ -152,6 +152,26 @@ CREATE TABLE IF NOT EXISTS quests (id INTEGER PRIMARY KEY, name TEXT, level INTE
 -- it out (exclusive) and the quest it's a breadcrumb for
 CREATE TABLE IF NOT EXISTS quest_reqs (quest_id INTEGER PRIMARY KEY, races INTEGER, classes INTEGER,
     pre_single TEXT, pre_group TEXT, exclusive TEXT, breadcrumb_for INTEGER);
+-- what a quest gives (forever-db qrw, plus rew for rewards only recorded in game): choice=1 when you
+-- pick one of several (rewards seen in game but not in the quest data count as a choice too)
+CREATE TABLE IF NOT EXISTS quest_rewards (quest_id INTEGER, item_id INTEGER, choice INTEGER);
+CREATE INDEX IF NOT EXISTS quest_rewards_quest ON quest_rewards(quest_id);
+-- who a quest is handed in to (enders: JSON list of "c<npc>" / "o<object>") and what it asks of you
+CREATE TABLE IF NOT EXISTS quest_info (quest_id INTEGER PRIMARY KEY, enders TEXT, objective TEXT);
+-- what a container (clam, trunk, lockbox) holds: chance per opening. src 'db' = 1.12 loot tables,
+-- 'rec' = WoW: Forever recordings of 20+ openings (n of opens); chance 0 = rate unknown
+CREATE TABLE IF NOT EXISTS container_loot (container_id INTEGER, item_id INTEGER, chance REAL, src TEXT, n INTEGER,
+    opens INTEGER);
+-- zones: whose land it is (A / H, C = contested), the level range, continent and world bounds (yards)
+CREATE TABLE IF NOT EXISTS zone_info (map_id INTEGER PRIMARY KEY, faction TEXT, min_level INTEGER, max_level INTEGER,
+    cont INTEGER, min_x REAL, min_y REAL, max_x REAL, max_y REAL);
+-- mailboxes (map position 0-1000 and world yards)
+CREATE TABLE IF NOT EXISTS mailboxes (id INTEGER PRIMARY KEY, map_id INTEGER, x INTEGER, y INTEGER, cont INTEGER,
+    wx REAL, wy REAL, faction TEXT);
+-- the game client's item table (wago.tools ItemSparse): vendor price, binding and lock for items the
+-- auction house never showed (quest rewards, what containers hold)
+CREATE TABLE IF NOT EXISTS client_items (id INTEGER PRIMARY KEY, name TEXT, quality TEXT, sell_price INTEGER,
+    binding TEXT, locked INTEGER);
 CREATE TABLE IF NOT EXISTS vendor_items (item_id INTEGER, npc_id INTEGER);
 CREATE INDEX IF NOT EXISTS vendor_items_item ON vendor_items(item_id);
 CREATE TABLE IF NOT EXISTS taxi_nodes (id INTEGER PRIMARY KEY, name TEXT, cont INTEGER, x REAL, y REAL,
@@ -162,6 +182,27 @@ CREATE TABLE IF NOT EXISTS trainers (npc_id INTEGER PRIMARY KEY, skill_line INTE
 CREATE TABLE IF NOT EXISTS holidays (id INTEGER PRIMARY KEY, name TEXT, hours TEXT, dates TEXT);
 -- moves the addon saw creatures cast (spellcast events; the combat log is off limits to addons)
 CREATE TABLE IF NOT EXISTS mob_spells (npc_id INTEGER, spell TEXT, n INTEGER, ts INTEGER, PRIMARY KEY (npc_id, spell));
+-- what a quest asks for (quest time estimates): enders and objectives ([kind c/o/i, id, count]) as
+-- JSON, objective spots {map: [[x, y]]}, the item the giver hands you (not an objective)
+CREATE TABLE IF NOT EXISTS quest_objectives (quest_id INTEGER PRIMARY KEY, enders TEXT, objectives TEXT, spots TEXT,
+    source_item INTEGER);
+-- where quest objective items come from: kind 'c' creature / 'o' object, chance 0 = rate unknown
+CREATE TABLE IF NOT EXISTS quest_items (item_id INTEGER, kind TEXT, source_id INTEGER, chance REAL);
+CREATE INDEX IF NOT EXISTS quest_items_item ON quest_items(item_id);
+-- objects quests use (givers, enders, objectives, item sources) and fishing pools, with spawn points
+CREATE TABLE IF NOT EXISTS objects (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE IF NOT EXISTS object_spawns (object_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);
+CREATE INDEX IF NOT EXISTS object_spawns_obj ON object_spawns(object_id);
+-- what a fishing pool gives per catch (1.12 loot tables; quest, test and never-implemented items left out)
+CREATE TABLE IF NOT EXISTS pool_loot (object_id INTEGER, item_id INTEGER, chance REAL);
+-- travel: world bounds of each map, flight masters and boat/zeppelin docks, and the links between
+-- them (flight paths with measured seconds, boats and zeppelins with their average wait)
+CREATE TABLE IF NOT EXISTS map_bounds (map_id INTEGER PRIMARY KEY, cont INTEGER, min_x REAL, min_y REAL,
+    max_x REAL, max_y REAL);
+CREATE TABLE IF NOT EXISTS travel_nodes (id INTEGER PRIMARY KEY, kind TEXT, name TEXT, cont INTEGER, x REAL, y REAL,
+    faction TEXT, class TEXT);
+CREATE TABLE IF NOT EXISTS travel_links (a INTEGER, b INTEGER, kind TEXT, seconds REAL, wait REAL, measured INTEGER,
+    faction TEXT);
 """
 
 

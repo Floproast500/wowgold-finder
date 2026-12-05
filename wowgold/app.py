@@ -12,8 +12,9 @@ import time
 import traceback
 import urllib.parse
 
-from . import (addon, alerts, analysis, auctions, bestiary, config, farming, foreverdb, gathering, papertrade, planner,
-               service, snapshot, staticdata, terrain, trends, updater, world)
+from . import (addon, alerts, analysis, auctions, bestiary, config, containers, farming, foreverdb, gathering,
+               papertrade, planner, questtime, service, snapshot, staticdata, terrain, travel, trends, updater,
+               world)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -57,6 +58,7 @@ class App:
         self.db = DB(config.DB_PATH)
         self.job = Job()
         self._cache = collections.OrderedDict()  # small LRU of computed analyses
+        self._cache_keep = 0  # the most results any caller asked to keep
         self._cache_lock = threading.Lock()
         self._inflight = {}
         self._clients = {}
@@ -251,7 +253,7 @@ class App:
             meta = self.db.kv_get("thresholds_meta") or {}
             # also refresh right away when a newer app version added client tables still empty here
             missing_extras = any(not self.db.scalar(f"SELECT COUNT(*) FROM {t}", default=0)
-                                 for t in ("recipe_meta", "bonus_names", "no_disenchant", "no_vendor"))
+                                 for t in ("recipe_meta", "bonus_names", "no_disenchant", "no_vendor", "client_items"))
             stale = meta.get("fetched_at", 0) < time.time() - staticdata.THRESHOLD_REFRESH_DAYS * 86400
             vendor_flags_missing = not self.db.kv_get("no_vendor_checked")  # added in 1.7.2: fetch right away
             if force or stale or vendor_flags_missing or (missing_extras and meta.get("extras_checked", 0) < time.time() - 86400):
@@ -477,7 +479,9 @@ class App:
 
     def cached(self, key, fn, keep=12):
         """Compute once per key (concurrent requests wait for the first), keep the most
-        recently used results. Keys include the snapshot time, so new data = new key."""
+        recently used results. Keys include the snapshot time, so new data = new key. The cache
+        is shared: it holds as many results as any caller asked for (a caller asking for few
+        mustn't throw out the big tables others keep, e.g. the map or the bestiary)."""
         with self._cache_lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
@@ -491,7 +495,8 @@ class App:
             with self._cache_lock:
                 self._cache[key] = val
                 self._cache.move_to_end(key)
-                while len(self._cache) > keep:
+                self._cache_keep = max(self._cache_keep, keep)
+                while len(self._cache) > self._cache_keep:
                     self._cache.popitem(last=False)
                 self._inflight.pop(key, None)
             return val
@@ -550,6 +555,31 @@ class App:
         meta = json.dumps(self.db.kv_get("thresholds_meta"))
         analysis.SUFFIXES = self.cached(("suffixes", meta), lambda: staticdata.load_bonus_names(self.db))
         return self.cached(("items", n), lambda: staticdata.load_items(self.db))
+
+    def item_facts(self):
+        """Vendor price, binding and lock of every item (the game client's item table, with the API's
+        answers winning): for quest rewards and container contents the auction house never showed."""
+        items = self.items()
+        n = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(MAX(fetched_at), 0) FROM items", default="0")
+        key = ("facts", n, json.dumps(self.db.kv_get("thresholds_meta")))
+        return self.cached(key, lambda: staticdata.load_item_facts(self.db, items), keep=16)
+
+    def _fdb_key(self):
+        """Cache key part for anything built from forever-db and the client item table."""
+        return json.dumps([self.db.kv_get("foreverdb_meta"), (self.db.kv_get("thresholds_meta") or {}).get("fetched_at")])
+
+    def run_containers(self, p):
+        """Clams, trunks and lockboxes: what's inside (estimate), what it sells for, open or sell."""
+        m = self.market(p, "home")
+        key = ("containers", p["region"], m.ts, m.since, m.until, p["faction_cut"], self._fdb_key())
+
+        def compute():
+            loot = self.cached(("container_loot", self._fdb_key()), lambda: containers.load(self.db), keep=16)
+            names = {iid: it["name"] for iid, it in self.items().items()
+                     if it.get("name") and it.get("source") != "missing"}
+            v = containers.verdicts(gathering.Prices(m, self.items(), p["faction_cut"]), self.item_facts(), loot, names)
+            return {"by_id": v, "rows": sorted(v.values(), key=lambda x: -max(x["inside"], x["sell"]))}
+        return self.cached(key, compute)
 
     def run_flips(self, p, house_label):
         return analysis.flips(self.market(p, house_label), self.items(), p, self.cut_for(p, house_label),
@@ -731,15 +761,38 @@ class App:
         skin = next((x["skill"] for x in p["professions"] if x["id"] == 393), 0)
         combat = self.db.kv_get("combat_stats")
         key = ("farming", p["region"], m.ts, level, below, above, top, skin, p["faction"], p["faction_cut"],
-               p["node_competition"], json.dumps(combat, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")))
+               p["node_competition"], json.dumps(combat, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")),
+               self.where_key(p))
 
         def compute():
             data = self.mob_data()
-            rows = farming.farming(m, self.items(), data, self.geo(), p, level, p["faction_cut"], combat, skin,
-                                   below=below, above=above, top=top)
+            geo = self.geo()
+            rows = farming.farming(m, self.items(), data, geo, p, level, p["faction_cut"], combat, skin,
+                                   below=below, above=above, top=top,
+                                   opened=containers.opened_values(self.run_containers(p)["by_id"]))
+            for r in rows:
+                self._zone_extras(r, p, geo, r.get("waypoints"))
+            self.add_trips(p, rows)
             return {"rows": rows, "level": level, "has_data": bool(data["mobs"]), "combat": combat,
-                    "foreverdb": self.db.kv_get("foreverdb_meta")}
+                    "foreverdb": self.db.kv_get("foreverdb_meta"), "zones_for_level": self.zones_for_level(p, level)}
+        key += (self._fdb_key(),)
         return self.cached(key, compute)
+
+    def _zone_extras(self, r, p, geo, waypoints=None):
+        """A row's zone: contested or the other faction's land, its levels, the nearest mailbox."""
+        mid = r.get("map_id")
+        names = {k: z["name"] for k, z in geo["zones"].items()}
+        r["zone_flag"] = world.zone_flag(geo.get("zinfo"), mid, p["faction"])
+        r["zone_levels"] = world.zone_levels(geo.get("zinfo"), mid)
+        if waypoints is not None:
+            r["mailbox"] = world.nearest_mailbox(geo.get("zinfo"), geo.get("mailboxes"), names, mid, waypoints,
+                                                 p["faction"])
+        return r
+
+    def zones_for_level(self, p, level):
+        geo = self.geo()
+        return world.zones_for_level(geo.get("zinfo"), {k: z["name"] for k, z in geo["zones"].items()}, level,
+                                     p["faction"])
 
     # ---- encyclopedia of creatures and the XP view ----------------------------------------
     def bestiary_data(self):
@@ -749,9 +802,9 @@ class App:
 
     def _valuer(self, p):
         m = self.market(p, "home")
-        return self.cached(("valuer", p["region"], m.ts, m.since, m.until, p["faction_cut"],
-                            json.dumps(self.db.kv_get("foreverdb_meta"))),
-                           lambda: bestiary.Valuer(m, self.items(), p["faction_cut"], self.mob_data()))
+        return self.cached(("valuer", p["region"], m.ts, m.since, m.until, p["faction_cut"], self._fdb_key()),
+                           lambda: bestiary.Valuer(m, self.items(), p["faction_cut"], self.mob_data(),
+                                                   containers.opened_values(self.run_containers(p)["by_id"])))
 
     def xp_state(self, p):
         """Your level, XP and rested pool (from the addon; the profile's level otherwise) and how
@@ -804,15 +857,18 @@ class App:
         combat = self.db.kv_get("combat_stats")
         key = ("xp", p["region"], self.market(p, "home").ts, level, p["faction"], p["node_competition"],
                json.dumps(combat, sort_keys=True), json.dumps(xs, sort_keys=True),
-               json.dumps(self.db.kv_get("foreverdb_meta")))
+               json.dumps(self.db.kv_get("foreverdb_meta")), self.where_key(p))
 
         def compute():
             data = self.bestiary_data()
             rows = bestiary.xp_farm(data, self._valuer(p), self.geo(), p, level, combat, xs["ratio"], xs["rested"])
+            for r in rows:
+                self._zone_extras(r, p, self.geo())
+            self.add_trips(p, rows)
             to_level = (xs["xp_max"] - xs["xp"]) if xs.get("xp_max") and xs.get("xp") is not None else None
             # no rows can mean "no creature data" or "nothing around this level": the page tells them apart
             return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level,
-                    "has_data": bool(data["creatures"])}
+                    "has_data": bool(data["creatures"]), "zones_for_level": self.zones_for_level(p, level)}
         return self.cached(key, compute)
 
     def world_data(self):
@@ -820,28 +876,131 @@ class App:
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))
         return self.cached(("world", meta), lambda: {"quests": world.load_quests(self.db),
                                                      "quest_reqs": world.load_quest_reqs(self.db),
+                                                     "quest_rewards": world.load_quest_rewards(self.db),
+                                                     "quest_info": world.load_quest_info(self.db),
                                                      "trainers": world.load_trainers(self.db),
                                                      "holidays": world.load_holidays(self.db)}, keep=4)
 
     def zone_names(self):
         return {mid: z["name"] for mid, z in self.geo()["zones"].items()}
 
-    def run_quests(self, p, level=None):
-        """Quests worth the most XP at your level (or `level`) that you can take: your faction's,
-        and your class's and race's once the character import or the addon has told us them."""
+    def quest_data(self):
+        """Quest objectives, enders and quest items (forever-db): loaded once per download."""
+        meta = json.dumps(self.db.kv_get("foreverdb_meta"))
+        return self.cached(("questtime", meta), lambda: questtime.load(self.db), keep=16)
+
+    def travel_data(self):
+        meta = json.dumps(self.db.kv_get("foreverdb_meta"))
+        return self.cached(("travel-data", meta), lambda: travel.load(self.db), keep=16)
+
+    def traveler(self, p, level=None):
+        """Travel times for your character: your faction's flight masters (and the flight paths
+        you know, once the addon has seen your flight map), on foot or mounted from level 40."""
+        char = p.get("character") or {}
+        level = int(level or self.xp_state(p)["level"] or 1)
+        known = self.db.kv_get("flights") or {}
+        cls = char.get("class_id")
+        key = ("traveler", p["faction"], level >= travel.MOUNT_LEVEL, cls, json.dumps(known, sort_keys=True),
+               json.dumps(self.db.kv_get("foreverdb_meta")))
+        return self.cached(key, lambda: travel.Travel(self.travel_data(), p["faction"], level, cls, known), keep=16)
+
+    def here(self, p, tr=None):
+        """Where you are (the addon's last location) as a world point, or None."""
+        loc = p.get("location") or {}
+        if not loc.get("map_id") or loc.get("x") is None:
+            return None
+        return (tr or self.traveler(p)).point(int(loc["map_id"]), loc["x"], loc["y"])
+
+    def blackwater_trip(self, p):
+        """Minutes from where you are to the nearest Blackwater (neutral) auctioneer and on to
+        your faction's nearest one, or None when we don't know where you are."""
+        tr = self.traveler(p)
+        here = self.here(p, tr)
+        if not here:
+            return None
+        key = ("blackwater-trip", p["faction"], self.where_key(p), json.dumps(self.db.kv_get("foreverdb_meta")))
+
+        def compute():
+            b = self.bestiary_data()
+            neutral, own = travel.auction_houses(b["creatures"], b["spawns"], p["faction"])
+            to = tr.trips_from(here)
+            best = None
+            for m, x, y in neutral:
+                there = to(tr.point(m, x, y))
+                if not there or (best is not None and there["min"] >= best):
+                    continue
+                back = tr.trips_from(tr.point(m, x, y))
+                home = [t["min"] for t in (back(tr.point(*o)) for o in own) if t]
+                if home and (best is None or there["min"] + min(home) < best):
+                    best = there["min"] + min(home)
+            return round(best, 1) if best is not None else None
+        return self.cached(key, compute, keep=16)
+
+    def where_key(self, p):
+        """Cache key part for anything with travel times: where you are, the flight paths you know."""
+        return json.dumps([p.get("location"), self.db.kv_get("flights")], sort_keys=True)
+
+    def add_trips(self, p, rows, level=None):
+        """Each row (map_id and waypoints, or giver) gets "trip": how long it takes to get there
+        from where you are, and how ({"min", "via", "steps"}). Nothing when we don't know where
+        you are."""
+        tr = self.traveler(p, level)
+        here = self.here(p, tr)
+        if not here:
+            return rows
+        to = tr.trips_from(here)
+        for r in rows:
+            if r.get("giver"):
+                at = (r["giver"]["map"], r["giver"]["x"], r["giver"]["y"])
+            elif r.get("map_id"):
+                wp = (r.get("waypoints") or [[500, 500]])[0]
+                at = (r["map_id"], wp[0], wp[1])
+            else:
+                continue
+            r["trip"] = to(tr.point(*at))
+        return rows
+
+    def run_quests(self, p, level=None, sort="xp", raw_text=False):
+        """Quests worth the most XP (sort="gold": the most gold, reward items included) at your level
+        (or `level`) that you can take: your faction's, and your class's and race's once the
+        character import or the addon has told us them. raw_text: objectives keep their $N / $C
+        tokens (the addon fills them in)."""
         xs = self.xp_state(p)
         level = int(level or xs["level"])
+        sort = "gold" if sort == "gold" else "xp"
         char = p.get("character") or {}
         cls, race = char.get("class_id"), char.get("race_id")
-        key = ("quests", p["faction"], level, cls, race, json.dumps(xs, sort_keys=True),
-               json.dumps(self.db.kv_get("foreverdb_meta")))
+        m = self.market(p, "home")
+        combat = self.db.kv_get("combat_stats")
+        key = ("quests", p["faction"], level, cls, race, sort, raw_text, json.dumps(xs, sort_keys=True), m.ts,
+               p["region"], p["faction_cut"], self._fdb_key(), p["node_competition"],
+               json.dumps(combat, sort_keys=True), self.where_key(p))
 
         def compute():
             w = self.world_data()
+            prices, facts = gathering.Prices(m, self.items(), p["faction_cut"]), self.item_facts()
+            more = {"rewards": w.get("quest_rewards"), "info": w.get("quest_info"),
+                    "value": lambda iid: world.item_value(prices, facts, iid),
+                    "text": (lambda t: t) if raw_text else
+                    (lambda t: world.quest_text(t, char.get("name"), world.CLASS_NAMES.get(cls), world.RACE_NAMES.get(race)))}
+            zinfo = self.geo().get("zinfo")
             rows = world.quests(w["quests"], self.bestiary_data(), self.zone_names(), p["faction"], level,
-                                w["quest_reqs"], cls, race)
+                                w["quest_reqs"], cls, race, more=more, sort=sort)
+            for r in rows:
+                for it in r["rewards"]:
+                    it["name"] = (facts.get(it["item_id"]) or {}).get("name") or f"Item #{it['item_id']}"
+                if r["giver"]:
+                    r["giver"]["flag"] = world.zone_flag(zinfo, r["giver"]["map"], p["faction"])
+                if r["ender"] and r["ender"].get("map"):
+                    r["ender"]["flag"] = world.zone_flag(zinfo, r["ender"]["map"], p["faction"])
+            # quests no one has timed: estimated from their objectives, your kill speed and the way there
+            est = questtime.Estimator(self.quest_data(), self.bestiary_data(), self.geo(), self.traveler(p, level),
+                                      level, combat, p["node_competition"])
+            questtime.add(rows, est, w["quests"])
+            self.add_trips(p, rows)
             to_level = (xs["xp_max"] - xs["xp"]) if level == xs["level"] and xs.get("xp_max") and xs.get("xp") is not None else None
-            return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level, "has_data": bool(w["quests"])}
+            return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level, "has_data": bool(w["quests"]),
+                    "sort": sort, "zones_for_level": self.zones_for_level(p, level)}
         return self.cached(key, compute)
 
     def run_trainers(self, p):
@@ -866,7 +1025,8 @@ class App:
         key = ("gathering", p["region"], m.ts, json.dumps(members, sort_keys=True), p["node_competition"],
                self.db.scalar("SELECT COUNT(*) FROM node_seen", default=0),
                self.db.scalar("SELECT COUNT(*) FROM stop_visits", default=0),
-               p["kill_rate"], p["faction_cut"], json.dumps(loc, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")))
+               p["kill_rate"], p["faction_cut"], json.dumps(loc, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")),
+               json.dumps(self.db.kv_get("flights"), sort_keys=True))
 
         def compute():
             geo = self.geo()
@@ -880,6 +1040,11 @@ class App:
                 empty[mid].append((x, y))
             out = gathering.finder(m, self.items(), geo, p, members, p["faction_cut"],
                                    current_map=loc.get("map_id"), current_pos=pos, seen=seen, empty=empty)
+            for r in out["routes"] + out.get("pools", []):
+                self._zone_extras(r, p, geo, r.get("waypoints"))
+            for r in out["skinning"] + out["fishing"]:
+                self._zone_extras(r, p, geo)
+            self.add_trips(p, out["routes"] + out["pools"] + out["skinning"])
             out["has_data"] = bool(geo["spawns"])
             out["location"] = loc or None
             out["foreverdb"] = self.db.kv_get("foreverdb_meta")
@@ -931,7 +1096,7 @@ class App:
             "vendor": {h: self.run_vendor(p, h) for h in ("home", "blackwater")},
             "arbitrage": self.run_arbitrage(p), "crafting": crafting_rows,
             "disenchant": forever["disenchant"] if any(x["id"] == 333 for x in cp["professions"]) else [],
-            "gathering": self.run_gathering(p, party=party),
+            "gathering": self.run_gathering(p, party=party), "blackwater_trip": self.blackwater_trip(p),
         }
         tasks = planner.tasks_from(results, markets, time.time(), members)
         planner.calibrate(tasks, planner.calibration(addon.quest_stats(self.db)))

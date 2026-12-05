@@ -248,17 +248,17 @@ local function buildAdvanced(page, add)
 end
 
 local function build(page)
+  local outer = page  -- the tab's page: it keeps which sub-page (General or Advanced) is showing
   local controls = {}
   page.controls = controls
   local function add(c) controls[#controls + 1] = c return c end
   page.pageChoice = ns.Choice(page, "", {
     { value = "general", label = "General" }, { value = "advanced", label = "Advanced", tip = "Auction house cuts and deposits, auction length, estimates, your own dates." },
-  }, function() return page.sub or "general" end, function(v) page.sub = v ns.RefreshOpen() end, 84)
+  }, function() return outer.sub or "general" end, function(v) outer.sub = v ns.RefreshOpen() end, 84)
   page.pageChoice:SetPoint("TOPRIGHT", -2, 0)
   page.general = CreateFrame("Frame", nil, page)
   page.general:SetAllPoints()
-  local outer = page
-  page = page.general
+  page = page.general  -- from here on `page` is the General page; the tab's own page is `outer`
   heading(page, "Spending (used by your quest board right away)", -2)
   add(ns.Choice(page, "Spend up to:", {
     { value = "all", label = "All my gold", tip = "Plan with all the gold in your bags." },
@@ -389,8 +389,9 @@ local function refresh(page)
   local d = ns.Data() or {}
   local u, asked = ns.UpdateInfo()
   page.updateBtn:SetShown(u.latest ~= nil and u.can ~= false and not asked)
-  page.about:SetText(ns.UpdateText() or string.format("Addon %s.  App data for %s, %s.", ns.version or "?",
-    d.character or "your character", d.generated and ("written " .. ns.Hours((time() - d.generated) / 3600) .. " ago") or "not written yet"))
+  page.about:SetText(ns.UpdateText() or string.format("Addon %s.  App data for %s, %s.%s", ns.version or "?",
+    d.character or "your character", d.generated and ("written " .. ns.Hours((time() - d.generated) / 3600) .. " ago") or "not written yet",
+    (d.fdb and d.fdb.build) and ("  forever-db build " .. d.fdb.build .. ".") or ""))
 end
 
 ns.AddTab("settings", "Settings", build, refresh, 9)

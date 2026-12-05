@@ -153,7 +153,8 @@ function ns.UpdateAHPanel()
   local age = ns.DataAgeHours()
   local running, left = false, 0
   if ns.LiveBusy then running, left = ns.LiveBusy() end
-  local fstate, fpct = ns.FullScanState and ns.FullScanState()
+  local fstate, fpct
+  if ns.FullScanState then fstate, fpct = ns.FullScanState() end
   if fstate then
     panel.age:SetText(fstate == "waiting" and "|cffffd700Asking for a full scan...|r"
       or string.format("|cffffd700Scanning the whole auction house... %d%%|r", fpct or 0))

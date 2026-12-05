@@ -7,6 +7,7 @@ _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import _isolate  # noqa: F401  (must come first: keeps tests away from your real data/)
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -199,6 +200,8 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(0 < r["away"] <= addon.CRAFT_LOOKAHEAD)
         # training: Alchemy 30 (Apprentice, up to 75) -> Journeyman from skill 50 and level 10
         db = self.app.db
+        xs = db.kv_get("xp_state")  # the addon's level (another test may have left one) beats the profile's
+        db.kv_set("xp_state", None)
         try:
             tr = self.app.training(p)[171]
             self.assertEqual((tr["rank"], tr["cap"], tr["skill"], tr["level"], tr["due"], tr["can"]),
@@ -217,6 +220,7 @@ class Pipeline(unittest.TestCase):
             self.assertNotIn(171, self.app.training(p55))
         finally:
             db.kv_set("prof_caps", None)
+            db.kv_set("xp_state", xs)
 
     def test_cooldown_recipe_item_and_station(self):
         # one transmute per cooldown is only a few silver here, so lower the minimum profit
@@ -407,6 +411,9 @@ class Pipeline(unittest.TestCase):
                                                      "imported_at": 1_700_000_000, "professions": [{"id": 182, "skill": 50}]}]))
             res = addon.install(self.app.db)
             self.assertTrue(res["first_install"])
+            # the forever-db build the data is from (a real download stores it; the fixture is stored directly)
+            meta = self.app.db.kv_get("foreverdb_meta") or {}
+            self.app.db.kv_set("foreverdb_meta", dict(meta, build="2026-12-01", hash="0123456789abcdef"))
             n = addon.write_data(self.app, user)
             data_file = wow / "Interface" / "AddOns" / "WoWGoldFinder" / "Data.lua"
             self.assertTrue(n and data_file.exists())
@@ -439,6 +446,24 @@ class Pipeline(unittest.TestCase):
             self.assertNotIn("Salve via Hunting", q)  # a Horde quest
             self.assertNotIn("Second Step", q)        # after a quest you can't pick up before level 15
             self.assertEqual(data["gather"]["trainers"]["Mining"][0][1], "Brant Ironhand")
+            # forever-db extras: reward items and turn-ins, containers, zones, mailboxes, the build
+            more = data["quest_more"][3000]
+            self.assertGreater(more["g"], 0)
+            self.assertEqual((more["e"][1], more["e"][2]), ("Stormwind Guard", 1429))
+            self.assertIn("$N", more["o"])  # the addon fills in your name
+            self.assertEqual((data["containers"][900030]["src"], data["containers"][900030]["n"]), ("rec", 25))
+            self.assertEqual((data["zinfo"][1418]["f"], data["zinfo"][1429]["lo"]), ("C", 1))
+            self.assertEqual(len(data["mailboxes"]), 3)
+            self.assertEqual(data["fdb"], {"build": "2026-12-01", "hash": "0123456789abcdef"})
+            # quest times nobody measured are estimated (Lua q[21]), with the objective areas (q[22])
+            self.assertTrue(any(r[20] for r in data["quests"]))
+            self.assertTrue(any(r[21] for r in data["quests"]))
+            self.assertIsNone(q["The Defias Brotherhood"][20])  # measured: no estimate needed
+            # the travel table: the Alliance's flight masters only
+            self.assertEqual(data["travel"]["faction"], "alliance")
+            fly = [n[0] for n in data["travel"]["nodes"] if n[4] == "fly"]
+            self.assertIn("Sentinel Hill, Westfall", fly)
+            self.assertNotIn("Orgrimmar, Durotar", fly)
             self.assertIsInstance(data["holidays"], list)
             self.assertTrue(data["charts"]["items"])
             first = next(iter(data["charts"]["items"].values()))
@@ -447,6 +472,12 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(bestiary_file.exists())
             r = subprocess.run([shutil.which("luac5.1") or "luac", "-p", str(bestiary_file)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
+            ours, bp = bestiary_file.read_text(), self.app.profile(user)
+            self.assertIsNone(addon.write_bestiary(self.app, bp))  # nothing changed: not written again
+            bestiary_file.write_text("WoWGoldFinderBestiary = nil\n")  # replaced by something else
+            self.assertTrue(addon.write_bestiary(self.app, bp))
+            made = lambda t: re.sub(r"made=\d+", "made=0", t)  # noqa: E731 - written a second later or not
+            self.assertEqual(made(bestiary_file.read_text()), made(ours))
             harness = Path(__file__).with_name("addon_harness.lua")
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
                                capture_output=True, text=True, timeout=60)
@@ -467,6 +498,9 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.app.db.kv_get("combat_stats")["kills"], 13)  # measured kill speed reached the app
             self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (1, 2))  # your class and race in game
             self.assertEqual(self.app.db.scalar("SELECT object_id FROM node_seen"), 1732)  # a node you mined
+            # the flight paths you know, read from your flight map
+            self.assertEqual(self.app.db.kv_get("flights"), {"Sentinel Hill, Westfall": True, "Stormwind, Elwynn": False,
+                                                             "Lakeshire, Redridge": True, "Darkshire, Duskwood": False})
             # settings and stars changed in game reach the app
             self.assertEqual((p["min_profit_gold"], p["min_roi"], p["own_value"]), (3, 0.25, "free"))
             self.assertIn("2770", p["watchlist"])
@@ -577,8 +611,10 @@ class Pipeline(unittest.TestCase):
             self.assertIn("training", get("/api/gathering"))
             for path in ("/api/crafting", "/api/flips", "/api/vendor", "/api/arbitrage",
                          "/api/trends?house=blackwater", "/api/item?key=2840", "/api/search?q=bar",
-                         "/api/gathering", "/api/gathering?party=1", "/api/plan?mode=hour", "/api/plan?mode=quick&unproven=1"):
+                         "/api/gathering", "/api/gathering?party=1", "/api/plan?mode=hour", "/api/plan?mode=quick&unproven=1",
+                         "/api/containers", "/api/quests"):
                 self.assertIsInstance(get(path), dict, path)
+            self.assertEqual(get("/api/quests?sort=gold&level=10")["sort"], "gold")  # most gold, reward items included
             with urllib.request.urlopen(base + "/") as r:
                 self.assertIn(b"<title>", r.read())
             # POST without the custom header is rejected

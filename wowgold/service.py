@@ -11,6 +11,7 @@ owns the port (e.g. you opened the app by hand), it waits and takes over when th
 """
 import functools
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -251,15 +252,51 @@ def disable():
     return status()
 
 
+def _entry_root(m):
+    """The app folder the current startup entry starts, or None if it can't be read."""
+    try:
+        if m == "systemd":
+            text, prefix = _unit_path().read_text(), "WorkingDirectory="
+        elif m == "xdg-autostart":
+            text, prefix = _desktop_path().read_text(), "Path="
+        elif m == "windows-startup":
+            hit = re.search(r'"?([^"]*?)[\\/]run\.py"?', _win_get() or "")
+            return Path(hit.group(1)) if hit else None
+        else:
+            return None
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            return Path(line[len(prefix):].strip().replace("%%", "%"))
+    return None
+
+
+def _entry_moved(m):
+    """True only when the folder the startup entry points at no longer holds the app: it
+    was moved or deleted. Another copy that is still there (a second download, a test or
+    demo copy, a checkout) owns the entry, and its settings must not be replaced."""
+    root = _entry_root(m)
+    if root is None:
+        return False
+    try:
+        if root.resolve() == config.ROOT.resolve():
+            return False  # the entry is ours; only its settings differ: leave them
+    except OSError:
+        pass
+    return not (root / "run.py").exists()
+
+
 def repair():
     """The app folder is portable: if it moved since the switch was turned on, point the
-    startup entry at the new location. A test or scratch copy never does: its settings
-    (data folder, port) would replace yours."""
+    startup entry at the new location. Only then: a copy started from somewhere else while
+    the entry's folder still exists (a demo, a test, a second download) never takes it over,
+    or its settings (data folder, port, fake servers) would replace yours."""
     if hands_off():
         return
     try:
         st = status()
-        if st["enabled"] and not st["path_ok"]:
+        if st["enabled"] and not st["path_ok"] and _entry_moved(st["method"]):
             m = st["method"]
             if m == "systemd":
                 _unit_path().write_text(_unit_text())

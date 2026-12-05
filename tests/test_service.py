@@ -247,6 +247,82 @@ class TestCopiesNeverTouchYourStartupEntry(unittest.TestCase):
         finally:
             importlib.reload(service)
 
+    def test_another_copy_never_takes_the_entry_over(self):
+        """5 Dec: a demo started from a worktree (own data folder, fake Blizzard servers, no
+        WOWGOLD_TESTING) "repaired" the real unit to start that worktree, which was deleted
+        later, so the service didn't come back. Only a folder that's gone counts as moved."""
+        import importlib
+        from wowgold import service
+        installed = self.tmp / "installed app"
+        installed.mkdir()
+        (installed / "run.py").write_text("")
+        theirs = (f"[Service]\nWorkingDirectory={installed}\n"
+                  f'ExecStart="/usr/bin/python3" "{installed}/run.py" "--background"\n')
+        self.unit.write_text(theirs)
+        env = {k: v for k, v in self.env.items() if k != "WOWGOLD_TESTING"}
+        env.update(WOWGOLD_DATA_DIR=str(self.tmp / "demo-data"), WOWGOLD_API_BASE="http://127.0.0.1:39799")
+        try:
+            with mock.patch.dict(os.environ, env, clear=True):
+                svc = importlib.reload(service)
+                self.assertFalse(svc.hands_off())
+                self.assertFalse(svc.status()["path_ok"])  # it does differ from this copy
+                svc.repair()
+                self.assertEqual(self.unit.read_text(), theirs)
+                # same folder as the entry, other settings (a scratch data folder): still theirs
+                ours = theirs.replace(str(installed), str(svc.config.ROOT))
+                self.unit.write_text(ours)
+                svc.repair()
+                self.assertEqual(self.unit.read_text(), ours)
+                # the installed folder really moved (or was deleted): now it's repointed here
+                self.unit.write_text(theirs)
+                shutil.rmtree(installed)
+                svc.repair()
+                self.assertIn(f"WorkingDirectory={svc.config.ROOT}\n", self.unit.read_text())
+                self.assertIn("daemon-reload", (self.tmp / "calls.log").read_text())
+        finally:
+            importlib.reload(service)
+
+    def test_entry_folder_read_back_for_every_method(self):
+        from wowgold import service as svc
+        with mock.patch.object(svc, "_win_get", return_value='"C:\\Games\\WoW Gold\\python\\pythonw.exe" '
+                                                            '"C:\\Games\\WoW Gold\\run.py" --background'):
+            self.assertEqual(str(svc._entry_root("windows-startup")).replace("\\", "/"), "C:/Games/WoW Gold")
+        with mock.patch.object(svc, "_win_get", return_value=None):
+            self.assertIsNone(svc._entry_root("windows-startup"))
+        desk = self.tmp / "e.desktop"
+        desk.write_text("[Desktop Entry]\nExec=x\nPath=/opt/wow gold\n")
+        with mock.patch.object(svc, "_desktop_path", return_value=desk):
+            self.assertEqual(svc._entry_root("xdg-autostart"), Path("/opt/wow gold"))
+        unit = self.tmp / "u.service"
+        unit.write_text("[Service]\nWorkingDirectory=/a/100%%/app\n")
+        with mock.patch.object(svc, "_unit_path", return_value=unit):
+            self.assertEqual(svc._entry_root("systemd"), Path("/a/100%/app"))
+            self.assertTrue(svc._entry_moved("systemd"))  # nothing at /a/100%/app
+        with mock.patch.object(svc, "_unit_path", return_value=self.tmp / "missing.service"):
+            self.assertIsNone(svc._entry_root("systemd"))
+            self.assertFalse(svc._entry_moved("systemd"))  # can't tell: leave it
+
+    def test_demo_is_a_hands_off_copy(self):
+        """tools/demo.py: the background switch refuses, the WoW folder isn't found, the real
+        data folder is refused."""
+        import importlib
+        sys.path.insert(0, str(ROOT / "tools"))
+        import demo
+        from wowgold import addon, config, service
+        env = {k: v for k, v in self.env.items() if k != "WOWGOLD_SYSTEMCTL"}
+        env.update(demo.demo_env(str(self.tmp / "demo")))
+        try:
+            with mock.patch.dict(os.environ, env, clear=True):
+                svc = importlib.reload(service)
+                self.assertTrue(svc.hands_off())
+                svc.repair()
+                self.assertRaises(RuntimeError, svc.enable)
+                self.assertEqual(self.unit.read_text(), self.original)
+                self.assertEqual(addon.candidates(), [])
+                self.assertRaises(RuntimeError, config.guard, ROOT / "data" / "config.json")
+        finally:
+            importlib.reload(service)
+
     def test_a_test_copy_started_in_the_background_leaves_it_alone(self):
         port = free_port()
         env = dict(self.env, WOWGOLD_DATA_DIR=str(self.tmp / "data"), WOWGOLD_PORT=str(port),

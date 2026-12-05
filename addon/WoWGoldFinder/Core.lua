@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 ns = ns or {}
 ns.name = ADDON or "WoWGoldFinder"
-ns.version = "1.11.0"
+ns.version = "1.11.1"
 
 local floor, max, min = math.floor, math.max, math.min
 
@@ -313,7 +313,11 @@ end
 function ns.TaskScore(t, mode, ctx)
   local expected = ns.Expected(t)
   local play = t.play or 5
-  if t.map and ctx and ctx.map and t.map ~= ctx.map then play = play + ZONE_TRAVEL end
+  if t.map and ctx and ctx.map and t.map ~= ctx.map then
+    -- the way there from where you are (flight paths, boats), else a flat guess
+    local wp = t.waypoints and t.waypoints[1]
+    play = play + (ctx.travel and ctx.travel(t.map, wp and wp[1] or 500, wp and wp[2] or 500) or ZONE_TRAVEL)
+  end
   if mode == "gold" then
     local need = (t.cost or 0) + (t.dep or 0)
     if need <= 0 then return nil end
@@ -570,6 +574,379 @@ function ns.Unchunk(buffer, chunk)
   for k = 1, n do parts[k] = buffer[k]; buffer[k] = nil end
   buffer.n = nil
   return table.concat(parts)
+end
+
+-------------------------------------------------------------------------------
+-- zones, mailboxes, quest text (forever-db, through the app)
+-------------------------------------------------------------------------------
+-- a zone for you: "contested" (both factions' land: the other faction can attack you on a PvP
+-- ruleset), "Alliance land" / "Horde land" (the other faction's: its guards attack you), or nil
+function ns.ZoneFlag(map)
+  local z = map and ((ns.Data() or {}).zinfo or {})[map]
+  if not z or not z.f then return nil end
+  if z.f == "C" then return "contested" end
+  local mine = UnitFactionGroup and ns.Plain(UnitFactionGroup("player"))
+  mine = (mine == "Alliance" and "A") or (mine == "Horde" and "H") or nil
+  if mine and z.f ~= mine then return z.f == "A" and "Alliance land" or "Horde land" end
+  return nil
+end
+
+-- the flag as coloured text to put after a zone's name ("" for none)
+function ns.ZoneFlagText(map)
+  local f = ns.ZoneFlag(map)
+  if not f then return "" end
+  return f == "contested" and " |cffff9933(contested)|r" or (" |cffff4040(" .. f .. ")|r")
+end
+
+-- zones whose level range holds a level, the ones it's most in the middle of first:
+-- {map, name, lo, hi, flag}
+function ns.ZonesForLevel(level, limit)
+  local out = {}
+  for map, z in pairs((ns.Data() or {}).zinfo or {}) do
+    if z.lo and z.hi and z.name and z.lo <= level and level <= z.hi then
+      out[#out + 1] = { map = map, name = z.name, lo = z.lo, hi = z.hi, flag = ns.ZoneFlag(map) }
+    end
+  end
+  table.sort(out, function(a, b)
+    local da, db = math.abs((a.lo + a.hi) / 2 - level), math.abs((b.lo + b.hi) / 2 - level)
+    if da ~= db then return da < db end
+    return a.name < b.name
+  end)
+  for i = #out, (limit or 6) + 1, -1 do out[i] = nil end
+  return out
+end
+
+-- "Zones for level 37: Stranglethorn Vale 30-45, ..." (contested ones orange, the other faction's red)
+function ns.ZonesForLevelText(level, limit)
+  local parts = {}
+  for _, z in ipairs(ns.ZonesForLevel(level, limit)) do
+    local c = z.flag == "contested" and "|cffff9933" or (z.flag and "|cffff4040") or "|cffffffff"
+    parts[#parts + 1] = string.format("%s%s|r %d-%d", c, z.name, z.lo, z.hi)
+  end
+  if #parts == 0 then return nil end
+  return string.format("Zones for level %d: %s", level, table.concat(parts, ", "))
+end
+
+local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+
+-- quest text for you: $N your name, $C your class, $R your race, $Gmale:female; by your gender
+-- (both when unknown), $B a space
+function ns.QuestText(text)
+  if type(text) ~= "string" then return text end
+  local name = UnitName and ns.Plain(UnitName("player")) or nil
+  local cls = UnitClass and ns.Plain(UnitClass("player")) or nil
+  local race = UnitRace and ns.Plain(UnitRace("player")) or nil
+  local sex = UnitSex and ns.Plain(UnitSex("player")) or nil  -- 2 male, 3 female
+  text = text:gsub("%$[Bb]", " ")
+  text = text:gsub("%$[Gg]%s*([^:;]*):([^;]*);", function(m, f)
+    if sex == 3 then return trim(f) end
+    if sex == 2 then return trim(m) end
+    return trim(m) .. "/" .. trim(f)
+  end)
+  text = text:gsub("%$[Nn]", function() return type(name) == "string" and name or "you" end)
+  text = text:gsub("%$[Cc]", function() return type(cls) == "string" and cls:lower() or "adventurer" end)
+  text = text:gsub("%$[Rr]", function() return type(race) == "string" and race or "adventurer" end)
+  return trim((text:gsub("%s+", " ")))
+end
+
+-- are you on a quest (in your quest log)?
+function ns.OnQuest(id)
+  if not id then return false end
+  if C_QuestLog and C_QuestLog.IsOnQuest then
+    local ok, on = pcall(C_QuestLog.IsOnQuest, id)
+    if ok then return ns.Plain(on) == true end
+  end
+  if GetQuestLogIndexByID then
+    local ok, i = pcall(GetQuestLogIndexByID, id)
+    i = ok and ns.Plain(i) or nil
+    return type(i) == "number" and i > 0
+  end
+  return false
+end
+
+-- the mailbox nearest to you, in your faction's or a neutral town (the app leaves the other
+-- faction's out): map, x, y (0-1000), yards as the crow flies (nil when only the map is known)
+function ns.NearestMailbox()
+  local list = (ns.Data() or {}).mailboxes or {}
+  if #list == 0 then return nil end
+  local cont, wx, wy
+  if ns.PlayerWorld then cont, wx, wy = ns.PlayerWorld() end
+  local best, bd
+  if cont then
+    for _, m in ipairs(list) do
+      if tostring(m[4]) == cont and m[5] and m[6] then
+        local d = (m[5] - wx) ^ 2 + (m[6] - wy) ^ 2
+        if not bd or d < bd then best, bd = m, d end
+      end
+    end
+    if best then return best[1], best[2], best[3], floor(math.sqrt(bd) + 0.5) end
+  end
+  -- no world position (the route network isn't loaded): a mailbox on the same map
+  local map, _, px, py = nil, nil, nil, nil
+  if ns.Where then map, _, px, py = ns.Where() end
+  if not map or not px then return nil end
+  for _, m in ipairs(list) do
+    if m[1] == map then
+      local d = (m[2] - px * 1000) ^ 2 + (m[3] - py * 1000) ^ 2
+      if not bd or d < bd then best, bd = m, d end
+    end
+  end
+  if best then return best[1], best[2], best[3], nil end
+  return nil
+end
+
+-- pin a mailbox ({map, x, y, yards} from the app, or the one nearest you) on your map
+function ns.PinMailbox(mb)
+  local map, x, y, yards
+  if mb then map, x, y, yards = mb[1], mb[2], mb[3], mb[4] else map, x, y, yards = ns.NearestMailbox() end
+  if not map or not ns.PinPlace then
+    ns.Print("No mailbox known near here (the app sends them with its data: /reload after it updates).")
+    return false
+  end
+  ns.PinPlace(map, x, y, "Mailbox")
+  local z = ((ns.Data() or {}).zinfo or {})[map]
+  ns.Print(string.format("Pinned a mailbox in %s (%.0f, %.0f)%s.", z and z.name or "this zone", x / 10, y / 10,
+    yards and string.format(", about %d yards from %s as the crow flies", yards, mb and "the loop" or "you") or ""))
+  return true
+end
+
+-------------------------------------------------------------------------------
+-- travel times: walking (mounted from level 40), your faction's flight paths, boats and
+-- zeppelins. The same sums as the app's travel.py, from the same numbers (Data.lua: travel).
+-- World yards: x runs north, y runs west; map positions 0-1000.
+-------------------------------------------------------------------------------
+local RIDES = { fly = true, boat = true, zeppelin = true }
+
+-- the travel table, when it's for your faction (an alt of the other faction gets none: never
+-- the wrong faction's flight masters)
+function ns.TravelData(faction)
+  local d = WoWGoldFinderData
+  local t = d and d.travel
+  if type(t) ~= "table" or type(t.nodes) ~= "table" or type(t.links) ~= "table" or type(t.bounds) ~= "table" then return nil end
+  faction = faction or (UnitFactionGroup and ns.Plain(UnitFactionGroup("player")))
+  if faction and t.faction and string.lower(faction) ~= t.faction then return nil end
+  return t
+end
+
+-- a map position (0-1000) -> {cont, x, y} in world yards
+function ns.WorldPoint(map, x, y, t)
+  t = t or ns.TravelData()
+  local b = t and t.bounds[map]
+  if not b or not x or not y then return nil end
+  return { cont = b[1], x = b[4] - y / 1000 * (b[4] - b[2]), y = b[5] - x / 1000 * (b[5] - b[3]) }
+end
+
+-- a world point -> map, x, y (0-1000) on the smallest map holding it
+function ns.MapPoint(p, t)
+  t = t or ns.TravelData()
+  if not t or not p then return nil end
+  local best, area
+  for map, b in pairs(t.bounds) do
+    if b[1] == p.cont and p.x >= b[2] and p.x <= b[4] and p.y >= b[3] and p.y <= b[5] then
+      local a = (b[4] - b[2]) * (b[5] - b[3])
+      if not best or a < area then best, area = map, a end
+    end
+  end
+  if not best then return nil end
+  local b = t.bounds[best]
+  return best, (b[5] - p.y) / (b[5] - b[3]) * 1000, (b[4] - p.x) / (b[4] - b[2]) * 1000
+end
+
+local netCache = {}
+-- the usable network: flight masters you know (once you've opened a flight map on that continent)
+-- and docks, with the walking time between every two of them
+local function network(t, speed, known)
+  local key = tostring(speed) .. ":" .. tostring(ns.flightsVersion or 0)
+  local c = netCache[t]
+  if c and c.key == key and c.known == known then return c end
+  local seen = {}
+  for _, n in ipairs(t.nodes) do
+    if n[5] == "fly" and known and known[n[1]] ~= nil then seen[n[2]] = true end
+  end
+  local nodes, idx = {}, {}
+  for i, n in ipairs(t.nodes) do
+    if not (n[5] == "fly" and seen[n[2]] and not known[n[1]]) then
+      nodes[#nodes + 1] = { name = n[1], cont = n[2], x = n[3], y = n[4], kind = n[5] }
+      idx[i] = #nodes
+    end
+  end
+  local links = {}
+  for i = 1, #nodes do links[i] = {} end
+  for _, l in ipairs(t.links) do
+    local a, b = idx[l[1]], idx[l[2]]
+    if a and b then links[a][#links[a] + 1] = { b, l[3], l[4], l[5], l[6] } end
+  end
+  c = { key = key, known = known, nodes = nodes, links = links, speed = speed, detour = t.detour or 1.3 }
+  netCache[t] = c
+  return c
+end
+
+local function walkS(net, a, b)
+  if a.cont ~= b.cont then return nil end
+  return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) * net.detour / net.speed
+end
+
+-- every flight master and dock: seconds from `from` and how you got there (one search, any
+-- number of trips from it: ns.TravelTrip). level: walking or mounted; known: {[flight master]
+-- = true/false} from your flight maps
+function ns.TravelReach(from, level, known, t)
+  t = t or ns.TravelData()
+  if not t or not from then return nil end
+  local speed = (level or 0) >= (t.mount_level or 40) and (t.mount or 11.2) or (t.walk or 7)
+  local net = network(t, speed, known)
+  local nodes, n = net.nodes, #net.nodes
+  local dist, prev, done = {}, {}, {}
+  for i = 1, n do
+    local w = walkS(net, from, nodes[i])
+    dist[i] = w or math.huge
+    if w then prev[i] = { "walk" } end
+  end
+  for _ = 1, n do
+    local k, best = nil, math.huge
+    for i = 1, n do if not done[i] and dist[i] < best then k, best = i, dist[i] end end
+    if not k then break end
+    done[k] = true
+    for _, l in ipairs(net.links[k]) do
+      local j = l[1]
+      if best + l[2] < dist[j] then dist[j], prev[j] = best + l[2], { l[3], k, l[4], l[5] } end
+    end
+    local a = nodes[k]
+    for j = 1, n do
+      if not done[j] then
+        local w = walkS(net, a, nodes[j])
+        if w and best + w < dist[j] then dist[j], prev[j] = best + w, { "walk", k } end
+      end
+    end
+  end
+  return { from = from, net = net, dist = dist, prev = prev }
+end
+
+-- the fastest way to a world point -> {s = seconds, legs = {{do, from, to, s, ride, wait, at, dest}}}
+-- (at / dest: where the leg starts and ends), or nil (no way you can take)
+function ns.TravelTrip(r, to)
+  if not r or not to then return nil end
+  local net, dist, prev, from = r.net, r.dist, r.prev, r.from
+  local nodes = net.nodes
+  local best, via = walkS(net, from, to), nil
+  for i = 1, #nodes do
+    if dist[i] < math.huge and nodes[i].cont == to.cont then
+      local s = dist[i] + walkS(net, nodes[i], to)
+      if not best or s < best - 1e-9 then best, via = s, i end
+    end
+  end
+  if not best then return nil end
+  local legs, k = {}, via
+  local tail = via and walkS(net, nodes[via], to) or best
+  while k do
+    local p = prev[k]
+    if p[1] == "walk" then
+      table.insert(legs, 1, { ["do"] = "walk", to = nodes[k].name, s = dist[k] - (p[2] and dist[p[2]] or 0),
+        at = p[2] and nodes[p[2]] or from, dest = nodes[k] })
+      k = p[2]
+    else
+      local j = p[2]
+      table.insert(legs, 1, { ["do"] = p[1], from = nodes[j].name, to = nodes[k].name, s = dist[k] - dist[j],
+        ride = p[3], wait = p[4], at = nodes[j], dest = nodes[k] })
+      k = j
+    end
+  end
+  legs[#legs + 1] = { ["do"] = "walk", s = tail, at = via and nodes[via] or from, dest = to }
+  -- chained flights are one flight, walks next to each other one walk, tiny walks go
+  local out = {}
+  for _, leg in ipairs(legs) do
+    local last = out[#out]
+    if last and last["do"] == leg["do"] and (leg["do"] == "walk" or leg["do"] == "fly") then
+      last.to, last.s, last.dest = leg.to, last.s + leg.s, leg.dest
+      if leg["do"] == "fly" then last.ride = last.ride + leg.ride end
+    else
+      local copy = {}
+      for kk, v in pairs(leg) do copy[kk] = v end
+      out[#out + 1] = copy
+    end
+  end
+  local final = {}
+  for i, leg in ipairs(out) do
+    if leg["do"] ~= "walk" or leg.s >= 1 or i == #out then final[#final + 1] = leg end
+  end
+  return { s = best, legs = final }
+end
+
+function ns.TravelPlan(from, to, level, known, t)
+  return ns.TravelTrip(ns.TravelReach(from, level, known, t), to)
+end
+
+-- the search from where you are, kept a few seconds (tooltips and lists ask for many places)
+local hereReach, hereKey, hereAt = nil, nil, 0
+local function reachHere(t)
+  if not ns.Where then return nil end
+  local here, _zone, px, py = ns.Where()
+  if not here or not px then return nil end
+  local level = ns.Plain(UnitLevel and UnitLevel("player"))
+  local key = string.format("%s:%d:%d:%s:%s:%s", tostring(here), floor(px * 200), floor(py * 200), tostring(level),
+    tostring(ns.flightsVersion or 0), tostring(t))
+  local now = GetTime and GetTime() or time()
+  if key ~= hereKey or now - hereAt > 10 then
+    hereReach = ns.TravelReach(ns.WorldPoint(here, px * 1000, py * 1000, t), level, ns.Char and (ns.Char() or {}).flights, t)
+    hereKey, hereAt = key, now
+  end
+  return hereReach
+end
+
+-- the way from where you are to a map position (0-1000), or nil
+function ns.TravelFromHere(map, x, y)
+  local t = ns.TravelData()
+  if not t or not map or not x then return nil end
+  return ns.TravelTrip(reachHere(t), ns.WorldPoint(map, x, y, t))
+end
+
+-- minutes from where you are to a map position (nil when the game or the data can't tell)
+function ns.TravelMinutes(map, x, y)
+  local plan = ns.TravelFromHere(map, x, y)
+  return plan and plan.s / 60 or nil
+end
+
+-- "Getting there: about 12 min - fly Orgrimmar -> Crossroads (an estimate)", or nil
+function ns.TravelTip(map, x, y)
+  local plan = ns.TravelFromHere(map, x or 500, y or 500)
+  if not plan then return nil end
+  local via = ns.TravelVia(plan)
+  return string.format("Getting there: about %s%s (an estimate)", ns.Minutes(plan.s / 60), via ~= "" and (" - " .. via) or "")
+end
+
+-- minutes to a place from where you are, worked out once per place for a refresh of the Plan
+function ns.TravelTo()
+  local memo = {}
+  return function(map, x, y)
+    local k = map .. ":" .. floor(x / 50) .. ":" .. floor(y / 50)
+    if memo[k] == nil then memo[k] = ns.TravelMinutes(map, x, y) or false end
+    return memo[k] or nil
+  end
+end
+
+local function short(name) return (name or "?"):match("^[^,]*") end
+
+-- "Fly from Orgrimmar to Gadgetzan (about 5 min)" / "Take the zeppelin from Orgrimmar to Grom'gol
+-- (about 2 min, plus up to 5 min waiting)" (the app's travel.steps_text)
+function ns.TravelStepText(leg)
+  local ride = max(1, floor((leg.ride or leg.s or 0) / 60 + 0.5))
+  if leg["do"] == "fly" then
+    return string.format("Fly from %s to %s (about %d min)", short(leg.from), short(leg.to), ride)
+  elseif leg["do"] == "walk" then
+    return string.format("Walk %s(about %d min)", leg.to and ("to " .. leg.to .. " ") or "there ", max(1, floor(leg.s / 60 + 0.5)))
+  end
+  return string.format("Take the %s from %s to %s (about %d min, plus up to %d min waiting)", leg["do"], short(leg.from),
+    short(leg.to), ride, max(1, floor(2 * (leg.wait or 0) / 60 + 0.5)))
+end
+
+-- "fly Orgrimmar -> Gadgetzan" for the rides of a plan ("" when you just walk)
+function ns.TravelVia(plan)
+  local parts = {}
+  for _, leg in ipairs(plan and plan.legs or {}) do
+    if RIDES[leg["do"]] then
+      parts[#parts + 1] = string.format("%s %s -> %s", leg["do"], (leg.from or "?"):match("^[^,]*"), (leg.to or "?"):match("^[^,]*"))
+    end
+  end
+  return table.concat(parts, ", ")
 end
 
 return ns

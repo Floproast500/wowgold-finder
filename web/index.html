@@ -192,6 +192,11 @@
       <div class="table-wrap deal-table" id="crates-table" hidden></div>
       <div class="table-wrap deal-table" id="writs-table" hidden></div>
     </section>
+    <section class="section" id="containers-card" hidden>
+      <div class="section-head"><h3>Clams, trunks and lockboxes: open or sell</h3><button class="info" popovertarget="pop-containers" aria-label="About: containers"></button><span class="section-meta" id="containers-meta"></span></div>
+      <div class="table-wrap" id="containers-table"></div>
+      <div popover id="pop-containers" class="info-pop"><h4>Open or sell</h4><p>What a container holds on average (the 1.12 loot tables, or WoW: Forever's own records once 20 or more have been opened; each item at what buyers pay here after the cut, or a vendor's price) against what the container itself sells for. Estimates: contents are random.</p></div>
+    </section>
     <div popover id="pop-deal-flips" class="info-pop"><h4>Flips</h4><p>Items with listings priced well under the rest of the market. Buy the cheap ones (up to "Buy up to"), then relist just under the next price. "Relist at" is what buyers have actually paid when it says "sales".</p><p>Rows marked "likely gone" are listed last: listings that cheap usually sell within the hour, so they may be gone by the time you look.</p></div>
     <div popover id="pop-deal-cross" class="info-pop"><h4>Cross-AH</h4><p>Price gaps between your faction's auction house and the neutral Blackwater auction house (Booty Bay, Gadgetzan, Everlook). Buy on one, carry it over, sell on the other. Profit is after the selling house's cut; Blackwater's deposits are 5 times the faction rate.</p></div>
     <div popover id="pop-deal-vendor" class="info-pop"><h4>Sell to vendor</h4><p>Listings cheaper than what a vendor pays for the item. Buy, then sell to any vendor: no risk, no auction house cut. These get bought fast, so check often.</p></div>
@@ -244,7 +249,10 @@
       <div id="trainers"></div>
     </section>
     <section class="section" id="skin-card" hidden><div class="section-head"><h3>Skinning</h3></div><div class="table-wrap" id="skinning-table"></div></section>
-    <section class="section" id="fish-card" hidden><div class="section-head"><h3>Fishing</h3></div><div class="table-wrap" id="fishing-table"></div></section>
+    <section class="section" id="fish-card" hidden><div class="section-head"><h3>Fishing</h3></div><div class="table-wrap" id="fishing-table"></div>
+      <div class="section-head" id="pools-head" hidden><h4>Fishing pools (schools, wreckage): loops</h4><button class="info" popovertarget="pop-pools" aria-label="About: fishing pools"></button></div><div class="table-wrap" id="pools-table"></div>
+      <div popover id="pop-pools" class="info-pop"><h4>Fishing pools</h4><p id="pools-note"></p></div>
+    </section>
   </section>
 
   <!-- FARMING -->
@@ -253,6 +261,7 @@
     <div popover id="pop-farming" class="info-pop"><h4>Farming</h4><p>The creatures around your level worth the most gold or XP an hour: what a kill drops (WoW: Forever kill recordings, else the 1.12 databases), how long a kill takes (measured by the addon once you've fought 10), and a loop through their densest spawns.</p><p><b>XP quests</b> lists the quests worth the most XP at your level.</p><p>The track button sends a creature or quest giver to the addon, which shows the way after its next sync (<code>/reload</code>).</p></div>
     <div class="toolbar">
       <div class="seg" data-opt="farmMode"><button data-v="gold" class="on">Gold / hour</button><button data-v="xp">XP / hour</button><button data-v="quests">XP quests</button></div>
+      <div class="seg" data-opt="questSort" id="quest-sort" hidden title="Gold: money plus the reward items (an estimate)"><button data-v="xp" class="on">Most XP</button><button data-v="gold">Most gold</button></div>
       <div class="toolbar-group"><span class="seg-label">At level</span><input id="farm-level" type="number" min="1" max="80" class="num-input"></div>
     </div>
     <div class="context-line"><span id="farming-meta"></span><span id="farming-meta-info"></span></div>

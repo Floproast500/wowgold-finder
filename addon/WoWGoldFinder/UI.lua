@@ -712,11 +712,13 @@ SlashCmdList.WOWGOLDFINDER = function(msg)
     local arg = msg:gsub("^chart%s*", "")
     local id = tonumber(arg:match("item:(%d+)") or arg:match("^(%d+)$") or "")
     if id and ns.OpenChart then ns.OpenChart(ns.ChartKey(id)) else ns.Print("/wgf chart <item id or shift-clicked link>, or Alt-click any item.") end
+  elseif msg == "mail" or msg == "mailbox" then
+    if ns.PinMailbox then ns.PinMailbox() end
   elseif msg == "sync" then
     ns.Print("saving for the app...")
     ReloadUI()
   else
     ns.Print("/wgf (window), /wgf quests, /wgf gather, /wgf enemies, /wgf party, /wgf chart <item>, /wgf ah (AH panel on/off), "
-      .. "/wgf tooltip, /wgf minimap, /wgf sync (save + reload). Alt-click any item: its price chart.")
+      .. "/wgf tooltip, /wgf minimap, /wgf mail (pin the nearest mailbox), /wgf sync (save + reload). Alt-click any item: its price chart.")
   end
 end

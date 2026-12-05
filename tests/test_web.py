@@ -557,7 +557,7 @@ class WebHelpers(unittest.TestCase):
                   "rows": [{"id": 9, "name": "Kill boars", "level": 37, "min_level": 30, "xp": 2000, "xp_full": 2000,
                             "giver": {"npc": 5, "name": "Grunt", "zone": "Z", "x": 100, "y": 200}}]}
         names = KIT + FORMAT + TABLE + ("function addonHeard", "function xpStateText", "function xpInfo", "function trackButton",
-                                        "function farmEmpty", "function dropsText", "function hoursText", "function loadFarming")
+                                        "function farmEmpty", "function dropsText", "function hoursText", "function tripCols", "function zoneFlag", "function mailText", "mapPos", "function questStopsText", "function questDetail", "function loadFarming")
         out = self.js(names,
                       "out.never = xpStateText({ level: 37 });"
                       "\nstate.status.addon = { imported_at: 1, saved_at: 1 }; out.heard = xpStateText({ level: 37 });"

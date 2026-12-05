@@ -1,6 +1,6 @@
 'use strict';
 /* WoW Gold Finder UI - vanilla JS, talks to the local Python server at /api/*. */
-const UI_VERSION = '1.11.0'; // keep in step with wowgold/version.py VERSION
+const UI_VERSION = '1.11.1'; // keep in step with wowgold/version.py VERSION
 const TZ = new Date().getTimezoneOffset(); // minutes; sent so time-of-day stats use your local time
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -22,7 +22,7 @@ const state = {
   drawer: null,
   creature: null,
   showUnproven: false,
-  opts: { planMode: 'gold', party: '0', farmMode: 'gold', deal: 'flips', craftView: 'now' },
+  opts: { planMode: 'gold', party: '0', farmMode: 'gold', questSort: 'xp', deal: 'flips', craftView: 'now' },
 };
 
 function store(key, val) {
@@ -392,12 +392,19 @@ function renderStatus() {
       ${st.houses.other ? houseRow(esc(houseName('other')), st.houses.other) : ''}
       <tr><td>Items cached</td><td colspan="2">${num(st.items_cached)}</td></tr>
       <tr><td>Recipe skill data</td><td colspan="2">${thr ? `client build ${esc(thr.version)} (${num(thr.rows)} rows)` : 'not loaded'}</td></tr>
+      <tr><td>Community game data (forever-db)</td><td colspan="2">${fdbText(st.foreverdb)}</td></tr>
       <tr><td>Auto refresh</td><td colspan="2">${st.refresh_minutes ? `checks about a minute after Blizzard publishes each auction house (and at least every ${st.refresh_minutes} min)${st.next_check_at ? `; next check ${fmtTime(st.next_check_at)}` : ''}` : 'off'}</td></tr>
       <tr><td>Blizzard access token</td><td colspan="2">${st.token ? `renewed automatically ${ago(st.token.issued_at)}, valid until ${new Date(st.token.expires_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : 'requested on the next download'}</td></tr>
     </tbody></table></div>`;
 
   if (!state.formFilled) fillProfile(p);
   renderProfessionOptions();
+}
+
+// which forever-db build the app has (nodes, creatures, quests) and when it was downloaded
+function fdbText(f) {
+  if (!f || !f.fetched_at) return 'not downloaded yet (comes with the next refresh)';
+  return `${f.build ? `build ${esc(f.build)}${f.hash ? ` <span class="muted small">${esc(f.hash)}</span>` : ''} · ` : ''}downloaded ${ago(f.fetched_at)}`;
 }
 
 /* ---------- alerts ---------- */
@@ -464,7 +471,7 @@ const SUB_CARDS = {
   plan: ['#plan-summary', '#plan-foot', '#shopping-card', '#plan-left-out'],
   crafting: ['#craft-below', '#craft-train'],
   gathering: ['#gather-more', '#gather-train', '#skin-card', '#fish-card'],
-  deals: ['#deals-extra'],
+  deals: ['#deals-extra', '#containers-card'],
   patterns: ['#hour-card'],
 };
 // counts and notes that describe the data on screen: emptied while it's loading, failed or filtered away
@@ -758,7 +765,7 @@ async function loadGathering(force) {
   $('#gathering-notes').innerHTML = `<p>Estimates, best used to compare zones: ${Math.round(a.node_competition * 100)}% of nodes taken by other players, travelling at ${a.speed_yards_per_sec} yards a second, ${a.gather_seconds}s per node, ${a.kill_rate} kills an hour, ${a.casts_per_hour} casts an hour (change these in My Character → Assumptions).</p><p>Node locations and zones: forever-db community data (GPL-3.0); yields: Classic loot tables and community reports.</p>`;
   $('#routes-legend').innerHTML = `<p>${colorDot('orange')}always, ${colorDot('yellow')}usually, ${colorDot('green')}sometimes, ${colorDot('grey')}never gives a skill point.</p>`;
   table('routes', d.routes, [
-    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? badge('active', `${icon('pin')}you are here`) : ''}<span class="sub">${esc(r.professions.join(' & '))}</span>` },
+    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? badge('active', `${icon('pin')}you are here`) : ''}${zoneFlag(r.zone_flag)}<span class="sub">${esc(r.professions.join(' & '))}${r.zone_levels ? ` · levels ${r.zone_levels[0]}–${r.zone_levels[1]}` : ''}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimated: nodes found per hour × what they sell for (after the cut, capped by demand)', fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'nodes_h', label: 'Nodes / hour', minor: true, num: true, fmt: (r) => num(r.nodes_h) },
     { k: 'value_node', label: 'Per node', minor: true, num: true, fmt: (r) => money(r.value_node) },
@@ -766,6 +773,7 @@ async function loadGathering(force) {
     { k: 'skill', label: 'Skill-ups / hour', num: true, minor: true, fmt: (r) => Object.entries(r.skillups_h).map(([k, v]) => `${num(v)} <span class="muted small">${esc(k)}</span>`).join('<br>') || '—', sortVal: (r) => Object.values(r.skillups_h).reduce((x, y) => x + y, 0) },
     { k: 'loop_minutes', label: 'Loop', num: true, minor: true, fmt: (r) => `${r.loop_minutes} min <span class="muted small">${num(r.loop_yards)} yd</span>` },
     { k: 'proven_share', label: 'Proven prices', num: true, minor: true, fmt: (r) => pct(r.proven_share, false) },
+    ...tripCols(d.routes),
   ], {
     rowId: (r) => r.map_id + r.professions.join(), defaultSort: { k: 'gold_h', asc: false },
     empty: notes.length ? `<div>${notes.join('')}</div>` : 'No routes yet for your professions and skill.',
@@ -773,7 +781,8 @@ async function loadGathering(force) {
       <table class="reagents"><thead><tr><th>You get</th><th class="num">Per hour</th><th class="num">Each</th><th class="num">Gold / hour</th></tr></thead><tbody>
       ${r.items.map((i) => `<tr><td>${itemCell({ key: String(i.item_id), name: i.name, quality: 'COMMON' })}${i.proven ? '' : badge('unproven', 'unproven')}${i.demand_capped ? badge('warn', 'more than sells', 'More than the market buys in a few days: the extra is valued at vendor price') : ''}</td><td class="num">${num(i.units_h, 1)}</td><td class="num">${money(i.unit_value)}</td><td class="num">${money(i.value_h)}</td></tr>`).join('')}
       </tbody></table>
-      <p class="small">${r.mix.map((x) => `${colorDot(x.color)}${esc(x.node)} (skill ${x.skill}, ${money(x.value_node)} per node, ${num(x.spawns, 1)} spots on the loop)`).join(' · ')}</p></div></div>`,
+      <p class="small">${r.mix.map((x) => `${colorDot(x.color)}${esc(x.node)} (skill ${x.skill}, ${money(x.value_node)} per node, ${num(x.spawns, 1)} spots on the loop)`).join(' · ')}</p>
+      ${r.mailbox ? `<p class="small">Nearest ${mailText(r.mailbox)} <span class="muted">(to mail home what you've gathered)</span></p>` : ''}</div></div>`,
   });
   $('#gather-more').hidden = false;
   $('#leveling').innerHTML = Object.entries(d.leveling).map(([prof, rows]) => `<h4>${esc(prof)}</h4>${rows.length ? `<ol class="small">${rows.slice(0, 5).map((x) => `<li><b>${esc(x.zone)}</b>: ~${num(x.skillups_h)} skill-ups an hour, ${money(x.gold_h)}/h</li>`).join('')}</ol>` : '<p class="muted small">Nothing gives skill-ups at your level here.</p>'}`).join('') || '<p class="muted small">No gathering professions.</p>';
@@ -783,18 +792,38 @@ async function loadGathering(force) {
   $('#trainers').innerHTML = train;
   $('#skin-card').hidden = !d.skinning.length;
   table('skinning', d.skinning, [
-    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>` },
+    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${zoneFlag(r.zone_flag)}` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'value_skin', label: 'Per skin', num: true, fmt: (r) => money(r.value_skin) },
     { k: 'mobs', label: 'Skin these', minor: true, fmt: (r) => r.mobs.slice(0, 4).map((m) => `${colorDot(m.color)}${esc(m.name)} <span class="muted small">level ${m.level}</span>`).join('<br>'), sortVal: (r) => r.mobs.length },
+    ...tripCols(d.skinning),
   ], { rowId: (r) => r.map_id, defaultSort: { k: 'gold_h', asc: false } });
   $('#fish-card').hidden = !d.fishing.length;
   table('fishing', d.fishing, [
-    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b> <span class="muted small">skill ${r.skill}</span>` },
+    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${zoneFlag(r.zone_flag)} <span class="muted small">skill ${r.skill}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'value_catch', label: 'Per catch', num: true, fmt: (r) => money(r.value_catch) },
     { k: 'catch_rate', label: 'Landed', num: true, title: "Below the zone's skill some fish get away", fmt: (r) => pct(r.catch_rate, false) },
   ], { rowId: (r) => r.zone, defaultSort: { k: 'gold_h', asc: false } });
+  const pools = d.pools || [];
+  $('#pools-head').hidden = !pools.length;
+  if (pools.length) $('#fish-card').hidden = false;
+  $('#pools-note').textContent = `Estimates: about ${a.pool_catches} catches a pool, ${Math.round((a.pool_active_share || 0) * 100)}% of the pool spots up at a time. Pool spots: forever-db.`;
+  table('pools', pools, [
+    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? badge('active', `${icon('pin')}you are here`) : ''}<span class="sub">skill ${r.skill} · ${esc(r.pools.join(', '))}</span>` },
+    { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimate: pools found per hour × catches per pool × what they sell for (after the cut, capped by demand)', fmt: (r) => `<b>~${money(r.gold_h)}</b>` },
+    { k: 'pools_h', label: 'Pools / hour', num: true, minor: true, fmt: (r) => `${num(r.pools_h)}<span class="sub">${num(r.catches_h)} catches</span>` },
+    { k: 'value_catch', label: 'Per catch', num: true, minor: true, fmt: (r) => money(r.value_catch) },
+    { k: 'catch_rate', label: 'Landed', num: true, minor: true, title: "Below the zone's skill some fish get away", fmt: (r) => pct(r.catch_rate, false) },
+    { k: 'loop_minutes', label: 'Loop', num: true, minor: true, fmt: (r) => `${r.loop_minutes} min <span class="muted small">${num(r.loop_yards)} yd</span>` },
+    ...tripCols(pools),
+  ], {
+    rowId: (r) => 'pool' + r.map_id, defaultSort: { k: 'gold_h', asc: false },
+    expand: (r) => `<div class="route-detail"><div>${routeSvg(r.waypoints)}</div><div>
+      <table class="reagents"><thead><tr><th>You get</th><th class="num">Per hour</th><th class="num">Each</th><th class="num">Gold / hour</th></tr></thead><tbody>
+      ${r.items.map((i) => `<tr><td>${itemCell({ key: String(i.item_id), name: i.name, quality: 'COMMON' })}${i.proven ? '' : badge('unproven', 'unproven')}${i.demand_capped ? badge('warn', 'more than sells', 'More than the market buys in a few days: the extra is valued at vendor price') : ''}</td><td class="num">${num(i.units_h, 1)}</td><td class="num">${money(i.unit_value)}</td><td class="num">${money(i.value_h)}</td></tr>`).join('')}
+      </tbody></table></div></div>`,
+  });
 }
 
 /* ---------- party ---------- */
@@ -913,6 +942,30 @@ function reactionText(r) {
   return '';
 }
 
+// contested zones (both factions quest there) and the other faction's land, shown, never re-ranked
+function zoneFlag(f) {
+  if (!f) return '';
+  if (f === 'contested') return badge('kind', 'contested', 'Contested zone: both factions quest here. On a PvP ruleset players of the other faction can attack you.');
+  return badge('warn', esc(f), "The other faction's zone: its guards attack you");
+}
+const mapPos = (x, y) => `${(x / 10).toFixed(0)}, ${(y / 10).toFixed(0)}`;
+// the nearest mailbox to a loop (yours or a neutral town's), as the crow flies
+function mailText(m) {
+  return m ? `<span title="The nearest mailbox to the loop, in your faction's or a neutral town; straight-line distance">mailbox ${esc(m.zone || '')} (${mapPos(m.x, m.y)}), ~${num(m.yards)} yd</span>` : '';
+}
+// a quest's turn-in, objective and reward items (row expand)
+function questDetail(r) {
+  const parts = [];
+  if (r.objective) parts.push(`<p class="small"><b>To do:</b> ${esc(r.objective)}</p>`);
+  const e = r.ender;
+  if (e && e.npc) parts.push(`<p class="small"><b>Turn in:</b> ${esc(e.name)} · ${esc(e.zone || '')} (${mapPos(e.x, e.y)})${zoneFlag(e.flag)}</p>`);
+  else if (e && e.object) parts.push('<p class="small"><b>Turn in:</b> at an object</p>');
+  if ((r.rewards || []).length) {
+    parts.push(`<p class="small"><b>Reward items</b> <span class="muted">(estimated value: vendor price, or what buyers pay on the auction house for ones you can sell there)</span>: ${r.rewards.map((it) => `${esc(it.name)} ${money(it.value)}${it.choice ? ` <span class="muted small">${it.best ? 'choice, the best' : 'choice'}</span>` : ''}${it.proven === false ? badge('unproven', 'unproven') : ''}`).join(' · ')}</p>`);
+  }
+  return parts.join('') || '<p class="muted small">Nothing more known about this quest.</p>';
+}
+
 function dropsText(r, n = 3) {
   // the encyclopedia sends a drop's chance as `chance`, Farming as `rate`
   return (r.drops || []).slice(0, n).map((x) => {
@@ -920,6 +973,23 @@ function dropsText(r, n = 3) {
     const pct = typeof ch === 'number' ? ` <span class="muted small">${(ch * 100).toFixed(ch < 0.01 ? 1 : 0)}%</span>` : '';
     return `<span class="q-${esc(x.quality || 'COMMON')}">${esc(x.name)}</span>${pct}`;
   }).join(', ');
+}
+// "Getting there" from where you are (the addon's last location), only when the app knows it
+function tripCols(rows) {
+  if (!(rows || []).some((r) => r.trip)) return [];
+  return [{
+    k: 'trip', label: 'Getting there', num: true, minor: true, sortVal: (r) => (r.trip ? r.trip.min : 1e9),
+    title: 'From where you are (the addon\'s last location): walking, your flight paths, boats and zeppelins. An estimate.',
+    fmt: (r) => (r.trip ? `~${r.trip.min < 1 ? '&lt;1' : Math.round(r.trip.min)} min${r.trip.via ? `<span class="sub" title="${esc((r.trip.steps || []).join(' · '))}">${esc(r.trip.via)}</span>` : ''}` : '<span class="muted">no way known</span>'),
+  }];
+}
+// a quest's objective areas and who takes it back: "Kill 10 Defias Thug (Westfall 41, 40) · back to Pip"
+function questStopsText(r) {
+  const at = (s) => `${s.zone || '?'} ${(s.x / 10).toFixed(0)}, ${(s.y / 10).toFixed(0)}`;
+  const parts = (r.stops || []).map((s) => s.do === 'explore' ? `Find the place (${at(s)})`
+    : `${s.do[0].toUpperCase()}${s.do.slice(1)} ${s.guess && s.n > 1 ? 'about ' : ''}${s.n > 1 ? `${s.n} ` : ''}${s.what}${s.from && s.from !== s.what ? ` from ${s.from}` : ''} (${at(s)})`);
+  if (r.ender && (!r.giver || r.ender.name !== r.giver.name)) parts.push(`hand in to ${r.ender.name} (${at(r.ender)})`);
+  return parts.join(' · ');
 }
 // Gold and XP with no rows: no creature data at all, or just nothing around this level
 function farmEmpty(d) {
@@ -929,49 +999,64 @@ function farmEmpty(d) {
 async function loadFarming(force) {
   const mode = state.opts.farmMode;
   const lvl = $('#farm-level').value;
-  const q = lvl ? `?level=${lvl}` : '';
-  const d = await cached(`farming:${mode}:${lvl}`, (mode === 'xp' ? 'xp' : mode === 'quests' ? 'quests' : 'farming') + q, force);
+  const qsort = state.opts.questSort === 'gold' ? 'gold' : 'xp';
+  $('#quest-sort').hidden = mode !== 'quests';
+  const params = new URLSearchParams();
+  if (lvl) params.set('level', lvl);
+  if (mode === 'quests' && qsort === 'gold') params.set('sort', 'gold');
+  const q = params.toString() ? `?${params}` : '';
+  const d = await cached(`farming:${mode}:${lvl}${mode === 'quests' ? ':' + qsort : ''}`, (mode === 'xp' ? 'xp' : mode === 'quests' ? 'quests' : 'farming') + q, force);
   if (!$('#farm-level').value && d.level) $('#farm-level').placeholder = d.level;
   const xs = d.xp_state;
   const you = xs?.level || state.status?.profile?.character?.level;
   const ahead = lvl && you && Number(lvl) !== you ? badge('later', `planning for level ${esc(lvl)}; you're ${you}`) : '';
+  // the zones for this level: one short line, the list in its ⓘ
+  const zl = d.zones_for_level || [];
+  const zones = zl.length ? ` · ${infoButton(`Zones for level ${d.level}`, `<ul>${zl.map((z) => `<li>${esc(z.zone)} <span class="muted">${z.lo}–${z.hi}</span>${zoneFlag(z.flag)}</li>`).join('')}</ul>`)}` : '';
   if (mode === 'quests') {
+    // "Most gold" / "Most XP" picks the order: a column sort picked earlier gives way to it
+    if (state.questSortShown && state.questSortShown !== qsort) delete state.sort.farming;
+    state.questSortShown = qsort;
     $('#farming-meta').innerHTML = `${xpStateText(xs) || `Level ${d.level}`}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} ${ahead}`;
-    $('#farming-meta-info').innerHTML = infoButton('XP quests', '<p>Quests you can take, from forever-db: your faction\'s (your class\'s and race\'s once the character import or the addon has told the app), none whose earlier quests you can\'t have done yet; the addon also hides the ones you\'ve done.</p><p>XP at your level: full until you\'re 6 levels above a quest, then less. "Show giver in game" sends the quest giver to the addon, which shows the way after its next sync.</p>');
+    $('#farming-meta-info').innerHTML = infoButton('XP quests', '<p>Quests you can take, from forever-db: your faction\'s (your class\'s and race\'s once the character import or the addon has told the app), none whose earlier quests you can\'t have done yet; the addon also hides the ones you\'ve done.</p><p>XP at your level: full until you\'re 6 levels above a quest, then less. Gold: money plus reward items (an estimate; with a choice, the best one). Time: what players took where measured, else an estimate (~) from what the quest asks for, your kill speed and the way from the giver to the objectives and back.</p><p>Click a quest for what it asks, where you hand it in and its rewards. "Show giver in game" sends the quest giver to the addon, which shows the way after its next sync.</p>') + zones;
     table('farming', d.rows, [
-      { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? badge('later', `${icon('time')}at level ${r.min_level}`) : ''}<span class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${(r.giver.x / 10).toFixed(0)}, ${(r.giver.y / 10).toFixed(0)})` : 'started from an object or item'}</span>` },
+      { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? badge('later', `${icon('time')}at level ${r.min_level}`) : ''}<span class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${mapPos(r.giver.x, r.giver.y)})${zoneFlag(r.giver.flag)}` : 'started from an object or item'}</span>${r.ender && r.ender.npc && (!r.giver || r.ender.npc !== r.giver.npc) ? `<span class="sub">turn in: ${esc(r.ender.name)} · ${esc(r.ender.zone || '')}</span>` : ''}${questStopsText(r) ? `<span class="sub">${esc(questStopsText(r))}</span>` : ''}` },
       { k: 'level', label: 'Level', minor: true, num: true, fmt: (r) => `${r.level}<span class="sub">from ${r.min_level}</span>` },
       { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b class="xp">${num(r.xp)}</b>${r.xp < r.xp_full ? `<span class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</span>` : ''}` },
-      { k: 'money', label: 'Money', minor: true, num: true, hideEmpty: true, fmt: (r) => r.money ? money(r.money) : '—' },
-      { k: 'minutes', label: 'Took players', minor: true, num: true, hideEmpty: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? `${r.minutes} min<span class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</span>` : '<span class="muted">not measured</span>' },
-      { k: 'xp_h', label: 'XP / hour', num: true, hideEmpty: true, fmt: (r) => r.xp_h ? num(r.xp_h) : '—' },
+      { k: 'gold', label: 'Gold', num: true, hideEmpty: true, title: 'Money plus reward items, estimated: vendor price, or what buyers pay on the auction house for items you can sell there; with a choice of items, the best one', fmt: (r) => r.gold ? `${money(r.gold)}${r.items_value ? `<span class="sub">${r.money ? `${money(r.money)} + ` : ''}items ${money(r.items_value)} (estimate)</span>` : ''}` : '—' },
+      { k: 'minutes', label: 'Time', minor: true, num: true, hideEmpty: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? (r.est ? `~${r.minutes} min<span class="sub" title="${esc(questStopsText(r))}">estimate${r.travel_min >= 1 ? `, ${r.travel_min} min of it getting around` : ''}</span>` : `${r.minutes} min<span class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</span>`) : '<span class="muted">no estimate</span>' },
+      { k: 'xp_h', label: 'XP / hour', minor: true, num: true, hideEmpty: true, fmt: (r) => r.xp_h ? `${r.est ? '~' : ''}${num(r.xp_h)}` : '—' },
+      { k: 'gold_h', label: 'Gold / hour', minor: true, num: true, hideEmpty: true, title: 'Gold (money and reward items, estimated) over the time the quest takes', fmt: (r) => r.gold_h ? money(r.gold_h) : '—' },
+      ...tripCols(d.rows),
       { k: 'track', label: '', minor: true, fmt: (r) => r.giver ? trackButton(r.giver.npc, r.giver.name, 'Show giver in game') : '' },
-    ], { defaultSort: { k: 'xp', asc: false }, rowId: (r) => r.id, empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
+    ], { defaultSort: { k: qsort === 'gold' ? 'gold' : 'xp', asc: false }, rowId: (r) => r.id, expand: questDetail, empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
     return;
   }
-  $('#farming-meta-info').innerHTML = infoButton(mode === 'xp' ? 'XP and kill speed' : 'Kill speed', xpInfo(xs, d.combat));
+  $('#farming-meta-info').innerHTML = infoButton(mode === 'xp' ? 'XP and kill speed' : 'Kill speed', xpInfo(xs, d.combat)) + zones;
   if (mode === 'xp') {
     $('#farming-meta').innerHTML = `${xpStateText(xs) || `Level ${d.level}`}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} ${ahead}`;
     table('farming', d.rows, [
-      { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}<span class="sub">${esc(r.zone || '')} · ${num(r.spawns)} spawns</span>` },
+      { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}<span class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${num(r.spawns)} spawns</span>` },
       { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
       { k: 'xp', label: 'XP per kill', minor: true, num: true, fmt: (r) => `<span class="xp">${num(r.xp)}</span>` },
       { k: 'kills_h', label: 'Kills / hour', minor: true, num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${r.kill_s}s each${r.measured ? ' (measured)' : ''}</span>` },
       { k: 'xp_h', label: `${icon('xp')} XP / hour`, num: true, fmt: (r) => `<b class="xp">${num(r.xp_h)}</b>${r.xp_h_rested > r.xp_h ? `<span class="sub">${num(r.xp_h_rested)} while rested</span>` : ''}` },
       ...(d.to_level ? [{ k: 'to_level', label: 'To level', minor: true, num: true, sortVal: (r) => (r.xp_h ? d.to_level / r.xp_h : null), fmt: (r) => (r.xp_h ? hoursText(d.to_level / r.xp_h) : '—') }] : []),
       { k: 'gold_h', label: 'Gold / hour too', num: true, minor: true, fmt: (r) => money(r.gold_h) },
+      ...tripCols(d.rows),
       { k: 'track', label: '', minor: true, fmt: (r) => trackButton(r.npc_id, r.name) },
     ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
     return;
   }
   $('#farming-meta').innerHTML = `Level ${d.level} · ${d.combat && d.combat.kills ? `kill speed measured over ${num(d.combat.kills)} kills` : 'kill speed: level model until the addon has measured 10 of your fights'} ${ahead}`;
   table('farming', d.rows, [
-    { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b><span class="sub">${esc(r.zone || '')} · ${num(r.spawns)} spawns · ${num(r.kills_recorded)} kills recorded</span>` },
+    { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b><span class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${num(r.spawns)} spawns · ${num(r.kills_recorded)} kills recorded${r.mailbox ? ` · ${mailText(r.mailbox)}` : ''}</span>` },
     { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
     { k: 'value_kill', label: 'Per kill', minor: true, num: true, fmt: (r) => `${money(r.value_kill)}<span class="sub">${money(r.money)} coin${r.money_estimated ? ' (estimate)' : ''}</span>` },
     { k: 'kills_h', label: 'Kills / hour', minor: true, num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${esc(r.limited_by)}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'drops', label: 'Best drops', minor: true, fmt: (r) => dropsText(r) },
+    ...tripCols(d.rows),
     { k: 'track', label: '', minor: true, fmt: (r) => trackButton(r.npc_id, r.name) },
   ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
 }
@@ -1053,6 +1138,7 @@ async function loadForever(kind, force) {
         ${r.bundles.map((o) => `<tr><td>${itemCell({ key: String(o.item_id), name: o.name, quality: o.quality })}</td><td class="num">${o.qty}</td><td class="num">${money(o.unit_cost)}</td><td>${src(o)}</td><td class="num">${money(o.cost)}</td></tr>`).join('')}
         </tbody></table>`,
     });
+    loadContainers(force);
     return;
   }
   if (kind === 'disenchant') {
@@ -1081,6 +1167,27 @@ async function loadForever(kind, force) {
     { k: 'item_cost', label: 'Item cost', minor: true, num: true, fmt: (r) => (r.item_cost ? `${money(r.item_cost)} ${src({ source: r.item_source })}` : '<span class="muted">—</span>') },
     { k: 'total', label: 'Total cost', num: true, fmt: (r) => `<b>${money(r.total)}</b>` },
   ], { rowId: (r) => r.key, defaultSort: { k: 'total', asc: true }, empty: "No Craftsman's Writs are listed right now." });
+}
+
+// clams, trunks and lockboxes: what's inside (estimate) against what they sell for
+async function loadContainers(force) {
+  // its own fetch (cached() would put a spinner over the crates table above)
+  let d = state.data.containers;
+  if (!d || force) {
+    try { d = state.data.containers = await api('containers'); } catch (e) { $('#containers-table').innerHTML = stateBlock('error', "Couldn't load containers", esc(e.message), null, { inline: true }); return; }
+  }
+  if (state.tab !== 'deals' || state.opts.deal !== 'crates') return;
+  const rows = d.rows.filter((r) => r.inside > 0 || r.sell > 0);
+  $('#containers-card').hidden = !rows.length;
+  $('#containers-meta').textContent = `${num(rows.length)} ${rows.length === 1 ? 'container' : 'containers'}`;
+  table('containers', rows, [
+    { k: 'name', label: 'Container', fmt: (r) => `${itemCell({ key: String(r.item_id), name: r.name, quality: r.quality || 'COMMON' })}${r.locked ? badge('kind', 'locked', "Needs a key, Lockpicking (rogues) or a blacksmith's skeleton key") : ''}` },
+    { k: 'verdict', label: 'Do', fmt: (r) => r.verdict === 'open' ? '<b>open it</b>' : '<b>sell it</b>' },
+    { k: 'inside', label: 'Inside (estimate)', num: true, fmt: (r) => `${money(r.inside)}${r.unknown ? `<span class="sub" title="Items whose odds aren't known count as nothing">${r.unknown} item${r.unknown === 1 ? '' : 's'} with unknown odds</span>` : ''}` },
+    { k: 'sell', label: 'Sells for', num: true, fmt: (r) => `${money(r.sell)}${r.sell_proven ? '' : '<span class="sub">vendor or unproven</span>'}` },
+    { k: 'contents', label: 'Best finds', minor: true, fmt: (r) => (r.contents || []).slice(0, 3).map((c) => `${esc(c.name)} <span class="muted small">${(c.chance * 100).toFixed(c.chance < 0.01 ? 1 : 0)}%</span>`).join(', '), sortVal: (r) => (r.contents || []).length },
+    { k: 'src', label: 'Odds from', minor: true, fmt: (r) => r.src === 'rec' ? `Forever records <span class="muted small">${num(r.opens)} opened</span>` : '1.12 loot tables' },
+  ], { rowId: (r) => r.item_id, defaultSort: { k: 'inside', asc: false }, empty: 'No container prices yet.' });
 }
 
 /* ---------- trends ---------- */
@@ -1117,7 +1224,7 @@ function hourProfile(el, profile, caption) {
 function signalOpportunity(r) {
   const out = [];
   for (const s of r.signals) {
-    const proof = s.verified ? '' : ' <span class="tag warn" title="No confirmed recent sales at this price yet">unproven</span>';
+    const proof = s.verified ? '' : badge('unproven', 'unproven', 'No confirmed recent sales at this price yet');
     if (s.type === 'dip' && s.units) out.push(`Buy ${num(s.units)} for ${money(s.cost)}, relist ≈ ${money(s.target)} → <b>+${money(s.profit)}</b>${proof}`);
     if (s.type === 'range') out.push(s.units ? `Buy ${num(s.units)} for ${money(s.cost)}, sell ≈ ${money(s.sell_near)} → <b>+${money(s.profit)}</b>${proof}` : `Buy ≤ ${money(s.buy_below)}, sell ≈ ${money(s.sell_near)}`);
   }
@@ -2315,6 +2422,7 @@ function showDealKind() {
   inp.value = state.filters[D.table] || '';
   $('#deals-meta').innerHTML = '';
   $('#deals-extra').innerHTML = '';
+  $('#containers-card').hidden = true; // Crates shows it once its own download is in
 }
 
 async function loadDeals(force) {

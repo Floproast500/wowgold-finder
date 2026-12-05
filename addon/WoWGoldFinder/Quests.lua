@@ -321,7 +321,8 @@ function ns.DrawRouteDots()
       if ok and cx then return cx, cy end
       return nil
     end
-    local mx, my, mc = ns.WorldToMap and ns.WorldToMap(mapID, x, y)
+    if not ns.WorldToMap then return nil end
+    local mx, my, mc = ns.WorldToMap(mapID, x, y)
     if mx and mc == c and mx >= 0 and mx <= 1 and my >= 0 and my <= 1 then return mx, my end
     return nil
   end
@@ -340,7 +341,8 @@ function ns.DrawRouteDots()
   end
   local function mapDot(map, mx, my, s, r, g, b)
     if not om and map == mapID then dot(mx, my, s, r, g, b) return end
-    local c, x, y = ns.MapToWorld and ns.MapToWorld(map, mx, my)
+    if not ns.MapToWorld then return end
+    local c, x, y = ns.MapToWorld(map, mx, my)
     if not c then return end
     local cx, cy = place(c, x, y)
     if cx then dot(cx, cy, s, r, g, b) end
@@ -809,6 +811,7 @@ local function refresh(page)
   local chosen, totals = ns.Plan(tasks, mode, {
     -- no 12-task cap (gold sat idle above ~20g): your gold decides how many fit, like the app's Plan
     budget = ns.Budget and ns.Budget() or GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 200,
+    travel = ns.TravelTo and ns.TravelTo(),
   })
   page.totals = totals
   if #chosen > 0 then
@@ -822,7 +825,8 @@ local function refresh(page)
   local running, left = false, 0
   if ns.LiveBusy then running, left = ns.LiveBusy() end
   local status = ""
-  local fstate, fpct = ns.FullScanState and ns.FullScanState()
+  local fstate, fpct
+  if ns.FullScanState then fstate, fpct = ns.FullScanState() end
   if fstate == "waiting" then
     status = "|cffffd700Asking the auction house for a full scan...|r  "
   elseif fstate == "reading" then

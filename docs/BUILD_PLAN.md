@@ -162,20 +162,24 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
   SHA256SUMS.txt. GitHub may still serve the old commits by their exact ID for a while (your call: public now).
 - ☑ A5 Restart the background service (5 Dec 15:44; the addon in WoW followed to 1.11.0).
 
-**B. 1.11.1: numbers you can trust**
-- ☐ B1 Crash guard: never relist above today's market value.
-- ☐ B2 Gear and Blackwater sales rates × 0.6 (the Blackwater haircut).
-- ☐ B3 Lift the Plan's 12-task cap.
-- ☐ B4 Trend buy signals out of the Plan (sell signals stay).
-- ☐ B5 Hourly Plan paper-trading log, scored a day later.
-- ☐ B6 Audit items: "sales ✓" with no sale in 24 h capped at market value and unmarked; bait-listing cap (3× cheapest)
-  and Gainers need sales; positions sized to the 48-hour horizon; buy signals scored on real sales, "supply drop"
-  dropped; smaller database.
+**B. 1.11.1: numbers you can trust** (released 5 Dec)
+- ☑ B1 Crash guard: never relist above today's market value.
+- ☑ B2 Gear and Blackwater sales rates × 0.6 (the Blackwater haircut); busy gear relisted at one price is a cancellation.
+- ☑ B3 Lift the Plan's 12-task cap (app and quest board).
+- ☑ B4 Trend buy signals out of the Plan (sell signals stay). *Checked: the Plan never used them; they live in Patterns,
+  now judged on real sales (B6).*
+- ☑ B5 Hourly Plan paper-trading log, scored a day later on what buyers paid; the running number is on the Plan tab and
+  the quest board.
+- ☑ B6 Audit items: "sales ✓" with no sale in 24 h capped at market value and unmarked; bait-listing cap (3× cheapest
+  for gear, 10× for goods: measured on real sales; no grey-item cap, which buyers' prices contradicted) and Gainers
+  need a sale in 24 h; positions sized to the 48-hour horizon; buy signals scored on real sales, "supply drop" dropped;
+  smaller database (price history without its duplicate index: −22%).
 - ◐ B7 forever-db fixes: quests you can't take (#1), world-drop rates from `world` (#2), Demonsage/Marefoil (#4), node
   chances from `odrop` and the Pristine double count (#5), limited-stock vendor items (#6), quest items as drops (#10).
   *All built except #4: neither forever-db nor the client tables say what Herbalism skill Demonsage and Marefoil need.*
-- ☐ B8 Review bugs: STATES D2–D10, UI D2–D5.
-- ☐ B9 Your own auction-house buys don't count as demand; "if it all sells" next to expected profit everywhere.
+- ☑ B8 Review bugs: STATES D2–D10, UI D2–D5.
+- ☑ B9 Your own auction-house buys don't count as demand (the addon saves them); "if it all sells" next to expected
+  profit everywhere.
 
 **C. 1.12: easier to use**
 - ☐ C1 UX top 10 (bundled history shown before a key; likely-gone rows sorted lower).
@@ -184,11 +188,18 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
   auto-switching; the Farming XP kill-time bug; party chat stays short).
 - ☐ C3 UI decisions B1–B8 (names: Plan, Enemies, Patterns).
 - ☐ C4 Session tracker; undercut watch.
-- ☐ C5 forever-db #7, 9, 11, 12, 13, 15, 18, 23.
+- ☑ C5 forever-db #7, 9, 11, 12, 13, 15, 18, 23: quest reward items in quest gold and a Most gold order (#7); open or
+  sell for containers, and dropped containers at the better of the two in Farming (#9); contested / other faction's
+  zones marked, never re-ranked (#11); turn-ins and objectives, the turn-in pinned once you're on the quest (#12);
+  extra creature spots (#13); zones for your level (#15); the nearest mailbox to each loop, the other faction's
+  towns left out (#18); the forever-db build in Setup and the addon's Settings (#23). *In-game check still to do.*
 
 **D. 1.13: bigger pieces**
 - ☐ D1 UI kit and the views rebuilt on it (steps 22, 24), app then addon.
-- ☐ D2 Quest times for unmeasured quests (#3); fishing pools (#8); travel times (#19).
+- ◐ D2 Quest times for unmeasured quests (#3); fishing pools (#8); travel times (#19).
+  *All built and tested (app and addon); waits for an in-game check: flight map names and known paths, the line to
+  the flight master and on after landing, quest stops moving on as objectives complete, pool loops. Quest estimates
+  run about 3.6× the 99 timed quests (those look overlevelled); portals and the hearthstone aren't counted.*
 
 **Later:** AH price notices, mailbox helper, level-up planner, food and drink vendors, class trainers, reputation items,
 `vend` replacing vendor_items.json, names in your language. **No:** exploration XP.
