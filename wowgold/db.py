@@ -186,9 +186,10 @@ CREATE TABLE IF NOT EXISTS zone_info (map_id INTEGER PRIMARY KEY, faction TEXT, 
 CREATE TABLE IF NOT EXISTS mailboxes (id INTEGER PRIMARY KEY, map_id INTEGER, x INTEGER, y INTEGER, cont INTEGER,
     wx REAL, wy REAL, faction TEXT);
 -- the game client's item table (wago.tools ItemSparse): vendor price, binding and lock for items the
--- auction house never showed (quest rewards, what containers hold)
+-- auction house never showed (quest rewards, what containers hold), and the profession skill an item
+-- needs (a recipe item: the skill it's learned at)
 CREATE TABLE IF NOT EXISTS client_items (id INTEGER PRIMARY KEY, name TEXT, quality TEXT, sell_price INTEGER,
-    binding TEXT, locked INTEGER);
+    binding TEXT, locked INTEGER, skill_rank INTEGER);
 CREATE TABLE IF NOT EXISTS vendor_items (item_id INTEGER, npc_id INTEGER);
 CREATE INDEX IF NOT EXISTS vendor_items_item ON vendor_items(item_id);
 CREATE TABLE IF NOT EXISTS taxi_nodes (id INTEGER PRIMARY KEY, name TEXT, cont INTEGER, x REAL, y REAL,
@@ -305,6 +306,9 @@ class DB:
         # 1.12: every item that teaches a recipe, not only the first (filled by the next client-table load)
         if "teach_items" not in {r[1] for r in conn.execute("PRAGMA table_info(recipe_meta)")}:
             conn.execute("ALTER TABLE recipe_meta ADD COLUMN teach_items TEXT")
+        # 1.12.1: the skill a recipe item needs (filled by the next client-table load)
+        if "skill_rank" not in {r[1] for r in conn.execute("PRAGMA table_info(client_items)")}:
+            conn.execute("ALTER TABLE client_items ADD COLUMN skill_rank INTEGER")
         # 1.12: the first-start setup is for new profiles only. Every profile saved before it existed
         # is set up (a profile saved since always carries the flag, so this touches old ones only).
         for user, data in conn.execute("SELECT user, data FROM profiles WHERE data NOT LIKE '%\"setup_done\"%'").fetchall():

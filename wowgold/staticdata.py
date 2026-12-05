@@ -481,7 +481,8 @@ def sync_skill_thresholds(db, force=False):
             # (quest rewards, what clams and lockboxes hold)
             client_facts.append((iid, r.get("Display_lang") or None, quality.get(_int(r.get("OverallQualityID"))),
                                  0 if (_int(r.get("Flags_1")) & 0xFFFFFFFF) & NO_VENDOR_VALUE else _int(r.get("SellPrice")),
-                                 binding.get(_int(r.get("Bonding"))), 1 if _int(r.get("LockID")) else 0))
+                                 binding.get(_int(r.get("Bonding"))), 1 if _int(r.get("LockID")) else 0,
+                                 _int(r.get("RequiredSkillRank")) if "RequiredSkillRank" in r else None))
     except Exception as e:  # noqa: BLE001 - optional extras
         db.kv_set("item_sparse_error", str(e))
     with db.tx():
@@ -493,7 +494,7 @@ def sync_skill_thresholds(db, force=False):
             db.many("INSERT OR IGNORE INTO no_vendor VALUES (?)", no_vendor)
             db.kv_set("no_vendor_checked", int(time.time()))
             db.x("DELETE FROM client_items")
-            db.many("INSERT OR REPLACE INTO client_items VALUES (?,?,?,?,?,?)", client_facts)
+            db.many("INSERT OR REPLACE INTO client_items VALUES (?,?,?,?,?,?,?)", client_facts)
         # items Blizzard's API doesn't know (404): take name/prices from the game client
         for iid, in db.q("SELECT id FROM items WHERE source='missing'"):
             c = client_items.get(iid)
@@ -575,7 +576,8 @@ def load_recipe_meta(db, learn=None):
 
 def load_thresholds(db, learn=None):
     """{recipe id: (min rank, yellow, grey, skill line[, the exact skill it's learned at])}: the exact
-    skill when learn (learn_info) knows it (a trainer, a quest or learned with the profession)."""
+    skill when learn (learn_info) knows it (a trainer, a quest, learned with the profession or the
+    recipe item's own required skill)."""
     out = {r["recipe_id"]: (r["min_rank"], r["yellow"], r["gray"], r["skill_line"])
            for r in db.q("SELECT recipe_id, min_rank, yellow, gray, skill_line FROM skill_thresholds")}
     for rid, info in (learn or {}).items():
@@ -681,7 +683,9 @@ def item_sources(db, ids):
 def learn_info(db):
     """{recipe id: {"how": "trainer" | "quest" | "auto" | "item" | "missing" | None, "skill": the skill it
     needs when known exactly, "src": "game" (a trainer's list the addon read), "cmangos" or "client",
-    "item": the recipe item to get, "where": where that item comes from}} for every recipe.
+    "item": the recipe item to get, "where": where that item comes from}} for every recipe. A recipe
+    learned from an item with no exact skill from a trainer or quest needs the recipe item's own
+    required skill (the client's item table), src "item".
 
     "missing": every item that teaches it is absent from the WoW: Forever client (Classic Era or
     Season of Discovery leftovers in Blizzard's API), so it can't be learned on Forever."""
@@ -705,6 +709,7 @@ def learn_info(db):
         on_forever |= {r[0] for r in db.q("SELECT id FROM items WHERE source IN ('forever', 'addon') UNION "
                                           "SELECT item_id FROM vendor_seen")}
     where = item_sources(db, {i for rid, _p, _n in recipes for i in teach.get(rid, ())})
+    rank = dict(db.q("SELECT id, skill_rank FROM client_items WHERE skill_rank > 0"))  # a recipe item's skill
     out = {}
     for rid, _pid, _name in recipes:
         s = str(spell.get(rid) or "")
@@ -722,6 +727,9 @@ def learn_info(db):
             info.update(how="auto", skill=1, src="client")
         elif here:
             info["how"] = "item"
+            need = rank.get(got) or min((rank[i] for i in here if rank.get(i)), default=None)
+            if need:
+                info.update(skill=need, src="item")
         elif items:
             info["how"] = "missing"
         out[rid] = info
@@ -732,7 +740,8 @@ def estimated_required_skill(threshold):
     """The client stores the yellow and grey skill-up thresholds, but the trainer's
     'learn at' level is usually just 1. In Classic, recipes are learned roughly
     25 points before they turn yellow, so that is the estimate. A recipe whose skill is known
-    exactly (a trainer, a quest, learned with the profession: the threshold's 5th value) needs that."""
+    exactly (a trainer, a quest, learned with the profession, the recipe item's required skill: the
+    threshold's 5th value) needs that."""
     if not threshold:
         return None
     min_rank, yellow, gray, skill_line, exact = (tuple(threshold) + (None, None))[:5]

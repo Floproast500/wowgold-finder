@@ -330,6 +330,9 @@ class App:
         # (1.12: every item that teaches a recipe, not only the first)
         missing_extras = missing_extras or bool(self.db.scalar(
             "SELECT 1 FROM recipe_meta WHERE teach_item IS NOT NULL AND teach_items IS NULL LIMIT 1"))
+        # (1.12.1: the skill each recipe item needs)
+        missing_extras = missing_extras or not self.db.scalar(
+            "SELECT 1 FROM client_items WHERE skill_rank IS NOT NULL LIMIT 1")
         stale = meta.get("fetched_at", 0) < time.time() - staticdata.THRESHOLD_REFRESH_DAYS * 86400
         vendor_flags_missing = not self.db.kv_get("no_vendor_checked")  # added in 1.7.2: fetch right away
         client = stale or vendor_flags_missing or (missing_extras and meta.get("extras_checked", 0) < time.time() - 86400)

@@ -379,10 +379,10 @@ class FakeHandler(BaseHTTPRequestHandler):
             "/db2/ItemXItemEffect/csv": "ID,ItemEffectID,ItemID\n1,500,9303\n",
             "/db2/ItemBonus/csv": "ID,Value_0,Value_1,Value_2,Value_3,ParentItemBonusListID,Type,OrderIndex\n1,14299,0,0,0,1702,5,0\n",
             "/db2/ItemNameDescription/csv": "ID,Description_lang,Color\n14299,of the Owl,0\n",
-            "/db2/ItemSparse/csv": "ID,Display_lang,OverallQualityID,ItemLevel,SellPrice,BuyPrice,Bonding,Flags_0,Flags_1\n"
-                                   "11288,Greater Magic Wand,2,23,500,0,2,32768,0\n"
-                                   "5530,Blinding Powder,1,34,125,500,0,0,28676\n"
-                                   "2589,Linen Cloth,1,5,13,55,0,0,-2147459068\n",
+            "/db2/ItemSparse/csv": "ID,Display_lang,OverallQualityID,ItemLevel,SellPrice,BuyPrice,Bonding,Flags_0,Flags_1,RequiredSkillRank\n"
+                                   "11288,Greater Magic Wand,2,23,500,0,2,32768,0,0\n"
+                                   "5530,Blinding Powder,1,34,125,500,0,0,28676,0\n"
+                                   "2589,Linen Cloth,1,5,13,55,0,0,-2147459068,0\n",
         }
         if p in extra:
             return self._text(extra[p])
