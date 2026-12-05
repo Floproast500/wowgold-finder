@@ -551,7 +551,7 @@
   <div class="drawer-head">
     <div class="d-title">
       <div id="d-name" class="d-name"></div>
-      <div id="d-sub" class="muted small"></div>
+      <div id="d-sub" class="small"></div>
       <div id="d-range" class="small"></div>
     </div>
     <button type="button" class="icon-btn" id="d-star" title="Watch" aria-label="Watch" aria-pressed="false"><svg class="i lg" aria-hidden="true"><use href="#i-watch"/></svg></button>
@@ -562,24 +562,32 @@
     <div class="d-price" id="d-price"></div>
     <div id="d-change"></div>
   </div>
-  <div class="d-stats" id="d-stats"></div>
-  <div id="d-where" class="d-where" hidden></div>
+  <div class="d-lines" id="d-lines"></div>
   <section class="d-section">
     <div class="section-head"><svg class="i lg" aria-hidden="true"><use href="#i-chart"/></svg><h3>Chart</h3><button class="info" popovertarget="pop-chart" aria-label="About: the chart"></button></div>
-    <div popover id="pop-chart" class="info-pop"><h4>Chart</h4><p><b>Houses</b>: the first one you pick draws the candles and all the numbers in this panel; the others are drawn as lines to compare.</p><p>Candles show the market value (the typical cheapest price) per 1 hour, 6 hours or day. Times are your local time; daily candles use UTC days and are kept for a year. Volume shows the estimated units sold, or the units listed.</p></div>
+    <div popover id="pop-chart" class="info-pop"><h4>Chart</h4><p><b>Timeframes</b>: each candle is 1 hour, 3 hours, 12 hours, a day (24h), 3 days or a week. Auto picks the finest one where this item moves or sells. A greyed one had no listing in its window: hover it to see when the item was last listed.</p><p>Candles show the market value (the typical cheapest price); each opens at the close before it. A dotted line carries the price through hours with no listing. Scroll left for older candles: 14 days of hourly ones, 400 days of daily ones. Hours are your local time; days are UTC days and weeks start at the Tuesday reset.</p><p><b>Houses</b>: the first one you pick draws the candles and the numbers in this panel; the others are drawn as lines to compare. Volume shows the units sold, or the units listed.</p></div>
     <div class="toolbar d-controls">
       <div class="toolbar-group"><span class="seg-label">Houses</span><div class="house-toggles" id="d-houses"></div></div>
-      <div class="seg" id="d-interval"><button data-v="1h">1H</button><button data-v="6h" class="on">6H</button><button data-v="1d">1D</button></div>
+      <div class="toolbar-group"><span class="seg-label">Candles</span><div class="seg" id="d-interval"></div></div>
       <div class="toolbar-group"><span class="seg-label">Lines</span><button type="button" class="btn toggle small" id="d-ma" aria-pressed="true"><i class="sw" style="background:#60a5fa"></i>Moving averages</button><button type="button" class="btn toggle small" id="d-min" aria-pressed="true"><i class="sw" style="background:#94a3b8"></i>Cheapest</button></div>
       <div class="toolbar-group"><span class="seg-label">Volume</span><div class="seg" id="d-vol"><button data-v="sold" class="on">Sold</button><button data-v="listed">Listed</button></div></div>
     </div>
     <div class="chart" id="d-chart"></div>
+    <div class="chart-hover small" id="d-hover"></div>
     <div class="chart-legend" id="d-legend"></div>
   </section>
   <section class="d-section">
     <div class="section-head"><h3>Listings now</h3><span class="section-meta" id="d-book-ts">cheapest 25 prices</span></div>
     <div class="seg small" id="d-book-house"></div>
     <div id="d-book"></div>
+  </section>
+  <section class="d-section" id="d-where" hidden>
+    <div class="section-head"><h3>Where to sell</h3></div>
+    <div id="d-where-body" class="d-where"></div>
+  </section>
+  <section class="d-section">
+    <div class="section-head"><h3>Sources</h3><span class="section-meta">where it comes from</span></div>
+    <div id="d-sources" class="d-sources"></div>
   </section>
   <details class="d-section fold" id="d-more">
     <summary class="section-head"><svg class="i turn-open" aria-hidden="true"><use href="#i-expand"/></svg><h3>More numbers</h3><span class="section-meta">median, high and low, trend, patterns, time of day</span></summary>
