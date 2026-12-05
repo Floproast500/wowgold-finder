@@ -524,6 +524,8 @@ model ID; Forever's own creatures load through the game and are learned as you m
       again, the file was touched and pushed, and it was run once by hand.
     - Many 2026 GitHub Community threads report the same, often with no fix.
     - Stopgap: this session triggers a run each hour at about :17.
+  - `tools/feed_kick.py` does the same from a systemd user timer (`tools/systemd/`). It is ready to enable on your PC;
+    installing it needs your OK.
     - Durable options for you: an outside cron (e.g. cron-job.org) calling the API with a fine-grained token limited
       to this repo (Actions: read and write), or a timer on your PC running `gh workflow run feed.yml`.
   Planned as: **1.12 (one release, 6 Dec overnight; you approved all best-practice calls):** E validated on GitHub, F, G, H,
