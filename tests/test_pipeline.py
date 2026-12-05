@@ -172,6 +172,37 @@ class Pipeline(unittest.TestCase):
         self.app.items()
         self.assertEqual(analysis.variant_name("2075:b6.1702", "Priest's Mace"), "Priest's Mace of the Owl")
 
+    def test_crafting_uses_vendor_prices_seen_in_game(self):
+        """1.12.3: a reagent's vendor price is what you saw a merchant charge in game (the hover says
+        so); no records, or the record switch off in game: every number as before."""
+        db = self.app.db
+        p = config.for_tab(config.validate_profile({**self.p, "crafting_min_profit": 0, "crafting_min_roi": 0}), "crafting")
+        kept, off = [tuple(r) for r in db.q("SELECT * FROM vendor_seen")], db.kv_get("records_off")
+        self.addCleanup(lambda: (db.x("DELETE FROM vendor_seen"), db.many("INSERT INTO vendor_seen VALUES (?,?,?,?,?,?)", kept),
+                                 db.kv_set("records_off", off)))
+        db.x("DELETE FROM vendor_seen")
+        before, _ = self.app.run_crafting(p)
+        row, g = next((r, g) for r in before for g in r["reagents"] if g["source"] == "Vendor")
+        self.assertNotIn("seen", g)
+        it = self.app.items()[g["item_id"]]
+        each = it["purchase_price"] / max(1, it.get("purchase_quantity") or 1)
+        # you paid half that, a stack of two at a time (your reputation discount and then some)
+        db.x("INSERT INTO vendor_seen VALUES (990001, ?, ?, ?, 0, 100)",
+             (g["item_id"], it["purchase_price"], 2 * max(1, it.get("purchase_quantity") or 1)))
+        after, _ = self.app.run_crafting(p)
+        r2 = next(r for r in after if r["recipe_id"] == row["recipe_id"])
+        g2 = next(x for x in r2["reagents"] if x["item_id"] == g["item_id"])
+        self.assertEqual((g2["source"], g2["seen"], g2["unit_cost"]), ("Vendor", True, round(each / 2)))
+        self.assertLess(r2["cost"], row["cost"])
+        from wowgold import addon  # the in-game craft's hover: "(Vendor, seen in game)"
+        tab = addon.crafting_tab(self.app, self.app.profile("local"))
+        self.assertTrue(any(x[0] == g["item_id"] and x[3] == "Vendor, seen in game" for c in tab for x in c["reagents"]))
+        db.kv_set("records_off", ["recordVendors"])  # switched off in game: its records aren't used
+        self.assertEqual(self.app.run_crafting(p)[0], before)
+        db.kv_set("records_off", [])
+        db.x("UPDATE vendor_seen SET ts=0")  # the shipped pack's: someone else's discount
+        self.assertEqual(self.app.run_crafting(p)[0], before)
+
     def test_crafting_explains_rows_below_minimums(self):
         strict = config.for_tab(config.validate_profile({**self.p, "crafting_min_profit": 1000}), "crafting")
         rows, meta = self.app.run_crafting(strict)
@@ -587,6 +618,9 @@ class Pipeline(unittest.TestCase):
             # the forever-db build the data is from (a real download stores it; the fixture is stored directly)
             meta = self.app.db.kv_get("foreverdb_meta") or {}
             self.app.db.kv_set("foreverdb_meta", dict(meta, build="2026-12-01", hash="0123456789abcdef"))
+            # money you looted in game: 1s 20c a kill over 5 kills (too few to count in gold an hour), for
+            # every creature but the wolves the harness loots; the creature view shows it (the harness checks)
+            self.app.db.x("INSERT INTO loot_seen SELECT id, -1, 600, 5, 'mine' FROM creatures WHERE id != 1000")
             n = addon.write_data(self.app, user)
             data_file = wow / "Interface" / "AddOns" / "WoWGoldFinder" / "Data.lua"
             self.assertTrue(n and data_file.exists())
@@ -721,6 +755,8 @@ class Pipeline(unittest.TestCase):
                                                                     "WHERE npc_id=1000")),
                              [(2589, 0.66667, "own", 2, 3), (2770, 0.33333, "own", 1, 3)])
             self.assertEqual(self.app.db.scalar("SELECT kills FROM mobs WHERE id=1000"), 3)  # the Farming tab lists it
+            # ...and the money on them: 35 copper from 3 corpses (item -1)
+            self.assertEqual(tuple(self.app.db.one("SELECT n, kills FROM loot_seen WHERE npc_id=1000 AND item_id=-1")), (35, 3))
             # the flight paths you know, read from your flight map
             self.assertEqual(self.app.db.kv_get("flights"), {"Sentinel Hill, Westfall": True, "Stormwind, Elwynn": False,
                                                              "Lakeshire, Redridge": True, "Darkshire, Duskwood": False})

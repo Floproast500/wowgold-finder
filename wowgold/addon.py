@@ -414,7 +414,8 @@ def crafting_tab(app, p):
                 c["learn"]["where"] = teach["where"]  # where the recipe item comes from
         if r.get("learn"):
             c["how"] = r["learn"]  # "From a trainer at 125", "Not on Forever"...
-        c["reagents"] = [[g["item_id"], g["qty"], g.get("unit_cost") or 0, g.get("source") or "",
+        c["reagents"] = [[g["item_id"], g["qty"], g.get("unit_cost") or 0,
+                          f"{g['source']}, seen in game" if g.get("seen") else g.get("source") or "",
                           1 if g.get("gatherable") else 0, g.get("owned") or 0] for g in r["reagents"]]
         out.append(c)
     return out
@@ -856,7 +857,8 @@ def item_sources(app, p):
     char = p.get("character") or {}
     key = ("item_sources", p["region"], p["faction"], m.ts, m.since, m.until, p["faction_cut"], app._fdb_key(),
            app.db.scalar("SELECT COUNT(*) FROM recipes", default=0), json.dumps(staticdata.learn_stamp(app.db), default=str),
-           tuple(sorted(char.get("known_recipes") or [])), tuple(sorted(char.get("professions") or [])))
+           tuple(sorted(char.get("known_recipes") or [])), tuple(sorted(char.get("professions") or [])),
+           learned.record_on(app.db, "recordVendors"))
     return app.cached(key, lambda: _item_sources(app, p, m), keep=4)
 
 
@@ -873,7 +875,7 @@ def _item_sources(app, p, m):
     recipes = staticdata.load_recipes(app.db, [r[0] for r in app.db.rows("SELECT DISTINCT profession_id FROM recipes")])
     thresholds = staticdata.load_thresholds(app.db)
     recipes = analysis.learnable_recipes(recipes, app.recipe_data()[1], p)
-    cm = analysis.CostModel(m, items, recipes, p["faction"], cut=p["faction_cut"])
+    cm = analysis.CostModel(m, items, recipes, p["faction"], cut=p["faction_cut"], seen=learned.vendor_prices(app.db))
     for iid, prs in cm.producers.items():
         best = None
         for pr in prs:
@@ -1469,9 +1471,10 @@ def bestiary_lua(app, p):
     """Every hostile creature for the in-game encyclopedia, enemy tooltips and the XP view, as
     one packed string per creature (decoded only when shown, so it costs little memory):
     name|sub|min|max|rank|type|map|spawns|money(est flag)|item value|walk s|kills/h cap|drops|spots|moves|dungeon|
-    reaction ("" hostile, n neutral, A / H the faction it fights for)|family|respawn s|coin min.max|note|
+    reaction ("" hostile, n neutral, A / H the faction it fights for)|family|respawn s|coin min.max[~yours]|note|
     kills recorded|world-drop value a kill|zones|spots on its other maps|models
-    drops: item.chance(per 10000).value each.src.seen.of.grey;...   spots: map:x.y.x.y... (every spawn point)
+    coin ~yours: the money you looted, copper a kill.kills (learned.own_loot)
+    drops: item.chance(per 10000).value each.src.seen.of.grey[.your kills];...   spots: map:x.y.x.y... (every spawn point)
     moves: name~count;...   zones: map~spawns;...   other spots: map:x.y.x.y;map:x.y...
     models: display.display...[~look-alike] (its 3D models, for SetDisplayInfo; see creature_models; after ~
     the model of the classic creature it's named after, the addon's last resort)"""
@@ -1504,6 +1507,7 @@ def bestiary_lua(app, p):
         walk = round(bestiary._spacing((geo.get("zones") or {}).get(mid), len(pts), pts) / farming.RUN_YARDS_S, 1)
         drops = ";".join(f"{x['item_id']}.{int(round(x['chance'] * 10000))}.{int(x['unit'])}.{x['src']}"
                          f".{int(x.get('seen') or 0)}.{int(x.get('of') or 0)}.{1 if x.get('grey') else 0}"
+                         + (f".{int(x['yours'])}" if x.get("yours") else "")  # of the kills, yours
                          for x in loot)
         for x in loot:
             if not x["name"].startswith("Item #"):
@@ -1516,6 +1520,8 @@ def bestiary_lua(app, p):
             if zn:
                 zones.setdefault(m, zn)
         coin = f"{c['gold_min']}.{c['gold_max']}" if not e["money_estimated"] and c.get("gold_min") is not None else ""
+        if c.get("mine_money"):  # the money you looted: copper a kill ~ kills
+            coin += f"~{round(c['mine_money'][0])}.{c['mine_money'][1]}"
         fields = [c["name"], c["sub"] or "", c["min"] or "", c["max"] or "", c["rank"] or 0, c["type"] or "",
                   mid or "", len(pts), f"{e['money']}{'e' if e['money_estimated'] else ''}", e["item_value"],
                   walk, cap, drops, spots, moves, e["dungeon"] or "",
@@ -1548,11 +1554,12 @@ def write_bestiary(app, p, force=False):
         return None
     st = app.db.kv_get("addon") or {}
     m = app.market(p, "home")
-    learned = app.db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(display_id), 0) FROM creature_models", default=0)
+    models = app.db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(display_id), 0) FROM creature_models", default=0)
     stamp = (f"{(app.db.kv_get('foreverdb_meta') or {}).get('fetched_at')}|{m.ts}|{app.xp_state(p)['level']}|"
              f"{app.db.scalar('SELECT COUNT(*) || COALESCE(SUM(n), 0) FROM mob_spells', default=0)}|{p['faction']}|"
              f"{p['enemies_competition']}|"
-             f"{len(staticdata.creature_displays())}.{len(staticdata.creature_lookalikes())}.{learned}")
+             f"{len(staticdata.creature_displays())}.{len(staticdata.creature_lookalikes())}.{models}|"
+             f"{json.dumps(learned.loot_stamp(app.db))}")  # (your loot records: money and drop rates)
     dest = addon_dir(root) / BESTIARY_FILE
     if not force and st.get("bestiary_for") == stamp and _still_ours(dest, st, "bestiary_file"):
         return None

@@ -436,8 +436,25 @@ end)
 local NOT_DROPS = { [8613] = true, [8617] = true, [8618] = true, [10768] = true, [921] = true,
   [2575] = true, [2576] = true, [3564] = true, [10248] = true, [2366] = true, [2368] = true, [3570] = true, [11993] = true }
 local lootedCorpses, nLooted, notDropsAt, nCreatures = {}, 0, -100, nil
+-- the money on a corpse (m = copper from mk corpses): what your gold went up by while its loot
+-- window was open, or just after it closed. Only a window with one corpse counts.
+local MONEY_WAIT, MONEY_GRACE = 30, 2   -- seconds: at most this long open; after it closes
+local moneyRec, moneyAt, moneyUntil = nil, nil, 0
 ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spell)
   if unit == "player" and NOT_DROPS[ns.Plain(spell)] then notDropsAt = GetTime() end
+end)
+ns.On("LOOT_CLOSED", function()
+  if moneyRec then moneyUntil = math.min(moneyUntil, GetTime() + MONEY_GRACE) end
+end)
+ns.On("PLAYER_MONEY", function()
+  if not moneyRec then return end
+  local money = ns.Plain(GetMoney())
+  if GetTime() > moneyUntil or not ns.FeatureOn("recordLoot") then
+    moneyRec = nil
+  elseif type(money) == "number" then
+    if money > moneyAt then moneyRec.m = (moneyRec.m or 0) + (money - moneyAt) end
+    moneyAt = money
+  end
 end)
 ns.On("LOOT_OPENED", function()
   if not ns.db or not ns.FeatureOn("recordLoot") or not GetNumLootItems or not GetLootSourceInfo then return end
@@ -457,6 +474,9 @@ ns.On("LOOT_OPENED", function()
     end
   end
   ns.db.loot = ns.db.loot or {}
+  local first = next(corpses)
+  local single = first ~= nil and next(corpses, first) == nil  -- one corpse: its money can be counted
+  moneyRec = nil
   for guid, corpse in pairs(corpses) do
     lootedCorpses[guid], nLooted = true, nLooted + 1  -- the same corpse opened again counts once
     if nLooted > 500 then lootedCorpses, nLooted = { [guid] = true }, 1 end
@@ -471,6 +491,11 @@ ns.On("LOOT_OPENED", function()
     end
     if rec then
       rec.k = rec.k + 1
+      local money = ns.Plain(GetMoney and GetMoney())
+      if single and type(money) == "number" then
+        rec.mk, rec.m = (rec.mk or 0) + 1, rec.m or 0
+        moneyRec, moneyAt, moneyUntil = rec, money, GetTime() + MONEY_WAIT
+      end
       local kinds = 0
       for _ in pairs(rec.i) do kinds = kinds + 1 end
       for item in pairs(corpse.i) do

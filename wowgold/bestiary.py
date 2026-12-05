@@ -18,7 +18,7 @@ rested pool runs out. The addon measures what your kills really give and scales 
 import math
 from collections import defaultdict
 
-from . import farming, gathering
+from . import farming, gathering, learned
 
 RANKS = {0: "Normal", 1: "Elite", 2: "Rare elite", 3: "Boss", 4: "Rare"}
 ELITE = {1, 2, 3}
@@ -120,6 +120,7 @@ def load(db):
             ruled_out[(nid, iid)] = (ch, kills)  # the classic rate is wrong for this creature
             continue
         drops[nid].append((iid, ch, src, n, k))
+    _blend_own(db, creatures, drops, quest_items)
     spawns = defaultdict(lambda: defaultdict(list))
     for nid, mid, x, y in db.rows("SELECT npc_id, map_id, x, y FROM creature_spawns"):
         spawns[nid][mid].append((x, y))
@@ -134,6 +135,34 @@ def load(db):
     zone_names = {r[0]: r[1] for r in db.rows("SELECT map_id, name FROM zones")}
     return {"creatures": creatures, "drops": drops, "looted": looted, "spawns": spawns, "spells": spells,
             "dungeons": dungeons, "entrances": entrances, "zone_names": zone_names, "ruled_out": ruled_out}
+
+
+RECORDED = ("rec", "few")  # forever-db's kill recordings (n of k kills)
+
+
+def _blend_own(db, creatures, drops, quest_items):
+    """Your own loot records (learned.own_loot), like the Farming tab's (farming.blend_own): money
+    you looted on every creature ("mine_money"); for one with forever-db loot recordings of under
+    learned.BLEND_BELOW kills, your kills and drops pooled with them. A pooled drop carries your
+    kills as a sixth value."""
+    own = learned.own_loot(db)
+    for nid, rec in own.items():
+        c = creatures.get(nid)
+        if not c:
+            continue
+        money = learned.money_looted(rec)
+        if money:
+            c["mine_money"] = money
+        k0, mine, ds = c["kills"], rec["kills"], drops.get(nid) or []
+        if not mine or not 0 < k0 < learned.BLEND_BELOW or not any(d[2] in RECORDED for d in ds) \
+                or any(d[2] == learned.OWN_SRC for d in ds):
+            continue
+        have = {d[0] for d in ds}
+        drops[nid] = [(iid, ch, src, (n or 0) + rec["items"].get(iid, 0), (k or k0) + mine, mine) if src in RECORDED
+                      else (iid, ch, src, n, k) for iid, ch, src, n, k in ds]
+        drops[nid] += [(iid, 0, learned.OWN_SRC, n, k0 + mine, mine) for iid, n in sorted(rec["items"].items())
+                       if iid not in have and iid not in quest_items]
+        c["kills"], c["yours"] = k0 + mine, mine
 
 
 def has_loot(data, nid):
@@ -187,7 +216,8 @@ class Valuer:
 
     def loot(self, drops, lv):
         out, total, world = [], 0.0, 0.0
-        for iid, ch, src, n, k in drops:
+        for d in drops:
+            iid, ch, src, n, k = d[:5]
             unit, proven, kind = self.unit(iid)
             it = self.items.get(iid) or {}
             if kind == "world":  # a random world drop: one creature's rate for one piece says nothing
@@ -199,6 +229,8 @@ class Valuer:
             out.append({"item_id": iid, "name": it.get("name") or f"Item #{iid}", "quality": it.get("quality"),
                         "chance": round(ch, 4), "unit": round(unit), "value": round(v, 1), "proven": proven,
                         "grey": kind == "grey", "src": src, "seen": n, "of": k})
+            if len(d) > 5:
+                out[-1]["yours"] = d[5]  # of the kills, yours (_blend_own)
         w = self.world_lv.get(lv)
         if w:
             world = w[0]
@@ -207,6 +239,9 @@ class Valuer:
         return out, total, world
 
     def money(self, c, lv):
+        mine = c.get("mine_money")
+        if mine and mine[1] >= learned.MONEY_KILLS:
+            return mine[0], False  # what you looted, over enough of your kills
         if c["gold"] and (c["gold_n"] or 0) >= 3:
             return c["gold"], False
         return self.money_lv.get(lv, 0), True
@@ -279,6 +314,11 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
                                      for m, xy in (data["spawns"].get(c["id"]) or {}).items()), key=lambda z: -z[2]),
                     "spots": {str(m): [[x, y] for x, y in xy] for m, xy in (data["spawns"].get(c["id"]) or {}).items()},
                     "spells": [[s, n] for s, n in data["spells"].get(c["id"], [])]})
+        mine = c.get("mine_money")
+        if mine:  # the money you looted, next to forever-db's coin range
+            row["money_yours"] = [round(mine[0]), mine[1]]
+            if c["gold_min"] is None:
+                row["money_range"] = None
     return row
 
 

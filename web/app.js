@@ -3130,7 +3130,7 @@ function trainList(d, gathering) {
 function craftReagents(r) {
   return `<table class="reagents"><thead><tr><th>Reagent</th><th class="num">Qty</th><th class="num">Unit cost</th><th>Get it from</th><th class="num">Subtotal</th></tr></thead><tbody>
     ${r.reagents.map((g) => `<tr><td>${itemCell({ key: String(g.item_id), name: g.name, quality: g.quality })}</td><td class="num">${g.qty}</td><td class="num">${money(g.unit_cost)}</td>
-      <td>${g.source === 'Own' ? badge('kind', `yours (${num(g.owned)})`, `You have ${num(g.owned)}. Valued at ${state.status.profile.own_value === 'free' ? 'nothing (Own materials: Free)' : 'what selling them raw would net you'}.`) : badge('kind', esc(g.source))}${g.gatherable ? badge('kind', 'gatherable', 'A gathering profession can collect this. See the Gathering tab.') : ''}</td><td class="num">${money(g.unit_cost * g.qty)}</td></tr>`).join('')}
+      <td>${g.source === 'Own' ? badge('kind', `yours (${num(g.owned)})`, `You have ${num(g.owned)}. Valued at ${state.status.profile.own_value === 'free' ? 'nothing (Own materials: Free)' : 'what selling them raw would net you'}.`) : badge('kind', esc(g.source), g.seen ? 'Price seen in game: what you pay.' : '')}${g.gatherable ? badge('kind', 'gatherable', 'A gathering profession can collect this. See the Gathering tab.') : ''}</td><td class="num">${money(g.unit_cost * g.qty)}</td></tr>`).join('')}
     </tbody></table>`;
 }
 
@@ -3222,13 +3222,14 @@ function renderCreature(c) {
     `${easeTag(c)} <span class="muted">${c.fight_s}s fights, ${c.kill_s}s a kill (${esc(c.limited_by)})</span>`,
     `<b class="up">${money(c.gold_h)}</b> an hour <span class="muted">· ${moneyText(c.value_kill)} a kill · ${num(c.kills_h)} kills an hour</span>`,
     c.xp ? `<b class="xp">${num(c.xp_h)} XP</b> an hour <span class="muted">· ${num(c.xp)} a kill${c.xp_h_rested > c.xp_h ? ` · ${num(c.xp_h_rested)} while rested` : ''}</span>` : '<span class="muted">No XP at your level</span>',
-    `${money(c.money)} coin <span class="muted">${c.money_range ? `${moneyText(c.money_range[0])}–${moneyText(c.money_range[1])}` : 'an estimate'}</span>`,
+    `${money(c.money)} coin <span class="muted">${c.money_range ? `${moneyText(c.money_range[0])}–${moneyText(c.money_range[1])}` : c.money_estimated ? 'an estimate' : ''}</span>`,
+    c.money_yours ? `<span class="muted">Money you looted: ${moneyText(c.money_yours[0])} a kill (${num(c.money_yours[1])} ${c.money_yours[1] === 1 ? 'kill' : 'kills'})</span>` : '',
     `<span class="muted">Lives in ${zones || '—'}${c.respawn_s ? ` · respawns in about ${Math.round(c.respawn_s / 60)} min` : ''}</span>`,
   ];
   const drops = (c.drops || []).map((x) => ({
     name: `<span class="item q-${esc(x.quality || 'COMMON')}" data-item="${x.item_id}">${esc(x.name)}</span> <span class="muted">${chance(x)}</span>`,
     number: money(x.value),
-    hover: `${chance(x)} a kill · ${moneyText(x.unit)} each · ${SRC_LABEL[x.src]?.[0] || x.src || ''}${x.of ? ` (${x.seen} of ${x.of})` : ''} · ${moneyText(x.value * c.kills_h)} an hour${x.grey ? ' · vendor' : ''}`,
+    hover: `${chance(x)} a kill · ${moneyText(x.unit)} each · ${SRC_LABEL[x.src]?.[0] || x.src || ''}${x.of ? ` (${x.seen} of ${x.of}${x.yours ? ` kills, ${x.yours} yours` : ''})` : ''} · ${moneyText(x.value * c.kills_h)} an hour${x.grey ? ' · vendor' : ''}`,
   }));
   const moves = (c.spells || []).map(([sp, n]) => ({ name: esc(sp), number: `×${num(n)}` }));
   $('#c-body').innerHTML = detailTop(portrait('farm'), lines)

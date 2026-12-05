@@ -26,6 +26,10 @@ PACK_VERSION = 1
 MAX_NPCS = 5000         # creatures / trainers / merchants read from one SavedVariables file
 MAX_ITEMS_PER_NPC = 80
 OWN_SRC = "own"         # creature_drops rows made from loot_seen (the web and the addon label them)
+MONEY_ITEM = -1         # loot_seen's item -1: the copper you looted (n) from `kills` corpses
+BLEND_BELOW = 50        # forever-db's recordings under this many kills: your own loot is pooled in
+MONEY_KILLS = 10        # your kills with money counted before your average replaces forever-db's
+SWITCHES = ("recordLoot", "recordVendors")  # the in-game record switches: off, their records aren't used
 
 
 # ---- loot -> the app's loot data ------------------------------------------------------------
@@ -66,6 +70,59 @@ def apply_loot(db):
     return filled
 
 
+# ---- your own records: crafting costs, money per kill and drop rates ------------------------
+
+def record_on(db, key):
+    """Whether an in-game record switch (recordLoot, recordVendors) is on. Switched off in game,
+    its records aren't used either."""
+    kv = getattr(db, "kv_get", None)  # (tools/coverage.py reads a copy without the settings)
+    return key not in ((kv("records_off") if kv else None) or ())
+
+
+def loot_stamp(db):
+    """Changes when your loot records (or their switch) change: part of the loot caches' keys."""
+    return [db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(n), 0) || ':' || COALESCE(SUM(kills), 0) "
+                      "FROM loot_seen WHERE src='mine'", default="0"), record_on(db, "recordLoot")]
+
+
+def own_loot(db):
+    """Your own loot records: {npc: {"kills", "items": {item: corpses that had it}, "money": copper,
+    "money_kills": corpses it was counted over}}. {} with recordLoot switched off."""
+    if not record_on(db, "recordLoot"):
+        return {}
+    out = {}
+    for nid, iid, n, kills in db.q("SELECT npc_id, item_id, n, kills FROM loot_seen WHERE src='mine'"):
+        r = out.setdefault(nid, {"kills": 0, "items": {}, "money": 0, "money_kills": 0})
+        if iid == MONEY_ITEM:
+            r["money"], r["money_kills"] = n or 0, kills or 0
+            continue
+        r["kills"] = max(r["kills"], kills or 0)
+        if iid > 0 and n:
+            r["items"][iid] = n
+    return out
+
+
+def money_looted(rec):
+    """(copper a kill, kills) from one creature's own_loot record, or None."""
+    if not rec or not rec.get("money_kills"):
+        return None
+    return rec["money"] / rec["money_kills"], rec["money_kills"]
+
+
+def vendor_prices(db):
+    """{item: copper each} you pay at a merchant, as seen in game: the cheapest everyday price (it
+    may include your reputation discount). Your own records only: the shipped pack's (time 0) carry
+    someone else's discount. {} with recordVendors switched off."""
+    if not record_on(db, "recordVendors"):
+        return {}
+    out = {}
+    for iid, price, stack in db.q("SELECT item_id, price, stack FROM vendor_seen WHERE ts>0 AND limited=0 AND price>0"):
+        each = price / max(1, stack or 1)
+        if iid not in out or each < out[iid]:
+            out[iid] = each
+    return out
+
+
 # ---- SavedVariables -> the database ------------------------------------------------------------
 
 def _int(v, lo=0, hi=10 ** 9):
@@ -75,7 +132,12 @@ def _int(v, lo=0, hi=10 ** 9):
 def import_saved(app, saved, mtime):
     """Loot, trainer and merchant lists from the addon's SavedVariables -> {what: how many}."""
     out, db = {}, app.db
-    loot = saved.get("loot")  # {npc: {k = corpses looted, i = {item: how many}}}
+    sets = saved.get("settings")  # the record switches: off in game, their records aren't used
+    off = sets.get("off") if isinstance(sets, dict) else None
+    off = sorted(k for k in SWITCHES if isinstance(off, dict) and off.get(k))
+    if off != (db.kv_get("records_off") or []):
+        db.kv_set("records_off", off)
+    loot = saved.get("loot")  # {npc: {k = corpses looted, i = {item: how many}, m = copper from mk corpses}}
     if isinstance(loot, dict):
         rows = []
         for nid, rec in list(loot.items())[:MAX_NPCS]:
@@ -83,6 +145,9 @@ def import_saved(app, saved, mtime):
             if not _int(nid, 1) or not kills:
                 continue
             rows.append((nid, 0, 0, kills))
+            mk = _int(rec.get("mk"), 1, kills)  # (counted since 1.12.3: fewer corpses than k)
+            if mk:
+                rows.append((nid, MONEY_ITEM, _int(rec.get("m")) or 0, mk))
             items = rec.get("i") if isinstance(rec.get("i"), dict) else {}
             for iid, n in list(items.items())[:MAX_ITEMS_PER_NPC]:
                 if _int(iid, 1) and _int(n, 1):

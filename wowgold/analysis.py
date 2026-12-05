@@ -490,10 +490,13 @@ class CostModel:
     """Cheapest way to get one unit of an item right now: buy it on the auction house, buy it
     from a vendor, or craft it yourself from cheaper parts (a few levels deep)."""
 
-    def __init__(self, m, items, recipes, faction, recipe_meta=None, owned=None, own_value="market", cut=0.05):
+    def __init__(self, m, items, recipes, faction, recipe_meta=None, owned=None, own_value="market", cut=0.05,
+                 seen=None):
         self.m, self.items = m, items
         self.faction = faction
         self.vendor_ids = staticdata.vendor_item_ids()
+        # what you paid merchants in game (learned.vendor_prices): it wins over the item's listed price
+        self.seen = seen or {}
         # materials you already have (gathered, or bought earlier): valued at what selling them
         # raw would net you ("market": the real cost of using them), or at nothing ("free")
         self.owned = {int(k): int(v) for k, v in (owned or {}).items() if int(v) > 0}
@@ -516,6 +519,16 @@ class CostModel:
         net = sell * (1 - self.cut) if sell else 0
         return max(net, (self.items.get(iid) or {}).get("sell_price") or 0)
 
+    def vendor_cost(self, iid):
+        """What a vendor charges for one, or None if vendors don't sell it: the price you saw in game
+        when there is one, else the item's listed price."""
+        if iid not in self.vendor_ids:
+            return None
+        if iid in self.seen:
+            return self.seen[iid]
+        it = self.items.get(iid)
+        return it["purchase_price"] / max(1, it.get("purchase_quantity") or 1) if it and it.get("purchase_price") else None
+
     def unit_cost(self, iid, stack=frozenset()):
         options = []
         if self.owned.get(iid):
@@ -523,9 +536,9 @@ class CostModel:
         ah = self.m.buy_price(str(iid))
         if ah:
             options.append((ah, "AH"))
-        it = self.items.get(iid)
-        if iid in self.vendor_ids and it and it.get("purchase_price"):
-            options.append((it["purchase_price"] / max(1, it.get("purchase_quantity") or 1), "Vendor"))
+        vc = self.vendor_cost(iid)
+        if vc:
+            options.append((vc, "Vendor"))
         if iid not in stack and len(stack) < CRAFT_DEPTH:
             for pr in self.producers.get(iid, ()):
                 c = self.recipe_cost(pr, stack | {iid})
@@ -541,9 +554,9 @@ class CostModel:
         ah = self.m.buy_price(str(iid))
         if ah:
             out.append((ah, "AH", None))
-        it = self.items.get(iid)
-        if iid in self.vendor_ids and it and it.get("purchase_price"):
-            out.append((it["purchase_price"] / max(1, it.get("purchase_quantity") or 1), "Vendor", None))
+        vc = self.vendor_cost(iid)
+        if vc:
+            out.append((vc, "Vendor", None))
         if iid not in stack and len(stack) < CRAFT_DEPTH:
             for pr in self.producers.get(iid, ()):
                 c = self.recipe_cost(pr, stack | {iid})
@@ -602,14 +615,15 @@ class CostModel:
         return total
 
 
-def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=None):
+def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=None, seen=None):
+    """seen: {item: copper each} you paid merchants in game (learned.vendor_prices)."""
     budget, min_profit, min_roi = _filters(s)
     cut = s["faction_cut"]
     vendor_ids = staticdata.vendor_item_ids()
     recipe_meta = recipe_meta or {}
     craftable, skipped = craftable_recipes(recipes, thresholds, s, recipe_meta)
     model = CostModel(m, items, [r for r, _req, _k in craftable], s["faction"], recipe_meta,
-                      owned=s.get("own_materials"), own_value=s.get("own_value", "market"), cut=cut)
+                      owned=s.get("own_materials"), own_value=s.get("own_value", "market"), cut=cut, seen=seen)
     output_item = model.output_item
     unit_cost = model.unit_cost
 
@@ -637,6 +651,8 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
             reagents.append({**item_ref(rid), "qty": qty, "unit_cost": round(c), "source": src,
                              "raw_value": round(raw), "owned": model.owned.get(rid, 0),
                              "gatherable": rid in GATHERABLE})
+            if src == "Vendor" and rid in model.seen:
+                reagents[-1]["seen"] = True  # the price you saw at a merchant in game
         if unpriced:
             skipped["reagent not on AH"] += 1
             continue

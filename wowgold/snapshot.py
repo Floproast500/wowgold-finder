@@ -45,7 +45,7 @@ PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan
                    "loot_seen", "trainer_services", "vendor_seen", "sessions", "my_auctions")
 PERSONAL_KV = ("addon", "alert_state:%", "alerts_stamp", "alerts_error", "quest_results", "combat_stats", "xp_state",
                "xp_calibration", "bag_items", "chart_wanted", "update_check", "update_result", "flights", "prof_caps",
-               "party_roster_tried", "my_auctions_ids:%")
+               "party_roster_tried", "my_auctions_ids:%", "records_off")
 
 
 def _summary(conn):

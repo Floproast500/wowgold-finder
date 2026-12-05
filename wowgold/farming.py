@@ -14,7 +14,7 @@ and the in-game addon measures yours (fight length and the time between kills) t
 import math
 from collections import defaultdict
 
-from . import gathering, terrain
+from . import gathering, learned, terrain
 
 LEVEL_BELOW, LEVEL_ABOVE = 6, 2    # creatures this far below / above your level are listed
 EXPORT_BELOW, EXPORT_ABOVE = 10, 5  # sent to the addon (it filters by your live level)
@@ -76,10 +76,38 @@ def load(db):
     for nid, iid, count, kills in db.q("SELECT npc_id, item_id, count, kills FROM mob_drops "
                                        "WHERE item_id NOT IN (" + QUEST_ITEMS + ")"):
         drops[nid].append((iid, count, kills))
+    blend_own(db, mobs, drops)
     spawns = defaultdict(lambda: defaultdict(list))
     for nid, mid, x, y in db.rows("SELECT npc_id, map_id, x, y FROM mob_spawns"):
         spawns[nid][mid].append((x, y))
     return {"mobs": mobs, "drops": drops, "spawns": spawns, "world": load_world(db)}
+
+
+def blend_own(db, mobs, drops):
+    """Your own loot records (learned.own_loot) in the creatures forever-db recorded: money you
+    looted on every one ("mine_money": (copper a kill, kills)); for one with under
+    learned.BLEND_BELOW recorded kills, your kills and drops pooled with forever-db's
+    ((its drops + yours) / (its kills + yours); "yours": your kills). Creatures filled from your
+    records alone (learned.apply_loot) already are yours."""
+    own = learned.own_loot(db)
+    if not own:
+        return
+    filled = {r[0] for r in db.q("SELECT DISTINCT npc_id FROM creature_drops WHERE src=?", (learned.OWN_SRC,))}
+    quest = {r[0] for r in db.q(QUEST_ITEMS)}
+    for nid, rec in own.items():
+        mob = mobs.get(nid)
+        if not mob:
+            continue
+        money = learned.money_looted(rec)
+        if money:
+            mob["mine_money"] = money
+        k0, mine = mob["kills"], rec["kills"]
+        if nid in filled or not mine or not 0 < k0 < learned.BLEND_BELOW:
+            continue
+        have = {iid for iid, _c, _k in drops.get(nid, ())}
+        drops[nid] = [(iid, count + rec["items"].get(iid, 0), (k or k0) + mine) for iid, count, k in drops.get(nid, ())]
+        drops[nid] += [(iid, n, k0 + mine) for iid, n in sorted(rec["items"].items()) if iid not in have and iid not in quest]
+        mob["kills"], mob["yours"] = k0 + mine, mine
 
 
 def _friendly(fac, faction):
@@ -185,9 +213,14 @@ def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
                 continue
             loot.append({"item_id": iid, "name": it.get("name") or f"Item #{iid}", "rate": rate, "unit": unit,
                          "proven": proven, "grey": kind == "grey", "seen": count, "of": k or kills})
+            if mob.get("yours"):
+                loot[-1]["yours"] = mob["yours"]  # of the kills, yours (learned.BLEND_BELOW)
         world_value, world_kills = world_lv.get(lv, (0.0, 0))
         money = mob["gold"] if mob["gold"] and (mob["gold_n"] or 0) >= 3 else None
         money_est = money is None
+        mine = mob.get("mine_money")
+        if mine and mine[1] >= learned.MONEY_KILLS:
+            money, money_est = mine[0], False  # what you looted, over enough of your kills
         if money_est:
             money = money_lv.get(lv, 0)
         skin = 0.0
@@ -230,6 +263,12 @@ def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
         proven_value += world_value
         value = money + item_value + skin
         loot.sort(key=lambda x: -x["value"])
+        if mine:
+            extra = {"money_yours": [round(mine[0]), mine[1]]}
+            if mob["gold_min"] is None:
+                extra["money_range"] = None  # (forever-db has no coin range)
+        else:
+            extra = {}
         rows.append({
             "npc_id": nid, "name": mob["name"], "min_level": mob["min"], "max_level": mob["max"],
             "map_id": best_map, "zone": zone["name"], "spawns": len(pts), "spawns_route": on_route,
@@ -245,7 +284,7 @@ def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
             "drops": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in x.items()} for x in loot],
             "world_value": round(world_value, 1), "world_kills": world_kills, "world_seen": world_seen,
             "waypoints": route["waypoints"], "spots": [[x, y] for x, y in pts][::len(pts) // gathering.MAX_ROUTE_SPOTS + 1],
-            "loop_yards": route["loop_yards"],
+            "loop_yards": route["loop_yards"], **extra,
         })
     rows.sort(key=lambda r: -r["gold_h"])
     return rows[:top]

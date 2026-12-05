@@ -69,6 +69,13 @@ end
 -------------------------------------------------------------------------------
 local SRC = { rec = "recorded", few = "few kills", db = "classic data", own = "addon records" }
 
+-- the money you looted from it (recorded with its loot), or nil
+function ns.MobLootedText(m)
+  if not (m and m.looted and ns.FeatureOn("recordLoot")) then return nil end
+  return string.format("Money you looted: %s a kill (%d %s).", ns.Money(m.looted[1]), m.looted[2],
+    m.looted[2] == 1 and "kill" or "kills")
+end
+
 local function showDetail(page, npc)
   local m = ns.Mob(npc)
   if not m then return end
@@ -97,6 +104,8 @@ local function showDetail(page, npc)
     ns.Money(m.value), ns.Money(m.money),
     m.moneyEst and " (estimate for its level)" or (m.coin and string.format(" (%s-%s)", ns.Money(m.coin[1]), ns.Money(m.coin[2])) or ""),
     ns.Money(m.items), r.limit == "respawns" and ", |cffff9933limited by respawns|r" or "")
+  local looted = ns.MobLootedText(m)
+  if looted then lines[#lines + 1] = "|cffaaaaaa" .. looted .. "|r" end
   if (m.kills or 0) > 0 or (m.world or 0) > 0 then
     lines[#lines + 1] = string.format("|cffaaaaaa%d kills recorded by players%s.|r", m.kills or 0,
       (m.world or 0) > 0 and string.format("; plus random world drops worth about %s a kill", ns.Money(m.world)) or "")
@@ -126,7 +135,8 @@ local function showDetail(page, npc)
       right = d.unit > 0 and (ns.Money(d.chance * d.unit * r.kills) .. "/h") or "-",
       badge = string.format("%s%%", d.chance >= 0.1 and string.format("%.0f", d.chance * 100) or string.format("%.1f", d.chance * 100)),
       sub = string.format("%s each%s  -  %s%s", d.unit > 0 and ns.Money(d.unit) or "no price", d.grey and " (vendor)" or "",
-        SRC[d.src] or d.src or "", (d.of or 0) > 0 and string.format(" (%d of %d kills)", d.seen or 0, d.of) or ""),
+        SRC[d.src] or d.src or "", (d.of or 0) > 0 and string.format(" (%d of %d kills%s)", d.seen or 0, d.of,
+          (d.yours or 0) > 0 and string.format(", %d yours", d.yours) or "") or ""),
       tip = d.item,
     }
   end
