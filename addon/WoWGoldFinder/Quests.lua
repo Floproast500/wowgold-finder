@@ -298,6 +298,28 @@ local function openMap()
   return nil
 end
 
+-- how far the world map is zoomed in: the scale of its canvas (the map zooms by scaling it; 1 when
+-- the map can't say), and how wide the map is on screen
+local function zoom(W)
+  local sc = WorldMapFrame.ScrollContainer
+  if type(sc) ~= "table" then sc = nil end
+  local s
+  for _, o in ipairs({ sc or false, WorldMapFrame }) do
+    if o and type(o.GetCanvasScale) == "function" then
+      local ok, v = pcall(o.GetCanvasScale, o)
+      v = ok and ns.Plain(v) or nil
+      if type(v) == "number" and v > 0 then s = v break end
+    end
+  end
+  if not s then return 1, W end
+  local view = sc and type(sc.GetWidth) == "function" and ns.Plain(sc:GetWidth())
+  if type(view) ~= "number" or view <= 0 then view = W * s end
+  return s, view
+end
+
+local LINE_GAP = 3.5  -- the line's dots: one every 3.5 dot widths on screen (a clear gap between them)
+local MOST_DOTS = 3000
+
 function ns.DrawRouteDots()
   for _, t in ipairs(dots) do t:Hide() end
   if not WorldMapFrame or not WorldMapFrame.GetCanvas or not WorldMapFrame:IsShown() or not ns.db then return end
@@ -317,9 +339,13 @@ function ns.DrawRouteDots()
     if ok and type(top) == "number" then level = math.max(level, top + 10) end
   end
   layer:SetFrameLevel(math.min(level, 9000))
-  local size, n = math.max(4, W / 180), 0
-  -- where a world point goes on the canvas (0-1 of the canvas map; OpenMap's view can go past it)
-  local function place(c, x, y)
+  -- the dots keep their size on screen at any zoom: drawn on the canvas, they're divided by its
+  -- scale (as big as the whole map once showed them zoomed out)
+  local scale, view = zoom(W)
+  local size, n = math.max(4, view / 180) / scale, 0
+  -- where a world point goes on the canvas (0-1 of the canvas map; OpenMap's view can go past it).
+  -- anywhere: also past the edges of this map (for measuring)
+  local function place(c, x, y, anywhere)
     if om then
       local ok, cx, cy = pcall(om.CanvasFromWorldPos, tonumber(c), x, y)
       if ok and cx then return cx, cy end
@@ -327,7 +353,17 @@ function ns.DrawRouteDots()
     end
     if not ns.WorldToMap then return nil end
     local mx, my, mc = ns.WorldToMap(mapID, x, y)
-    if mx and mc == c and mx >= 0 and mx <= 1 and my >= 0 and my <= 1 then return mx, my end
+    if mx and mc == c and (anywhere or (mx >= 0 and mx <= 1 and my >= 0 and my <= 1)) then return mx, my end
+    return nil
+  end
+  -- canvas units a yard on this map, near a world point (nil when the point isn't on it)
+  local function unitsPerYard(c, x, y)
+    local ax, ay = place(c, x, y, true)
+    local bx, by = place(c, x + 100, y, true)
+    local cx, cy = place(c, x, y + 100, true)
+    if not (ax and bx and cx) then return nil end
+    local u = (math.sqrt(((bx - ax) * W) ^ 2 + ((by - ay) * H) ^ 2) + math.sqrt(((cx - ax) * W) ^ 2 + ((cy - ay) * H) ^ 2)) / 200
+    if u > 0 then return u end
     return nil
   end
   local function dot(cx, cy, s, r, g, b)
@@ -358,9 +394,18 @@ function ns.DrawRouteDots()
       if w then mapDot(q.task.map, w[1] / 1000, w[2] / 1000, size * 2.2, 0.25, 1, 0.25) end
     end
   end
-  -- the way there
-  local line, c = nil, nil
-  if ns.NavWorldPoints then line, c = ns.NavWorldPoints(20) end
+  -- the way there: its dots spaced on screen (a clear gap between them at any zoom), so the yards
+  -- between them follow the map's scale and the zoom
+  local st, line, c = ns.navState, nil, nil
+  local path = st and st.path
+  if ns.NavWorldPoints and path then
+    local u
+    for k = 1, #path - 1, 2 do
+      u = unitsPerYard(st.cont, path[k], path[k + 1])
+      if u then break end
+    end
+    if u then line, c = ns.NavWorldPoints(size * 0.8 * LINE_GAP / u, MOST_DOTS) end
+  end
   for _, p in ipairs(line or {}) do
     local cx, cy = place(c, p[1], p[2])
     local kind = p[3]
@@ -775,13 +820,23 @@ ns.On("MERCHANT_SHOW", function() atMerchant = true merchantMoney = GetMoney() s
 ns.On("MERCHANT_CLOSED", function() ns.AutoTickSteps() atMerchant = false end)
 ns.On("PLAYER_MONEY", function() ns.AutoTickSteps() end)
 ns.On("WGF_BAGS", function() if not ns.AutoTickSteps() then ns.UpdateTracker() end end)
-ns.On("WGF_READY", function()
-  if WorldMapFrame and WorldMapFrame.HookScript then
-    WorldMapFrame:HookScript("OnShow", function() ns.DrawRouteDots() end)
-    if WorldMapFrame.OnMapChanged and hooksecurefunc then
-      pcall(hooksecurefunc, WorldMapFrame, "OnMapChanged", function() ns.DrawRouteDots() end)
+-- the world map: the dots are drawn again when it opens, shows another map or zooms (their size
+-- and spacing on screen stay the same)
+local hookedMap
+function ns.HookWorldMap()
+  local wm = WorldMapFrame
+  if not wm or not wm.HookScript or hookedMap == wm then return end
+  hookedMap = wm
+  wm:HookScript("OnShow", function() ns.DrawRouteDots() end)
+  if hooksecurefunc then
+    for _, name in ipairs({ "OnMapChanged", "OnCanvasScaleChanged" }) do
+      if wm[name] then pcall(hooksecurefunc, wm, name, function() ns.DrawRouteDots() end) end
     end
   end
+end
+
+ns.On("WGF_READY", function()
+  ns.HookWorldMap()
   -- OpenMap: redraw when its stitched view pans or zooms
   if OpenMapAPI and OpenMapAPI.RegisterCallback then
     local redraw = function() ns.DrawRouteDots() end

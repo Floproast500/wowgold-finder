@@ -611,7 +611,7 @@ local HEADER_H = 22 -- a section header row inside a list
 --    icon = "quest" (a kit icon or a file id), tip = {"Title", "line", ...} or an item id, onClick = fn,
 --    share = task (Shift-click and the details' "Post to party chat"), opens = true (the click opens the
 --    page's own view: the item view, a creature), action = "label" (the details' button), more = {{label, fn}},
---    color = {r, g, b}}
+--    color = {r, g, b}, tagHelp = "what the tag means" (its hover)}
 -- or a section header row: {header = "Left out", right = "3"}.
 -- Glance: the row shows the title, the one number and at most one short coloured tag (the badge).
 -- Hover: the tooltip has what used to be the grey second line (sub, one fact a line), the tag explained
@@ -675,7 +675,7 @@ local function rowFacts(it)
   local tag, rest = rowTags(it)
   for _, b in ipairs(rest) do if plain(b) ~= "" then out[#out + 1] = capFirst(b) end end
   if tag then
-    local help = TAG_HELP[plain(tag)]
+    local help = it.tagHelp or TAG_HELP[plain(tag)]
     out[#out + 1] = tag .. (help and (": " .. help) or "")
   end
   return out
@@ -894,7 +894,9 @@ function ns.DetailSections(parent)
         if type(l) == "table" then
           local r = take("right")
           r:SetText(l[2] or "")
-          local rw = math.ceil(r:GetStringWidth() + 2)
+          -- (its whole width: a reused text still has the width of what it showed before, and the
+          -- game's GetStringWidth stops there, cutting this one short with "...")
+          local rw = math.ceil(stringWidth(r) + 2)
           r:ClearAllPoints()
           r:SetPoint("TOPRIGHT", self.parent, "TOPLEFT", x + w, y)
           r:SetWidth(rw)
