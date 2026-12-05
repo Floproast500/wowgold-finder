@@ -195,9 +195,16 @@ def _zone_of(c, spawns, geo):
     return best, pts, zone
 
 
-def _spacing(zone, n):
+def _spacing(zone, n, pts=None):
+    """Yards between neighbouring spawns. With the spawn points: n spawns over the map squares they
+    occupy (the Farming tab's cells), so a dense camp reads as dense; spreading them over a share
+    of the whole zone made nearly every creature hit MAX_SPACING, so every creature of a level got
+    the same kill time."""
     if not zone or not n:
         return 60.0
+    if pts:
+        cells = {(int(x // farming.CELL_PERMILLE), int(y // farming.CELL_PERMILLE)) for x, y in pts}
+        return min(MAX_SPACING, max(MIN_SPACING, farming._spacing(zone, len(cells), len(pts))))
     area = zone["w"] * zone["h"] * 0.25  # creatures live in part of a zone
     return min(MAX_SPACING, max(MIN_SPACING, 0.5 * math.sqrt(area / n)))
 
@@ -212,12 +219,9 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
     measured = combat if combat and (combat.get("kills") or 0) >= 10 else None
     ratio = (measured or {}).get("ratio") or 1.0
     fight = farming.fight_seconds(lv, level, ratio) * (ELITE_HP if c["rank"] in ELITE else 1.0)
-    walk = _spacing(zone, len(pts)) / farming.RUN_YARDS_S
+    walk = _spacing(zone, len(pts), pts) / farming.RUN_YARDS_S
     handling = farming.LOOT_SECONDS
-    if measured:
-        per_kill = fight + max(measured.get("downtime") or 0, handling + walk)
-    else:
-        per_kill = (fight + handling + walk) / (1 - farming.REST_SHARE)
+    per_kill = farming.kill_seconds(fight, handling, walk, measured)
     respawn = c["respawn"] or (RARE_RESPAWN_SECONDS if c["rank"] in RARE else RESPAWN_SECONDS)
     by_spawns = len(pts) * 3600 / respawn * (1 - p.get("node_competition", 0.5)) if pts else 0
     kills_h = min(3600 / per_kill, by_spawns) if pts else 3600 / per_kill
@@ -230,7 +234,7 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
            "dungeon": data["dungeons"].get(c["dungeon"]) if c["dungeon"] else None,
            "reaction": reaction(c, p["faction"]),
            "money": round(money), "money_estimated": money_est, "item_value": round(item_value),
-           "value_kill": round(value), "fight_s": round(fight, 1), "kill_s": round(per_kill, 1),
+           "value_kill": round(value), "fight_s": round(fight, 1), "walk_s": round(walk, 1), "kill_s": round(per_kill, 1),
            "kills_h": round(kills_h, 1), "limited_by": "respawns" if pts and by_spawns < 3600 / per_kill else "kill speed",
            "gold_h": round(value * kills_h), "xp": xp, "xp_h": round(xp_h),
            "xp_h_rested": round(xp_with_rest(xp_h, rested)), "ease": round(score, 1), "ease_label": label,

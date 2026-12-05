@@ -310,15 +310,20 @@ def _compact_task(t):
     return out
 
 
+def lookahead(p):
+    """The profile with every skill CRAFT_LOOKAHEAD points higher (any recipe, known or not): what
+    crafting would offer a little later. The in-game Crafting tab and the app's "Coming up" use it."""
+    return dict(p, use_known_recipes=False,
+                professions=[{"id": x["id"], "skill": x["skill"] + CRAFT_LOOKAHEAD} for x in p["professions"]])
+
+
 def crafting_tab(app, p):
     """Profitable crafts for the in-game Crafting tab: everything you can craft now and what
     unlocks in the next CRAFT_LOOKAHEAD points (the addon filters by your live skill), each as
     a quest the addon can start, with the skill-up colours of the recipe."""
     if not p["professions"]:
         return []
-    ahead = dict(p, use_known_recipes=False,
-                 professions=[{"id": x["id"], "skill": x["skill"] + CRAFT_LOOKAHEAD} for x in p["professions"]])
-    rows, _meta = app.run_crafting(ahead)
+    rows, _meta = app.run_crafting(lookahead(p))
     markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
     tasks = {t["id"]: t for t in planner.tasks_from({"crafting": rows}, markets, time.time())}
     planner.calibrate(list(tasks.values()), planner.calibration(quest_stats(app.db)))
@@ -1328,7 +1333,7 @@ def bestiary_lua(app, p):
                              for m, xy in sorted((data["spawns"].get(c["id"]) or {}).items()) if m != mid and xy)
         respawn = c["respawn"] or (bestiary.RARE_RESPAWN_SECONDS if c["rank"] in bestiary.RARE else bestiary.RESPAWN_SECONDS)
         cap = round(len(pts) * 3600 / respawn * (1 - comp), 1) if pts else 0
-        walk = round(bestiary._spacing((geo.get("zones") or {}).get(mid), len(pts)) / farming.RUN_YARDS_S, 1)
+        walk = round(bestiary._spacing((geo.get("zones") or {}).get(mid), len(pts), pts) / farming.RUN_YARDS_S, 1)
         drops = ";".join(f"{x['item_id']}.{int(round(x['chance'] * 10000))}.{int(x['unit'])}.{x['src']}"
                          f".{int(x.get('seen') or 0)}.{int(x.get('of') or 0)}.{1 if x.get('grey') else 0}"
                          for x in loot)
@@ -1428,10 +1433,14 @@ def import_saved(app, user="local", force=False):
         seen = int(c.get("seen") or 0)
         char = dict(p.get("character") or {})
         newer = seen > (char.get("imported_at") or 0)
-        profs = []
+        profs, caps = [], {}
         for x in c.get("profs") or []:
             if isinstance(x, dict) and isinstance(x.get("id"), int) and isinstance(x.get("skill"), int):
                 profs.append({"id": x["id"], "skill": x["skill"]})
+                if isinstance(x.get("max"), int) and 0 < x["max"] <= 1000:
+                    caps[str(x["id"])] = x["max"]  # your maximum skill: which rank you can train next
+        if caps and newer:
+            app.db.kv_set("prof_caps", {"ts": seen or mtime, "caps": caps})
         if profs and newer:
             ids = {x["id"] for x in profs}
             keep = [x for x in p["professions"] if x["id"] not in ids and x["id"] not in set(char.get("professions") or [])]

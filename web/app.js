@@ -10,7 +10,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const state = {
   status: null,
   tab: null,
-  house: { flips: 'home', trends: 'home', market: 'home', vendor: 'home' },
+  house: { deals: 'home', trends: 'home', market: 'home' },
   data: {},
   filters: {},
   sort: {},
@@ -20,8 +20,9 @@ const state = {
   marketFilter: 'all',
   formFilled: false,
   drawer: null,
+  creature: null,
   showUnproven: false,
-  opts: { planMode: 'gold', party: '0', farmMode: 'gold', questSort: 'xp' },
+  opts: { planMode: 'gold', party: '0', farmMode: 'gold', questSort: 'xp', deal: 'flips', craftView: 'now' },
 };
 
 function store(key, val) {
@@ -66,31 +67,26 @@ function rangeText(dr, short = false) {
     return short ? 'No snapshots in your date range' : `No snapshots ${esc(rangeSpan(dr.filter))} (your date range) · newest snapshot ${fmtWhen(dr.newest)}`;
   }
   if (!dr || !dr.from) return 'No auction data yet';
-  const names = { home: 'Horde', other: 'Alliance', blackwater: 'Blackwater' };
-  if (state.status?.profile?.faction === 'alliance') { names.home = 'Alliance'; names.other = 'Horde'; }
-  const per = Object.entries(dr.houses || {}).filter(([, h]) => h.snapshots).map(([k, h]) => `${names[k] || k} ${h.snapshots}`).join(' · ');
   const span = `${fmtWhen(dr.from)} → ${fmtWhen(dr.to)}`;
-  return short ? `Data ${span}` : `Prices pulled from the ${esc(dr.source || 'auction house API')}, ${span} <span class="muted">(${per} snapshots)</span> · newest ${ago(dr.newest)}`;
+  return short ? `Data ${span}` : `Data ${span} · newest ${ago(dr.newest)}`;
 }
 function renderDataRange(dr) {
   state.dataRange = dr;
   $('#data-range-text').innerHTML = rangeText(dr);
+  $('#pop-data-body').innerHTML = rangeDetails(dr);
   const f = dr.filter || { preset: 'all' };
-  $$('#date-preset button').forEach((b) => b.classList.toggle('on', b.dataset.v === f.preset));
-  $('#date-custom').hidden = f.preset !== 'custom';
-  const ban = $('#stale-banner');
-  if (dr.newest && !dr.live) {
-    ban.hidden = false;
-    const span = dr.from ? `Everything here describes the market between ${fmtDay(dr.from)} and ${fmtDay(dr.to)}, not today.`
-      : 'Your date range has no snapshots in it, so there is nothing to show.';
-    ban.innerHTML = `⚠ <b>Not live.</b> The newest auction snapshot is from ${fmtWhen(dr.newest)} (${ago(dr.newest)}). ${span} Add your Blizzard API key in Setup and turn on background collection to get current prices.`;
-  } else ban.hidden = true;
+  $$('.date-preset button').forEach((b) => b.classList.toggle('on', b.dataset.v === f.preset));
+  $('#date-btn-label').textContent = PRESET_LABEL[f.preset] || 'Dates';
+  $('#range-chip').innerHTML = rangeChip(dr);
+  renderBanners();
 }
 const toLocalInput = (ts) => { if (!ts) return ''; const d = new Date(ts * 1000); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 async function setDateRange(range) {
   const r = await api('settings', { date_range: range });
   state.status.profile = r.profile;
   state.data = {};
+  $('#date-custom').hidden = true;
+  if (state.drawer) drawerLoading();
   const st = await api('status');
   state.status = st;
   renderStatus();
@@ -186,7 +182,8 @@ function pct(v, signed = true) {
   if (v == null || Number.isNaN(v)) return '<span class="muted">—</span>';
   const cls = v > 0.0005 ? 'up' : v < -0.0005 ? 'down' : '';
   const t = (v * 100).toFixed(Math.abs(v) < 0.1 ? 1 : 0);
-  return `<span class="${cls}">${signed && v > 0 ? '+' : ''}${t}%</span>`;
+  const arrow = signed && cls ? (v > 0 ? '↑' : '↓') : '';
+  return `<span class="${cls}">${arrow}${signed && v > 0 ? '+' : ''}${t}%</span>`;
 }
 function num(v, digits = 0) {
   if (v == null) return '<span class="muted">—</span>';
@@ -211,8 +208,8 @@ function ago(ts) {
   return `${Math.round(s / 86400)} days ago`;
 }
 function itemCell(r, house) {
-  const variant = r.variant ? '<span class="tag" title="Variant with bonus stats, priced separately">variant</span>' : '';
-  return `<span class="item q-${esc(r.quality)}" data-item="${esc(r.key)}" data-house="${house || 'home'}">${esc(r.name)}</span>${variant}`;
+  const variant = r.variant ? badge('kind', 'variant', 'Variant with bonus stats, priced separately') : '';
+  return `<span class="item q-${esc(r.quality || 'COMMON')}" data-item="${esc(r.key)}" data-house="${house || 'home'}">${esc(r.name)}</span>${variant}`;
 }
 /* "Likely gone": listings this far under market value disappear at a measured rate per
    hour (bought or pulled); with the snapshot's age that gives the chance it's still there. */
@@ -226,11 +223,11 @@ function goneTag(r, house = 'home') {
   if (p == null || p >= 0.5) return '';
   const half = Math.log(2) / r.gone_rate;
   const halfText = half < 1 ? `${Math.max(1, Math.round(half * 60))} min` : `${Math.round(half * 10) / 10}h`;
-  return ` <span class="tag warn" title="On your auction house, half of the listings this cheap are gone within about ${halfText}. This data is ${esc(ago(state.status.houses[house].last_ts))}, so there's about a ${Math.round(p * 100)}% chance it's still listed. Check in game before counting on it.">likely gone</span>`;
+  return badge('likely-gone', 'likely gone', `On your auction house, half of the listings this cheap are gone within about ${halfText}. This data is ${ago(state.status.houses[house].last_ts)}, so there's about a ${Math.round(p * 100)}% chance it's still listed. Check in game before counting on it.`);
 }
 function starCell(r) {
   const on = (state.status?.profile.watchlist || []).includes(r.key);
-  return `<button class="star ${on ? 'on' : ''}" data-star="${esc(r.key)}" title="Watchlist">${on ? '★' : '☆'}</button>`;
+  return `<button type="button" class="icon-btn star" data-star="${esc(r.key)}" title="${on ? 'Stop watching' : 'Watch'}" aria-label="Watch" aria-pressed="${on}">${icon('watch')}</button>`;
 }
 function sparkline(vals, w = 90, h = 24) {
   if (!vals || vals.length < 2) return '';
@@ -257,8 +254,84 @@ const SIGNALS = {
 };
 function sigBadge(s) {
   const [label] = SIGNALS[s.type] || [s.type];
-  return `<span class="sig ${s.tone}" title="${esc(s.text)}">${esc(label)}</span>`;
+  return `<span class="sig sig-${esc(s.tone)}" title="${esc(s.text)}">${esc(label)}</span>`;
 }
+
+/* ---------- glance, hover, click ----------
+   A table cell shows its value at a glance. Its grey hints (.sub lines and small muted notes), any
+   tag after the row's first, the rest of a list and over-long text go to the cell's hover text;
+   clicking the row opens its drill-down, where everything is shown in full. */
+// characters a cell shows before it's cut short (the rest on hover)
+const GLANCE_LONG = 48;
+function plainText(html) {
+  return String(html ?? '').replace(/<br\s*\/?>/g, ', ').replace(/<(?:span|div) class="(?:badge|sig|sub)\b/g, ' $&')
+    .replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+}
+// [start, end] of the closing tag that matches an opening <tag ...> ending at `from`
+function closeTag(html, tag, from) {
+  const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'g');
+  re.lastIndex = from;
+  let depth = 1;
+  for (let m; (m = re.exec(html));) {
+    depth += m[1] ? -1 : 1;
+    if (!depth) return [m.index, m.index + m[0].length];
+  }
+  return [html.length, html.length];
+}
+// the lines of a cell split at its own <br>s (not ones inside a tag, such as a hint's)
+function topLines(html) {
+  const lines = [];
+  let depth = 0, from = 0;
+  for (const m of html.matchAll(/<(\/?)([a-z0-9]+)\b[^>]*?(\/?)>/gi)) {
+    const tag = m[2].toLowerCase();
+    if (tag === 'br') { if (!depth) { lines.push(html.slice(from, m.index)); from = m.index + m[0].length; } continue; }
+    if (m[3] || ['img', 'input', 'hr', 'wbr'].includes(tag)) continue;
+    depth = Math.max(0, depth + (m[1] ? -1 : 1));
+  }
+  lines.push(html.slice(from));
+  return lines;
+}
+// one cell: { html: what shows, tips: [hover lines], tags: tags kept (0 or 1) }
+function glance(html, tagFree = true, first = false) {
+  let src = String(html ?? '');
+  const tips = [];
+  // a list (one line each): the first line shows, "+N" says how many more, the whole list on hover
+  const lines = topLines(src);
+  const list = lines.length > 1;
+  if (list) { tips.push(lines.map(plainText).filter(Boolean).join(' · ')); src = lines[0]; }
+  let out = '', at = 0, tags = 0, dropped = 0;
+  const open = /<(span|div)\b([^>]*)>/g;
+  for (let m; (m = open.exec(src));) {
+    const cls = ` ${(m[2].match(/class="([^"]*)"/) || [])[1] || ''} `;
+    const hint = cls.includes(' sub ') || (cls.includes(' muted ') && cls.includes(' small '));
+    const tag = cls.includes(' badge ') || cls.includes(' sig ');
+    if (!hint && !tag) continue;
+    const [inner, end] = closeTag(src, m[1], m.index + m[0].length);
+    open.lastIndex = end;
+    if (tag && tagFree && !tags) { tags = 1; continue; } // the row's one tag stays
+    const text = plainText(src.slice(m.index + m[0].length, inner));
+    const title = (m[2].match(/title="([^"]*)"/) || [])[1];
+    if (!list && (text || title)) tips.push(title && title !== text ? (text ? `${text} (${title})` : title) : text);
+    if (tag) dropped++;
+    out += src.slice(at, m.index);
+    at = end;
+  }
+  out += src.slice(at);
+  if (!plainText(out) && !/<(svg|button|img)\b/.test(out)) return { html, tips: [], tags: 0 }; // nothing but hints: keep it whole
+  if (dropped || list) out += ` <span class="more-n">+${dropped + (list ? lines.length - 1 : 0)}</span>`;
+  if (!first && plainText(out).length > GLANCE_LONG) { tips.unshift(plainText(out)); out = `<span class="clip">${out}</span>`; }
+  return { html: out, tips, tags };
+}
+// the drill-down's facts: every cell that hid something, in full, and (on a phone) the columns
+// the phone doesn't show; a column without a label (buttons) shows as is
+function drillFacts(cells) {
+  const items = cells.filter((x) => x.tips.length || x.c.minor).map((x) => {
+    const cls = x.tips.length ? '' : ' class="minor-fact"';
+    return x.c.label ? `<div${cls}><dt>${x.c.label}</dt><dd>${x.full}</dd></div>` : `<div${cls}><dd>${x.full}</dd></div>`;
+  });
+  return items.length ? `<dl class="facts drill">${items.join('')}</dl>` : '';
+}
+const isPhone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
 
 /* ---------- generic sortable table ---------- */
 // does a row pass the text in a table's filter box? (searchText: what the box searches, the name by default)
@@ -271,15 +344,22 @@ function table(name, rows, cols, opts = {}) {
   const filter = (state.filters[name] || '').toLowerCase();
   let list = rows;
   if (filter && !opts.serverFiltered) list = list.filter((r) => matchesFilter(name, r, opts.searchText));
+  // a column marked hideEmpty only shows when some row has a value for it
+  cols = cols.filter((c) => !c.hideEmpty || rows.some((r) => { const v = c.val ? c.val(r) : r[c.k]; return v != null && v !== 0 && v !== ''; }));
   const sort = state.sort[name] || opts.defaultSort;
-  if (sort) {
-    const col = cols.find((c) => c.k === sort.k);
+  if (sort || opts.sinkLast || opts.pinFirst) {
+    const col = sort && cols.find((c) => c.k === sort.k);
     const val = col?.sortVal || ((r) => r[sort.k]);
     list = [...list].sort((a, b) => {
+      if (opts.sinkLast) { // e.g. "likely gone": always below the rest
+        const sa = !!opts.sinkLast(a), sb = !!opts.sinkLast(b);
+        if (sa !== sb) return sa ? 1 : -1;
+      }
       if (opts.pinFirst) {
         const pa = opts.pinFirst(a), pb = opts.pinFirst(b);
         if (pa !== pb) return pa ? -1 : 1;
       }
+      if (!sort) return 0;
       let x = val(a), y = val(b);
       if (x == null) x = sort.asc ? Infinity : -Infinity;
       if (y == null) y = sort.asc ? Infinity : -Infinity;
@@ -290,21 +370,47 @@ function table(name, rows, cols, opts = {}) {
   if (!list.length) {
     // rows exist but the filter box hides them all: say so, not "there's nothing"
     const hidden = filter && !opts.serverFiltered && rows.length;
-    el.innerHTML = `<div class="empty">${hidden ? `Nothing matches "${esc(state.filters[name])}". Clear the filter box to see all ${rows.length}.` : (opts.empty || 'Nothing here yet.')}</div>`;
+    const empty = opts.empty || 'Nothing here yet.';
+    el.innerHTML = hidden
+      ? stateBlock('filtered', `Nothing matches "${esc(state.filters[name])}"`, `Clear the filter box to see all ${rows.length}.`, { act: 'clear-filter', arg: name, label: 'Clear filter' })
+      : (empty.startsWith('<div') ? empty : stateBlock('empty', empty));
     return;
   }
   const limit = state.limit[name] || 150;
-  const head = cols.map((c) => `<th data-sort="${c.k}" class="${c.num ? 'num' : ''} ${sort?.k === c.k ? 'sorted' + (sort.asc ? ' asc' : '') : ''}" title="${esc(c.title || '')}">${c.label}</th>`).join('');
-  const body = list.slice(0, limit).map((r) => {
+  const cls = (c) => [c.num ? 'num' : '', c.minor ? 'minor' : ''].filter(Boolean).join(' ');
+  const phone = isPhone();
+  const nameCol = cols.findIndex((c) => !c.num); // the row's name may be longer than the rest
+  // glance, hover, click: each cell trimmed to its value (the rest in its hover text), each row's
+  // drill-down from what its cells hid, the phone's hidden columns and the view's own detail
+  const shown = list.slice(0, limit).map((r) => {
+    let tagFree = true;
+    const cells = cols.map((c, i) => {
+      const full = c.fmt ? c.fmt(r) : esc(r[c.k]);
+      const g = glance(full, tagFree, i === nameCol);
+      if (g.tags) tagFree = false;
+      return { c, full, ...g };
+    });
+    const item = (cells[0].html.match(/data-item="([^"]*)"(?: data-house="([^"]*)")?/) || []);
+    const drill = !opts.rowClick && (opts.expand || cells.some((x) => x.tips.length) || (phone && cols.some((c) => c.minor)));
+    return { r, cells, drill, item };
+  });
+  const chev = shown.some((x) => x.drill);
+  const head = (chev ? '<th class="chev"></th>' : '') + cols.map((c) => `<th data-sort="${c.k}" class="${cls(c)} ${sort?.k === c.k ? 'sorted' + (sort.asc ? ' asc' : '') : ''}"${c.title ? ` title="${esc(c.title)}"` : ''}>${c.label}${c.info ? ' ' + infoButton(c.infoTitle || c.label, c.info) : ''}</th>`).join('');
+  const body = shown.map(({ r, cells, drill, item }) => {
     const id = opts.rowId ? opts.rowId(r) : r.key;
-    const cells = cols.map((c) => `<td class="${c.num ? 'num' : ''}">${c.fmt ? c.fmt(r) : esc(r[c.k])}</td>`).join('');
-    const open = opts.expand && state.expanded.has(`${name}:${id}`);
-    const expandRow = open ? `<tr class="expand"><td colspan="${cols.length}">${opts.expand(r)}</td></tr>` : '';
-    return `<tr data-row="${esc(id)}" ${opts.expand ? 'style="cursor:pointer"' : ''}>${cells}</tr>${expandRow}`;
+    const open = drill && state.expanded.has(`${name}:${id}`);
+    const tds = cells.map((x) => `<td class="${cls(x.c)}"${x.tips.length ? ` title="${x.tips.join(' · ').replace(/"/g, '&quot;')}"` : ''}>${x.html}</td>`).join('');
+    const chart = item[1] ? `<p><button type="button" class="btn small" data-item="${item[1]}" data-house="${item[2] || 'home'}">${icon('chart')}Chart and details</button></p>` : '';
+    const expandRow = open ? `<tr class="expand"><td colspan="${cols.length + 1}">${drillFacts(cells)}${opts.expand ? opts.expand(r) : chart}</td></tr>` : '';
+    // a row with nothing more to show opens its item (or the view's own page) instead
+    const click = drill || opts.rowClick || item[1];
+    const rowCls = [click ? 'clickable' : '', opts.dim && opts.dim(r) ? 'dim' : ''].filter(Boolean).join(' ');
+    return `<tr data-row="${esc(id)}"${rowCls ? ` class="${rowCls}"` : ''}${!drill && !opts.rowClick && item[1] ? ` data-open-item="${item[1]}" data-open-house="${item[2] || 'home'}"` : ''}>${chev ? `<td class="chev">${drill ? icon('expand', open ? 'turn' : '') : ''}</td>` : ''}${tds}</tr>${expandRow}`;
   }).join('');
   const more = list.length > limit ? `<div class="more"><button class="btn" data-more="${name}">Show more (${list.length - limit} hidden)</button></div>` : '';
   el.innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>${more}`;
   el.onclick = (e) => {
+    if (e.target.closest('.info, [popover]')) return;
     const th = e.target.closest('th[data-sort]');
     if (th) {
       const k = th.dataset.sort;
@@ -314,9 +420,12 @@ function table(name, rows, cols, opts = {}) {
     }
     const more = e.target.closest('[data-more]');
     if (more) { state.limit[name] = limit + 300; return table(name, rows, cols, opts); }
-    if (e.target.closest('.item, .star, button, a')) return;
+    if (e.target.closest('.item, .star, button, a, tr.expand')) return;
     const tr = e.target.closest('tr[data-row]');
-    if (tr && opts.expand) {
+    if (!tr) return;
+    if (opts.rowClick) { opts.rowClick(list.find((r) => String(opts.rowId ? opts.rowId(r) : r.key) === tr.dataset.row)); return; }
+    if (tr.dataset.openItem) { openItem(tr.dataset.openItem, tr.dataset.openHouse || 'home'); return; }
+    if (chev && tr.querySelector('td.chev svg')) {
       const id = `${name}:${tr.dataset.row}`;
       state.expanded.has(id) ? state.expanded.delete(id) : state.expanded.add(id);
       table(name, rows, cols, opts);
@@ -340,13 +449,9 @@ function renderStatus() {
   const p = st.profile;
   const profNames = Object.fromEntries(st.professions.map((x) => [x.id, x.name]));
   const profs = p.professions.map((x) => `${esc(profNames[x.id] || '#' + x.id)} ${x.skill}`).join(', ') || 'no professions set';
-  $('#context').innerHTML = `${esc(Object.fromEntries(rulesetList(st))[p.ruleset] || 'Ruleset ' + p.ruleset)} · <b>${p.faction === 'horde' ? 'Horde' : 'Alliance'}</b> · <span class="money"><span class="g">${num(p.gold)}</span><i class="g">g</i></span> · ${profs}`;
-
-  if (st.data_range) renderDataRange(st.data_range);
-  const home = st.houses.home;
-  const age = $('#data-age');
-  age.textContent = home.last_ts ? `Prices from ${ago(home.last_ts)} · ${home.snapshots} snapshots` : 'No auction data yet';
-  age.classList.toggle('stale', !home.last_ts || Date.now() / 1000 - home.last_ts > 3 * 3600);
+  $('#context').innerHTML = `${esc(Object.fromEntries(rulesetList(st))[p.ruleset] || 'Ruleset ' + p.ruleset)} · <b>${p.faction === 'horde' ? 'Horde' : 'Alliance'}</b> · ${money(p.gold * 10000)}<span class="profs"> · ${profs}</span>`;
+  $$('[data-hl]').forEach((b) => { b.textContent = houseName(b.dataset.hl); });
+  $('#data-heard').hidden = true;
 
   const job = st.job;
   $('#job').hidden = !job.running;
@@ -355,18 +460,17 @@ function renderStatus() {
     $('#job-bar').style.width = job.total ? `${Math.round((100 * job.done) / job.total)}%` : '15%';
   }
   $('#btn-refresh').disabled = !st.has_credentials;
-
-  const warns = [...st.warnings];
-  const outdated = st.version !== UI_VERSION;
-  if (job.error && !job.running) warns.unshift(job.error);
-  if (!st.has_credentials) warns.unshift('Add your Blizzard API key in Setup to start downloading auction data.');
-  $('#warnings').innerHTML = (outdated
-    ? `<div class="warning">WoW Gold Finder was updated, but the copy that's running is older than this page. <button class="btn" data-app="restart">Restart now</button> <span class="muted">(if that button does nothing, close the app and start WoWGold.sh / WoWGold.bat again)</span></div>`
-    : '') + warns.map((w) => `<div class="warning">${esc(w)}</div>`).join('');
+  if (st.data_range) renderDataRange(st.data_range);
+  else renderBanners();
+  renderWarnings(st);
 
   $('#cred-card').hidden = st.mode === 'server';
   $('#btn-resync').hidden = st.mode === 'server';
   $('#cred-saved').hidden = !st.has_credentials;
+  if (state.keyKnown !== st.has_credentials) { // the key steps fold away once a key is saved
+    state.keyKnown = st.has_credentials;
+    $('#key-steps').open = !st.has_credentials;
+  }
   renderBackground(st.background);
   renderAddon(st.addon);
   renderUpdate(st.update);
@@ -374,16 +478,18 @@ function renderStatus() {
   $('#remote-note').hidden = !st.remote_session;
   if (!st.remote_session && state.tab === 'setup' && !state.remoteLoaded) { state.remoteLoaded = true; loadRemote(); }
   renderAlerts(st.alerts || []);
+  const home = st.houses.home;
   const thr = st.thresholds;
+  const houseRow = (label, h) => `<tr><td>${label}</td><td>#${h.id} ${esc(h.name || '')}</td><td>${num(h.auctions)} auctions · ${h.snapshots} snapshots · ${ago(h.last_ts)}</td></tr>`;
   $('#data-status').innerHTML = `<div class="table-wrap">
     <table class="book"><tbody>
-      <tr><td>Faction auction house</td><td>#${home.id} ${esc(home.name || '')}</td><td>${num(home.auctions)} auctions · ${home.snapshots} snapshots · ${ago(home.last_ts)}</td></tr>
-      <tr><td>Blackwater auction house</td><td>#${st.houses.blackwater.id} ${esc(st.houses.blackwater.name || '')}</td><td>${num(st.houses.blackwater.auctions)} auctions · ${st.houses.blackwater.snapshots} snapshots · ${ago(st.houses.blackwater.last_ts)}</td></tr>
-      ${st.houses.other ? `<tr><td>Other faction's auction house</td><td>#${st.houses.other.id} ${esc(st.houses.other.name || '')}</td><td>${num(st.houses.other.auctions)} auctions · ${st.houses.other.snapshots} snapshots · ${ago(st.houses.other.last_ts)}</td></tr>` : ''}
+      ${houseRow(esc(houseName('home')), home)}
+      ${houseRow('Blackwater AH', st.houses.blackwater)}
+      ${st.houses.other ? houseRow(esc(houseName('other')), st.houses.other) : ''}
       <tr><td>Items cached</td><td colspan="2">${num(st.items_cached)}</td></tr>
       <tr><td>Recipe skill data</td><td colspan="2">${thr ? `client build ${esc(thr.version)} (${num(thr.rows)} rows)` : 'not loaded'}</td></tr>
       <tr><td>Community game data (forever-db)</td><td colspan="2">${fdbText(st.foreverdb)}</td></tr>
-      <tr><td>Auto refresh</td><td colspan="2">${st.refresh_minutes ? `checks about a minute after Blizzard publishes each auction house (and at least every ${st.refresh_minutes} min)${st.next_check_at ? `; next check ${new Date(st.next_check_at * 1000).toLocaleTimeString([], { timeStyle: 'short' })}` : ''}` : 'off'}</td></tr>
+      <tr><td>Auto refresh</td><td colspan="2">${st.refresh_minutes ? `checks about a minute after Blizzard publishes each auction house (and at least every ${st.refresh_minutes} min)${st.next_check_at ? `; next check ${fmtTime(st.next_check_at)}` : ''}` : 'off'}</td></tr>
       <tr><td>Blizzard access token</td><td colspan="2">${st.token ? `renewed automatically ${ago(st.token.issued_at)}, valid until ${new Date(st.token.expires_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : 'requested on the next download'}</td></tr>
     </tbody></table></div>`;
 
@@ -402,9 +508,16 @@ function renderAlerts(list) {
   const unseen = list.filter((a) => !a.seen);
   $('#bell-count').hidden = !unseen.length;
   $('#bell-count').textContent = unseen.length;
+  $('#btn-alerts-read').hidden = !unseen.length;
   $('#alerts-list').innerHTML = list.length
-    ? list.map((a) => `<div class="alert-row ${a.seen ? '' : 'unseen'}"><span class="item" data-item="${esc(a.item_key)}">${esc(a.text)}</span><div class="muted small">${ago(a.ts)}</div></div>`).join('')
-    : '<p class="muted small">No alerts yet.</p>';
+    ? list.map((a) => `<div class="row-item ${a.seen ? '' : 'unseen'}"><div class="row-main"><span class="item" data-item="${esc(a.item_key)}">${esc(a.text)}</span><span class="row-sub">${ago(a.ts)}</span></div>${a.seen ? '' : badge('new', 'new')}</div>`).join('')
+    : '<p class="muted small">Nothing has gone off yet.</p>';
+  const mine = state.status?.profile?.alerts || [];
+  $('#alerts-mine').innerHTML = mine.length
+    ? mine.map((a) => `<div class="row-item"><div class="row-main"><span class="item" data-item="${esc(a.key)}" data-house="${esc(a.house || 'home')}">${esc(a.name || a.key)}</span><span class="row-sub">${alertText(a)} · ${esc(houseName(a.house || 'home'))}</span></div><div class="row-actions">${iconButton('remove', 'Remove alert', `data-alert-id="${esc(a.id)}"`)}</div></div>`).join('')
+    : "<p class=\"muted small\">No alerts set. Click any item's name, then add one under Alerts for this item.</p>";
+  const dr = state.dataRange;
+  $('#alerts-paused').innerHTML = dr && dr.newest && !dr.live ? badge('warn', `Paused: no new snapshot since ${fmtWhen(dr.newest)}`) : '';
   // browser notifications for alerts not shown before
   const lastShown = Number(store('wowgold.alertShown') || 0);
   const fresh = unseen.filter((a) => a.id > lastShown);
@@ -419,50 +532,77 @@ function renderAlerts(list) {
 /* ---------- tabs ---------- */
 const loaders = {
   plan: loadPlan,
+  deals: loadDeals,
+  crafting: loadCrafting,
   gathering: loadGathering,
   farming: loadFarming,
-  bestiary: loadBestiary,
-  crafting: loadCrafting,
-  flips: loadFlips,
-  trends: loadTrends,
+  enemies: loadBestiary,
   market: loadMarket,
-  vendor: loadVendor,
-  arbitrage: loadArbitrage,
-  forever: loadForever,
+  patterns: loadTrends,
 };
 
 function showTab(tab) {
+  const old = OLD_TABS[tab];
+  if (old) { tab = old[0]; if (old[1]) setOpt('deal', old[1], false); }
+  if (!TABS.includes(tab)) tab = 'plan';
   state.tab = tab;
+  document.body.dataset.tab = tab; // e.g. the banner's "Open Setup" hides while Setup is open
   if (tab === 'setup') loadRemote();
   store('wowgold.tab', tab);
   try { history.replaceState(null, '', '#' + tab); } catch { /* file:// etc. */ }
-  $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  $$('#tabs button[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  const minor = !PHONE_TABS.includes(tab);
+  $('#tab-more').classList.toggle('on', minor);
+  $('#tab-more-label').textContent = minor ? TAB_NAMES[tab] : 'More';
+  $('#more-menu').hidden = true;
   $$('main > section').forEach((s) => { s.hidden = s.id !== `tab-${tab}`; });
   loadTab();
 }
 
 // where a tab shows its spinner, errors and "no data" text: its main table (#<tab>-table on most tabs)
-const TAB_TABLE = { gathering: 'routes', forever: 'crates' };
-const tabTable = (tab) => $(`#${TAB_TABLE[tab] || tab}-table`);
+const TAB_TABLE = { gathering: 'routes', enemies: 'bestiary', patterns: 'trends' };
+const tabTable = (tab) => $(`#${tab === 'deals' ? DEALS[state.opts.deal].table : (TAB_TABLE[tab] || tab)}-table`);
 // the cards below a tab's main table: hidden while the tab shows a state instead of data
 const SUB_CARDS = {
-  plan: ['#shopping-card'],
-  gathering: ['#gather-more', '#skin-card', '#fish-card', '#gathering-notes'],
-  forever: ['#disenchant-card', '#writs-card', '#containers-card'],
+  plan: ['#plan-summary', '#plan-foot', '#shopping-card', '#plan-left-out'],
+  crafting: ['#craft-below', '#craft-train'],
+  gathering: ['#gather-more', '#gather-train', '#skin-card', '#fish-card'],
+  deals: ['#deals-extra', '#containers-card'],
+  patterns: ['#hour-card'],
+};
+// counts and notes that describe the data on screen: emptied while it's loading, failed or filtered away
+const SUB_TEXT = {
+  plan: ['#plan-context', '#plan-meta'],
+  crafting: ['#crafting-context', '#crafting-meta', '#crafting-notes'],
+  gathering: ['#gathering-meta', '#routes-meta'],
+  deals: ['#deals-context', '#deals-meta'],
+  market: ['#market-meta', '#market-holidays'],
+  patterns: ['#signal-chips'],
 };
 function hideSubCards(tab) {
   (SUB_CARDS[tab] || []).forEach((s) => { const el = $(s); if (el) el.hidden = true; });
+  (SUB_TEXT[tab] || []).forEach((s) => { const el = $(s); if (el) el.innerHTML = ''; });
 }
 
 async function loadTab(force = false) {
   const tab = state.tab;
   const fn = loaders[tab];
   if (!fn) return;
+  const blocked = tabBlocked(tab);
+  if (blocked) {
+    if (tab === 'deals') showDealKind();
+    const el = tabTable(tab);
+    if (el) el.innerHTML = blocked;
+    hideSubCards(tab);
+    return;
+  }
+  const seq = state.loadSeq = (state.loadSeq || 0) + 1;
   try {
     await fn(force);
   } catch (e) {
+    if (e.login || e.stale || seq !== state.loadSeq) return; // a newer load of this or another view owns the page now
     const el = tabTable(tab);
-    if (el) el.innerHTML = `<div class="empty error">${esc(e.message)}</div>`;
+    if (el) el.innerHTML = stateBlock('error', "Couldn't load this view", esc(e.message), { act: 'reload-tab', label: 'Try again' });
     hideSubCards(tab);
   }
 }
@@ -471,23 +611,27 @@ async function cached(key, path, force) {
   if (!force && state.data[key]) return state.data[key];
   const el = tabTable(state.tab);
   if (el && !state.data[key]) {
-    el.innerHTML = '<div class="empty"><span class="spinner"></span> Crunching numbers…</div>';
+    el.innerHTML = stateBlock('loading', 'Crunching numbers…');
     hideSubCards(state.tab);
   }
-  state.data[key] = await api(path);
-  return state.data[key];
+  const seq = state.loadSeq;
+  const d = await api(path);
+  state.data[key] = d;
+  // the view or one of its options changed while this was downloading: let the newer load draw
+  if (seq !== state.loadSeq) throw Object.assign(new Error('superseded'), { stale: true });
+  return d;
 }
 
 /* Sell prices are "proven" when they come from what buyers actually paid (auctions that
    disappeared between snapshots). Unproven ones are only asking prices, which may never sell. */
 const PRICE_SOURCE = {
-  sales: ['sales ✓', 'What buyers actually paid, from auctions that sold between snapshots'],
+  sales: ['sales', 'What buyers actually paid, from auctions that sold between snapshots'],
   history: ['price history', 'Median of past asking prices: no confirmed sales yet'],
-  listings: ['asking prices', "What people are asking right now: no confirmed sales yet, may never sell"],
+  listings: ['asking prices', 'What people are asking right now: no confirmed sales yet, may never sell'],
 };
 function sellCell(price, r) {
-  if (r.verified) return money(price);
-  return `${money(price)} <span class="tag warn" title="No confirmed sales at this price yet. It's only what people are asking.">unproven</span>`;
+  if (r.verified) return `${money(price)}<span class="proven-mark" title="Proven: what buyers actually paid, from auctions that sold between snapshots">${icon('done')}</span>`;
+  return `${money(price)}${badge('unproven', 'unproven', "No confirmed sales at this price yet: it's only what people are asking. Nobody may buy at it.")}`;
 }
 function sourceCell(r) {
   const [label, tip] = PRICE_SOURCE[r.price_source] || [r.price_source, ''];
@@ -503,93 +647,96 @@ function depositCell(r) {
 function provenOnly(name, rows, searchText) {
   // count only the unproven rows the filter box would let through
   const unproven = rows.filter((r) => !r.verified && matchesFilter(name, r, searchText)).length;
-  const el = $(`#${name}-meta`);
-  const learning = !state.status.houses.home.snapshots || state.status.houses.home.snapshots < 7;
   let note = '';
   if (unproven) {
     note = state.showUnproven
-      ? `Showing <b>${unproven}</b> unproven ${unproven === 1 ? 'row' : 'rows'}: their sell price is only what people are asking, and may never sell. `
-      : `<b>${unproven}</b> more ${unproven === 1 ? 'opportunity is' : 'opportunities are'} hidden because nothing has sold at that price yet (only asking prices). `;
-    if (learning) note += 'The app learns real sale prices by comparing hourly snapshots, so this gets accurate after a few hours of running. ';
-    note += `<button class="btn" data-unproven>${state.showUnproven ? 'Hide unproven' : 'Show unproven'}</button>`;
+      ? `Showing <b>${unproven}</b> unproven: nobody may buy at their price.`
+      : `<span title="No sales at their price yet"><b>${unproven}</b> unproven hidden</span> <button type="button" class="btn ghost small" data-unproven>Show</button>`;
   }
-  if (el) el.innerHTML = note;
-  return { rows: state.showUnproven ? rows : rows.filter((r) => r.verified), note };
+  return { rows: state.showUnproven ? rows : rows.filter((r) => r.verified), note, hidden: state.showUnproven ? 0 : unproven };
 }
 
 function noData() {
   const st = state.status;
-  if (!st.has_credentials) return 'Add your Blizzard API key in <b>Setup</b> first.';
-  if (!st.houses.home.last_ts) return st.job.running ? 'Downloading the first auction snapshot…' : 'No auction data yet. Click Refresh.';
-  return null;
+  if (st.houses.home.last_ts) return null; // old or bundled data still shows, under the not-live banner
+  if (!st.has_credentials) {
+    return stateBlock('setup', 'Add your Blizzard API key', `The app needs it to download auction snapshots (about 2 minutes to set up).${st.remote_session ? ' Add it in Setup on your PC.' : ''}`,
+      st.remote_session ? null : { act: 'setup', label: 'Open Setup', icon: 'settings', primary: true });
+  }
+  if (st.job.running) return stateBlock('loading', 'Downloading the first auction snapshot', `${esc(st.job.message || '')} The first one takes a few minutes.`);
+  return stateBlock('empty', 'No auction data yet', 'Nothing has been downloaded yet.', { act: 'refresh', label: 'Check for new auction data', icon: 'refresh' });
 }
 
 /* ---------- crafting ---------- */
 async function loadCrafting(force) {
   const st = state.status;
+  const soon = state.opts.craftView === 'soon';
+  $('#crafting-title').textContent = soon ? 'Coming up in your next 50 points' : 'Profitable now';
   if (!st.profile.professions.length) {
     $('#crafting-meta').innerHTML = '';
-    $('#crafting-table').innerHTML = '<div class="empty">Add your professions in <b>My Character</b> to see crafting profits.</div>';
+    $('#crafting-context').innerHTML = '';
+    $('#crafting-notes').innerHTML = '';
+    hideSubCards('crafting');
+    $('#crafting-table').innerHTML = stateBlock('setup', 'Add your professions', 'Crafting needs to know what you can make.', { act: 'tab', arg: 'character', label: 'Open My Character', primary: true });
     return;
   }
-  const nd = noData();
-  if (nd) { $('#crafting-table').innerHTML = `<div class="empty">${nd}</div>`; return; }
-  const d = await cached('crafting', 'crafting', force);
+  const d = await cached(soon ? 'crafting:soon' : 'crafting', soon ? 'crafting?view=soon' : 'crafting', force);
   const names = Object.fromEntries(st.professions.map((x) => [x.id, x.name]));
-  const skipped = Object.entries(d.meta.skipped || {}).map(([k, v]) => `${v} ${k}`).join(', ');
-  let meta = `${d.meta.craftable} recipes available to you, ${d.rows.length} profitable.`;
-  if (skipped) meta += ` Skipped: ${esc(skipped)}.`;
-  const below = d.meta.skipped?.['below your minimums'];
-  if (below && d.meta.best_below_minimum) {
-    const b = d.meta.best_below_minimum;
-    meta += ` <b>${below} more ${below === 1 ? 'craft is' : 'crafts are'} profitable but below your minimum profit or return</b> (best: ${esc(b.recipe)}, ${money(b.total_profit)} total). You can lower the minimums under <b>My Character → Advanced</b>.`;
-  }
-  if (d.meta.professions_pending?.length) meta += ` <span class="warning-inline">Still downloading recipes for ${d.meta.professions_pending.map((id) => esc(names[id] || id)).join(', ')}.</span>`;
-  if (!d.meta.has_thresholds) meta += ' Recipe skill data isn\'t loaded, so recipes aren\'t filtered by skill.';
+  const notes = [];
+  if (d.meta.professions_pending?.length) notes.push(stateBlock('loading', 'Still downloading recipes', `for ${d.meta.professions_pending.map((id) => esc(names[id] || id)).join(', ')}. They appear here when the download is done.`, null, { inline: true }));
+  if (!d.meta.has_thresholds) notes.push(stateBlock('partial', "Recipe skill data isn't loaded", "Recipes aren't filtered by your skill yet. It downloads with the game data.", null, { inline: true }));
+  $('#crafting-notes').innerHTML = notes.join('');
   const craftText = (r) => `${r.name} ${r.recipe} ${r.profession}`; // what the filter box searches
   const shown = provenOnly('crafting', d.rows, craftText);
-  $('#crafting-meta').innerHTML = meta + (shown.note ? `<div style="margin-top:6px">${shown.note}</div>` : '');
-  const cols = [
-    { k: 'name', label: 'Craft', fmt: (r) => `${itemCell(r)}${r.out_qty > 1 ? ` <span class="muted">×${r.out_qty}</span>` : ''}<span class="sub">${esc(r.profession || '')} · ${esc(r.recipe)}${r.category ? ' · ' + esc(r.category) : ''}</span>`, sortVal: (r) => r.name },
-    { k: 'required_skill', label: 'Skill', num: true, title: '~ = estimated from game data. ✓ = your imported character knows it.', fmt: (r) => r.known ? '<span class="up" title="Known recipe">✓</span>' : r.required_skill != null ? `~${r.required_skill}` : '<span class="muted">?</span>' },
-    { k: 'cost', label: 'Cost / craft', num: true, fmt: (r) => money(r.cost) },
-    { k: 'sell_price', label: 'Sells for', num: true, title: 'Per item. Auction house value is after nothing; profit is after the AH cut.', fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)} <span class="tag vendor">vendor</span>` : sellCell(r.sell_price, r) },
-    { k: 'profit', label: 'Profit / craft', num: true, title: 'After the auction house cut', fmt: (r) => money(r.profit) },
-    { k: 'roi', label: 'Return', num: true, fmt: (r) => pct(r.roi, false) },
-    { k: 'return_per_day', label: 'Return / day', num: true, title: 'Profit per gold, per day your gold is tied up (until it sells). Ranks quick, steady trades above slow ones.', fmt: (r) => pct(r.return_per_day, false) },
-    { k: 'crafts', label: 'Crafts', num: true, fmt: (r) => `<span title="Limited by ${esc(r.limited_by)}">${r.crafts}</span>${r.cooldown_h ? ` <span class="tag warn" title="${esc(r.cooldown_group ? 'Shares its cooldown with other ' + r.cooldown_group + ' recipes' : 'Cooldown')}">every ${r.cooldown_h >= 24 ? Math.round(r.cooldown_h / 24 * 10) / 10 + 'd' : r.cooldown_h + 'h'}</span>` : ''}` },
-    { k: 'total_profit', label: 'Total profit', num: true, fmt: (r) => `<b>${money(r.total_profit)}</b>` },
-    { k: 'sold_per_day', label: 'Sold / day', num: true, fmt: (r) => perDay(r.sold_per_day) },
-    { k: 'days_to_sell', label: 'Time to sell', num: true, fmt: (r) => (r.sell_to === 'Vendor' ? '<span class="muted">instant</span>' : days(r)) },
-    { k: 'deposit', label: 'Deposit risk', num: true, title: 'Expected auction deposit lost on postings that expire unsold (already taken off the profit)', fmt: depositCell },
-    { k: 'listed', label: 'Listed', num: true, fmt: (r) => num(r.listed) },
-  ];
-  table('crafting', shown.rows, cols, {
-    rowId: (r) => r.recipe_id,
-    defaultSort: { k: 'total_profit', asc: false },
-    searchText: craftText,
-    empty: 'No profitable crafts right now with your professions, skill and gold. Check back after the next snapshot.',
-    pinFirst: (r) => r.verified,
-    expand: (r) => `
-      <table class="reagents"><thead><tr><th>Reagent</th><th class="num">Qty</th><th class="num">Unit cost</th><th>Get it from</th><th class="num">Subtotal</th></tr></thead><tbody>
-      ${r.reagents.map((g) => `<tr><td>${itemCell({ key: String(g.item_id), name: g.name, quality: g.quality })}</td><td class="num">${g.qty}</td><td class="num">${money(g.unit_cost)}</td>
-        <td><span class="tag ${g.source === 'AH' ? 'ah' : g.source === 'Vendor' ? 'vendor' : g.source === 'Own' ? 'own' : 'craft'}" ${g.source === 'Own' ? `title="You have ${num(g.owned)}. Valued at ${state.status.profile.own_value === 'free' ? 'nothing (set in My Character)' : 'what selling them raw would net you'}."` : ''}>${g.source === 'Own' ? `yours (${num(g.owned)})` : esc(g.source)}</span>${g.gatherable ? ' <span class="tag" title="A gathering profession can collect this. See the Gathering tab.">gatherable</span>' : ''}</td><td class="num">${money(g.unit_cost * g.qty)}</td></tr>`).join('')}
-      </tbody></table>
-      ${r.raw_value ? `<p class="small">⚖️ Selling these materials raw would net about ${money(r.raw_value)} per craft; crafting turns them into ${money(r.value)} (${r.vs_raw >= 0 ? `<span class="up">${money(r.vs_raw)} more</span>` : `<span class="down">${money(-r.vs_raw)} less</span>`}).</p>` : ''}
-      ${r.teach_item ? `<p class="small">📜 Learned from <span class="item q-${esc(r.teach_item.quality)}" data-item="${esc(String(r.teach_item.item_id))}">${esc(r.teach_item.name)}</span>${r.teach_item.price ? ` (on the auction house from ${money(r.teach_item.price)})` : ''}. Check you know this recipe before buying reagents.</p>` : ''}
-      ${r.station ? `<p class="small">🔨 Needs a <b>${esc(r.station)}</b> nearby.</p>` : ''}
-      ${r.cooldown_h ? `<p class="small">⏳ ${r.cooldown_h}h cooldown${r.cooldown_group ? `, shared with other ${esc(r.cooldown_group)} recipes` : ''}: one craft per cooldown.</p>` : ''}
-      <p class="muted small">Crafts limited by <b>${esc(r.limited_by)}</b>. ${r.bop ? 'Binds on pickup: vendor value only. ' : ''}${r.sold_price ? `Buyers paid ${money(r.sold_price)} on average. ` : ''}${r.hist_value ? `Median asking price over your price memory: ${money(r.hist_value)}.` : ''}</p>`,
-  });
+  $('#crafting-meta').innerHTML = shown.note;
+  if (soon) {
+    $('#crafting-context').innerHTML = `${num(d.rows.length)} ${d.rows.length === 1 ? 'craft turns' : 'crafts turn'} profitable within ${d.meta.lookahead || 50} points`;
+    $('#craft-below').hidden = true;
+    table('crafting', shown.rows, [
+      { k: 'name', label: 'Craft', fmt: (r) => `${itemCell(r)}${r.out_qty > 1 ? ` <span class="muted">×${r.out_qty}</span>` : ''}<span class="sub">${esc(r.profession || '')} · ${esc(r.recipe)}</span>`, sortVal: (r) => r.name },
+      { k: 'away', label: 'At skill', num: true, title: 'The skill this recipe needs (estimated from game data), and how many points away that is', fmt: (r) => `~${r.required_skill}<span class="sub">+${r.away} from ${r.have}</span>` },
+      { k: 'cost', label: 'Cost per craft', minor: true, num: true, fmt: (r) => money(r.cost) },
+      { k: 'sell_price', label: 'Sells for', minor: true, num: true, fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)}${badge('kind', 'vendor')}` : sellCell(r.sell_price, r) },
+      { k: 'profit', label: 'Profit per craft', num: true, fmt: (r) => money(r.profit) },
+      { k: 'total_profit', label: 'Total profit', num: true, minor: true, fmt: (r) => `<b>${money(r.total_profit)}</b>` },
+      { k: 'days_to_sell', label: 'Time to sell', num: true, minor: true, fmt: (r) => (r.sell_to === 'Vendor' ? '<span class="muted">instant</span>' : days(r)) },
+    ], {
+      rowId: (r) => r.recipe_id, defaultSort: { k: 'away', asc: true }, searchText: craftText, expand: craftExpand,
+      empty: shown.hidden ? stateBlock('empty', 'Nothing proven comes up soon', `${shown.hidden} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true })
+        : 'Nothing profitable unlocks in your next 50 points with today\'s prices.',
+    });
+  } else {
+    const skipped = Object.entries(d.meta.skipped || {}).map(([k, v]) => `<li>${num(v)} ${esc(k)}</li>`).join('');
+    $('#crafting-context').innerHTML = `${num(d.meta.craftable)} ${d.meta.craftable === 1 ? 'recipe' : 'recipes'} · ${num(d.rows.length)} profitable now ${infoButton('Recipes checked', `<p>${num(d.meta.craftable)} recipes are available to you; ${num(d.rows.length)} make a profit.</p>${skipped ? `<p>Left out:</p><ul>${skipped}</ul>` : ''}`)}`;
+    const below = d.meta.skipped?.['below your minimums'];
+    const b = d.meta.best_below_minimum;
+    $('#craft-below').hidden = !(below && b && shown.rows.length); // with no rows the empty state says it
+    if (below && b) {
+      $('#craft-below').innerHTML = `<div class="section-head"><svg class="i lg" aria-hidden="true"><use href="#i-filter"/></svg><h3>Below your minimums</h3><span class="section-meta">${num(below)} more profitable ${below === 1 ? 'craft' : 'crafts'}</span></div>
+        <p>Best: <b>${esc(b.recipe)}</b>, ${money(b.total_profit)} in total. They're profitable, but below your minimum profit or return.</p>
+        <button type="button" class="btn" data-act="advanced">${icon('settings')}Open My Character → Assumptions</button>`;
+    }
+    table('crafting', shown.rows, [
+      { k: 'name', label: 'Craft', fmt: (r) => `${itemCell(r)}${r.out_qty > 1 ? ` <span class="muted">×${r.out_qty}</span>` : ''}<span class="sub">${esc(r.profession || '')} · ${esc(r.recipe)}${r.category ? ' · ' + esc(r.category) : ''}</span>`, sortVal: (r) => r.name },
+      { k: 'required_skill', label: 'Skill', num: true, minor: true, title: '~ = estimated from game data. A tick = your imported character knows it.', fmt: (r) => r.known ? `<span class="up" title="Known recipe">${icon('done')}</span>` : r.required_skill != null ? `~${r.required_skill}` : '<span class="muted">?</span>' },
+      { k: 'cost', label: 'Cost per craft', minor: true, num: true, fmt: (r) => money(r.cost) },
+      { k: 'sell_price', label: 'Sells for', minor: true, num: true, title: 'Per item. Profit is after the auction house cut.', fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)}${badge('kind', 'vendor')}` : sellCell(r.sell_price, r) },
+      { k: 'profit', label: 'Profit per craft', num: true, title: 'After the auction house cut', fmt: (r) => money(r.profit) },
+      { k: 'crafts', label: 'Crafts', minor: true, num: true, fmt: (r) => `<span title="Limited by ${esc(r.limited_by)}">${r.crafts}</span>${r.cooldown_h ? badge('warn', `every ${r.cooldown_h >= 24 ? Math.round(r.cooldown_h / 24 * 10) / 10 + 'd' : r.cooldown_h + 'h'}`, r.cooldown_group ? 'Shares its cooldown with other ' + r.cooldown_group + ' recipes' : 'Cooldown') : ''}` },
+      { k: 'total_profit', label: 'Total profit', num: true, fmt: (r) => `<b>${money(r.total_profit)}</b>` },
+      { k: 'days_to_sell', label: 'Time to sell', minor: true, num: true, fmt: (r) => (r.sell_to === 'Vendor' ? '<span class="muted">instant</span>' : days(r)) },
+    ], {
+      rowId: (r) => r.recipe_id, defaultSort: { k: 'total_profit', asc: false }, searchText: craftText,
+      empty: craftEmpty(d, shown), pinFirst: (r) => r.verified, expand: craftExpand,
+    });
+  }
+  const train = trainList(d, false);
+  $('#craft-train').hidden = !train;
+  $('#craft-trainers').innerHTML = train;
 }
 
 /* ---------- plan ---------- */
-const KIND = { flip: ['flip', 'ah'], cross: ['cross-AH', 'ah'], craft: ['craft', 'craft'], vendor: ['vendor', 'vendor'], disenchant: ['disenchant', 'craft'], gather: ['gather', 'own'] };
-const MODE_TEXT = {
-  gold: 'Ranked by <b>return on your gold</b> per day it is tied up: the most profit per gold, sold soonest.',
-  hour: 'Ranked by <b>profit per hour you play</b>. Gathering counts here: it costs time, not gold.',
-  quick: 'Ranked by <b>gold you will actually have back within a day</b>: fast sellers first.',
-};
+const KIND = { flip: ['flip', 'buy'], cross: ['cross-AH', 'sync'], craft: ['craft', 'craft'], vendor: ['vendor', 'vendor'], disenchant: ['disenchant', 'disenchant'], gather: ['gather', 'gather'] };
 function minutesText(m) {
   if (m == null) return '—';
   if (m < 60) return `${Math.round(m)} min`;
@@ -604,7 +751,8 @@ function hoursText(h) {
 }
 function houseName(h) {
   if (h === 'blackwater') return 'Blackwater';
-  return state.status.profile.faction === 'horde' ? 'Horde AH' : 'Alliance AH';
+  const horde = (state.status?.profile?.faction || 'horde') === 'horde';
+  return (h === 'other' ? !horde : horde) ? 'Horde AH' : 'Alliance AH';
 }
 function stepText(st, t) {
   const it = (id) => itemCell({ key: String(id), name: id === t.item_id ? t.name : (state.names?.[id] || `item ${id}`), quality: id === t.item_id ? t.quality : 'COMMON' });
@@ -626,51 +774,62 @@ function membersText(members) {
 // later against what buyers actually paid (per hourly plan, on average)
 function paperText(pp) {
   if (!pp) return '';
-  if (!pp.trades) return pp.waiting ? `<div class="small muted" style="margin-top:8px">Track record: ${num(pp.waiting)} planned trades are waiting for a day of real sales to check them against.</div>` : '';
+  if (!pp.trades) return pp.waiting ? `<p><b>Track record:</b> ${num(pp.waiting)} planned trades are waiting for a day of real sales to check them against.</p>` : '';
   const plans = Math.max(pp.plans || 1, 1);
   const made = (pp.result || 0) / plans;
   const vs = pp.vs_expected != null ? ` (${Math.round(pp.vs_expected * 100)}% of the ${money(pp.expected / plans)} it expected)` : '';
-  return `<div class="small" style="margin-top:8px" title="Each hour the app writes down this plan as if you had followed it (bought at its prices, posted at its price) and a day later checks it against what buyers actually paid. Unsold goods are valued at the market a day later.">Track record, last ${pp.days} days: a plan spending ${money(pp.cost / plans)} made <b class="${made >= 0 ? 'up' : 'down'}">${made >= 0 ? '+' : ''}${money(made)}</b> a day later${vs}; ${num(pp.in_profit)} of ${num(pp.trades)} trades made money and ${Math.round((pp.sold_share || 0) * 100)}% of the goods sold within the day.</div>`;
+  return `<p><b>Track record, last ${pp.days} days:</b> a plan spending ${money(pp.cost / plans)} made <b class="${made >= 0 ? 'up' : 'down'}">${made >= 0 ? '+' : ''}${money(made)}</b> a day later${vs}; ${num(pp.in_profit)} of ${num(pp.trades)} trades made money and ${Math.round((pp.sold_share || 0) * 100)}% of the goods sold within the day. Each hour the app writes this plan down as if you had followed it and a day later checks it against what buyers actually paid.</p>`;
 }
 async function loadPlan(force) {
-  const nd = noData();
-  if (nd) { $('#plan-table').innerHTML = `<div class="empty">${nd}</div>`; $('#plan-summary').innerHTML = ''; hideSubCards('plan'); return; }
   const mode = state.opts.planMode, party = state.opts.party;
   const d = await cached(`plan:${mode}:${party}:${state.showUnproven ? 1 : 0}`, `plan?mode=${mode}&party=${party}&unproven=${state.showUnproven ? 1 : 0}`, force);
-  const t = d.totals;
-  const partyNote = party === '1' && d.members.length < 2 ? ' <span class="warning-inline">No party members yet: add them in My Character → Party.</span>' : '';
-  $('#plan-meta').innerHTML = `${MODE_TEXT[d.mode]} ${party === '1' ? `Party: ${membersText(d.members)}.` : ''}${partyNote}
-    <div class="small" style="margin-top:6px">${d.available.verified} of ${d.available.tasks} possible tasks are backed by real sales. <button class="btn" data-unproven>${state.showUnproven ? 'Only proven' : 'Include unproven'}</button><span class="muted plan-note">Unproven gear is never included: its "price" is only what a seller is asking. Profits count only what's likely to sell within 2 days.</span></div>`;
+  const t = d.totals, dr = state.dataRange;
+  const live = !dr || dr.live;
+  const solo = party !== '1';
+  $('#plan-context').innerHTML = solo ? '' : `Party: ${membersText(d.members)}${d.members.length < 2 ? ' ' + badge('warn', 'no party members yet', 'Add them in My Character → Party') : ''}`;
+  const expInfo = infoButton('Expected profit', `<p>What is likely to sell within 2 days, after the auction house cut and the deposits you can expect to lose. "If it all sells" is the profit when every item sells.</p>${questRecord(d.quest_stats)}${paperText(d.paper)}`);
+  $('#plan-summary').hidden = !d.tasks.length;
   $('#plan-summary').innerHTML = d.tasks.length ? `
-    <div class="stat"><span>Spend</span><b>${money(t.cost)}</b><small>${t.deposits ? `+ ${money(t.deposits)} deposits (back when it sells) · ` : ''}of ${money(d.budget)}</small></div>
-    <div class="stat"><span>Expected profit</span><b class="up">+${money(t.expected)}</b><small>${[t.profit_24h ? `${money(t.profit_24h)} within a day` : '', t.profit > t.expected ? `+${money(t.profit)} if it all sells` : ''].filter(Boolean).join(' · ')}</small></div>
-    <div class="stat"><span>Play time</span><b>${minutesText(t.play_minutes)}</b><small>${t.expected && t.play_minutes ? `${money(t.expected / t.play_minutes * 60)} per hour` : ''}</small></div>
-    <div class="stat"><span>All sold within</span><b>${hoursText(t.slowest_hours)}</b><small>${t.idle_gold > 0 ? `${money(t.idle_gold)} left over` : 'all your gold at work'}</small></div>` : '';
+    <div class="stat"><span>${icon('buy')}Spend</span><b>${money(t.cost)}</b><small>${t.deposits ? `<span title="Deposits come back when it sells">+ ${money(t.deposits)} deposits</span> · ` : ''}of ${money(d.budget)}</small></div>
+    <div class="stat"><span>${icon('gold')}Expected profit${live ? '' : ` <span class="muted">(prices from ${fmtDay(dr.to || dr.newest)})</span>`} ${expInfo}</span><b class="up">+${money(t.expected)}</b><small>${[t.profit > t.expected ? `+${money(t.profit)} if it all sells` : '', t.profit_24h ? `${money(t.profit_24h)} within a day` : ''].filter(Boolean).join(' · ')}</small></div>
+    <div class="stat"><span>${icon('time')}Play time</span><b>${minutesText(t.play_minutes)}</b><small>${t.expected && t.play_minutes ? `${money(t.expected / t.play_minutes * 60)} per hour` : ''}</small></div>
+    <div class="stat"><span>${icon('time')}All sold within</span><b>${hoursText(t.slowest_hours)}</b><small>${t.idle_gold > 0 ? `${money(t.idle_gold)} left over` : 'all your gold at work'}</small></div>` : '';
+  $('#plan-foot').hidden = !d.tasks.length;
+  $('#plan-foot').innerHTML = `<span title="Tasks whose prices come from what buyers actually paid">${num(d.available.verified)} of ${num(d.available.tasks)} possible tasks proven</span>`;
+  $('#plan-meta').textContent = d.tasks.length ? `${d.tasks.length} ${d.tasks.length === 1 ? 'task' : 'tasks'}, in the order to do them` : '';
+  const empty = state.showUnproven
+    ? stateBlock('empty', 'Nothing fits your gold and minimums right now', 'Lower your minimums, or check back after the next snapshot.', { act: 'advanced', label: 'Open My Character → Assumptions' })
+    : stateBlock('empty', 'No proven tasks fit right now', `${num(d.available.tasks - d.available.verified)} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true });
   table('plan', d.tasks, [
-    { k: 'n', label: '#', num: true, title: 'The order the plan picked tasks in (click a column heading to sort by it)', fmt: (r) => d.tasks.indexOf(r) + 1, sortVal: (r) => d.tasks.indexOf(r) },
-    { k: 'title', label: 'Task', fmt: (r) => `<span class="tag ${KIND[r.kind]?.[1] || ''}">${KIND[r.kind]?.[0] || r.kind}</span> ${esc(r.title)}${r.partial ? ' <span class="tag warn" title="Scaled down to fit your gold">partial</span>' : ''}${r.verified ? '' : ' <span class="tag warn">unproven</span>'}<span class="sub">${esc(r.detail.replace(/(\d+)c/g, (m0, c) => moneyText(Number(c))))}</span>` },
-    { k: 'who', label: 'Who', fmt: (r) => (r.who || []).map((w) => `${esc(w.member)}${w.profession ? ` <span class="muted small">${esc(w.profession)}</span>` : ''}`).join('<br>') },
+    { k: 'n', label: 'Order', minor: true, num: true, title: 'The order to do them in (click a heading to sort by it)', fmt: (r) => d.tasks.indexOf(r) + 1, sortVal: (r) => d.tasks.indexOf(r) },
+    { k: 'title', label: 'Task', sortVal: (r) => r.title, fmt: (r) => `<span class="kind-icon" title="${esc(KIND[r.kind]?.[0] || r.kind)}">${icon(KIND[r.kind]?.[1] || 'gold')}</span>${taskTitle(r)}${r.partial ? badge('warn', 'partial', 'Scaled down to fit your gold') : ''}${r.verified ? '' : badge('unproven', 'unproven')}<span class="sub">${esc(r.detail.replace(/(\d+)c/g, (m0, c) => moneyText(Number(c))))}</span>` },
+    ...(solo ? [] : [{ k: 'who', label: 'Who', fmt: (r) => (r.who || []).map((w) => `${esc(w.member)}${w.profession ? ` <span class="muted small">${esc(w.profession)}</span>` : ''}`).join('<br>') }]),
     { k: 'cost', label: 'Cost', num: true, fmt: (r) => (r.cost ? money(r.cost) : '<span class="muted">free</span>') },
-    { k: 'expected', label: 'Profit', num: true, title: 'Expected profit: what is likely to sell within 2 days, after the cut and deposits. Below it: the profit if it all sells.', fmt: (r) => `<b>${money(r.expected)}</b>${r.fill < 0.95 ? ` <span class="muted small" title="Chance the cheap listings are still there">${Math.round(r.fill * 100)}%</span>` : ''}${r.calibration ? ` <span class="muted small" title="Adjusted by how your past quests of this kind went">×${r.calibration}</span>` : ''}${r.profit > r.expected + 0.5 ? `<span class="sub">+${money(r.profit)} if it all sells</span>` : ''}` },
-    { k: 'gold_per_hour', label: 'Per hour played', num: true, fmt: (r) => money(r.gold_per_hour) },
-    { k: 'play_minutes', label: 'Play time', num: true, fmt: (r) => minutesText(r.play_minutes) },
-    { k: 'hours_to_sell_est', label: 'Sold within', num: true, fmt: (r) => `${hoursText(r.hours_to_sell)}${r.sell_through != null && r.sell_through < 0.95 ? `<span class="sub" title="Share expected to sell within 2 days, given the listings ahead of yours and how bursty sales are">${Math.round(r.sell_through * 100)}% likely sells in 2 days</span>` : ''}` },
+    { k: 'expected', label: 'Profit', num: true, info: '<p>Expected profit: what is likely to sell within 2 days, after the cut and deposits. Below it: the profit if it all sells. A % is the chance the cheap listings are still there; ×number means your past quests of this kind adjusted it.</p>', fmt: (r) => `<b>${money(r.expected)}</b>${r.fill < 0.95 ? ` <span class="muted small" title="Chance the cheap listings are still there">${Math.round(r.fill * 100)}%</span>` : ''}${r.calibration ? ` <span class="muted small" title="Adjusted by how your past quests of this kind went">×${r.calibration}</span>` : ''}${r.profit > r.expected + 0.5 ? `<span class="sub">+${money(r.profit)} if it all sells</span>` : ''}` },
+    { k: 'gold_per_hour', label: 'Per hour played', num: true, minor: true, fmt: (r) => money(r.gold_per_hour) },
+    { k: 'play_minutes', label: 'Play time', num: true, minor: true, fmt: (r) => minutesText(r.play_minutes) },
+    { k: 'hours_to_sell_est', label: 'Sold within', minor: true, num: true, sortVal: (r) => r.hours_to_sell, fmt: (r) => `${hoursText(r.hours_to_sell)}${r.sell_through != null && r.sell_through < 0.95 ? `<span class="sub" title="Share expected to sell within 2 days, given the listings ahead of yours and how bursty sales are">${Math.round(r.sell_through * 100)}% sells in 2 days</span>` : ''}` },
   ], {
-    rowId: (r) => r.id, defaultSort: { k: 'expected', asc: false },
-    empty: state.showUnproven ? 'Nothing fits your gold and minimums right now.' : 'No proven opportunities fit right now. Try "Include unproven", or check back after a few more snapshots.',
+    rowId: (r) => r.id, defaultSort: { k: 'n', asc: true }, empty,
     expand: (r) => `<ol class="steps">${r.steps.map((st) => `<li>${stepText(st, r)}</li>`).join('')}</ol>${r.waypoints ? routeSvg(r.waypoints) : ''}`,
   });
-  table('shopping', d.shopping, [
-    { k: 'name', label: 'Item', fmt: (r) => itemCell({ key: r.key, name: state.planNames?.[r.key] || d.tasks.find((t) => t.key === r.key)?.name || `Item #${r.item_id}`, quality: 'COMMON' }, r.house) },
-    { k: 'house', label: 'Where', fmt: (r) => houseName(r.house) },
-    { k: 'qty', label: 'Buy', num: true, fmt: (r) => num(r.qty) },
-    { k: 'max_price', label: 'Pay at most', num: true, fmt: (r) => money(r.max_price) },
-  ], { rowId: (r) => r.house + r.key, empty: 'Nothing to buy.' });
   $('#shopping-card').hidden = !d.shopping.length;
-  const qs = Object.entries(d.quest_stats || {});
-  const record = qs.length ? `<div class="small" style="margin-top:8px">Your in-game quests so far: ${qs.map(([k, v]) => `${v.n} ${esc(KIND[k]?.[0] || k)} (${v.estimated ? Math.round(v.actual / v.estimated * 100) : 0}% of the estimate)`).join(' · ')}. After 3 of a kind, estimates follow how yours actually went.</div>` : '';
-  $('#plan-meta').insertAdjacentHTML('beforeend', record + paperText(d.paper));
-  $('#plan-skipped').innerHTML = d.skipped.length ? `Also considered: ${d.skipped.slice(0, 8).map((x) => `${esc(x.title)} <span class="muted">(${esc(x.why)})</span>`).join(' · ')}` : '';
+  if (d.shopping.length) {
+    table('shopping', d.shopping, [
+      { k: 'name', label: 'Item', fmt: (r) => itemCell({ key: r.key, name: d.tasks.find((x) => x.key === r.key)?.name || `Item #${r.item_id}`, quality: d.tasks.find((x) => x.key === r.key)?.quality }, r.house) },
+      { k: 'house', label: 'Where', fmt: (r) => `${houseSwatch(r.house)}${esc(houseName(r.house))}` },
+      { k: 'qty', label: 'Buy', num: true, fmt: (r) => num(r.qty) },
+      { k: 'max_price', label: 'Pay at most', num: true, fmt: (r) => money(r.max_price) },
+    ], { rowId: (r) => r.house + r.key });
+  }
+  $('#plan-left-out').hidden = !d.skipped.length;
+  $('#plan-left-meta').textContent = d.skipped.length ? `${d.skipped.length} ${d.skipped.length === 1 ? 'task' : 'tasks'} the plan considered and skipped` : '';
+  if (d.skipped.length) {
+    table('leftout', d.skipped, [
+      { k: 'title', label: 'Task' },
+      { k: 'why', label: 'Why it was left out' },
+    ], { rowId: (r) => r.id });
+  }
 }
 
 /* ---------- gathering ---------- */
@@ -688,48 +847,51 @@ function routeSvg(wp) {
   </svg><div class="muted small">Map coordinates of each stop (open the world map: /way-style x, y): ${wp.map(([x, y], i) => `${i + 1}: ${(x / 10).toFixed(0)}, ${(y / 10).toFixed(0)}`).join(' · ')}</div>`;
 }
 async function loadGathering(force) {
-  const nd = noData();
-  if (nd) { $('#routes-table').innerHTML = `<div class="empty">${nd}</div>`; hideSubCards('gathering'); return; }
   const party = state.opts.party;
   const d = await cached(`gathering:${party}`, `gathering?party=${party}`, force);
   const gatherers = d.members.some((m) => ['Mining', 'Herbalism', 'Skinning', 'Fishing'].some((p) => p in m.skills));
-  let meta = `${party === '1' ? 'Party' : 'You'}: ${membersText(d.members)}.`;
-  if (d.location) meta += ` 📍 ${esc(d.location.zone || '')} <span class="muted">(from the addon, ${ago(d.location.ts)})</span>`;
-  if (!gatherers) meta += ' <span class="warning-inline">Add Mining, Herbalism, Skinning or Fishing in My Character to see gathering.</span>';
-  if (!d.has_data) meta += ` <span class="warning-inline">Node and zone data hasn't downloaded yet${d.foreverdb_error ? ` (${esc(d.foreverdb_error.error)})` : ''}. It comes with the next refresh.</span>`;
+  let meta = `${party === '1' ? 'Party' : 'You'}: ${membersText(d.members)}`;
+  if (d.location) meta += ` · <span title="Where you are, from the addon ${ago(d.location.ts)}">${icon('pin')} ${esc(d.location.zone || '')}</span>`;
   $('#gathering-meta').innerHTML = meta;
+  const notes = [];
+  if (!gatherers) notes.push(stateBlock('setup', 'No gathering professions', 'Add Mining, Herbalism, Skinning or Fishing in My Character to see gathering.', { act: 'tab', arg: 'character', label: 'Open My Character' }, { inline: true }));
+  if (!d.has_data) notes.push(stateBlock('partial', "Node and zone data hasn't downloaded yet", `${d.foreverdb_error ? esc(d.foreverdb_error.error) + '. ' : ''}It comes with the next refresh.`, null, { inline: true }));
+  $('#routes-meta').innerHTML = notes.length ? '' : `${num(d.routes.length)} ${d.routes.length === 1 ? 'route' : 'routes'}`;
+  const a = d.assumptions;
+  $('#gathering-notes').innerHTML = `<p>Estimates, best used to compare zones: ${Math.round(a.node_competition * 100)}% of nodes taken by other players, travelling at ${a.speed_yards_per_sec} yards a second, ${a.gather_seconds}s per node, ${a.kill_rate} kills an hour, ${a.casts_per_hour} casts an hour (change these in My Character → Assumptions).</p><p>Node locations and zones: forever-db community data (GPL-3.0); yields: Classic loot tables and community reports.</p>`;
+  $('#routes-legend').innerHTML = `<p>${colorDot('orange')}always, ${colorDot('yellow')}usually, ${colorDot('green')}sometimes, ${colorDot('grey')}never gives a skill point.</p>`;
   table('routes', d.routes, [
-    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? ' <span class="tag own">you are here</span>' : ''}${zoneFlag(r.zone_flag)}<span class="sub">${esc(r.professions.join(' & '))}${r.zone_levels ? ` · levels ${r.zone_levels[0]}–${r.zone_levels[1]}` : ''}</span>` },
+    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? badge('active', `${icon('pin')}you are here`) : ''}${zoneFlag(r.zone_flag)}<span class="sub">${esc(r.professions.join(' & '))}${r.zone_levels ? ` · levels ${r.zone_levels[0]}–${r.zone_levels[1]}` : ''}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimated: nodes found per hour × what they sell for (after the cut, capped by demand)', fmt: (r) => `<b>${money(r.gold_h)}</b>` },
-    { k: 'nodes_h', label: 'Nodes / hour', num: true, fmt: (r) => num(r.nodes_h) },
-    { k: 'value_node', label: 'Per node', num: true, fmt: (r) => money(r.value_node) },
-    { k: 'mix', label: 'Nodes', fmt: (r) => r.mix.slice(0, 4).map((x) => `${colorDot(x.color)}${esc(x.node)} <span class="muted small">${x.spawns}</span>`).join('<br>'), sortVal: (r) => r.mix.length },
-    { k: 'skill', label: 'Skill-ups / hour', num: true, fmt: (r) => Object.entries(r.skillups_h).map(([k, v]) => `${num(v)} <span class="muted small">${esc(k)}</span>`).join('<br>') || '—', sortVal: (r) => Object.values(r.skillups_h).reduce((a, b) => a + b, 0) },
-    { k: 'loop_minutes', label: 'Loop', num: true, fmt: (r) => `${r.loop_minutes} min <span class="muted small">${num(r.loop_yards)} yd</span>` },
-    { k: 'proven_share', label: 'Proven prices', num: true, fmt: (r) => pct(r.proven_share, false) },
+    { k: 'nodes_h', label: 'Nodes / hour', minor: true, num: true, fmt: (r) => num(r.nodes_h) },
+    { k: 'value_node', label: 'Per node', minor: true, num: true, fmt: (r) => money(r.value_node) },
+    { k: 'mix', label: 'Nodes', minor: true, info: `<p>The colour is the chance a node gives a skill point at your skill: ${colorDot('orange')}always, ${colorDot('yellow')}usually, ${colorDot('green')}sometimes, ${colorDot('grey')}never. The number is how many spots of it the loop passes.</p>`, fmt: (r) => r.mix.slice(0, 4).map((x) => `${colorDot(x.color)}${esc(x.node)} <span class="muted small">${num(x.spawns, 1)}</span>`).join('<br>'), sortVal: (r) => r.mix.length },
+    { k: 'skill', label: 'Skill-ups / hour', num: true, minor: true, fmt: (r) => Object.entries(r.skillups_h).map(([k, v]) => `${num(v)} <span class="muted small">${esc(k)}</span>`).join('<br>') || '—', sortVal: (r) => Object.values(r.skillups_h).reduce((x, y) => x + y, 0) },
+    { k: 'loop_minutes', label: 'Loop', num: true, minor: true, fmt: (r) => `${r.loop_minutes} min <span class="muted small">${num(r.loop_yards)} yd</span>` },
+    { k: 'proven_share', label: 'Proven prices', num: true, minor: true, fmt: (r) => pct(r.proven_share, false) },
     ...tripCols(d.routes),
   ], {
     rowId: (r) => r.map_id + r.professions.join(), defaultSort: { k: 'gold_h', asc: false },
-    empty: 'No routes yet for your professions and skill.',
+    empty: notes.length ? `<div>${notes.join('')}</div>` : 'No routes yet for your professions and skill.',
     expand: (r) => `<div class="route-detail"><div>${routeSvg(r.waypoints)}</div><div>
       <table class="reagents"><thead><tr><th>You get</th><th class="num">Per hour</th><th class="num">Each</th><th class="num">Gold / hour</th></tr></thead><tbody>
-      ${r.items.map((i) => `<tr><td>${itemCell({ key: String(i.item_id), name: i.name, quality: 'COMMON' })}${i.proven ? '' : ' <span class="tag warn">unproven</span>'}${i.demand_capped ? ' <span class="tag warn" title="More than the market buys in a few days: the extra is valued at vendor price">more than sells</span>' : ''}</td><td class="num">${num(i.units_h, 1)}</td><td class="num">${money(i.unit_value)}</td><td class="num">${money(i.value_h)}</td></tr>`).join('')}
+      ${r.items.map((i) => `<tr><td>${itemCell({ key: String(i.item_id), name: i.name, quality: 'COMMON' })}${i.proven ? '' : badge('unproven', 'unproven')}${i.demand_capped ? badge('warn', 'more than sells', 'More than the market buys in a few days: the extra is valued at vendor price') : ''}</td><td class="num">${num(i.units_h, 1)}</td><td class="num">${money(i.unit_value)}</td><td class="num">${money(i.value_h)}</td></tr>`).join('')}
       </tbody></table>
-      <p class="small">${r.mix.map((x) => `${colorDot(x.color)}${esc(x.node)} (skill ${x.skill}, ${money(x.value_node)} per node, ${x.spawns} spots on the loop)`).join(' · ')}</p>
+      <p class="small">${r.mix.map((x) => `${colorDot(x.color)}${esc(x.node)} (skill ${x.skill}, ${money(x.value_node)} per node, ${num(x.spawns, 1)} spots on the loop)`).join(' · ')}</p>
       ${r.mailbox ? `<p class="small">Nearest ${mailText(r.mailbox)} <span class="muted">(to mail home what you've gathered)</span></p>` : ''}</div></div>`,
   });
   $('#gather-more').hidden = false;
   $('#leveling').innerHTML = Object.entries(d.leveling).map(([prof, rows]) => `<h4>${esc(prof)}</h4>${rows.length ? `<ol class="small">${rows.slice(0, 5).map((x) => `<li><b>${esc(x.zone)}</b>: ~${num(x.skillups_h)} skill-ups an hour, ${money(x.gold_h)}/h</li>`).join('')}</ol>` : '<p class="muted small">Nothing gives skill-ups at your level here.</p>'}`).join('') || '<p class="muted small">No gathering professions.</p>';
-  $('#unlocks').innerHTML = d.unlocks.length ? `<ul class="small">${d.unlocks.map((u) => `<li><b>${esc(u.profession)} ${u.skill}</b> <span class="muted">(+${u.points_away})</span>: ${esc(u.node)}, about ${money(u.value_node)} per node${u.best_zone ? `, most in ${esc(u.best_zone)}` : ''}</li>`).join('')}</ul>` : '<p class="muted small">Nothing new to unlock.</p>';
-  const pnames = Object.fromEntries(state.status.professions.map((x) => [x.id, x.name]));
-  const tr = Object.entries(d.trainers || {});
-  $('#trainers').innerHTML = tr.length ? `<ul class="small">${tr.map(([pid, rows]) => `<li><b>${esc(pnames[pid] || '#' + pid)}</b>: ${rows.map((t) => `${esc(t.name)} <span class="muted">${esc(t.zone)} (${(t.x / 10).toFixed(0)}, ${(t.y / 10).toFixed(0)})</span>`).join(' · ')}</li>`).join('')}</ul><p class="muted small">Ranks: Journeyman (to 150) from skill 50 and level 10, Expert (to 225) from 125 and level 20, Artisan (to 300) from 200 and level 35.</p>` : '<p class="muted small">No trainers known for your professions yet.</p>';
+  $('#unlocks').innerHTML = d.unlocks.length ? `<ul class="small">${d.unlocks.map((u) => `<li title="${u.points_away} points away${u.best_zone ? `; most in ${esc(u.best_zone)}` : ''}"><b>${esc(u.profession)} ${u.skill}</b>: ${esc(u.node)}, ${money(u.value_node)} a node</li>`).join('')}</ul>` : '<p class="muted small">Nothing new to unlock.</p>';
+  const train = trainList(d, true);
+  $('#gather-train').hidden = !train;
+  $('#trainers').innerHTML = train;
   $('#skin-card').hidden = !d.skinning.length;
   table('skinning', d.skinning, [
     { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${zoneFlag(r.zone_flag)}` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'value_skin', label: 'Per skin', num: true, fmt: (r) => money(r.value_skin) },
-    { k: 'mobs', label: 'Skin these', fmt: (r) => r.mobs.slice(0, 4).map((m) => `${colorDot(m.color)}${esc(m.name)} <span class="muted small">lvl ${m.level}</span>`).join('<br>'), sortVal: (r) => r.mobs.length },
+    { k: 'mobs', label: 'Skin these', minor: true, fmt: (r) => r.mobs.slice(0, 4).map((m) => `${colorDot(m.color)}${esc(m.name)} <span class="muted small">level ${m.level}</span>`).join('<br>'), sortVal: (r) => r.mobs.length },
     ...tripCols(d.skinning),
   ], { rowId: (r) => r.map_id, defaultSort: { k: 'gold_h', asc: false } });
   $('#fish-card').hidden = !d.fishing.length;
@@ -737,29 +899,28 @@ async function loadGathering(force) {
     { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${zoneFlag(r.zone_flag)} <span class="muted small">skill ${r.skill}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'value_catch', label: 'Per catch', num: true, fmt: (r) => money(r.value_catch) },
-    { k: 'catch_rate', label: 'Landed', num: true, title: 'Below the zone\'s skill some fish get away', fmt: (r) => pct(r.catch_rate, false) },
+    { k: 'catch_rate', label: 'Landed', num: true, title: "Below the zone's skill some fish get away", fmt: (r) => pct(r.catch_rate, false) },
   ], { rowId: (r) => r.zone, defaultSort: { k: 'gold_h', asc: false } });
   const pools = d.pools || [];
   $('#pools-head').hidden = !pools.length;
   if (pools.length) $('#fish-card').hidden = false;
-  table('pools', pools, [
-    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? ' <span class="tag own">you are here</span>' : ''} <span class="muted small">skill ${r.skill}</span><span class="sub">${esc(r.pools.join(', '))}</span>` },
+  else $('#pools-table').innerHTML = ''; // no pool loops: no empty table under Fishing
+  $('#pools-note').textContent = `Estimates: about ${a.pool_catches} catches a pool, ${Math.round((a.pool_active_share || 0) * 100)}% of the pool spots up at a time. Pool spots: forever-db.`;
+  if (pools.length) table('pools', pools, [
+    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? badge('active', `${icon('pin')}you are here`) : ''}<span class="sub">skill ${r.skill} · ${esc(r.pools.join(', '))}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimate: pools found per hour × catches per pool × what they sell for (after the cut, capped by demand)', fmt: (r) => `<b>~${money(r.gold_h)}</b>` },
-    { k: 'pools_h', label: 'Pools / hour', num: true, fmt: (r) => `${num(r.pools_h)}<div class="sub">${num(r.catches_h)} catches</div>` },
-    { k: 'value_catch', label: 'Per catch', num: true, fmt: (r) => money(r.value_catch) },
-    { k: 'catch_rate', label: 'Landed', num: true, title: 'Below the zone\'s skill some fish get away', fmt: (r) => pct(r.catch_rate, false) },
-    { k: 'loop_minutes', label: 'Loop', num: true, fmt: (r) => `${r.loop_minutes} min <span class="muted small">${num(r.loop_yards)} yd</span>` },
+    { k: 'pools_h', label: 'Pools / hour', num: true, minor: true, fmt: (r) => `${num(r.pools_h)}<span class="sub">${num(r.catches_h)} catches</span>` },
+    { k: 'value_catch', label: 'Per catch', num: true, minor: true, fmt: (r) => money(r.value_catch) },
+    { k: 'catch_rate', label: 'Landed', num: true, minor: true, title: "Below the zone's skill some fish get away", fmt: (r) => pct(r.catch_rate, false) },
+    { k: 'loop_minutes', label: 'Loop', num: true, minor: true, fmt: (r) => `${r.loop_minutes} min <span class="muted small">${num(r.loop_yards)} yd</span>` },
     ...tripCols(pools),
   ], {
     rowId: (r) => 'pool' + r.map_id, defaultSort: { k: 'gold_h', asc: false },
     expand: (r) => `<div class="route-detail"><div>${routeSvg(r.waypoints)}</div><div>
       <table class="reagents"><thead><tr><th>You get</th><th class="num">Per hour</th><th class="num">Each</th><th class="num">Gold / hour</th></tr></thead><tbody>
-      ${r.items.map((i) => `<tr><td>${itemCell({ key: String(i.item_id), name: i.name, quality: 'COMMON' })}${i.proven ? '' : ' <span class="tag warn">unproven</span>'}${i.demand_capped ? ' <span class="tag warn" title="More than the market buys in a few days: the extra is valued at vendor price">more than sells</span>' : ''}</td><td class="num">${num(i.units_h, 1)}</td><td class="num">${money(i.unit_value)}</td><td class="num">${money(i.value_h)}</td></tr>`).join('')}
-      </tbody></table><p class="small muted">Estimate: about ${d.assumptions.pool_catches} catches a pool, ${Math.round((d.assumptions.pool_active_share || 0) * 100)}% of the pool spots up at a time. Pool spots: forever-db.</p></div></div>`,
+      ${r.items.map((i) => `<tr><td>${itemCell({ key: String(i.item_id), name: i.name, quality: 'COMMON' })}${i.proven ? '' : badge('unproven', 'unproven')}${i.demand_capped ? badge('warn', 'more than sells', 'More than the market buys in a few days: the extra is valued at vendor price') : ''}</td><td class="num">${num(i.units_h, 1)}</td><td class="num">${money(i.unit_value)}</td><td class="num">${money(i.value_h)}</td></tr>`).join('')}
+      </tbody></table></div></div>`,
   });
-  const a = d.assumptions;
-  $('#gathering-notes').innerHTML = `Estimates, best used to compare zones: ${Math.round(a.node_competition * 100)}% of nodes taken by other players, travelling at ${a.speed_yards_per_sec} yards/s, ${a.gather_seconds}s per node, ${a.kill_rate} kills an hour, ${a.casts_per_hour} casts an hour (change these in My Character → Advanced). Node locations and zones: forever-db community data (GPL-3.0); yields: Classic loot tables and community reports. ${colorDot('orange')}always / ${colorDot('yellow')}usually / ${colorDot('green')}sometimes gives a skill point.`;
-  $('#gathering-notes').hidden = false;
 }
 
 /* ---------- party ---------- */
@@ -769,13 +930,14 @@ function renderParty(p) {
   const known = new Set(p.party.map((m) => `${m.name} ${m.surname}`.toLowerCase()));
   const missing = seen.filter((n) => !known.has(n.toLowerCase()));
   $('#party-msg').innerHTML = missing.length ? `In your party in game: ${missing.map((n) => `<b>${esc(n)}</b>`).join(', ')}. If they weren't added automatically, enter their name and surname above.` : '';
-  $('#party-rows').innerHTML = p.party.length ? p.party.map((m) => `<div class="party-row"><span><b>${esc(m.name)} ${esc(m.surname)}</b>${m.level ? ` <span class="muted">level ${m.level}</span>` : ''}<span class="sub">${m.professions.map((x) => `${esc(names[x.id] || '#' + x.id)} ${x.skill}`).join(', ') || 'no professions'}${m.imported_at ? ` · read ${ago(m.imported_at)}` : ''}</span></span><button type="button" class="btn ghost icon-only" data-party-del="${esc(m.name)}|${esc(m.surname)}" title="Remove">✕</button></div>`).join('') : '<p class="muted small">Nobody yet.</p>';
+  $('#party-rows').innerHTML = p.party.length ? p.party.map((m) => `<div class="row-item"><div class="row-main"><span class="row-title"><b>${esc(m.name)} ${esc(m.surname)}</b>${m.level ? ` <span class="muted">level ${m.level}</span>` : ''}</span><span class="row-sub">${m.professions.map((x) => `${esc(names[x.id] || '#' + x.id)} ${x.skill}`).join(', ') || 'no professions'}${m.imported_at ? ` · read ${ago(m.imported_at)}` : ''}</span></div><div class="row-actions">${iconButton('remove', 'Remove from party', `data-party-del="${esc(m.name)}|${esc(m.surname)}"`)}</div></div>`).join('') : '<p class="muted small">Nobody yet.</p>';
   $$('#party-rows [data-party-del]').forEach((b) => {
     b.onclick = async () => {
       const [name, surname] = b.dataset.partyDel.split('|');
       const r = await api('party', { action: 'remove', name, surname });
       state.status.profile = r.profile; state.data = {};
       renderParty(r.profile);
+      $('#party-msg').innerHTML = '<span class="ok">Removed (saved).</span>';
     };
   });
 }
@@ -788,7 +950,7 @@ async function addPartyMember() {
     const r = await api('party', { action: 'add', name, surname });
     state.status.profile = r.profile; state.data = {};
     $('#party-name').value = ''; $('#party-surname').value = '';
-    msg.innerHTML = '<span class="ok">Added.</span>';
+    msg.innerHTML = '<span class="ok">Added (saved).</span>';
     renderParty(r.profile);
   } catch (e) {
     msg.innerHTML = `<span class="error">${esc(e.message)}</span>`;
@@ -797,59 +959,53 @@ async function addPartyMember() {
 
 /* ---------- flips ---------- */
 async function loadFlips(force) {
-  const nd = noData();
-  if (nd) { $('#flips-table').innerHTML = `<div class="empty">${nd}</div>`; return; }
-  const house = state.house.flips;
+  const house = state.house.deals;
   const d = await cached(`flips:${house}`, `flips?house=${house}`, force);
-  table('flips', provenOnly('flips', d.rows).rows, [
-    { k: 'name', label: 'Item', fmt: (r) => itemCell(r, house) + goneTag(r, house) },
-    { k: 'units', label: 'Buy', num: true, fmt: (r) => `${num(r.units)} <span class="muted">(${r.listings} listing${r.listings > 1 ? 's' : ''})</span>${r.market_share > 0.3 ? ` <span class="tag warn" title="Buys ${Math.round(r.market_share * 100)}% of everything listed: a market reset, riskier if others relist cheaper">${Math.round(r.market_share * 100)}% of market</span>` : ''}` },
+  const shown = provenOnly('flips', d.rows);
+  $('#deals-meta').innerHTML = `${num(shown.rows.length)} ${shown.rows.length === 1 ? 'flip' : 'flips'}${shown.note ? ' · ' + shown.note : ''}`;
+  table('flips', shown.rows, [
+    { k: 'name', label: 'Item', fmt: (r) => itemCell(r, house) + goneTag(r, house) + (r.market_share > 0.3 ? badge('warn', 'big share', `Buys ${Math.round(r.market_share * 100)}% of everything listed: a market reset, riskier if others relist cheaper`) : '') },
+    { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => `${num(r.units)}<span class="sub">${r.listings} listing${r.listings > 1 ? 's' : ''}</span>` },
     { k: 'buy_up_to', label: 'Buy up to', num: true, title: 'Buy every listing at or below this price', fmt: (r) => money(r.buy_up_to) },
-    { k: 'cost', label: 'Cost', num: true, fmt: (r) => money(r.cost) },
     { k: 'sell_price', label: 'Relist at', num: true, fmt: (r) => sellCell(r.sell_price, r) },
     { k: 'profit', label: 'Profit', num: true, title: 'After the auction house cut', fmt: (r) => `<b>${money(r.profit)}</b>` },
-    { k: 'roi', label: 'Return', num: true, fmt: (r) => pct(r.roi, false) },
-    { k: 'return_per_day', label: 'Return / day', num: true, title: 'Profit per gold, per day your gold is tied up (until it sells). Ranks quick, steady trades above slow ones.', fmt: (r) => pct(r.return_per_day, false) },
-    { k: 'deposit', label: 'Deposit risk', num: true, title: 'Expected auction deposit lost on postings that expire unsold (already taken off the profit)', fmt: depositCell },
-    { k: 'sold_price', label: 'Avg sold', num: true, title: 'Average price buyers actually paid', fmt: (r) => money(r.sold_price) },
-    { k: 'sold_per_day', label: 'Sold / day', num: true, fmt: (r) => perDay(r.sold_per_day) },
-    { k: 'days_to_sell', label: 'Time to sell', num: true, fmt: days },
-    { k: 'price_source', label: 'Priced from', fmt: sourceCell },
-  ], { defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, empty: 'No proven flips meet your minimum profit and return right now.' });
+    { k: 'days_to_sell', label: 'Time to sell', minor: true, num: true, fmt: days },
+  ], {
+    defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r, house), expand: (r) => dealExpand(r),
+    empty: shown.hidden ? stateBlock('empty', 'No proven flips right now', `${shown.hidden} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true })
+      : `No flips on ${houseName(house)} meet your minimum profit and return right now.`,
+  });
 }
 
 /* ---------- vendor ---------- */
 async function loadVendor(force) {
-  const nd = noData();
-  if (nd) { $('#vendor-table').innerHTML = `<div class="empty">${nd}</div>`; return; }
-  const house = state.house.vendor;
-  if ((state.opts.vendordir || 'sell') === 'buy') return loadVendorBuy(house, force);
-  $('#vendor-intro').textContent = 'Listings cheaper than what a vendor pays for the item. Buy, then sell to any vendor. No risk, no auction house cut.';
+  const house = state.house.deals;
   const d = await cached(`vendor:${house}`, `vendor?house=${house}`, force);
+  $('#deals-meta').textContent = `${num(d.rows.length)} ${d.rows.length === 1 ? 'listing' : 'listings'} under vendor price`;
   table('vendor', d.rows, [
     { k: 'name', label: 'Item', fmt: (r) => itemCell(r, house) + goneTag(r, house) },
-    { k: 'units', label: 'Units', num: true, fmt: (r) => num(r.units) },
+    { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => num(r.units) },
     { k: 'min_price', label: 'Cheapest', num: true, fmt: (r) => money(r.min_price) },
     { k: 'vendor_price', label: 'Vendor pays', num: true, fmt: (r) => money(r.vendor_price) },
-    { k: 'cost', label: 'Cost', num: true, fmt: (r) => money(r.cost) },
+    { k: 'cost', label: 'Cost', num: true, minor: true, fmt: (r) => money(r.cost) },
     { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
-  ], { defaultSort: { k: 'profit', asc: false }, empty: 'Nothing is listed below vendor price right now. These get bought fast, so check often.' });
+  ], { defaultSort: { k: 'profit', asc: false }, sinkLast: (r) => likelyGone(r, house), empty: 'Nothing is listed below vendor price right now. These get bought fast, so check often.' });
 }
 
 // goods an NPC vendor sells that buyers here pay more for (forever-db's vendor lists, proven sales only)
-async function loadVendorBuy(house, force) {
-  $('#vendor-intro').textContent = 'Goods an NPC vendor sells that buyers on this auction house have paid more for. '
-    + 'Buy from the vendor, post at what buyers paid. Only everyday goods (3+ vendors stock them without a limit; no herbs, recipes or goods sold a few at a time), proven sales, about two days of demand.';
+async function loadVendorBuy(force) {
+  const house = state.house.deals;
   const d = await cached(`vendorbuy:${house}`, `vendor?dir=buy&house=${house}`, force);
+  $('#deals-meta').textContent = `${num(d.rows.length)} vendor ${d.rows.length === 1 ? 'good' : 'goods'} buyers pay more for`;
   const where = (r) => (r.vendors || []).map((v) => `${esc(v.name)}${v.sub ? ` &lt;${esc(v.sub)}&gt;` : ''}, ${esc(v.zone || '?')}`
-    ).slice(0, 2).join('<br>') + (r.vendor_count > 2 ? `<br><span class="muted small">+${r.vendor_count - 2} more vendors</span>` : '');
-  table('vendor', d.rows, [
+  ).slice(0, 2).join('<br>') + (r.vendor_count > 2 ? `<span class="sub">+${r.vendor_count - 2} more vendors</span>` : '');
+  table('vendorbuy', d.rows, [
     { k: 'name', label: 'Item', fmt: (r) => itemCell(r, house) },
-    { k: 'vendors', label: 'Sold by', fmt: where },
+    { k: 'vendors', label: 'Sold by', minor: true, fmt: where, sortVal: (r) => r.vendor_count },
     { k: 'vendor_price', label: 'Vendor price', num: true, fmt: (r) => money(r.vendor_price) },
     { k: 'sell_price', label: 'Buyers pay', num: true, fmt: (r) => money(r.sell_price) },
-    { k: 'units', label: 'Units', num: true, fmt: (r) => `${num(r.units)}<div class="sub">${r.sold_per_day != null ? num(Math.round(r.sold_per_day * 10) / 10) + '/day sell' : ''}</div>` },
-    { k: 'cost', label: 'Cost', num: true, fmt: (r) => money(r.cost) },
+    { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => `${num(r.units)}${r.sold_per_day != null ? `<span class="sub">${num(Math.round(r.sold_per_day * 10) / 10)} sold a day</span>` : ''}` },
+    { k: 'cost', label: 'Cost', num: true, minor: true, fmt: (r) => money(r.cost) },
     { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
   ], { defaultSort: { k: 'profit', asc: false }, empty: 'No vendor goods sell for more here right now (proven sales only).' });
 }
@@ -860,26 +1016,25 @@ function xpStateText(xs) {
   if (!xs) return '';
   const bits = [`Level ${xs.level}`];
   if (xs.xp_max) bits.push(`${num(xs.xp)} / ${num(xs.xp_max)} XP`);
-  if (xs.rested) bits.push(`<b>${num(xs.rested)} rested XP</b> (kill XP doubled until it's used up)`);
-  if (xs.ts) bits.push(`<span class="muted">from the addon ${ago(xs.ts)}</span>`);
-  else bits.push('<span class="muted">XP and rested come from the addon (log in with it once)</span>');
-  if (xs.measured_kills >= 10 && Math.abs(xs.ratio - 1) > 0.02) bits.push(`<span class="muted">your kills give ${Math.round(xs.ratio * 100)}% of the formula's XP (measured over ${xs.measured_kills})</span>`);
+  if (xs.rested) bits.push(`<span class="xp">${num(xs.rested)} rested XP</span>`);
+  if (xs.ts) bits.push(`<span class="muted">${ago(xs.ts)}</span>`);
+  else if (addonHeard()) bits.push('<span class="muted" title="The addon hasn\'t sent your XP yet (needs addon 1.10 or newer and a /reload)">no XP from the addon yet</span>');
+  else bits.push('<span class="muted" title="XP and rested come from the addon (log in with it once)">no XP from the addon yet</span>');
   return bits.join(' · ');
 }
-function trackButton(id, name) {
-  return `<button class="btn" data-track="${id}" data-track-name="${esc(name)}" title="The addon paths you to the nearest spawn after its next sync (/reload)">Track in game</button>`;
+function creatureButton(id, name) {
+  return `<button type="button" class="btn small" data-creature="${id}" data-creature-name="${esc(name)}">${icon('farm')}Drops, spawns and more</button>`;
+}
+function trackButton(id, name, label = 'Track in game') {
+  return `<button type="button" class="btn small" data-track="${id}" data-track-name="${esc(name)}" title="The addon shows the way to the nearest spawn after its next sync (/reload)">${icon('track')}${esc(label)}</button>`;
 }
 async function trackCreature(id, name, btn) {
   try {
     const r = await api('track', { kind: 'creature', id: Number(id), name });
     state.status.profile = r.profile;
-    if (btn) { btn.textContent = r.synced ? 'Sent: /reload in game' : 'Saved: sync the addon'; btn.disabled = true; }
+    if (btn) { btn.innerHTML = `${icon('done')}${r.synced ? 'Sent: /reload in game' : 'Saved: in Setup, Sync now, then /reload in game'}`; btn.disabled = true; }
   } catch (e) { if (btn) btn.textContent = e.message; }
 }
-document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-track]');
-  if (b) { e.stopPropagation(); trackCreature(b.dataset.track, b.dataset.trackName, b); }
-}, true);
 // how a creature meets you: neutral ones won't attack first; the other faction's are PvP-flagged NPCs
 function reactionText(r) {
   if (r === 'neutral') return ' · <span title="Won\'t attack you first">neutral</span>';
@@ -890,17 +1045,13 @@ function reactionText(r) {
 // contested zones (both factions quest there) and the other faction's land, shown, never re-ranked
 function zoneFlag(f) {
   if (!f) return '';
-  if (f === 'contested') return ' <span class="tag" title="Contested zone: both factions quest here. On a PvP ruleset players of the other faction can attack you.">contested</span>';
-  return ` <span class="tag warn" title="The other faction's zone: its guards attack you">${esc(f)}</span>`;
+  if (f === 'contested') return badge('kind', 'contested', 'Contested zone: both factions quest here. On a PvP ruleset players of the other faction can attack you.');
+  return badge('warn', esc(f), "The other faction's zone: its guards attack you");
 }
 const mapPos = (x, y) => `${(x / 10).toFixed(0)}, ${(y / 10).toFixed(0)}`;
 // the nearest mailbox to a loop (yours or a neutral town's), as the crow flies
 function mailText(m) {
   return m ? `<span title="The nearest mailbox to the loop, in your faction's or a neutral town; straight-line distance">mailbox ${esc(m.zone || '')} (${mapPos(m.x, m.y)}), ~${num(m.yards)} yd</span>` : '';
-}
-function zonesText(list, level) {
-  if (!list || !list.length) return '';
-  return `<div class="small">Zones for level ${esc(level)}: ${list.map((z) => `${esc(z.zone)} <span class="muted">${z.lo}–${z.hi}</span>${zoneFlag(z.flag)}`).join(' · ')}</div>`;
 }
 // a quest's turn-in, objective and reward items (row expand)
 function questDetail(r) {
@@ -910,9 +1061,9 @@ function questDetail(r) {
   if (e && e.npc) parts.push(`<p class="small"><b>Turn in:</b> ${esc(e.name)} · ${esc(e.zone || '')} (${mapPos(e.x, e.y)})${zoneFlag(e.flag)}</p>`);
   else if (e && e.object) parts.push('<p class="small"><b>Turn in:</b> at an object</p>');
   if ((r.rewards || []).length) {
-    parts.push(`<p class="small"><b>Reward items</b> <span class="muted">(estimated value: vendor price, or what buyers pay on the auction house for ones you can sell there)</span>: ${r.rewards.map((it) => `${esc(it.name)} ${money(it.value)}${it.choice ? ` <span class="muted small">${it.best ? 'choice, the best' : 'choice'}</span>` : ''}${it.proven === false ? ' <span class="tag warn">unproven</span>' : ''}`).join(' · ')}</p>`);
+    parts.push(`<p class="small"><b>Reward items</b> <span class="muted">(estimated value: vendor price, or what buyers pay on the auction house for ones you can sell there)</span>: ${r.rewards.map((it) => `${esc(it.name)} ${money(it.value)}${it.choice ? ` <span class="muted small">${it.best ? 'choice, the best' : 'choice'}</span>` : ''}${it.proven === false ? badge('unproven', 'unproven') : ''}`).join(' · ')}</p>`);
   }
-  return parts.join('') || '<p class="muted small">Nothing more known about this quest.</p>';
+  return parts.join(''); // the row's facts above it say the rest
 }
 
 function dropsText(r, n = 3) {
@@ -921,15 +1072,15 @@ function dropsText(r, n = 3) {
     const ch = x.chance ?? x.rate;
     const pct = typeof ch === 'number' ? ` <span class="muted small">${(ch * 100).toFixed(ch < 0.01 ? 1 : 0)}%</span>` : '';
     return `<span class="q-${esc(x.quality || 'COMMON')}">${esc(x.name)}</span>${pct}`;
-  }).join(', ');
+  }).join('<br>');
 }
 // "Getting there" from where you are (the addon's last location), only when the app knows it
 function tripCols(rows) {
   if (!(rows || []).some((r) => r.trip)) return [];
   return [{
-    k: 'trip', label: 'Getting there', num: true, sortVal: (r) => (r.trip ? r.trip.min : 1e9),
+    k: 'trip', label: 'Getting there', num: true, minor: true, sortVal: (r) => (r.trip ? r.trip.min : 1e9),
     title: 'From where you are (the addon\'s last location): walking, your flight paths, boats and zeppelins. An estimate.',
-    fmt: (r) => (r.trip ? `~${r.trip.min < 1 ? '&lt;1' : Math.round(r.trip.min)} min${r.trip.via ? `<div class="sub" title="${esc((r.trip.steps || []).join(' · '))}">${esc(r.trip.via)}</div>` : ''}` : '<span class="muted">no way known</span>'),
+    fmt: (r) => (r.trip ? `~${r.trip.min < 1 ? '&lt;1' : Math.round(r.trip.min)} min${r.trip.via ? `<span class="sub" title="${esc((r.trip.steps || []).join(' · '))}">${esc(r.trip.via)}</span>` : ''}` : '<span class="muted">no way known</span>'),
   }];
 }
 // a quest's objective areas and who takes it back: "Kill 10 Defias Thug (Westfall 41, 40) · back to Pip"
@@ -956,51 +1107,55 @@ async function loadFarming(force) {
   const q = params.toString() ? `?${params}` : '';
   const d = await cached(`farming:${mode}:${lvl}${mode === 'quests' ? ':' + qsort : ''}`, (mode === 'xp' ? 'xp' : mode === 'quests' ? 'quests' : 'farming') + q, force);
   if (!$('#farm-level').value && d.level) $('#farm-level').placeholder = d.level;
-  const zones = zonesText(d.zones_for_level, d.level);
+  const xs = d.xp_state;
+  const you = xs?.level || state.status?.profile?.character?.level;
+  const ahead = lvl && you && Number(lvl) !== you ? badge('later', `planning for level ${esc(lvl)}; you're ${you}`) : '';
+  // the zones for this level: one short line, the list in its ⓘ
+  const zl = d.zones_for_level || [];
+  const zones = zl.length ? ` · ${infoButton(`Zones for level ${d.level}`, `<ul>${zl.map((z) => `<li>${esc(z.zone)} <span class="muted">${z.lo}–${z.hi}</span>${zoneFlag(z.flag)}</li>`).join('')}</ul>`)}` : '';
   if (mode === 'quests') {
     // "Most gold" / "Most XP" picks the order: a column sort picked earlier gives way to it
     if (state.questSortShown && state.questSortShown !== qsort) delete state.sort.farming;
     state.questSortShown = qsort;
-    $('#farming-meta').innerHTML = `${xpStateText(d.xp_state)}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} · <span class="muted">Quests you can take, from forever-db: your faction's (your class's and race's once the character import or the addon has told the app), none whose earlier quests you can't have done yet; the addon also hides the ones you've done. XP at your level: full until you're 6 levels above a quest, then less. Gold: money plus reward items (an estimate; with a choice, the best one). Time: what players took where measured, else an estimate (~) from what the quest asks for, your kill speed and the way from the giver to the objectives and back. Click a quest for what it asks, where you hand it in and its rewards.</span>${zones}`;
+    $('#farming-meta').innerHTML = `${xpStateText(xs) || `Level ${d.level}`}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} ${ahead}`;
+    $('#farming-meta-info').innerHTML = infoButton('XP quests', '<p>Quests you can take, from forever-db: your faction\'s (your class\'s and race\'s once the character import or the addon has told the app), none whose earlier quests you can\'t have done yet; the addon also hides the ones you\'ve done.</p><p>XP at your level: full until you\'re 6 levels above a quest, then less. Gold: money plus reward items (an estimate; with a choice, the best one). Time: what players took where measured, else an estimate (~) from what the quest asks for, your kill speed and the way from the giver to the objectives and back.</p><p>Click a quest for what it asks, where you hand it in and its rewards. "Show giver in game" sends the quest giver to the addon, which shows the way after its next sync.</p>') + zones;
     table('farming', d.rows, [
-      { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? ` <span class="tag warn">at level ${r.min_level}</span>` : ''}<div class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${mapPos(r.giver.x, r.giver.y)})${zoneFlag(r.giver.flag)}` : 'started from an object or item'}</div>${r.ender && r.ender.npc && (!r.giver || r.ender.npc !== r.giver.npc) ? `<div class="sub">turn in: ${esc(r.ender.name)} · ${esc(r.ender.zone || '')}</div>` : ''}${questStopsText(r) ? `<div class="sub">${esc(questStopsText(r))}</div>` : ''}` },
-      { k: 'level', label: 'Level', num: true, fmt: (r) => `${r.level}<div class="sub">from ${r.min_level}</div>` },
-      { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b>${num(r.xp)}</b>${r.xp < r.xp_full ? `<div class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</div>` : ''}` },
-      { k: 'gold', label: 'Gold', num: true, title: 'Money plus reward items, estimated: vendor price, or what buyers pay on the auction house for items you can sell there; with a choice of items, the best one', fmt: (r) => r.gold ? `${money(r.gold)}${r.items_value ? `<div class="sub">${r.money ? `${money(r.money)} + ` : ''}items ${money(r.items_value)} (est.)</div>` : ''}` : '—' },
-      { k: 'minutes', label: 'Time', num: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? (r.est ? `~${r.minutes} min<div class="sub" title="${esc(questStopsText(r))}">estimate${r.travel_min >= 1 ? `, ${r.travel_min} min of it getting around` : ''}</div>` : `${r.minutes} min<div class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</div>`) : '<span class="muted">no estimate</span>' },
-      { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => r.xp_h ? `${r.est ? '~' : ''}${num(r.xp_h)}` : '—' },
-      { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Gold (money and reward items, estimated) over the time players took', fmt: (r) => r.gold_h ? money(r.gold_h) : '—' },
+      { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? badge('later', `${icon('time')}at level ${r.min_level}`) : ''}<span class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${mapPos(r.giver.x, r.giver.y)})${zoneFlag(r.giver.flag)}` : 'started from an object or item'}</span>${r.ender && r.ender.npc && (!r.giver || r.ender.npc !== r.giver.npc) ? `<span class="sub">turn in: ${esc(r.ender.name)} · ${esc(r.ender.zone || '')}</span>` : ''}${questStopsText(r) ? `<span class="sub">${esc(questStopsText(r))}</span>` : ''}` },
+      { k: 'level', label: 'Level', minor: true, num: true, fmt: (r) => `${r.level}<span class="sub">from ${r.min_level}</span>` },
+      { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b class="xp">${num(r.xp)}</b>${r.xp < r.xp_full ? `<span class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</span>` : ''}` },
+      { k: 'gold', label: 'Gold', num: true, hideEmpty: true, title: 'Money plus reward items, estimated: vendor price, or what buyers pay on the auction house for items you can sell there; with a choice of items, the best one', fmt: (r) => r.gold ? `${money(r.gold)}${r.items_value ? `<span class="sub">${r.money ? `${money(r.money)} + ` : ''}items ${money(r.items_value)} (estimate)</span>` : ''}` : '—' },
+      { k: 'minutes', label: 'Time', minor: true, num: true, hideEmpty: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? (r.est ? `~${r.minutes} min<span class="sub" title="${esc(questStopsText(r))}">estimate${r.travel_min >= 1 ? `, ${r.travel_min} min of it getting around` : ''}</span>` : `${r.minutes} min<span class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</span>`) : '<span class="muted">no estimate</span>' },
+      { k: 'xp_h', label: 'XP / hour', minor: true, num: true, hideEmpty: true, fmt: (r) => r.xp_h ? `${r.est ? '~' : ''}${num(r.xp_h)}` : '—' },
+      { k: 'gold_h', label: 'Gold / hour', minor: true, num: true, hideEmpty: true, title: 'Gold (money and reward items, estimated) over the time the quest takes', fmt: (r) => r.gold_h ? money(r.gold_h) : '—' },
       ...tripCols(d.rows),
-      { k: 'track', label: '', fmt: (r) => r.giver ? trackButton(r.giver.npc, r.giver.name) : '' },
-    ], { defaultSort: { k: qsort === 'gold' ? 'gold' : 'xp', asc: false }, rowId: (r) => r.id, expand: questDetail, empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
+    ], { defaultSort: { k: qsort === 'gold' ? 'gold' : 'xp', asc: false }, rowId: (r) => r.id, expand: (r) => questDetail(r) + (r.giver ? `<p class="drill-actions">${trackButton(r.giver.npc, r.giver.name, 'Show giver in game')}</p>` : ''), empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
     return;
   }
+  $('#farming-meta-info').innerHTML = infoButton(mode === 'xp' ? 'XP and kill speed' : 'Kill speed', xpInfo(xs, d.combat)) + zones;
   if (mode === 'xp') {
-    $('#farming-meta').innerHTML = xpStateText(d.xp_state) + (d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : '') + zones;
+    $('#farming-meta').innerHTML = `${xpStateText(xs) || `Level ${d.level}`}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} ${ahead}`;
     table('farming', d.rows, [
-      { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}<div class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${r.spawns} spawns</div>` },
-      { k: 'max_level', label: 'Level', num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
-      { k: 'xp', label: 'XP / kill', num: true, fmt: (r) => num(r.xp) },
-      { k: 'kills_h', label: 'Kills / h', num: true, fmt: (r) => `${num(r.kills_h)}<div class="sub">${r.kill_s}s each${r.measured ? ' (measured)' : ''}</div>` },
-      { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => `<b>${num(r.xp_h)}</b>${r.xp_h_rested > r.xp_h ? `<div class="sub">${num(r.xp_h_rested)} with rest</div>` : ''}` },
-      { k: 'to_level', label: 'To level', num: true, sortVal: (r) => d.to_level && r.xp_h ? d.to_level / r.xp_h : null, fmt: (r) => d.to_level && r.xp_h ? hoursText(d.to_level / r.xp_h) : '—' },
-      { k: 'gold_h', label: 'Gold / h too', num: true, fmt: (r) => money(r.gold_h) },
+      { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}<span class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${num(r.spawns)} spawns</span>` },
+      { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
+      { k: 'xp', label: 'XP per kill', minor: true, num: true, fmt: (r) => `<span class="xp">${num(r.xp)}</span>` },
+      { k: 'kills_h', label: 'Kills / hour', minor: true, num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${r.kill_s}s each${r.measured ? ' (measured)' : ''}</span>` },
+      { k: 'xp_h', label: `${icon('xp')} XP / hour`, num: true, fmt: (r) => `<b class="xp">${num(r.xp_h)}</b>${r.xp_h_rested > r.xp_h ? `<span class="sub">${num(r.xp_h_rested)} while rested</span>` : ''}` },
+      ...(d.to_level ? [{ k: 'to_level', label: 'To level', minor: true, num: true, sortVal: (r) => (r.xp_h ? d.to_level / r.xp_h : null), fmt: (r) => (r.xp_h ? hoursText(d.to_level / r.xp_h) : '—') }] : []),
+      { k: 'gold_h', label: 'Gold / hour too', num: true, minor: true, fmt: (r) => money(r.gold_h) },
       ...tripCols(d.rows),
-      { k: 'track', label: '', fmt: (r) => trackButton(r.npc_id, r.name) },
-    ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
+    ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d), expand: (r) => `<p class="drill-actions">${creatureButton(r.npc_id, r.name)}${trackButton(r.npc_id, r.name)}</p>` });
     return;
   }
-  $('#farming-meta').innerHTML = `Level ${d.level}${d.combat && d.combat.kills ? ` · kill speed measured over ${num(d.combat.kills)} kills` : ' · kill speed: level model until the addon has measured 10 of your fights'}${zones}`;
+  $('#farming-meta').innerHTML = `Level ${d.level} · ${d.combat && d.combat.kills ? `<span title="Measured by the addon over your last ${num(d.combat.kills)} fights">kill speed measured</span>` : '<span title="A level model until the addon has measured 10 of your fights">kill speed estimated</span>'} ${ahead}`;
   table('farming', d.rows, [
-    { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b><div class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${r.spawns} spawns · ${num(r.kills_recorded)} kills recorded${r.mailbox ? ` · ${mailText(r.mailbox)}` : ''}</div>` },
-    { k: 'max_level', label: 'Level', num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
-    { k: 'value_kill', label: 'Per kill', num: true, fmt: (r) => `${money(r.value_kill)}<div class="sub">${money(r.money)} coin${r.money_estimated ? ' (est.)' : ''}</div>` },
-    { k: 'kills_h', label: 'Kills / h', num: true, fmt: (r) => `${num(r.kills_h)}<div class="sub">${r.limited_by}</div>` },
+    { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b><span class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${num(r.spawns)} spawns · ${num(r.kills_recorded)} kills recorded${r.mailbox ? ` · ${mailText(r.mailbox)}` : ''}</span>` },
+    { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
+    { k: 'value_kill', label: 'Per kill', minor: true, num: true, fmt: (r) => `${money(r.value_kill)}<span class="sub">${money(r.money)} coin${r.money_estimated ? ' (estimate)' : ''}</span>` },
+    { k: 'kills_h', label: 'Kills / hour', minor: true, num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${esc(r.limited_by)}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
-    { k: 'drops', label: 'Best drops', fmt: (r) => dropsText(r) },
+    { k: 'drops', label: 'Best drops', minor: true, fmt: (r) => dropsText(r) },
     ...tripCols(d.rows),
-    { k: 'track', label: '', fmt: (r) => trackButton(r.npc_id, r.name) },
-  ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
+  ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d), expand: (r) => `<p class="drill-actions">${creatureButton(r.npc_id, r.name)}${trackButton(r.npc_id, r.name)}</p>` });
 }
 
 /* ---------- encyclopedia ---------- */
@@ -1010,7 +1165,7 @@ function bestiaryQuery() {
   for (const [id, k] of [['#blo', 'lo'], ['#bhi', 'hi'], ['#brank', 'rank'], ['#btype', 'type'], ['#bzone', 'zone'], ['#blevel', 'level']]) {
     if ($(id).value !== '') qs.set(k, $(id).value);
   }
-  if ($('#bdrops').checked) qs.set('drops', '1');
+  if ($('#bdrops').getAttribute('aria-pressed') === 'true') qs.set('drops', '1');
   return qs.toString();
 }
 async function loadBestiary(force) {
@@ -1019,123 +1174,96 @@ async function loadBestiary(force) {
   if ($('#btype').options.length <= 1 && d.types) $('#btype').insertAdjacentHTML('beforeend', d.types.map((t) => `<option>${esc(t)}</option>`).join(''));
   if ($('#bzone').options.length <= 1 && d.zones) $('#bzone').insertAdjacentHTML('beforeend', d.zones.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join(''));
   if (!$('#blevel').value) $('#blevel').placeholder = d.level;
-  $('#bestiary-meta').innerHTML = `${num(d.total)} creatures${d.total > d.rows.length ? `, showing the first ${d.rows.length}` : ''} · ${xpStateText(d.xp_state)}`;
+  $('#bestiary-meta').innerHTML = `${num(d.total)} ${d.total === 1 ? 'creature' : 'creatures'}${d.total > d.rows.length ? `, showing the first ${num(d.rows.length)}` : ''} · numbers at level ${esc($('#blevel').value || d.level)}`;
   const then = ($('#bsort').value || '').split(':')[1] || 'gold_h';
   table('bestiary', d.rows, [
-    { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}${r.rank ? ` <span class="tag ${r.rank === 4 || r.rank === 2 ? 'warn' : ''}">${esc(r.rank_name)}</span>` : ''}<div class="sub">${esc(r.dungeon ? 'Inside ' + r.dungeon : (r.zone || 'unknown zone'))}${r.type ? ' · ' + esc(r.type) : ''}${reactionText(r.reaction)}</div>` },
-    { k: 'max_level', label: 'Level', num: true, fmt: (r) => r.min_level === r.max_level ? (r.max_level ?? '?') : `${r.min_level}–${r.max_level}` },
-    { k: 'ease', label: 'Ease', num: true, fmt: (r) => `<span class="ease ease-${esc(r.ease_label.replace(' ', '-').toLowerCase())}">${esc(r.ease_label)}</span><div class="sub">${r.kill_s}s a kill</div>` },
-    { k: 'value_kill', label: 'Per kill', num: true, fmt: (r) => money(r.value_kill) },
-    { k: 'gold_h', label: 'Gold / h', num: true, fmt: (r) => then === 'gold_h' ? `<b>${money(r.gold_h)}</b>` : money(r.gold_h) },
-    { k: 'xp', label: 'XP / kill', num: true, fmt: (r) => r.xp ? num(r.xp) : '<span class="muted">grey</span>' },
-    { k: 'xp_h', label: 'XP / h', num: true, fmt: (r) => r.xp_h ? `${then === 'xp_h' ? '<b>' : ''}${num(r.xp_h)}${then === 'xp_h' ? '</b>' : ''}${r.xp_h_rested > r.xp_h ? `<div class="sub">${num(r.xp_h_rested)} rested</div>` : ''}` : '—' },
-    { k: 'drops', label: 'Drops', fmt: (r) => dropsText(r) },
-  ], { serverFiltered: true, rowId: (r) => r.npc_id, expand: (r) => { setTimeout(() => loadCreature(r.npc_id), 0); return `<div id="cr-${r.npc_id}" class="creature"><span class="spinner"></span> Loading…</div>`; },
-       empty: d.has_data === false ? 'No creature data yet (forever-db downloads on the next refresh).' : 'No creature matches these filters.' });
+    { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}${r.rank ? badge(r.rank === 4 || r.rank === 2 ? 'warn' : 'kind', esc(r.rank_name)) : ''}<span class="sub">${esc(r.dungeon ? 'Inside ' + r.dungeon : (r.zone || 'unknown zone'))}${r.type ? ' · ' + esc(r.type) : ''}${reactionText(r.reaction)}</span>` },
+    { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? (r.max_level ?? '?') : `${r.min_level}–${r.max_level}` },
+    { k: 'ease', label: 'Ease', minor: true, num: true, fmt: (r) => `<span class="ease ease-${esc(r.ease_label.replace(' ', '-').toLowerCase())}">${esc(r.ease_label)}</span><span class="sub">${r.kill_s}s a kill</span>` },
+    { k: 'value_kill', label: 'Per kill', num: true, minor: true, fmt: (r) => money(r.value_kill) },
+    { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => then === 'gold_h' ? `<b>${money(r.gold_h)}</b>` : money(r.gold_h) },
+    { k: 'xp', label: 'XP per kill', num: true, minor: true, fmt: (r) => r.xp ? `<span class="xp">${num(r.xp)}</span>` : '<span class="muted">grey</span>' },
+    { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => r.xp_h ? `<span class="xp">${then === 'xp_h' ? '<b>' : ''}${num(r.xp_h)}${then === 'xp_h' ? '</b>' : ''}</span>${r.xp_h_rested > r.xp_h ? `<span class="sub">${num(r.xp_h_rested)} rested</span>` : ''}` : '—' },
+    { k: 'drops', label: 'Drops', minor: true, fmt: (r) => dropsText(r) },
+  ], {
+    serverFiltered: true, rowId: (r) => r.npc_id, rowClick: (r) => r && openCreature(r.npc_id, r.name),
+    empty: d.has_data === false ? 'No creature data yet (forever-db downloads on the next refresh).' : 'No creature matches these filters.',
+  });
 }
 const SRC_LABEL = { rec: ['recorded', 'WoW: Forever kill recordings (20+ kills)'], few: ['few kills', 'WoW: Forever recordings of fewer than 20 kills'], db: ['classic', '1.12 server databases (no Forever recordings yet)'] };
-async function loadCreature(id) {
-  const el = $(`#cr-${id}`);
-  if (!el) return;
-  const lvl = $('#blevel').value;
-  let c;
-  try { c = await api(`creature?id=${id}${lvl ? '&level=' + lvl : ''}`); } catch (e) { el.textContent = e.message; return; }
-  const drops = (c.drops || []).map((x) => `<tr><td><span class="item q-${esc(x.quality || 'COMMON')}" data-item="${x.item_id}">${esc(x.name)}</span>${x.grey ? ' <span class="muted small">vendor</span>' : ''}</td><td class="num">${(x.chance * 100).toFixed(x.chance < 0.01 ? 2 : 1)}%</td><td><span class="tag" title="${esc(SRC_LABEL[x.src]?.[1] || '')}">${esc(SRC_LABEL[x.src]?.[0] || x.src)}</span>${x.of ? ` <span class="muted small">${x.seen}/${x.of}</span>` : ''}</td><td class="num">${money(x.unit)}</td><td class="num">${money(x.value)}</td><td class="num">${money(x.value * c.kills_h)}</td></tr>`).join('');
-  const zones = (c.zones || []).slice(0, 8).map(([, n, k]) => `${esc(n)} <span class="muted small">${k}</span>`).join(' · ');
-  const moves = (c.spells || []).length ? c.spells.map(([s, n]) => `${esc(s)} <span class="muted small">×${n}</span>`).join(' · ') : '<span class="muted">None seen yet. The addon records the spells creatures cast at you (or at anyone you target) and they appear here after a sync.</span>';
-  el.innerHTML = `<div class="grid2">
-    <div>
-      <p>${c.rank_name} · level ${c.min_level === c.max_level ? c.max_level : `${c.min_level}–${c.max_level}`}${c.type ? ` · ${esc(c.type)}${c.family ? ' (' + esc(c.family) + ')' : ''}` : ''}${c.dungeon ? ` · inside ${esc(c.dungeon)}` : ''}${reactionText(c.reaction)}</p>
-      <p><b>Coin</b> ${money(c.money)}${c.money_range ? ` <span class="muted small">(${money(c.money_range[0])}–${money(c.money_range[1])})</span>` : ' <span class="muted small">(estimate for its level)</span>'} · <b>per kill</b> ${money(c.value_kill)} · <b>${money(c.gold_h)}/h</b> at ${num(c.kills_h)} kills an hour (${c.limited_by})</p>
-      <p><b>XP</b> ${c.xp ? `${num(c.xp)} a kill · ${num(c.xp_h)}/h${c.xp_h_rested > c.xp_h ? ` (${num(c.xp_h_rested)}/h while rested)` : ''}` : 'none at this level (grey)'} · <b>${esc(c.ease_label)}</b>: ${c.fight_s}s fights, ${c.kill_s}s a kill with looting and walking</p>
-      <p><b>Lives in</b> ${zones || '—'}${c.respawn_s ? ` · respawns in about ${Math.round(c.respawn_s / 60)} min` : ''}</p>
-      ${c.note ? `<p class="muted">📌 ${esc(c.note)}</p>` : ''}
-      <p><b>Moves seen</b> ${moves}</p>
-      <p>${trackButton(c.npc_id, c.name)} <a class="btn ghost" href="https://www.wowhead.com/classic/npc=${c.npc_id}" target="_blank" rel="noopener noreferrer" title="Opens Wowhead's page (3D model viewer) in your browser">Wowhead ↗</a> <span class="muted small">Rotatable 3D model: the addon's Encyclopedia tab.</span></p>
-    </div>
-    <div><table class="small"><thead><tr><th>Drop</th><th class="num">Chance</th><th>Source</th><th class="num">Each</th><th class="num">Per kill</th><th class="num">Per hour</th></tr></thead><tbody>${drops || '<tr><td colspan="6" class="muted">No drop data.</td></tr>'}</tbody></table>
-    ${c.world_value ? `<p class="muted small">Plus random world drops worth about ${money(c.world_value)} a kill at this level (pooled over every recorded kill nearby).</p>` : ''}</div>
-  </div>`;
-}
-
 /* ---------- arbitrage ---------- */
 async function loadArbitrage(force) {
-  const nd = noData();
-  if (nd) { $('#arbitrage-table').innerHTML = `<div class="empty">${nd}</div>`; return; }
   const d = await cached('arbitrage', 'arbitrage', force);
-  const fac = state.status.profile.faction === 'horde' ? 'Horde AH' : 'Alliance AH';
-  table('arbitrage', provenOnly('arbitrage', d.rows).rows, [
-    { k: 'name', label: 'Item', fmt: (r) => { const h = r.direction === 'blackwater_to_home' ? 'blackwater' : 'home'; return itemCell(r, h) + goneTag(r, h); } },
-    { k: 'direction', label: 'Route', fmt: (r) => r.direction === 'blackwater_to_home' ? `Blackwater → ${fac}` : `${fac} → Blackwater` },
-    { k: 'units', label: 'Units', num: true, fmt: (r) => num(r.units) },
-    { k: 'buy_up_to', label: 'Buy up to', num: true, fmt: (r) => money(r.buy_up_to) },
-    { k: 'cost', label: 'Cost', num: true, fmt: (r) => money(r.cost) },
-    { k: 'sell_price', label: 'Sell at', num: true, title: 'What buyers actually paid there, but no higher than just under the competition you would have to beat', fmt: (r) => sellCell(r.sell_price, r) },
+  const shown = provenOnly('arbitrage', d.rows);
+  $('#deals-meta').innerHTML = `${num(shown.rows.length)} price ${shown.rows.length === 1 ? 'gap' : 'gaps'}${shown.note ? ' · ' + shown.note : ''}`;
+  const from = (r) => (r.direction === 'blackwater_to_home' ? 'blackwater' : 'home');
+  table('arbitrage', shown.rows, [
+    { k: 'name', label: 'Item', fmt: (r) => itemCell(r, from(r)) + goneTag(r, from(r)) },
+    { k: 'direction', label: 'Route', fmt: (r) => { const a = from(r), b = a === 'home' ? 'blackwater' : 'home'; return `${houseSwatch(a)}${esc(houseName(a))} → ${houseSwatch(b)}${esc(houseName(b))}`; } },
+    { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => num(r.units) },
+    { k: 'buy_up_to', label: 'Buy up to', minor: true, num: true, fmt: (r) => money(r.buy_up_to) },
+    { k: 'sell_price', label: 'Sell at', minor: true, num: true, title: 'What buyers actually paid there, but no higher than just under the competition you would have to beat', fmt: (r) => sellCell(r.sell_price, r) },
     { k: 'profit', label: 'Profit', num: true, title: "After the selling house's cut", fmt: (r) => `<b>${money(r.profit)}</b>` },
-    { k: 'roi', label: 'Return', num: true, fmt: (r) => pct(r.roi, false) },
-    { k: 'return_per_day', label: 'Return / day', num: true, title: 'Profit per gold, per day your gold is tied up (until it sells). Ranks quick, steady trades above slow ones.', fmt: (r) => pct(r.return_per_day, false) },
-    { k: 'sold_per_day', label: 'Sold / day', num: true, fmt: (r) => perDay(r.sold_per_day) },
-    { k: 'deposit', label: 'Deposit risk', num: true, title: 'Expected auction deposit lost on postings that expire unsold (Blackwater deposits are 5x the faction rate)', fmt: depositCell },
-    { k: 'days_to_sell', label: 'Time to sell', num: true, title: 'Including the units already listed below your price', fmt: days },
-    { k: 'price_source', label: 'Priced from', fmt: sourceCell },
-  ], { rowId: (r) => r.key + r.direction, defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, empty: 'No proven price gaps big enough to cover the auction house cut and deposits right now.' });
+    { k: 'days_to_sell', label: 'Time to sell', minor: true, num: true, title: 'Including the units already listed below your price', fmt: days },
+  ], {
+    rowId: (r) => r.key + r.direction, defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r, from(r)), expand: (r) => dealExpand(r),
+    empty: shown.hidden ? stateBlock('empty', 'No proven price gaps right now', `${shown.hidden} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true })
+      : 'No price gaps big enough to cover the auction house cut and deposits right now.',
+  });
 }
 
 /* ---------- Forever markets ---------- */
-async function loadForever(force) {
-  const nd = noData();
-  if (nd) { $('#crates-table').innerHTML = `<div class="empty">${nd}</div>`; hideSubCards('forever'); return; }
+async function loadForever(kind, force) {
   const d = await cached('forever', 'forever', force);
-  const el = $(`#crates-table`);
-  if (el) el.dataset.loaded = '1';
-  $('#favor-buys').innerHTML = `<p class="small"><b>Favor buys:</b> ${d.favor_buys.map((b) => `${esc(b.what)} <span class="muted">(${esc(String(b.favor))})</span>`).join(' · ')}</p>`;
-  const src = (o) => `<span class="tag ${o.source === 'AH' ? 'ah' : o.source === 'Vendor' ? 'vendor' : 'craft'}">${esc(o.source)}</span>`;
-  table('crates', d.crates, [
-    { k: 'name', label: 'Crate', fmt: (r) => `${itemCell({ ...r, name: r.name.replace('Waylaid Crate: ', '') })}<span class="sub">${esc(r.tier)} · ${r.kind === 'crafted' ? 'crafted goods (double Favor)' : 'gathered goods'}</span>` },
-    { k: 'favor', label: 'Favor', num: true, fmt: (r) => num(r.favor) },
-    { k: 'crate_price', label: 'Crate', num: true, fmt: (r) => (r.crate_price ? `${money(r.crate_price)} <span class="muted small">(${num(r.crate_listed)})</span>` : '<span class="muted">not listed</span>') },
-    { k: 'best', label: 'Cheapest bundle', fmt: (r) => `${r.best.qty} × ${itemCell({ key: String(r.best.item_id), name: r.best.name, quality: r.best.quality })} ${src(r.best)}`, sortVal: (r) => r.best.cost },
-    { k: 'bundle_cost', label: 'Bundle cost', num: true, fmt: (r) => money(r.best.cost), sortVal: (r) => r.best.cost },
-    { k: 'silver', label: 'Silver back', num: true, fmt: (r) => (r.silver ? money(r.silver) : '<span class="muted">—</span>') },
-    { k: 'per_favor', label: 'Per Favor', num: true, title: 'Crate + bundle − silver back, per Favor', fmt: (r) => `<b>${money(r.per_favor)}</b>` },
-    { k: 'per_favor_own', label: 'Per Favor (own crate)', num: true, title: 'If you already have the crate (they drop while gathering and questing)', fmt: (r) => money(r.per_favor_own) },
-  ], {
-    rowId: (r) => r.key, defaultSort: { k: 'per_favor', asc: true },
-    empty: 'No crates or bundle materials are listed on your auction house right now.',
-    expand: (r) => `<table class="reagents"><thead><tr><th>Bundle option</th><th class="num">Qty</th><th class="num">Each</th><th>From</th><th class="num">Total</th></tr></thead><tbody>
-      ${r.bundles.map((o) => `<tr><td>${itemCell({ key: String(o.item_id), name: o.name, quality: o.quality })}</td><td class="num">${o.qty}</td><td class="num">${money(o.unit_cost)}</td><td>${src(o)}</td><td class="num">${money(o.cost)}</td></tr>`).join('')}
-      </tbody></table>`,
-  });
-
-  $('#disenchant-card').hidden = false;
-  $('#writs-card').hidden = false;
-  $('#disenchant-meta').innerHTML = (d.has_enchanting ? '' : '<span class="warning-inline">Disenchanting needs the Enchanting profession (any skill level in Forever, according to player guides).</span> ')
-    + 'Green, blue and purple gear listed for less than the enchanting materials it disenchants into, priced at what buyers pay for those materials (after the auction house cut). Uses the Classic disenchant tables, which players report are unchanged in Forever; results are random, so profit is an average over many items. Items the game won\'t disenchant (enchanter-made wands and similar) are excluded.';
-  table('disenchant', d.disenchant, [
-    { k: 'name', label: 'Item', fmt: (r) => `${itemCell(r)}${goneTag(r)}<span class="sub">item level ${r.item_level} · ${esc(r.item_class || '')}</span>` },
-    { k: 'units', label: 'Buy', num: true, fmt: (r) => num(r.units) },
-    { k: 'buy_up_to', label: 'Buy up to', num: true, fmt: (r) => money(r.buy_up_to) },
-    { k: 'cost', label: 'Cost', num: true, fmt: (r) => money(r.cost) },
-    { k: 'de_value', label: 'Disenchants into (avg)', num: true, fmt: (r) => sellCell(r.de_value, r) },
-    { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
-    { k: 'roi', label: 'Return', num: true, fmt: (r) => pct(r.roi, false) },
-  ], {
-    rowId: (r) => r.key, defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified,
-    empty: 'No gear is listed below its disenchant value right now.',
-    expand: (r) => `<table class="reagents"><thead><tr><th>Material</th><th class="num">Chance</th><th class="num">Avg qty</th><th class="num">Price</th></tr></thead><tbody>
-      ${r.outcomes.map((o) => `<tr><td>${itemCell({ key: String(o.item_id), name: o.name, quality: 'COMMON' })}</td><td class="num">${Math.round(o.chance * 1000) / 10}%</td><td class="num">${o.qty}</td><td class="num">${money(o.price)}</td></tr>`).join('')}
-      </tbody></table>`,
-  });
-
-  loadContainers(force);
-
+  const src = (o) => badge('kind', esc(o.source));
+  if (kind === 'crates') {
+    $('#deals-meta').textContent = `${num(d.crates.length)} ${d.crates.length === 1 ? 'crate' : 'crates'}`;
+    $('#deals-extra').innerHTML = d.favor_buys.length ? `<div class="chips favor"><span class="seg-label">Favor buys</span>${d.favor_buys.slice(0, 6).map((b) => `<span class="chip">${esc(b.what)} <b>${esc(String(b.favor))}</b></span>`).join('')}${infoButton('What Merchant\'s Favor buys', `<ul>${d.favor_buys.map((b) => `<li>${esc(b.what)}: ${esc(String(b.favor))} Favor</li>`).join('')}</ul>`)}</div>` : '';
+    table('crates', d.crates, [
+      { k: 'name', label: 'Crate', fmt: (r) => `${itemCell({ ...r, name: r.name.replace('Waylaid Crate: ', '') })}<span class="sub">${esc(r.tier)} · ${r.kind === 'crafted' ? 'crafted goods (double Favor)' : 'gathered goods'}</span>` },
+      { k: 'favor', label: 'Favor', minor: true, num: true, fmt: (r) => num(r.favor) },
+      { k: 'crate_price', label: 'Crate', minor: true, num: true, fmt: (r) => (r.crate_price ? `${money(r.crate_price)}<span class="sub">${num(r.crate_listed)} listed</span>` : '<span class="muted">not listed</span>') },
+      { k: 'best', label: 'Cheapest bundle', fmt: (r) => `${r.best.qty} × ${itemCell({ key: String(r.best.item_id), name: r.best.name, quality: r.best.quality })}<span class="sub">from ${esc(r.best.source)}</span>`, sortVal: (r) => r.best.cost },
+      { k: 'bundle_cost', label: 'Bundle cost', num: true, minor: true, fmt: (r) => money(r.best.cost), sortVal: (r) => r.best.cost },
+      { k: 'silver', label: 'Silver back', num: true, minor: true, fmt: (r) => (r.silver ? money(r.silver) : '<span class="muted">—</span>') },
+      { k: 'per_favor', label: 'Per Favor', num: true, title: 'Crate + bundle − silver back, per Favor', fmt: (r) => `<b>${money(r.per_favor)}</b>` },
+      { k: 'per_favor_own', label: 'Per Favor (your own crate)', num: true, minor: true, title: 'If you already have the crate (they drop while gathering and questing)', fmt: (r) => money(r.per_favor_own) },
+    ], {
+      rowId: (r) => r.key, defaultSort: { k: 'per_favor', asc: true },
+      empty: 'No crates or bundle materials are listed on your auction house right now.',
+      expand: (r) => `<table class="reagents"><thead><tr><th>Bundle option</th><th class="num">Qty</th><th class="num">Each</th><th>From</th><th class="num">Total</th></tr></thead><tbody>
+        ${r.bundles.map((o) => `<tr><td>${itemCell({ key: String(o.item_id), name: o.name, quality: o.quality })}</td><td class="num">${o.qty}</td><td class="num">${money(o.unit_cost)}</td><td>${src(o)}</td><td class="num">${money(o.cost)}</td></tr>`).join('')}
+        </tbody></table>`,
+    });
+    loadContainers(force);
+    return;
+  }
+  if (kind === 'disenchant') {
+    const shown = provenOnly('disenchant', d.disenchant);
+    $('#deals-meta').innerHTML = `${num(shown.rows.length)} ${shown.rows.length === 1 ? 'item' : 'items'}${d.has_enchanting ? '' : ' ' + badge('warn', `${icon('warning')}needs Enchanting`, 'Disenchanting needs the Enchanting profession (any skill level in Forever, according to player guides).')}${shown.note ? ' · ' + shown.note : ''}`;
+    table('disenchant', shown.rows, [
+      { k: 'name', label: 'Item', fmt: (r) => `${itemCell(r)}${goneTag(r)}<span class="sub">item level ${r.item_level} · ${esc(r.item_class || '')}</span>` },
+      { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => num(r.units) },
+      { k: 'buy_up_to', label: 'Buy up to', num: true, fmt: (r) => money(r.buy_up_to) },
+      { k: 'de_value', label: 'Disenchants into (average)', minor: true, num: true, fmt: (r) => sellCell(r.de_value, r) },
+      { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
+    ], {
+      rowId: (r) => r.key, defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r),
+      empty: 'No gear is listed below its disenchant value right now.',
+      expand: (r) => dealExpand(r, `<table class="reagents"><thead><tr><th>Material</th><th class="num">Chance</th><th class="num">Average quantity</th><th class="num">Price</th></tr></thead><tbody>
+        ${r.outcomes.map((o) => `<tr><td>${itemCell({ key: String(o.item_id), name: o.name, quality: 'COMMON' })}</td><td class="num">${Math.round(o.chance * 1000) / 10}%</td><td class="num">${o.qty}</td><td class="num">${money(o.price)}</td></tr>`).join('')}
+        </tbody></table>`),
+    });
+    return;
+  }
+  $('#deals-meta').textContent = `${num(d.writs.length)} ${d.writs.length === 1 ? 'writ' : 'writs'} listed`;
   table('writs', d.writs, [
     { k: 'name', label: 'Writ', fmt: (r) => itemCell(r) },
     { k: 'target', label: 'Asks for', fmt: (r) => (r.sealed_tier ? `<span class="muted">a random ${esc(r.sealed_tier)} order</span>` : r.target ? itemCell({ key: String(r.target.item_id), name: r.target.name, quality: 'COMMON' }) : '<span class="muted">unknown item</span>'), sortVal: (r) => r.target?.name || '' },
-    { k: 'writ_price', label: 'Writ price', num: true, fmt: (r) => `${money(r.writ_price)} <span class="muted small">(${num(r.listed)})</span>` },
-    { k: 'item_cost', label: 'Item cost', num: true, fmt: (r) => (r.item_cost ? `${money(r.item_cost)} ${src({ source: r.item_source })}` : '<span class="muted">—</span>') },
+    { k: 'writ_price', label: 'Writ price', minor: true, num: true, fmt: (r) => `${money(r.writ_price)}<span class="sub">${num(r.listed)} listed</span>` },
+    { k: 'item_cost', label: 'Item cost', minor: true, num: true, fmt: (r) => (r.item_cost ? `${money(r.item_cost)} ${src({ source: r.item_source })}` : '<span class="muted">—</span>') },
     { k: 'total', label: 'Total cost', num: true, fmt: (r) => `<b>${money(r.total)}</b>` },
-  ], { rowId: (r) => r.key, defaultSort: { k: 'total', asc: true }, empty: 'No Craftsman\'s Writs are listed right now.' });
+  ], { rowId: (r) => r.key, defaultSort: { k: 'total', asc: true }, empty: "No Craftsman's Writs are listed right now." });
 }
 
 // clams, trunks and lockboxes: what's inside (estimate) against what they sell for
@@ -1143,18 +1271,19 @@ async function loadContainers(force) {
   // its own fetch (cached() would put a spinner over the crates table above)
   let d = state.data.containers;
   if (!d || force) {
-    try { d = state.data.containers = await api('containers'); } catch (e) { $('#containers-table').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    try { d = state.data.containers = await api('containers'); } catch (e) { $('#containers-table').innerHTML = stateBlock('error', "Couldn't load containers", esc(e.message), null, { inline: true }); return; }
   }
+  if (state.tab !== 'deals' || state.opts.deal !== 'crates') return;
   const rows = d.rows.filter((r) => r.inside > 0 || r.sell > 0);
   $('#containers-card').hidden = !rows.length;
-  $('#containers-meta').innerHTML = 'What a container holds on average (the 1.12 loot tables, or WoW: Forever\'s own records once 20 or more have been opened; each item at what buyers pay here after the cut, or a vendor\'s price) against what the container itself sells for. Estimates: contents are random.';
+  $('#containers-meta').textContent = `${num(rows.length)} ${rows.length === 1 ? 'container' : 'containers'}`;
   table('containers', rows, [
-    { k: 'name', label: 'Container', fmt: (r) => `${itemCell({ key: String(r.item_id), name: r.name, quality: r.quality || 'COMMON' })}${r.locked ? ' <span class="tag" title="Needs a key, Lockpicking (rogues) or a blacksmith\'s skeleton key">locked</span>' : ''}` },
+    { k: 'name', label: 'Container', fmt: (r) => `${itemCell({ key: String(r.item_id), name: r.name, quality: r.quality || 'COMMON' })}${r.locked ? badge('kind', 'locked', "Needs a key, Lockpicking (rogues) or a blacksmith's skeleton key") : ''}` },
     { k: 'verdict', label: 'Do', fmt: (r) => r.verdict === 'open' ? '<b>open it</b>' : '<b>sell it</b>' },
-    { k: 'inside', label: 'Inside (est.)', num: true, fmt: (r) => `${money(r.inside)}${r.unknown ? `<div class="sub" title="Items whose odds aren't known count as nothing">${r.unknown} item${r.unknown === 1 ? '' : 's'} with unknown odds</div>` : ''}` },
-    { k: 'sell', label: 'Sells for', num: true, fmt: (r) => `${money(r.sell)}${r.sell_proven ? '' : '<div class="sub">vendor or unproven</div>'}` },
-    { k: 'contents', label: 'Best finds', fmt: (r) => (r.contents || []).slice(0, 3).map((c) => `${esc(c.name)} <span class="muted small">${(c.chance * 100).toFixed(c.chance < 0.01 ? 1 : 0)}%</span>`).join(', '), sortVal: (r) => (r.contents || []).length },
-    { k: 'src', label: 'Odds from', fmt: (r) => r.src === 'rec' ? `Forever records <span class="muted small">${num(r.opens)} opened</span>` : '1.12 loot tables' },
+    { k: 'inside', label: 'Inside (estimate)', num: true, fmt: (r) => `${money(r.inside)}${r.unknown ? `<span class="sub" title="Items whose odds aren't known count as nothing">${r.unknown} item${r.unknown === 1 ? '' : 's'} with unknown odds</span>` : ''}` },
+    { k: 'sell', label: 'Sells for', num: true, fmt: (r) => `${money(r.sell)}${r.sell_proven ? '' : '<span class="sub">vendor or unproven</span>'}` },
+    { k: 'contents', label: 'Best finds', minor: true, fmt: (r) => (r.contents || []).slice(0, 3).map((c) => `${esc(c.name)} <span class="muted small">${(c.chance * 100).toFixed(c.chance < 0.01 ? 1 : 0)}%</span>`).join('<br>'), sortVal: (r) => (r.contents || []).length },
+    { k: 'src', label: 'Odds from', minor: true, fmt: (r) => r.src === 'rec' ? `Forever records <span class="muted small">${num(r.opens)} opened</span>` : '1.12 loot tables' },
   ], { rowId: (r) => r.item_id, defaultSort: { k: 'inside', asc: false }, empty: 'No container prices yet.' });
 }
 
@@ -1183,29 +1312,31 @@ function hourProfile(el, profile, caption) {
   const summary = profile.meaningful
     ? `Cheapest around <b class="up">${fmtH(best)}</b> (${pct(local[best])}), priciest around <b class="down">${fmtH(worst)}</b> (${pct(local[worst])}).`
     : '<span class="muted">No meaningful time-of-day pattern yet: the differences are within normal noise.</span>';
+  const n = profile.items;
   el.innerHTML = `${head}
-    <div class="small">${summary} ${profile.items ? `<span class="muted">Based on ${profile.items} items that sell regularly.</span>` : ''}</div>
+    <div class="small"${n ? ` title="Based on ${n} ${n === 1 ? 'item that sells' : 'items that sell'} regularly"` : ''}>${summary}</div>
     <div class="hours" style="position:relative"><div class="hours-mid"></div>${bars}</div><div class="hours-axis">${axis}</div>`;
 }
 
 function signalOpportunity(r) {
   const out = [];
   for (const s of r.signals) {
-    const proof = s.verified ? '' : ' <span class="tag warn" title="No confirmed recent sales at this price yet">unproven</span>';
+    const proof = s.verified ? '' : badge('unproven', 'unproven', 'No confirmed recent sales at this price yet');
     if (s.type === 'dip' && s.units) out.push(`Buy ${num(s.units)} for ${money(s.cost)}, relist ≈ ${money(s.target)} → <b>+${money(s.profit)}</b>${proof}`);
     if (s.type === 'range') out.push(s.units ? `Buy ${num(s.units)} for ${money(s.cost)}, sell ≈ ${money(s.sell_near)} → <b>+${money(s.profit)}</b>${proof}` : `Buy ≤ ${money(s.buy_below)}, sell ≈ ${money(s.sell_near)}`);
   }
-  return out.join('<br>') || '<span class="muted">—</span>';
+  if (!out.length) return '<span class="muted">—</span>';
+  const best = Math.max(...r.signals.map((s) => s.profit || 0));
+  return best > 0 ? `<b class="up">+${money(best)}</b><span class="sub">${out.join('<br>')}</span>` : out.join('<br>');
 }
 
 async function loadTrends(force) {
-  const nd = noData();
-  if (nd) { $('#trends-table').innerHTML = `<div class="empty">${nd}</div>`; return; }
   const house = state.house.trends;
   const d = await cached(`trends:${house}`, `trends?house=${house}&tz=${TZ}`, force);
   const since = d.first_ts ? new Date(d.first_ts * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '-';
-  $('#trends-coverage').innerHTML = `${d.snapshots} snapshots over the last week (since ${esc(since)}), analysing ${num(d.liquid)} items that trade regularly (stackable goods, and gear with ${3}+ listings). An item needs about 12 hours of history before patterns are flagged.`;
-  hourProfile($('#hour-profile'), d.profile, 'When is the auction house cheapest? (your local time)');
+  $('#patterns-coverage').innerHTML = `${num(d.snapshots)} snapshots over the last week (since ${esc(since)}), analysing ${num(d.liquid)} items that trade regularly (stackable goods, and gear with 3 or more listings). An item needs about 12 hours of history before patterns are flagged.`;
+  hourProfile($('#hour-profile'), d.profile, '');
+  $('#hour-card').hidden = false;
 
   const counts = {};
   d.rows.forEach((r) => r.signals.forEach((s) => { counts[s.type] = (counts[s.type] || 0) + 1; }));
@@ -1223,55 +1354,53 @@ async function loadTrends(force) {
   table('trends', rows, [
     { k: 'name', label: 'Item', fmt: (r) => `${starCell(r)}${itemCell(r, house)}` },
     { k: 'strength', label: 'Patterns', fmt: (r) => r.signals.map(sigBadge).join(''), title: 'Hover a badge for details. Sorts by pattern strength (0-100, comparable across types).' },
-    { k: 'price', label: 'Price', num: true, fmt: (r) => money(r.price) },
-    { k: 'change_24h', label: '24h', num: true, fmt: (r) => pct(r.change_24h) },
-    { k: 'change_7d', label: '7d', num: true, fmt: (r) => pct(r.change_7d) },
-    { k: 'vs_median', label: `vs ${d.window_days}-day median`, num: true, fmt: (r) => pct(r.vs_median) },
-    { k: 'spark', label: '3 days', fmt: (r) => sparkline(r.spark), sortVal: (r) => r.change_72h },
-    { k: 'rsi', label: 'RSI', num: true, fmt: (r) => num(r.rsi) },
-    { k: 'qty', label: 'Listed', num: true, fmt: (r) => num(r.qty) },
-    { k: 'sold_per_day', label: 'Sold / day', num: true, fmt: (r) => perDay(r.sold_per_day) },
-    { k: 'opp', label: 'Opportunity', fmt: signalOpportunity, title: 'Expected profit of the buy signals, for your gold', sortVal: (r) => (r.rank || 0) + r.strength / 1000 },
+    { k: 'price', label: 'Price', minor: true, num: true, fmt: (r) => money(r.price) },
+    { k: 'change_24h', label: '24h', minor: true, num: true, fmt: (r) => pct(r.change_24h) },
+    { k: 'spark', label: '3 days', minor: true, fmt: (r) => sparkline(r.spark), sortVal: (r) => r.change_72h },
+    { k: 'sold_per_day', label: 'Sold / day', num: true, minor: true, fmt: (r) => perDay(r.sold_per_day) },
+    { k: 'opp', label: 'Opportunity', fmt: signalOpportunity, title: 'Expected profit of the buy patterns, for your gold', sortVal: (r) => (r.rank || 0) + r.strength / 1000 },
   ], {
     defaultSort: { k: 'opp', asc: false },
-    empty: d.snapshots < 12 ? `Collecting history: ${d.snapshots} of ~12 snapshots needed. Keep the app open (or turn on background collection in Setup); there's one snapshot per hour.` : 'No patterns in this category right now.',
+    expand: (r) => facts([['7 days', pct(r.change_7d)], [`vs ${d.window_days}-day median`, pct(r.vs_median)], ['RSI', num(r.rsi)], ['Listed', num(r.qty)], ['Sold per day', perDay(r.sold_per_day)]]),
+    empty: d.snapshots < 12 ? `Collecting history: ${d.snapshots} of about 12 snapshots needed. Keep the app open (or turn on background collection in Setup); there's one snapshot an hour.`
+      : state.signalFilter !== 'all' ? `No items show ${esc(SIGNALS[state.signalFilter]?.[0] || state.signalFilter)} right now.` : 'No patterns right now.',
   });
 }
 
 /* ---------- market (screener + watchlist): filtered on the server ---------- */
 const MARKET_CHIPS = {
-  all: 'Most listed', watch: '★ Watchlist', gainers: 'Top gainers 24h', losers: 'Top losers 24h', sellers: 'Fastest selling',
+  all: 'Most listed', watch: 'Watchlist', gainers: 'Gainers', losers: 'Losers', sellers: 'Fastest selling',
 };
 async function loadMarket(force) {
-  const nd = noData();
-  if (nd) { $('#market-table').innerHTML = `<div class="empty">${nd}</div>`; return; }
   const house = state.house.market;
   const chip = MARKET_CHIPS[state.marketFilter] ? state.marketFilter : 'all';
   const q = state.filters.market || '';
   const thin = state.marketThin ? 1 : 0;
   const d = await cached(`market:${house}:${chip}:${q}:${thin}`, `market?house=${house}&tz=${TZ}&chip=${chip}&thin=${thin}&q=${encodeURIComponent(q)}`, force);
   const wl = new Set(state.status.profile.watchlist);
-  $('#market-holidays').innerHTML = (d.holidays || []).length ? `🎉 ${d.holidays.map((h) => `<b>${esc(h.name)}</b> ${h.now ? `on now${h.end ? `, until ${new Date(h.end * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' })}` : ''}` : `from ${new Date(h.start * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' })}${h.end ? ` (${Math.round((h.end - h.start) / 86400)} days)` : ''}`}`).join(' · ')} <span class="muted small" title="From the game's own holiday calendar (forever-db). Forever may run events on its own dates.">game calendar</span>` : '';
-  $('#market-chips').innerHTML = Object.entries(MARKET_CHIPS).map(([k, l]) => `<button class="chip ${chip === k ? 'on' : ''}" data-mkt="${k}">${l}${k === 'watch' ? `<b>${wl.size}</b>` : ''}</button>`).join('')
-    + `<label class="check small" style="margin-left:8px" title="Single-listing gear: its 'price' is one seller's ask, so changes there aren't market moves"><input type="checkbox" id="mkt-thin" ${thin ? 'checked' : ''}> include thin items</label>`
-    + `<span class="muted small" style="margin-left:auto">Showing ${num(d.rows.length)} of ${num(d.total)}</span>`;
-  $('#mkt-thin').onchange = (e) => { state.marketThin = e.target.checked; loadTab(); };
+  $('#market-holidays').innerHTML = holidayChip(d.holidays);
+  $('#market-chips').innerHTML = Object.entries(MARKET_CHIPS).map(([k, l]) => `<button class="chip ${chip === k ? 'on' : ''}" data-mkt="${k}">${k === 'watch' ? icon('watch') : ''}${l}${k === 'watch' ? `<b>${wl.size}</b>` : ''}</button>`).join('');
+  $('#mkt-thin').setAttribute('aria-pressed', String(!!thin));
+  $('#market-title').textContent = `${MARKET_CHIPS[chip]} on ${houseName(house)}`;
+  $('#market-meta').textContent = `showing ${num(d.rows.length)} of ${num(d.total)}${['gainers', 'losers', 'sellers'].includes(chip) ? ' · last 24 hours' : ''}`;
   const listed = (r) => (r.unlisted ? `<span class="muted" title="Not listed right now; last seen ${r.last_seen ? new Date(r.last_seen * 1000).toLocaleDateString() : 'never'}">not listed</span>` : num(r.qty));
   table('market', d.rows, [
     { k: 'name', label: 'Item', fmt: (r) => `${starCell(r)}${itemCell(r, house)}` },
     { k: 'price', label: 'Market value', num: true, fmt: (r) => money(r.price) },
-    { k: 'min_price', label: 'Cheapest', num: true, fmt: (r) => money(r.min_price) },
+    { k: 'min_price', label: 'Cheapest', num: true, minor: true, fmt: (r) => money(r.min_price) },
     { k: 'change_24h', label: '24h', num: true, fmt: (r) => pct(r.change_24h) },
-    { k: 'change_7d', label: '7d', num: true, fmt: (r) => pct(r.change_7d) },
-    { k: 'spark', label: '3 days', fmt: (r) => sparkline(r.spark), sortVal: (r) => r.change_72h },
-    { k: 'qty', label: 'Listed', num: true, fmt: listed },
-    { k: 'sold_per_day', label: 'Sold / day', num: true, fmt: (r) => perDay(r.sold_per_day) },
-    { k: 'sold_price', label: 'Avg sold', num: true, fmt: (r) => money(r.sold_price) },
-    { k: 'signals', label: 'Patterns', fmt: (r) => r.signals.map(sigBadge).join(''), sortVal: (r) => r.strength },
+    { k: 'change_7d', label: '7 days', num: true, minor: true, hideEmpty: true, fmt: (r) => pct(r.change_7d) },
+    { k: 'spark', label: '3 days', minor: true, fmt: (r) => sparkline(r.spark), sortVal: (r) => r.change_72h },
+    { k: 'qty', label: 'Listed', minor: true, num: true, fmt: listed },
+    { k: 'sold_per_day', label: 'Sold / day', minor: true, num: true, fmt: (r) => perDay(r.sold_per_day) },
+    { k: 'sold_price', label: 'Average sold', num: true, minor: true, fmt: (r) => money(r.sold_price) },
+    { k: 'signals', label: 'Patterns', minor: true, fmt: (r) => r.signals.map(sigBadge).join(''), sortVal: (r) => r.strength },
   ], {
     serverFiltered: true, // search and chip filters run on the server
+    rowClick: (r) => r && openItem(r.key, house), // its drill-down is the item's chart and numbers
     // a search that hides every starred item isn't an empty watchlist
-    empty: q ? `No items match "${esc(q)}".` : chip === 'watch' ? 'Your watchlist is empty. Click ☆ next to an item to add it.' : 'No items match.',
+    empty: q ? stateBlock('filtered', `No items match "${esc(q)}"`, 'Clear the search box to see them all.', { act: 'clear-filter', arg: 'market', label: 'Clear search' })
+      : chip === 'watch' ? 'Your watchlist is empty. Click the star next to an item to watch it.' : 'No items match.',
   });
 }
 
@@ -1314,13 +1443,14 @@ function renderOwnMaterials() {
   const names = state.status.own_material_names || {};
   const rows = Object.entries(state.ownMaterials || {});
   $('#own-rows').innerHTML = rows.length
-    ? rows.map(([id, qty]) => `<div class="prof-row"><span class="item" data-item="${esc(id)}">${esc(names[id] || state.ownNames?.[id] || 'Item #' + id)}</span><input type="number" min="0" value="${qty}" data-own="${esc(id)}" title="How many you have"><button type="button" class="btn ghost icon-only" data-own-del="${esc(id)}" title="Remove">✕</button></div>`).join('')
+    ? rows.map(([id, qty]) => `<div class="prof-row"><span class="item" data-item="${esc(id)}">${esc(names[id] || state.ownNames?.[id] || 'Item #' + id)}</span><input type="number" min="0" value="${qty}" data-own="${esc(id)}" title="How many you have" aria-label="How many you have">${iconButton('remove', 'Remove', `data-own-del="${esc(id)}"`)}</div>`).join('')
     : '<p class="muted small">None yet. The in-game addon fills this in from your bags and bank, or add them here.</p>';
-  $$('#own-rows [data-own]').forEach((i) => { i.onchange = () => { state.ownMaterials[i.dataset.own] = Number(i.value || 0); }; });
+  $$('#own-rows [data-own]').forEach((i) => { i.onchange = () => { state.ownMaterials[i.dataset.own] = Number(i.value || 0); markDirty(true); }; });
   $$('#own-rows [data-own-del]').forEach((b) => {
     b.onclick = () => {
       state.ownMaterials = Object.fromEntries(Object.entries(state.ownMaterials).filter(([k]) => k !== b.dataset.ownDel));
       renderOwnMaterials();
+      markDirty(true);
     };
   });
 }
@@ -1330,7 +1460,7 @@ async function searchOwnMaterial() {
   const res = await api(`search?q=${encodeURIComponent(q)}`);
   const seen = new Set();
   const list = (res.rows || res).filter((r) => !r.variant && !seen.has(r.item_id) && seen.add(r.item_id)).slice(0, 8);
-  $('#own-results').innerHTML = list.map((r) => `<button type="button" class="btn ghost small" data-own-add="${r.item_id}" data-name="${esc(r.name)}">+ ${esc(r.name)}</button>`).join(' ');
+  $('#own-results').innerHTML = list.length ? list.map((r) => `<div class="row-item"><div class="row-main"><span class="q-${esc(r.quality || 'COMMON')}">${esc(r.name)}</span></div><div class="row-actions">${iconButton('add', `Add ${r.name}`, `data-own-add="${r.item_id}" data-name="${esc(r.name)}"`)}</div></div>`).join('') : '<p class="muted small">No items found.</p>';
   $$('#own-results [data-own-add]').forEach((b) => {
     b.onclick = () => {
       state.ownNames = { ...(state.ownNames || {}), [b.dataset.ownAdd]: b.dataset.name };
@@ -1338,6 +1468,7 @@ async function searchOwnMaterial() {
       $('#own-results').innerHTML = '';
       $('#own-search').value = '';
       renderOwnMaterials();
+      markDirty(true);
     };
   });
 }
@@ -1352,8 +1483,8 @@ function profOptions(selected) {
 function addProfRow(id, skill) {
   const row = document.createElement('div');
   row.className = 'prof-row';
-  row.innerHTML = `<select class="p-id">${profOptions(id)}</select><input class="p-skill" type="number" min="0" max="1000" value="${skill ?? 1}" title="Skill level"><button type="button" class="btn ghost icon-only" title="Remove">✕</button>`;
-  row.querySelector('button').onclick = () => row.remove();
+  row.innerHTML = `<select class="p-id" aria-label="Profession">${profOptions(id)}</select><input class="p-skill" type="number" min="0" max="1000" value="${skill ?? 1}" title="Skill level" aria-label="Skill level">${iconButton('remove', 'Remove profession')}`;
+  row.querySelector('button').onclick = () => { row.remove(); markDirty(true); };
   $('#prof-rows').appendChild(row);
 }
 
@@ -1361,7 +1492,7 @@ function renderProfessionOptions() {
   const has = state.status.professions.length > 0;
   $('#btn-add-prof').disabled = !has;
   $('#prof-hint').textContent = has
-    ? 'Skill = your current skill level in that profession (e.g. 150). Recipe requirements are estimates unless you import your character.'
+    ? 'Skill = your current skill level in that profession (e.g. 150). Recipe requirements are estimates unless you import your character. The addon keeps these up to date.'
     : 'The profession list downloads with the first auction data (needs the API key in Setup).';
   $$('#prof-rows .p-id').forEach((sel) => {
     if (sel.options.length <= 1 && has) sel.innerHTML = profOptions(Number(sel.value));
@@ -1392,14 +1523,19 @@ async function saveProfile(e) {
     professions: $$('#prof-rows .prof-row').map((r) => ({ id: Number(r.querySelector('.p-id').value), skill: Number(r.querySelector('.p-skill').value || 0) })).filter((x) => x.id),
   };
   const msg = $('#save-msg');
+  $('#btn-save').disabled = true;
+  msg.innerHTML = '<span class="spinner"></span> Saving…';
   try {
     const res = await api('settings', body);
-    msg.innerHTML = `<span class="ok">Saved.</span> ${res.sync_started ? 'Downloading data for your new settings…' : ''}`;
     state.data = {};
     state.formFilled = false;
+    state.savedTimer = setTimeout(() => { state.savedTimer = null; if (!state.dirty) $('#save-bar').hidden = true; }, 4000);
     await loadStatus();
+    state.dirty = false;
+    msg.innerHTML = `<span class="ok">Saved.</span> ${res.sync_started ? 'Downloading data for your new settings…' : ''}`;
   } catch (err) {
     msg.innerHTML = `<span class="error">${esc(err.message)}</span>`;
+    $('#btn-save').disabled = false;
   }
 }
 
@@ -1413,13 +1549,14 @@ function renderBackground(bg, note) {
   let msg;
   if (!bg.supported) msg = '<span class="muted">Not available on this operating system yet.</span>';
   else if (bg.enabled) {
-    msg = `<span class="ok">On.</span> Starts when you log in (installed as ${BG_METHOD[bg.method] || bg.method}). `;
+    msg = `Starts when you log in (installed as ${BG_METHOD[bg.method] || bg.method}). `;
     msg += bg.running_here ? "You're connected to the background copy right now." : 'It takes over automatically when you close this copy of the app.';
   } else {
-    msg = '<span class="muted">Off. Prices are only collected while the app is open.</span>';
+    msg = '<span class="muted">Prices are only collected while the app is open.</span>';
     if (bg.running_here) msg += ' The background copy keeps running until you log out, then it won\'t start again.';
   }
   if (bg.error) msg += ` <span class="error">${esc(bg.error)}</span>`;
+  $('#bg-meta').innerHTML = bg.supported ? (bg.enabled ? badge('live', `${icon('live')}on`) : badge('kind', 'off')) : '';
   $('#bg-msg').innerHTML = (note ? note + ' ' : '') + msg;
 }
 
@@ -1482,12 +1619,12 @@ function renderAddon(a) {
   $('#addon-card').hidden = !a;
   if (!a) return;
   const parts = [];
-  if (!a.found) parts.push('<span class="warning-inline">WoW: Forever wasn\'t found automatically. Enter its <code>_forever_</code> folder below.</span>');
+  if (!a.found) parts.push(stateBlock('setup', "WoW: Forever wasn't found automatically", 'Enter its <code>_forever_</code> folder below.', null, { inline: true, icon: 'folder' }));
   else parts.push(`WoW: Forever: <code>${esc(a.path)}</code>`);
   if (a.installed) {
     parts.push(a.outdated
-      ? `<span class="warning-inline">Addon ${esc(a.installed_version)} is installed; this app has ${esc(a.bundled_version)}. Click Update, then /reload in game.</span>`
-      : `<span class="ok">✓ Addon ${esc(a.installed_version)} installed.</span>`);
+      ? stateBlock('setup', `Addon ${esc(a.installed_version)} is installed; this app has ${esc(a.bundled_version)}`, 'Click Update addon, then /reload in game.', null, { inline: true })
+      : `${badge('proven', `${icon('done')}installed`)} Addon ${esc(a.installed_version)}.`);
     if (a.data_written_at) parts.push(`Prices sent to the game ${ago(a.data_written_at)} (${num((a.data_bytes || 0) / 1024)} KB): type <code>/reload</code> in game to load them.`);
     if (a.imported_at) parts.push(`Last heard from the game ${ago(a.saved_at)}${a.characters?.length ? ` (${a.characters.map(esc).join(', ')})` : ''}.`);
     else parts.push('Not heard from the game yet: log in with the addon enabled, then /reload or log out.');
@@ -1495,6 +1632,7 @@ function renderAddon(a) {
   if (a.error) parts.push(`<span class="error">${esc(a.error)}</span>`);
   $('#addon-status').innerHTML = parts.map((x) => `<div>${x}</div>`).join('');
   $('#btn-addon-install').textContent = a.installed ? (a.outdated ? 'Update addon' : 'Reinstall addon') : 'Install addon';
+  $('#btn-addon-install').classList.toggle('primary', !a.installed || !!a.outdated);
   $('#btn-addon-install').disabled = !a.found;
   $('#btn-addon-sync').hidden = !a.installed;
   $('#btn-addon-remove').hidden = !a.installed;
@@ -1502,6 +1640,7 @@ function renderAddon(a) {
   if (!$('#addon-path').value && a.path) $('#addon-path').value = a.path;
 }
 async function addonAction(action, extra = {}) {
+  if (action === 'uninstall' && !confirm('Remove the WoW Gold Finder addon from your WoW folder? You can install it again any time.')) return;
   const msg = $('#addon-msg');
   msg.innerHTML = '<span class="spinner"></span>';
   try {
@@ -1555,6 +1694,7 @@ async function importCharacter() {
     state.formFilled = false;
     state.data = {};
     await loadStatus();
+    markDirty(false);
   } catch (err) {
     info.innerHTML = `<span class="error">${esc(err.message)}</span>`;
   }
@@ -1578,13 +1718,12 @@ async function saveCredentials(e) {
 
 async function toggleStar(key) {
   const on = !state.status.profile.watchlist.includes(key);
-  const res = await api('watchlist', { key, on });
+  let res;
+  try { res = await api('watchlist', { key, on }); } catch (e) { alertMsg(e); return; }
   state.status.profile = res.profile;
-  if (state.drawer?.key === key) {
-    $('#d-star').classList.toggle('on', on);
-    $('#d-star').textContent = on ? '★' : '☆';
-  }
-  if (['trends', 'market'].includes(state.tab)) loadTab();
+  if (state.drawer?.key === key) $('#d-star').setAttribute('aria-pressed', String(on));
+  $$(`[data-star="${CSS.escape(key)}"]`).forEach((b) => b.setAttribute('aria-pressed', String(on)));
+  if (state.tab === 'market') loadTab(state.marketFilter === 'watch');
 }
 
 /* ---------- item drawer with chart ---------- */
@@ -1592,7 +1731,8 @@ let chart = null;
 const tzShift = (t) => t - new Date(t * 1000).getTimezoneOffset() * 60;
 
 async function openItem(key, house = 'home') {
-  state.drawer = { key, house, interval: store('wowgold.interval') || '6h', data: null };
+  const houses = [house, house === 'blackwater' ? 'home' : 'blackwater'];
+  state.drawer = { key, house, houses, bookHouse: house, interval: store('wowgold.interval') || '6h', data: null, req: 0 };
   $('#drawer').hidden = false;
   $('#drawer-backdrop').hidden = false;
   document.body.style.overflow = 'hidden';
@@ -1603,36 +1743,38 @@ async function openItem(key, house = 'home') {
 // empty the drawer, so another item's numbers never show under this one's name
 function clearDrawer(title) {
   if (chart) { chart.remove(); chart = null; }
-  $('#d-name').className = 'd-name';
-  $('#d-name').textContent = title;
-  ['#d-sub', '#d-range', '#d-price', '#d-change', '#d-stats', '#d-signals', '#d-chart', '#d-legend', '#d-alert-list', '#d-book', '#d-profile']
+  if (title != null) {
+    $('#d-name').className = 'd-name';
+    $('#d-name').textContent = title;
+    $('#d-sub').innerHTML = '';
+  }
+  ['#d-range', '#d-price', '#d-change', '#d-stats', '#d-stats-more', '#d-signals', '#d-chart', '#d-legend', '#d-alert-list', '#d-book', '#d-book-house', '#d-profile', '#d-alert-msg']
     .forEach((s) => { $(s).innerHTML = ''; });
-  $('#d-book-ts').textContent = 'cheapest 25 prices';
+  $('#d-book-ts').textContent = '';
   $('#d-where').hidden = true;
-  $('#d-star').classList.remove('on');
-  $('#d-star').textContent = '☆';
+  $('#d-star').setAttribute('aria-pressed', 'false');
 }
 
 function closeDrawer() {
   $('#drawer').hidden = true;
-  $('#drawer-backdrop').hidden = true;
-  document.body.style.overflow = '';
   if (chart) { chart.remove(); chart = null; }
   state.drawer = null;
+  if (!state.creature) { $('#drawer-backdrop').hidden = true; document.body.style.overflow = ''; }
 }
 
 async function loadDrawer() {
   const dr = state.drawer;
+  const req = ++dr.req;
   let data;
   try {
     data = await api(`item?key=${encodeURIComponent(dr.key)}&house=${dr.house}&tz=${TZ}`);
   } catch (e) {
-    if (state.drawer !== dr) return; // closed, or another item opened meanwhile
+    if (state.drawer !== dr || dr.req !== req) return; // closed, or another item or house asked for since
     clearDrawer("Couldn't load this item.");
     $('#d-sub').textContent = e.message;
     return;
   }
-  if (state.drawer !== dr) return; // an answer for an item that's no longer open
+  if (state.drawer !== dr || dr.req !== req) return; // an answer nobody is waiting for any more
   dr.data = data;
   renderDrawer();
 }
@@ -1640,24 +1782,28 @@ async function loadDrawer() {
 function renderDrawer() {
   if (!state.drawer?.data) return; // still loading, or it failed: the drawer says so
   const dr = state.drawer, d = dr.data, st = d.stats || {}, cur = d.current;
-  const fac = state.status.profile.faction === 'horde' ? 'Horde AH' : 'Alliance AH';
+  const hn = d.house_names || {};
   $('#d-name').className = `d-name q-${esc(d.item.quality || 'COMMON')}`;
   $('#d-name').textContent = d.item.name;
-  $('#d-sub').textContent = `Item ${d.item.id}${d.variant ? ' · variant ' + d.key.split(':').slice(1).join(':') : ''}${d.item.item_class ? ' · ' + d.item.item_class : ''}${d.item.sell_price ? ' · vendor ' + moneyText(d.item.sell_price) : ''} · ${dr.house === 'home' ? fac : 'Blackwater AH'}`;
+  $('#d-sub').textContent = `Item ${d.item.id}${d.variant ? ' · variant ' + d.key.split(':').slice(1).join(':') : ''}${d.item.item_class ? ' · ' + d.item.item_class : ''}${d.item.sell_price ? ' · vendor ' + moneyText(d.item.sell_price) : ''} · numbers for ${hn[dr.house] || houseName(dr.house)}`;
   const watched = state.status.profile.watchlist.includes(d.key);
-  $('#d-star').classList.toggle('on', watched);
-  $('#d-star').textContent = watched ? '★' : '☆';
+  $('#d-star').setAttribute('aria-pressed', String(watched));
+  $('#d-star').title = watched ? 'Stop watching' : 'Watch';
+  const dra = d.data_range;
+  $('#d-range').innerHTML = dra ? `<span class="muted">${rangeText(dra, true)}</span>${dra.newest && !dra.live ? badge('warn', 'not live', `Newest snapshot ${fmtWhen(dra.newest)} (${ago(dra.newest)})`) : ''}${dra.filter && dra.filter.preset !== 'all' ? badge('kind', 'date range on') : ''}` : '';
   $('#d-price').innerHTML = cur.price != null ? money(cur.price) : '<span class="muted">not listed</span>';
-  $('#d-change').innerHTML = `${pct(st.change_24h)} <span class="muted small">24h</span> &nbsp; ${pct(st.change_7d)} <span class="muted small">7d</span>`;
+  $('#d-change').innerHTML = `${pct(st.change_24h)} <span class="muted small">24h</span> &nbsp; ${pct(st.change_7d)} <span class="muted small">7 days</span>`;
   const stat = (label, v) => `<div><small>${label}</small><b>${v}</b></div>`;
   $('#d-stats').innerHTML = [
     stat('Cheapest now', money(cur.min_price)),
     stat('Listed', `${num(cur.qty)} <span class="muted small">in ${cur.listings}</span>`),
     stat('Sold / day', perDay(cur.sold_per_day)),
-    stat('Avg sold', cur.sold_price ? `${money(cur.sold_price)}${cur.recent_sold && Math.abs(cur.recent_sold / cur.sold_price - 1) > 0.05 ? ` <span class="muted small" title="Last 24 hours">(24h: ${moneyText(cur.recent_sold)})</span>` : ''}` : (cur.exposure_h ? `<span class="muted small">0 sales in ${Math.round(cur.exposure_h)}h</span>` : '—')),
+    stat('Average sold', cur.sold_price ? `${money(cur.sold_price)}${cur.recent_sold && Math.abs(cur.recent_sold / cur.sold_price - 1) > 0.05 ? ` <span class="muted small" title="Last 24 hours">(24h: ${moneyText(cur.recent_sold)})</span>` : ''}` : (cur.exposure_h ? `<span class="muted small">0 sales in ${Math.round(cur.exposure_h)}h</span>` : '—')),
+  ].join('');
+  $('#d-stats-more').innerHTML = [
     stat(`${st.window_days || 7}-day median`, money(st.median)),
     stat('High / low', st.high ? `${money(st.high)} / ${money(st.low)}` : '—'),
-    stat('Trend / day', pct(st.trend_per_day)),
+    stat('Trend per day', pct(st.trend_per_day)),
     stat('RSI', num(st.rsi)),
     stat('Volatility', st.volatility != null ? `<span title="Typical move between snapshots">${(st.volatility * 100).toFixed(1)}%</span>` : '—'),
   ].join('');
@@ -1665,17 +1811,12 @@ function renderDrawer() {
     let extra = '';
     if (s.type === 'dip' && s.units) extra = ` Buy ${num(s.units)} for ${money(s.cost)}, relist near ${money(s.target)}: <b>+${money(s.profit)}</b>.`;
     return `<div>${sigBadge(s)} ${esc(s.text)}.${extra}</div>`;
-  }).join('') || (st.points ? '' : '<div class="muted">Not enough history for pattern detection yet.</div>');
+  }).join('') || (st.points ? '<div class="muted">No patterns right now.</div>' : '<div class="muted">Not enough history for pattern detection yet.</div>');
   $$('#d-interval button').forEach((b) => b.classList.toggle('on', b.dataset.v === dr.interval));
-  const hn = d.house_names || {};
-  $$('#d-house button').forEach((b) => { b.classList.toggle('on', b.dataset.v === dr.house); if (hn[b.dataset.v]) b.textContent = hn[b.dataset.v]; });
-  $$('#d-compare [data-l]').forEach((l) => { if (hn[l.dataset.l]) l.textContent = hn[l.dataset.l].replace(' AH', ''); });
-  $$('#d-compare input').forEach((i) => { i.closest('label').hidden = i.dataset.h === dr.house; });
-  $$('#d-book-house button').forEach((b) => { if (hn[b.dataset.v]) b.textContent = hn[b.dataset.v].replace(' AH', ''); });
-  $('#d-range').innerHTML = d.data_range ? `${rangeText(d.data_range, true)}${d.data_range.filter && d.data_range.filter.preset !== 'all' ? ' <span class="tag">date filter on</span>' : ''}` : '';
+  renderHouseToggles();
   renderWhere(d);
   renderChart();
-  dr.bookHouse = dr.bookHouse && d.compare?.[dr.bookHouse] ? dr.bookHouse : dr.house;
+  dr.bookHouse = dr.houses.includes(dr.bookHouse) && d.compare?.[dr.bookHouse] ? dr.bookHouse : dr.house;
   renderBookFor(d, dr.bookHouse);
   renderItemAlerts();
   hourProfile($('#d-profile'), d.profile, '');
@@ -1736,12 +1877,12 @@ function renderChart() {
     }
   }
   if (bars.length < 2) {
-    el.innerHTML = '<div class="empty">Not enough history to chart yet. Each hourly snapshot adds a point, so check back in a few hours.</div>';
+    el.innerHTML = stateBlock('empty', 'Not enough history to chart yet', 'Each hourly snapshot adds a point, so check back in a few hours.');
     $('#d-legend').innerHTML = '';
     return;
   }
   if (typeof LightweightCharts === 'undefined') {
-    el.innerHTML = '<div class="empty error">Chart library failed to load.</div>';
+    el.innerHTML = stateBlock('error', 'The chart library failed to load');
     return;
   }
   chart = LightweightCharts.createChart(el, {
@@ -1765,36 +1906,36 @@ function renderChart() {
   } else {
     vol.setData(bars.map((b) => ({ time: b.time, value: Math.round(b.qtySum / Math.max(1, b.n)) })));
   }
-  legend.push(['#2b3546', volMode === 'sold' ? 'Est. units sold' : 'Units listed']);
+  legend.push(['#2b3546', volMode === 'sold' ? 'Estimated units sold' : 'Units listed']);
 
   let main;
+  const mainName = (d.house_names || {})[dr.house] || houseName(dr.house);
   if (iv === '1h') {
     main = chart.addAreaSeries({ lineColor: '#e8b923', topColor: 'rgba(232,185,35,.25)', bottomColor: 'rgba(232,185,35,0)', lineWidth: 2, priceFormat });
     main.setData(bars.map((b) => ({ time: b.time, value: b.close })));
-    legend.push(['#e8b923', 'Market value']);
+    legend.push(['#e8b923', `Market value, ${mainName}`]);
   } else {
     main = chart.addCandlestickSeries({ upColor: '#22c55e', downColor: '#ef4444', borderVisible: false, wickUpColor: '#22c55e', wickDownColor: '#ef4444', priceFormat });
     main.setData(bars.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
-    legend.push(['#22c55e', 'Market value (candles)']);
+    legend.push(['#22c55e', `Market value, ${mainName} (candles)`]);
   }
   const median = d.current.hist_value ?? d.stats.median;
   if (median) {
     main.createPriceLine({ price: median, color: '#a3a3a3', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'median' });
   }
-  if ($('#d-min').checked) {
+  if ($('#d-min').getAttribute('aria-pressed') === 'true') {
     const s = chart.addLineSeries({ color: '#94a3b8', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, priceFormat, lastValueVisible: false, priceLineVisible: false });
     s.setData(bars.filter((b) => b.min != null).map((b) => ({ time: b.time, value: b.min })));
-    legend.push(['#94a3b8', 'Cheapest listing']);
   }
   const paidLine = [...paid.entries()].filter(([, [u, v]]) => u && v).sort((a, b) => a[0] - b[0]).map(([t, [u, v]]) => ({ time: t, value: v / u }));
   if (paidLine.length > 1) {
     chart.addLineSeries({ color: '#34d399', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, priceFormat, lastValueVisible: false, priceLineVisible: false, pointMarkersVisible: true })
       .setData(paidLine);
-    legend.push(['#34d399', 'Avg price buyers paid']);
+    legend.push(['#34d399', 'Average price buyers paid']);
   }
-  if ($('#d-ma').checked) {
+  if ($('#d-ma').getAttribute('aria-pressed') === 'true') {
     const [a, b] = iv === '1h' ? [6, 24] : iv === '6h' ? [4, 12] : [7, 30];
-    const labels = iv === '1h' ? ['6h avg', '24h avg'] : iv === '6h' ? ['1 day avg', '3 day avg'] : ['7 day avg', '30 day avg'];
+    const labels = iv === '1h' ? ['6 hour average', '24 hour average'] : iv === '6h' ? ['1 day average', '3 day average'] : ['7 day average', '30 day average'];
     [[a, '#60a5fa', labels[0]], [b, '#c084fc', labels[1]]].forEach(([n, color, label]) => {
       const data = sma(bars, n);
       if (data.length > 1) {
@@ -1804,10 +1945,9 @@ function renderChart() {
     });
   }
   const HOUSE_COLOR = { home: '#fb923c', other: '#38bdf8', blackwater: '#f472b6' };
-  if (d.house_names?.home?.startsWith('Alliance')) { HOUSE_COLOR.home = '#38bdf8'; HOUSE_COLOR.other = '#fb923c'; }
-  $$('#d-compare input').forEach((inp) => {
-    const h = inp.dataset.h;
-    if (!inp.checked || h === dr.house || !d.compare?.[h]) return;
+  if (state.status.profile.faction === 'alliance') { HOUSE_COLOR.home = '#38bdf8'; HOUSE_COLOR.other = '#fb923c'; }
+  dr.houses.slice(1).forEach((h) => {
+    if (!d.compare?.[h]) return;
     const other = bucketize(d.compare[h].points, iv === '6h' ? 21600 : iv === '1d' ? 86400 : 0);
     if (other.length > 1) {
       chart.addLineSeries({ color: HOUSE_COLOR[h], lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Dashed, priceFormat, lastValueVisible: false, priceLineVisible: false })
@@ -1816,15 +1956,16 @@ function renderChart() {
     }
   });
   chart.timeScale().fitContent();
-  $('#d-legend').innerHTML = legend.map(([c, l]) => `<span><i style="background:${c}"></i>${esc(l)}</span>`).join('') +
-    (iv === '1d' ? '<span class="muted">Daily candles use UTC days and are kept for a year.</span>' : '<span class="muted">Times are your local time.</span>');
+  $('#d-legend').innerHTML = legend.map(([c, l]) => `<span><i style="background:${c}"></i>${esc(l)}</span>`).join('');
 }
 
 function renderBookFor(d, house) {
+  const dr = state.drawer;
+  const hn = d.house_names || {};
+  $('#d-book-house').innerHTML = (dr ? dr.houses : [house]).map((h) => `<button type="button" data-v="${h}" class="${h === house ? 'on' : ''}">${houseSwatch(h)}${esc(hn[h] || houseName(h))}</button>`).join('');
   const c = d.compare?.[house];
-  $$('#d-book-house button').forEach((b) => b.classList.toggle('on', b.dataset.v === house));
-  if (!c) { renderBook(d.order_book, d.book_total); return; }
-  $('#d-book-ts').textContent = c.listings_ts ? `${c.label}, snapshot of ${fmtWhen(c.listings_ts)}` : c.label;
+  if (!c) { $('#d-book-ts').textContent = 'cheapest 25 prices'; renderBook(d.order_book, d.book_total); return; }
+  $('#d-book-ts').textContent = c.listings_ts ? `cheapest 25 prices, snapshot of ${fmtWhen(c.listings_ts)}` : 'cheapest 25 prices';
   renderBook(c.book, c.book_total);
 }
 
@@ -1834,12 +1975,12 @@ function renderWhere(d) {
   el.hidden = false;
   el.className = `d-where ${w.tone || ''}`;
   const hn = d.house_names || {};
-  const row = (label, x) => !x ? '' : `<tr><td>${esc(label)}</td><td>${x.price ? money(x.price) : '—'}</td><td>${x.sold_per_day != null ? perDay(x.sold_per_day) : '<span class="muted">not watched yet</span>'}</td><td>${x.sales != null ? num(x.sales) : '—'}</td><td>${x.expected_sold != null ? `${Math.round(100 * (x.sell_through || 0))}%` : '—'}</td><td>${x.value != null ? money(x.value) : '—'}</td><td>${num(x.listed || 0)}</td></tr>`;
+  const row = (label, x) => !x ? '' : `<tr><td>${esc(label)}</td><td>${x.price ? money(x.price) : '—'}</td><td>${x.sold_per_day != null ? perDay(x.sold_per_day) : '<span class="muted">not watched yet</span>'}</td><td class="minor">${x.sales != null ? num(x.sales) : '—'}</td><td class="minor">${x.expected_sold != null ? `${Math.round(100 * (x.sell_through || 0))}%` : '—'}</td><td>${x.value != null ? money(x.value) : '—'}</td><td class="minor">${num(x.listed || 0)}</td></tr>`;
   const o = w.other;
-  el.innerHTML = `<b>Where to sell${w.units > 1 ? ` your ${num(w.units)}` : ''}:</b> ${esc(w.verdict)}
-    <table><thead><tr><th></th><th>List at</th><th>Sold / day</th><th title="Hours with sales in the date range">Sales seen</th><th title="Chance a posting sells within ${w.hours}h (cautious sales rate, cheaper listings go first)">Sells in ${w.hours}h</th><th title="Expected net within ${w.hours}h after the cut and lost deposits">Expected</th><th>Listed now</th></tr></thead>
-    <tbody>${row(hn.home || 'Your faction', w.home)}${row(hn.blackwater || 'Blackwater', w.blackwater)}</tbody></table>
-    ${o && (o.price || o.sold_per_day) ? `<div class="muted small">${esc(hn.other || 'Other faction')}: ${o.price ? money(o.price) : 'not listed'}${o.sold_per_day ? `, ${perDay(o.sold_per_day)} sold` : ''}. Blackwater buyers are mostly the other faction, so its prices cap what Blackwater pays. Shown for comparison only.</div>` : ''}`;
+  const otherNote = o && (o.price || o.sold_per_day) ? infoButton(`${hn.other || 'Other faction'}`, `<p>${esc(hn.other || 'Other faction')}: ${o.price ? money(o.price) : 'not listed'}${o.sold_per_day ? `, ${perDay(o.sold_per_day)} sold a day` : ''}. Blackwater buyers are mostly the other faction, so its prices cap what Blackwater pays. Shown for comparison only.</p>`) : '';
+  el.innerHTML = `<b>Where to sell${w.units > 1 ? ` your ${num(w.units)}` : ''}:</b> ${esc(w.verdict)} ${otherNote}
+    <table><thead><tr><th></th><th>List at</th><th>Sold / day</th><th class="minor" title="Hours with sales in the date range">Sales seen</th><th class="minor" title="Chance a posting sells within ${w.hours}h (cautious sales rate, cheaper listings go first)">Sells in ${w.hours}h</th><th title="Expected net within ${w.hours}h after the cut and lost deposits">Expected</th><th class="minor">Listed now</th></tr></thead>
+    <tbody>${row(hn.home || 'Your faction', w.home)}${row(hn.blackwater || 'Blackwater', w.blackwater)}</tbody></table>`;
 }
 
 function renderBook(book, total) {
@@ -1855,33 +1996,42 @@ function renderBook(book, total) {
   $('#d-book').innerHTML = `<table class="book"><thead><tr><th>Price</th><th class="num">Qty</th><th class="num">Cumulative</th><th class="num" title="Cost to buy everything up to this price">Cost to here</th></tr></thead><tbody>${rows}</tbody></table>${note}`;
 }
 
-const ALERT_LABEL = { below: 'cheapest ≤', above: 'market value ≥', buy_signal: 'a buy pattern appears', supply_below: 'listed ≤' };
+const ALERT_LABEL = { below: 'Cheapest at or below', above: 'Market value at or above', buy_signal: 'A buy pattern appears', supply_below: 'Listed units at or below' };
 function renderItemAlerts() {
   const dr = state.drawer;
   if (!dr) return;
   const mine = (state.status.profile.alerts || []).filter((a) => a.key === dr.key && a.house === dr.house);
-  $('#d-alert-list').innerHTML = mine.map((a) => `<div class="small">🔔 When ${ALERT_LABEL[a.kind]} ${a.kind === 'buy_signal' ? '' : a.kind === 'supply_below' ? num(a.value) : money(a.value)} <button class="btn ghost icon-only" data-alert-id="${esc(a.id)}" title="Remove">✕</button></div>`).join('');
-  document.querySelectorAll('#d-alert-list [data-alert-id]').forEach((b) => {
-    b.onclick = async () => {
-      const r = await api('alerts', { action: 'remove', id: b.dataset.alertId });
-      state.status.profile = r.profile;
-      renderItemAlerts();
-    };
-  });
+  $('#d-alert-list').innerHTML = mine.length
+    ? mine.map((a) => `<div class="row-item">${icon('alert')}<div class="row-main"><span>When ${alertText(a).replace(/^./, (m) => m.toLowerCase())}</span></div><div class="row-actions">${iconButton('remove', 'Remove alert', `data-alert-id="${esc(a.id)}"`)}</div></div>`).join('')
+    : `<p class="muted small">No alerts for this item on ${esc(houseName(dr.house))}.</p>`;
+  alertPlaceholder();
 }
 async function addAlert() {
   const dr = state.drawer;
-  if (!dr) return;
+  if (!dr || !dr.data) return;
   const kind = $('#d-alert-kind').value;
-  let value = Number($('#d-alert-value').value || 0);
-  if (kind !== 'buy_signal' && !(value > 0)) { $('#d-alert-value').focus(); return; }
-  if (kind === 'below' || kind === 'above') value = Math.round(value * 10000); // gold -> copper
+  const raw = $('#d-alert-value').value;
+  let value = 0;
+  const msg = $('#d-alert-msg');
+  msg.innerHTML = '';
+  if (kind === 'below' || kind === 'above') {
+    value = parseMoney(raw);
+    if (!(value > 0)) { msg.innerHTML = '<span class="error">Enter a price, like 5s or 1g 20s.</span>'; $('#d-alert-value').focus(); return; }
+  } else if (kind === 'supply_below') {
+    value = Number(raw);
+    if (!(value > 0) || !Number.isInteger(value)) { msg.innerHTML = '<span class="error">Enter a number of units, like 20.</span>'; $('#d-alert-value').focus(); return; }
+  }
   // browsers only allow this prompt directly inside the click, so ask before any await
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-  const r = await api('alerts', { action: 'add', alert: { key: dr.key, house: dr.house, kind, value, name: dr.data.item.name } });
+  let r;
+  try {
+    r = await api('alerts', { action: 'add', alert: { key: dr.key, house: dr.house, kind, value, name: dr.data.item.name } });
+  } catch (e) { msg.innerHTML = `<span class="error">${esc(e.message)}</span>`; return; }
   state.status.profile = r.profile;
   $('#d-alert-value').value = '';
+  msg.innerHTML = '<span class="ok">Alert added.</span>';
   renderItemAlerts();
+  renderAlerts(state.status.alerts || []);
 }
 
 /* ---------- polling ---------- */
@@ -1912,50 +2062,47 @@ function serverLost() {
   state.pollFails = (state.pollFails || 0) + 1;
   if (state.pollFails < 2) return;
   const at = state.heardAt ? new Date(state.heardAt).toLocaleTimeString([], { timeStyle: 'short' }) : null;
-  const age = $('#data-age');
-  age.textContent = at ? `Last heard from the app at ${at}` : "Can't reach the app";
-  age.classList.remove('stale');
+  const heard = $('#data-heard');
+  heard.textContent = at ? `Last heard from the app at ${at}` : "Can't reach the app";
+  heard.hidden = false;
   const what = state.status?.remote_session ? 'Check that your PC is on.' : 'Start it with WoWGold.sh / WoWGold.bat.';
-  $('#warnings').innerHTML = `<div class="warning"><b>Can't reach WoW Gold Finder.</b> The app on your PC isn't answering (stopped, restarting, or the PC is asleep).${at ? ` Showing what loaded at ${at}.` : ''} ${what}</div>`;
+  $('#warnings').innerHTML = stateBlock('error', "Can't reach WoW Gold Finder", `The app on your PC isn't answering (stopped, restarting, or the PC is asleep).${at ? ` Showing what loaded at ${at}.` : ''} ${what}`, { act: 'retry', label: 'Try again' }, { inline: true });
 }
 
 /* ---------- wiring ---------- */
 function wire() {
+  // kit: info buttons get their icon, [data-icon] buttons theirs
+  $$('button.info').forEach((b) => { if (!b.innerHTML.trim()) b.innerHTML = icon('info'); });
+  $$('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
+  // info popups open under the button that opened them (popover alone centres them)
+  let invoker = null;
+  document.addEventListener('click', (e) => { const b = e.target.closest('[popovertarget]'); if (b) invoker = b; }, true);
+  document.addEventListener('toggle', (e) => {
+    const pop = e.target;
+    if (!pop.matches?.('.info-pop') || e.newState !== 'open') return;
+    const btn = invoker && invoker.getAttribute('popovertarget') === pop.id ? invoker : document.querySelector(`[popovertarget="${pop.id}"]`);
+    if (!btn) return;
+    const r = btn.getBoundingClientRect(), w = Math.min(pop.classList.contains('wide') ? 520 : 360, innerWidth - 16);
+    Object.assign(pop.style, { position: 'fixed', margin: '0', width: `${w}px`, left: `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`, top: `${Math.min(r.bottom + 6, innerHeight - 80)}px`, maxHeight: `${innerHeight - Math.min(r.bottom + 6, innerHeight - 80) - 8}px`, overflow: 'auto' });
+  }, true);
+
   $('#tabs').onclick = (e) => { const b = e.target.closest('button[data-tab]'); if (b) showTab(b.dataset.tab); };
+  $('#tab-more').onclick = toggleMoreMenu;
+  $('#more-menu').onclick = (e) => { const b = e.target.closest('[data-tab-go]'); if (b) showTab(b.dataset.tabGo); };
   let searchTimer, ownTimer;
   $('#own-search').oninput = () => { clearTimeout(ownTimer); ownTimer = setTimeout(searchOwnMaterial, 300); };
-  $$('.filter').forEach((inp) => {
+  $$('.filter[data-filter]').forEach((inp) => {
     inp.oninput = () => {
-      state.filters[inp.dataset.filter] = inp.value;
-      state.limit[inp.dataset.filter] = 0;
+      const name = inp.dataset.filter;
+      state.filters[name] = inp.value;
+      state.limit[name] = 0;
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(loadTab, inp.dataset.filter === 'market' ? 300 : 0); // market searches the server
+      searchTimer = setTimeout(loadTab, name === 'market' ? 300 : 0); // market searches the server
     };
   });
   $$('.seg[data-opt]').forEach((seg) => {
-    seg.onclick = (e) => {
-      const b = e.target.closest('button'); if (!b) return;
-      state.opts[seg.dataset.opt] = b.dataset.v;
-      $$(`.seg[data-opt="${seg.dataset.opt}"] button`).forEach((x) => x.classList.toggle('on', x.dataset.v === b.dataset.v));
-      loadTab();
-    };
+    seg.onclick = (e) => { const b = e.target.closest('button'); if (b) setOpt(seg.dataset.opt, b.dataset.v); };
   });
-  $('#btn-party-add').onclick = addPartyMember;
-  let bTimer = null;
-  ['#bq', '#blo', '#bhi', '#brank', '#btype', '#bzone', '#bdrops', '#bsort', '#blevel'].forEach((id) => {
-    $(id).addEventListener(id === '#bq' ? 'input' : 'change', () => { clearTimeout(bTimer); bTimer = setTimeout(() => loadTab(), id === '#bq' ? 300 : 0); });
-  });
-  $('#farm-level').addEventListener('change', () => loadTab());
-  $('#login-form').onsubmit = submitLogin;
-  $('#f-remote').onchange = () => remoteAction('enable', { on: $('#f-remote').checked });
-  $('#btn-remote-password').onclick = () => remoteAction('password', { password: $('#remote-password').value });
-  $('#btn-remote-signout').onclick = () => remoteAction('signout');
-  $('#btn-logout').onclick = async () => { try { await api('logout', {}); } catch { /* ignore */ } location.reload(); };
-  $('#btn-addon-install').onclick = () => addonAction('install');
-  $('#btn-addon-sync').onclick = () => addonAction('sync');
-  $('#btn-addon-remove').onclick = () => addonAction('uninstall');
-  $('#btn-addon-path').onclick = () => addonAction('path', { path: $('#addon-path').value.trim() });
-  $('#f-addon-gold').onchange = () => addonAction('sync_gold', { on: $('#f-addon-gold').checked });
   $$('.seg[data-house]').forEach((seg) => {
     seg.onclick = (e) => {
       const b = e.target.closest('button'); if (!b) return;
@@ -1964,93 +2111,131 @@ function wire() {
       loadTab();
     };
   });
-  document.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-app]');
-    if (b) appAction(b.dataset.app);
+  $('#btn-party-add').onclick = addPartyMember;
+  let bTimer = null;
+  ['#bq', '#blo', '#bhi', '#brank', '#btype', '#bzone', '#bsort', '#blevel'].forEach((id) => {
+    $(id).addEventListener(id === '#bq' ? 'input' : 'change', () => { clearTimeout(bTimer); bTimer = setTimeout(() => loadTab(), id === '#bq' ? 300 : 0); });
   });
+  $('#bdrops').onclick = () => { const b = $('#bdrops'); b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); loadTab(); };
+  $('#farm-level').addEventListener('change', () => loadTab());
+  $('#mkt-thin').onclick = () => { state.marketThin = !state.marketThin; loadTab(); };
+  $('#login-form').onsubmit = submitLogin;
+  $('#f-remote').onchange = () => remoteAction('enable', { on: $('#f-remote').checked });
+  $('#btn-remote-password').onclick = () => remoteAction('password', { password: $('#remote-password').value });
+  $('#btn-remote-signout').onclick = () => { if (confirm('Sign out every phone? Each one needs the password again.')) remoteAction('signout'); };
+  $('#btn-logout').onclick = async () => { try { await api('logout', {}); } catch { /* ignore */ } location.reload(); };
+  $('#btn-addon-install').onclick = () => addonAction('install');
+  $('#btn-addon-sync').onclick = () => addonAction('sync');
+  $('#btn-addon-remove').onclick = () => addonAction('uninstall');
+  $('#btn-addon-path').onclick = () => addonAction('path', { path: $('#addon-path').value.trim() });
+  $('#f-addon-gold').onchange = () => addonAction('sync_gold', { on: $('#f-addon-gold').checked });
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('[data-unproven]')) return;
-    state.showUnproven = !state.showUnproven;
-    store('wowgold.unproven', state.showUnproven ? '1' : '0');
-    loadTab();
+    const app = e.target.closest('[data-app]');
+    if (app) { appAction(app.dataset.app); return; }
+    const act = e.target.closest('[data-act]');
+    if (act && act.dataset.act === 'dismiss') { act.closest('.state')?.remove(); return; }
+    if (act) { doAct(act.dataset.act, act.dataset.arg); return; }
+    if (e.target.closest('[data-unproven]')) { toggleUnproven(); return; }
+    const del = e.target.closest('[data-alert-id]');
+    if (del) { removeAlert(del.dataset.alertId); return; }
+    const tr = e.target.closest('[data-track]');
+    if (tr) { trackCreature(tr.dataset.track, tr.dataset.trackName, tr); return; }
+    const cr = e.target.closest('[data-creature]');
+    if (cr) { openCreature(Number(cr.dataset.creature), cr.dataset.creatureName); return; }
+    const star = e.target.closest('[data-star]');
+    if (star) { toggleStar(star.dataset.star); return; }
+    const it = e.target.closest('[data-item]');
+    if (it) { openItem(it.dataset.item, it.dataset.house || 'home'); return; }
+    const title = e.target.closest('.state.inline .state-title');
+    if (title) title.closest('.state').classList.toggle('open');
+    if (!e.target.closest('#tab-more, #more-menu')) $('#more-menu').hidden = true;
+    if (!e.target.closest('#date-panel, #date-btn, #date-preset')) $('#date-panel').hidden = true;
+    if (!e.target.closest('#alerts-panel, #btn-bell, [popover]')) $('#alerts-panel').hidden = true;
   });
   $('#signal-chips').onclick = (e) => { const b = e.target.closest('[data-sig]'); if (b) { state.signalFilter = b.dataset.sig; loadTab(); } };
   $('#market-chips').onclick = (e) => {
     const b = e.target.closest('[data-mkt]'); if (!b) return;
     state.marketFilter = b.dataset.mkt; state.sort.market = { k: '__server', asc: true }; loadTab();
   };
-  document.addEventListener('click', (e) => {
-    const it = e.target.closest('[data-item]');
-    if (it) { openItem(it.dataset.item, it.dataset.house || 'home'); return; }
-    const star = e.target.closest('[data-star]');
-    if (star) toggleStar(star.dataset.star);
-  });
   $('#btn-refresh').onclick = refreshNow;
   $('#btn-bell').onclick = () => { $('#alerts-panel').hidden = !$('#alerts-panel').hidden; };
+  $('#btn-alerts-close').onclick = () => { $('#alerts-panel').hidden = true; };
   $('#btn-alerts-read').onclick = async () => { await api('alerts', { action: 'seen' }); await loadStatus(); };
   $('#d-alert-add').onclick = addAlert;
-  $('#d-alert-kind').onchange = () => {
-    $('#d-alert-value').hidden = $('#d-alert-kind').value === 'buy_signal';
-    $('#d-alert-value').placeholder = $('#d-alert-kind').value === 'supply_below' ? 'units' : 'gold';
-  };
+  $('#d-alert-value').onkeydown = (e) => { if (e.key === 'Enter') addAlert(); };
+  $('#d-alert-kind').onchange = () => { $('#d-alert-msg').innerHTML = ''; alertPlaceholder(); };
+  $('#d-alert-jump').onclick = () => { $('#d-alerts').scrollIntoView({ block: 'start', behavior: 'smooth' }); $('#d-alert-value').focus(); };
   $('#btn-refresh2').onclick = refreshNow;
   $('#btn-update-check').onclick = checkUpdate;
   $('#btn-update-install').onclick = installUpdate;
   $('#update-pill').onclick = () => { showTab('setup'); $('#update-card').scrollIntoView({ block: 'center' }); };
   $('#btn-resync').onclick = async () => { try { await api('resync', {}); poll(true); } catch (e) { alertMsg(e); } };
   $('#profile-form').onsubmit = saveProfile;
-  $('#btn-add-prof').onclick = () => addProfRow(state.status.professions[0]?.id, 1);
+  $('#profile-form').addEventListener('input', (e) => { if (!e.target.closest('[data-instant], #own-search')) markDirty(true); });
+  $('#profile-form').addEventListener('change', (e) => { if (!e.target.closest('[data-instant], #own-search')) markDirty(true); });
+  $('#btn-add-prof').onclick = () => { addProfRow(state.status.professions[0]?.id, 1); markDirty(true); };
   $('#btn-import').onclick = importCharacter;
   $('#cred-form').onsubmit = saveCredentials;
   $('#f-region').onchange = saveRegion;
   $('#f-bg').onchange = toggleBackground;
 
   $('#d-close').onclick = closeDrawer;
-  $('#drawer-backdrop').onclick = closeDrawer;
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.drawer) closeDrawer(); });
+  $('#c-close').onclick = closeCreature;
+  $('#drawer-backdrop').onclick = () => { closeDrawer(); closeCreature(); };
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || document.querySelector('.info-pop:popover-open')) return;
+    if (state.drawer) closeDrawer(); else if (state.creature) closeCreature();
+  });
   $('#d-star').onclick = () => state.drawer && toggleStar(state.drawer.key);
   $('#d-interval').onclick = (e) => {
     const b = e.target.closest('button'); if (!b || !state.drawer) return;
     state.drawer.interval = b.dataset.v; store('wowgold.interval', b.dataset.v); renderDrawer();
   };
-  $('#d-house').onclick = (e) => {
-    const b = e.target.closest('button'); if (!b || !state.drawer) return;
-    state.drawer.house = b.dataset.v; state.drawer.bookHouse = b.dataset.v; loadDrawer();
-  };
+  $('#d-houses').onclick = (e) => { const b = e.target.closest('[data-dhouse]'); if (b) toggleDrawerHouse(b.dataset.dhouse); };
   $('#d-book-house').onclick = (e) => {
     const b = e.target.closest('button'); if (!b || !state.drawer?.data) return;
     state.drawer.bookHouse = b.dataset.v; renderBookFor(state.drawer.data, b.dataset.v);
   };
-  $('#d-compare').onchange = () => state.drawer && renderChart();
-  $('#date-preset').onclick = (e) => {
-    const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.v === 'custom') {
-      $('#date-custom').hidden = false;
-      const dr = state.dataRange || {};
-      $('#date-from').value = toLocalInput(dr.filter?.from || dr.from);
-      $('#date-to').value = toLocalInput(dr.filter?.to || dr.to);
-      $$('#date-preset button').forEach((x) => x.classList.toggle('on', x === b));
-      return;
-    }
-    setDateRange({ preset: b.dataset.v });
-  };
+  ['#d-ma', '#d-min'].forEach((s) => {
+    $(s).onclick = () => { $(s).setAttribute('aria-pressed', String($(s).getAttribute('aria-pressed') !== 'true')); store('wowgold.line' + s, $(s).getAttribute('aria-pressed')); if (state.drawer) renderChart(); };
+    if (store('wowgold.line' + s) === 'false') $(s).setAttribute('aria-pressed', 'false');
+  });
+  $('#d-vol').onclick = (e) => { const b = e.target.closest('button'); if (b) { store('wowgold.vol', b.dataset.v); renderChart(); } };
+  $('#date-btn').onclick = () => { $('#date-panel').hidden = !$('#date-panel').hidden; };
+  $$('.date-preset').forEach((seg) => {
+    seg.onclick = (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.v === 'custom') {
+        $('#date-panel').hidden = false;
+        $('#date-custom').hidden = false;
+        const dr = state.dataRange || {};
+        $('#date-from').value = toLocalInput(dr.filter?.from || dr.from);
+        $('#date-to').value = toLocalInput(dr.filter?.to || dr.to);
+        return;
+      }
+      $('#date-panel').hidden = true;
+      setDateRange({ preset: b.dataset.v });
+    };
+  });
   $('#date-apply').onclick = () => {
     const f = $('#date-from').value, t = $('#date-to').value;
-    setDateRange({ preset: 'custom', from: f ? Math.floor(new Date(f) / 1000) : null, to: t ? Math.floor(new Date(t) / 1000) : null });
+    $('#date-panel').hidden = true;
+    // the inputs stop at the minute: "to 16:04" includes the snapshot taken at 16:04:37
+    setDateRange({ preset: 'custom', from: f ? Math.floor(new Date(f) / 1000) : null, to: t ? Math.floor(new Date(t) / 1000) + 59 : null });
   };
-  $('#d-vol').onclick = (e) => { const b = e.target.closest('button'); if (b) { store('wowgold.vol', b.dataset.v); renderChart(); } };
-  ['#d-ma', '#d-min'].forEach((s) => { $(s).onchange = () => state.drawer && renderChart(); });
+  $('#date-cancel').onclick = () => { $('#date-panel').hidden = true; $('#date-custom').hidden = true; };
 }
 
 async function appAction(action) {
   const msg = $('#app-msg');
   if (action === 'quit') {
+    if (!confirm('Quit WoW Gold Finder? It stops collecting prices until you start it again (or until you next log in, if background collection is on).')) return;
     try { await api('app', { action }); } catch { /* it may already be gone */ }
-    document.body.innerHTML = '<div class="empty" style="padding-top:120px"><h2>WoW Gold Finder has stopped.</h2><p class="muted">Start it again with WoWGold.sh (Linux) or WoWGold.bat (Windows). If background collection is on, it also starts by itself next time you log in.</p></div>';
+    document.body.innerHTML = '<div class="state" style="padding-top:120px"><h2>WoW Gold Finder has stopped.</h2><p class="muted">Start it again with WoWGold.sh (Linux) or WoWGold.bat (Windows). If background collection is on, it also starts by itself next time you log in.</p></div>';
     return;
   }
   if (msg) msg.innerHTML = '<span class="spinner"></span> Restarting…';
-  $('#warnings').insertAdjacentHTML('afterbegin', '<div class="warning"><span class="spinner"></span> Restarting the app…</div>');
+  $('#warnings').insertAdjacentHTML('afterbegin', stateBlock('loading', 'Restarting the app…', '', null, { inline: true }));
   try { await api('app', { action }); } catch (e) { if (msg) msg.textContent = e.message; return; }
   await new Promise((r) => setTimeout(r, 1500));
   for (let i = 0; i < 60; i++) {
@@ -2061,7 +2246,7 @@ async function appAction(action) {
 }
 
 function alertMsg(e) {
-  $('#warnings').insertAdjacentHTML('afterbegin', `<div class="warning">${esc(e.message || e)}</div>`);
+  $('#warnings').insertAdjacentHTML('afterbegin', stateBlock('error', esc(e.message || e), '', null, { inline: true, close: 'dismiss' }));
 }
 
 async function refreshNow() {
@@ -2070,24 +2255,28 @@ async function refreshNow() {
 
 async function init() {
   state.showUnproven = store('wowgold.unproven') === '1';
+  for (const k of ['deal', 'craftView', 'farmMode', 'planMode']) {
+    const v = store('wowgold.opt.' + k);
+    if (v) state.opts[k] = v;
+  }
   wire();
+  Object.entries(state.opts).forEach(([k, v]) => $$(`.seg[data-opt="${k}"] button`).forEach((x) => x.classList.toggle('on', x.dataset.v === v)));
+  syncToggles();
   try {
     await loadStatus();
   } catch (e) {
-    $('#warnings').innerHTML = `<div class="warning">Can't reach the app server: ${esc(e.message)}. Is the WoW Gold Finder window still open?</div>`;
+    if (e.login) return;
+    $('#warnings').innerHTML = stateBlock('error', "Can't reach WoW Gold Finder", "The app on your PC isn't answering (stopped, restarting, or the PC is asleep). Start it with WoWGold.sh / WoWGold.bat.", { act: 'reload-page', label: 'Try again' }, { inline: true });
     return;
   }
   const st = state.status;
-  // URL hash: #trends or #market/item:2840 (handy for bookmarks)
+  // URL hash: #market or #market/item:2840 (handy for bookmarks)
   const [hashTab, hashItem] = decodeURIComponent(location.hash.slice(1)).split('/item:');
-  let tab = hashTab || store('wowgold.tab');
-  if (!st.has_credentials) tab = 'setup';
-  else if (!tab || !$(`#tab-${tab}`)) tab = st.profile.professions.length ? 'crafting' : 'character';
-  showTab(tab);
+  showTab(landingTab(st, hashTab));
   if (hashItem) openItem(hashItem);
   window.addEventListener('hashchange', () => {
     const [t, item] = decodeURIComponent(location.hash.slice(1)).split('/item:');
-    if (t && $(`#tab-${t}`) && t !== state.tab) showTab(t);
+    if (t && t !== state.tab && (TABS.includes(t) || OLD_TABS[t])) showTab(t);
     if (item) openItem(item);
     else if (state.drawer) closeDrawer();
   });
@@ -2095,4 +2284,485 @@ async function init() {
   pollTimer = setTimeout(poll, wasRunning ? 1500 : 15000);
 }
 
+
+const icon = (name, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
+function iconButton(name, title, attrs = '', pressed = null) {
+  return `<button type="button" class="icon-btn" title="${esc(title)}" aria-label="${esc(title)}"${pressed == null ? '' : ` aria-pressed="${pressed}"`} ${attrs}>${icon(name)}</button>`;
+}
+
+function badge(kind, text, title = '') {
+  return `<span class="badge ${kind}"${title ? ` title="${esc(title)}"` : ''}>${text}</span>`;
+}
+
+let infoSeq = 0;
+
+function infoButton(title, html) {
+  const id = `pop-x${++infoSeq}`;
+  return `<button type="button" class="info" popovertarget="${id}" aria-label="About: ${esc(title)}">${icon('info')}</button><div popover id="${id}" class="info-pop"><h4>${esc(title)}</h4>${html}</div>`;
+}
+
+const STATE_ICON = { setup: 'settings', empty: 'empty', filtered: 'search', stale: 'stale', partial: 'warning', error: 'error', live: 'live' };
+
+function stateBlock(kind, title, body = '', action = null, opts = {}) {
+  const ic = kind === 'loading' ? '<span class="spinner"></span>' : icon(opts.icon || STATE_ICON[kind] || 'info', opts.inline ? 'lg' : 'xl');
+  const acts = (Array.isArray(action) ? action : action ? [action] : []).map((a) => `<button type="button" class="btn${a.primary ? ' primary' : ''}" data-act="${esc(a.act)}"${a.arg != null ? ` data-arg="${esc(a.arg)}"` : ''}>${a.icon ? icon(a.icon) : ''}${esc(a.label)}</button>`).join('');
+  const details = opts.details ? `<details class="state-details"><summary>Details</summary>${opts.details}</details>` : '';
+  const close = opts.close ? iconButton('close', 'Dismiss', `data-act="${esc(opts.close)}"`) : '';
+  return `<div class="state ${kind}${opts.inline ? ' inline' : ''}" role="status">${ic}<div class="state-text"><strong class="state-title">${title}</strong>${body ? `<span class="state-body">${body}</span>` : ''}${details}</div>${acts ? `<div class="state-actions">${acts}</div>` : ''}${close}</div>`;
+}
+
+function facts(pairs) {
+  return `<dl class="facts">${pairs.filter(Boolean).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
+}
+
+function houseSwatch(h) {
+  if (h === 'blackwater') return '<i class="swatch blackwater"></i>';
+  const horde = (state.status?.profile?.faction || 'horde') === 'horde';
+  return `<i class="swatch ${(h === 'other' ? !horde : horde) ? 'horde' : 'alliance'}"></i>`;
+}
+
+const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+const PRESET_LABEL = { all: 'All dates', '24h': 'Last 24h', '3d': 'Last 3 days', '7d': 'Last 7 days', custom: 'Custom' };
+
+function rangeDetails(dr) {
+  if (!dr) return '<p>No auction data yet.</p>';
+  const per = Object.entries(dr.houses || {}).filter(([, h]) => h.snapshots)
+    .map(([k, h]) => `<li>${houseSwatch(k)}${esc(houseName(k))}: ${num(h.snapshots)} snapshots${h.from ? `, ${fmtWhen(h.from)} → ${fmtWhen(h.to)}` : ''}</li>`).join('');
+  return `<p>Prices are pulled from the ${esc(dr.source || 'Blizzard auction house API')}, one snapshot an hour per auction house.</p>`
+    + (per ? `<ul>${per}</ul>` : '<p>No snapshots in your date range.</p>')
+    + (dr.newest ? `<p>Newest snapshot: ${fmtWhen(dr.newest)} (${ago(dr.newest)}). Prices count as live for 2 hours.</p>` : '');
+}
+
+function rangeChip(dr) {
+  const f = dr && dr.filter;
+  if (!f || f.preset === 'all' || !dr.from || !dr.newest || !dr.to) return '';
+  if (dr.newest - dr.to <= 7200) return '';
+  return `${badge('warn', `Showing ${fmtDay(dr.from)} to ${fmtDay(dr.to)}, not today`, 'Your date range is on: every view uses only those snapshots.')} <button type="button" class="btn ghost small" data-act="all-dates">Show all dates</button>`;
+}
+
+function bannerFor(st, dr) {
+  const remote = !!st.remote_session;
+  const setup = remote ? null : { act: 'setup', label: 'Open Setup', icon: 'settings', primary: true };
+  if (!dr || !dr.newest) {
+    if (st.houses && !st.has_credentials) return { kind: 'setup', title: 'Add your Blizzard API key', body: `The app needs it to download auction snapshots (about 2 minutes to set up).${remote ? ' Add it in Setup on your PC.' : ''}`, action: setup };
+    if (st.job && st.job.running) return { kind: 'loading', title: 'Downloading the first auction snapshot', body: `${esc(st.job.message || '')} The first one takes a few minutes.` };
+    return null;
+  }
+  if (dr.live) {
+    if (!st.has_credentials) return { kind: 'setup', title: 'Add your Blizzard API key', body: `These prices come with the app and stop at ${fmtWhen(dr.newest)}: the app needs a key to download newer snapshots (about 2 minutes to set up).${remote ? ' Add it in Setup on your PC.' : ''}`, action: setup };
+    return state.liveAgain ? { kind: 'live', title: 'Live again', body: `Prices are current: newest snapshot ${ago(dr.newest)}.`, close: 'live-ok' } : null;
+  }
+  // the dates are in the data bar above: the banner says why, in a few words
+  const span = dr.from ? '' : 'Your date range has no snapshots in it.';
+  if (!st.has_credentials) {
+    return { kind: 'setup', title: 'Prices from the snapshot that came with the app', body: `${dr.from ? `From ${fmtDay(dr.from)} to ${fmtDay(dr.to)}, not today.` : 'Your date range has no snapshots in it.'} ${remote ? 'Add your API key in Setup on your PC for current prices.' : 'Add your API key for current prices.'}`, action: setup };
+  }
+  const title = `Not live: newest snapshot ${fmtWhen(dr.newest)} (${ago(dr.newest)})`;
+  const at = st.next_check_at ? fmtTime(st.next_check_at) : null;
+  const errs = st.download_errors || [];
+  if (st.job && st.job.running) return { kind: 'loading', title, body: `${span} Catching up now: ${esc(st.job.message || 'downloading')}.`.trim() };
+  if (errs.length || (st.job && st.job.error)) {
+    const list = errs.map((e) => `<li><b>${esc(e.house)}</b>${e.feed && e.feed !== 'auctions' ? ` (${esc(e.feed)})` : ''}: ${esc(e.error)}${e.at ? ` <span class="muted">${ago(e.at)}</span>` : ''}</li>`).join('');
+    return { kind: 'stale', title, body: `${span} Downloads from Blizzard are failing.`.trim(), details: `<ul>${list}${st.job && st.job.error ? `<li>${esc(st.job.error)}</li>` : ''}</ul>` };
+  }
+  const checkedSince = st.last_refresh && st.last_refresh > dr.newest + 600;
+  if (!checkedSince && st.background && st.background.supported && !st.background.enabled) {
+    return { kind: 'stale', title, body: `${span} Prices are only collected while the app runs: leave it open, or turn on background collection.`.trim(), action: setup };
+  }
+  return { kind: 'stale', title, body: `${span} Blizzard hasn't published a newer snapshot; the app checks again${at ? ` at ${at}` : ' soon'}.`.trim() };
+}
+
+function renderBanners() {
+  const st = state.status || {}, dr = state.dataRange;
+  if (dr && dr.newest && !dr.live) store('wowgold.wasStale', '1');
+  else if (dr && dr.live && store('wowgold.wasStale') === '1') { store('wowgold.wasStale', '0'); state.liveAgain = true; }
+  const b = bannerFor(st, dr);
+  const el = $('#stale-banner');
+  el.hidden = !b;
+  el.innerHTML = b ? stateBlock(b.kind, b.title, b.body, b.action, { inline: true, details: b.details, close: b.close }) : '';
+}
+
+const AUCTION_TABS = ['plan', 'deals', 'crafting', 'gathering', 'market', 'patterns'];
+
+function tabBlocked(tab) {
+  if (!AUCTION_TABS.includes(tab) || !state.status) return null;
+  const nd = noData();
+  if (nd) return nd;
+  const dr = state.dataRange;
+  if (dr && !dr.from && dr.newest) {
+    return stateBlock('filtered', `Nothing ${esc(rangeSpan(dr.filter))}`, `Your date range has no snapshots in it. The newest snapshot is from ${fmtWhen(dr.newest)}.`,
+      { act: 'all-dates', label: 'Show all dates', primary: true });
+  }
+  return null;
+}
+
+const likelyGone = (r, house = 'home') => { const p = stillListed(r, house); return p != null && p < 0.5; };
+
+const TABS = ['plan', 'deals', 'crafting', 'gathering', 'farming', 'enemies', 'market', 'patterns', 'character', 'setup'];
+
+const TAB_NAMES = { plan: 'Plan', deals: 'Deals', crafting: 'Crafting', gathering: 'Gathering', farming: 'Farming', enemies: 'Enemies', market: 'Market', patterns: 'Patterns', character: 'My Character', setup: 'Setup' };
+
+const OLD_TABS = { flips: ['deals', 'flips'], arbitrage: ['deals', 'cross'], vendor: ['deals', 'vendor'], forever: ['deals', 'crates'], trends: ['patterns'], bestiary: ['enemies'] };
+
+const PHONE_TABS = ['plan', 'deals', 'crafting', 'market'];
+
+function toggleMoreMenu() {
+  const menu = $('#more-menu');
+  if (!menu.hidden) { menu.hidden = true; return; }
+  menu.innerHTML = TABS.filter((t) => !PHONE_TABS.includes(t)).map((t) => `<button type="button" data-tab-go="${t}" class="${state.tab === t ? 'on' : ''}">${esc(TAB_NAMES[t])}</button>`).join('');
+  const r = $('#tab-more').getBoundingClientRect();
+  menu.style.top = `${r.bottom + 4}px`;
+  menu.hidden = false;
+}
+
+const DEALS = {
+  flips: { title: 'Flips', table: 'flips', house: true, unproven: true, icon: 'buy' },
+  cross: { title: 'Cross-AH', table: 'arbitrage', unproven: true, icon: 'sync' },
+  vendor: { title: 'Sell to a vendor', table: 'vendor', house: true, icon: 'vendor' },
+  vendorbuy: { title: 'Buy from a vendor', table: 'vendorbuy', house: true, icon: 'vendor' },
+  disenchant: { title: 'Disenchant', table: 'disenchant', unproven: true, icon: 'disenchant' },
+  crates: { title: "Waylaid Crates → Merchant's Favor", table: 'crates', icon: 'quest' },
+  writs: { title: "Craftsman's Writs", table: 'writs', icon: 'learn' },
+};
+
+function setOpt(opt, v, reload = true) {
+  state.opts[opt] = v;
+  store('wowgold.opt.' + opt, v);
+  $$(`.seg[data-opt="${opt}"] button`).forEach((x) => x.classList.toggle('on', x.dataset.v === v));
+  if (reload) loadTab();
+}
+
+function syncToggles() {
+  $$('[data-unproven].toggle').forEach((b) => b.setAttribute('aria-pressed', String(state.showUnproven)));
+}
+
+function toggleUnproven() {
+  state.showUnproven = !state.showUnproven;
+  store('wowgold.unproven', state.showUnproven ? '1' : '0');
+  syncToggles();
+  loadTab();
+}
+
+function clearFilter(name) {
+  state.filters[name] = '';
+  $$(`.filter[data-filter="${name}"]`).forEach((i) => { i.value = ''; });
+  loadTab();
+}
+
+function openAdvanced() {
+  showTab('character');
+  const adv = $('#adv');
+  adv.open = true;
+  setTimeout(() => adv.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50);
+}
+
+function doAct(act, arg) {
+  if (act === 'setup') showTab('setup');
+  else if (act === 'tab') showTab(arg);
+  else if (act === 'all-dates') setDateRange({ preset: 'all' });
+  else if (act === 'unproven') toggleUnproven();
+  else if (act === 'advanced') openAdvanced();
+  else if (act === 'clear-filter') clearFilter(arg);
+  else if (act === 'refresh') refreshNow();
+  else if (act === 'retry') poll();
+  else if (act === 'reload-tab') loadTab(true);
+  else if (act === 'live-ok') { state.liveAgain = false; renderBanners(); }
+  else if (act === 'restart') appAction('restart');
+  else if (act === 'deal') { setOpt('deal', arg, false); showTab('deals'); }
+  else if (act === 'reload-page') location.reload();
+}
+
+function renderWarnings(st) {
+  const out = [];
+  if (st.version !== UI_VERSION) {
+    out.push(stateBlock('setup', 'WoW Gold Finder was updated', "The copy that's running is older than this page. If Restart does nothing, close the app and start WoWGold.sh / WoWGold.bat again.", st.remote_session ? null : { act: 'restart', label: 'Restart now', icon: 'restart', primary: true }, { inline: true }));
+  }
+  // a failed job is part of the not-live banner while prices are old; otherwise it gets its own line
+  if (st.job.error && !st.job.running && st.data_range && st.data_range.live) out.push(stateBlock('error', 'The last download failed', esc(st.job.error), null, { inline: true }));
+  st.warnings.forEach((w) => out.push(stateBlock('partial', esc(w), '', null, { inline: true })));
+  $('#warnings').innerHTML = out.join('');
+}
+
+function alertText(a) {
+  const v = a.kind === 'buy_signal' ? '' : a.kind === 'supply_below' ? ` ${num(a.value)}` : ` ${money(a.value)}`;
+  return `${ALERT_LABEL[a.kind] || esc(a.kind)}${v}`;
+}
+
+async function removeAlert(id) {
+  let r;
+  try { r = await api('alerts', { action: 'remove', id }); } catch (e) { alertMsg(e); return; }
+  state.status.profile = r.profile;
+  renderAlerts(state.status.alerts || []);
+  renderItemAlerts();
+}
+
+function taskTitle(r) {
+  // the item in "Flip Copper Ore" opens its chart (gathering tasks name a zone, not an item)
+  const t = esc(r.title);
+  if (!r.key || !r.name || r.kind === 'gather') return t;
+  const n = esc(r.name), i = t.indexOf(n);
+  return i < 0 ? t : t.slice(0, i) + itemCell(r) + t.slice(i + n.length);
+}
+
+function questRecord(qs) {
+  const list = Object.entries(qs || {});
+  if (!list.length) return '';
+  return `<p><b>Your in-game quests so far:</b> ${list.map(([k, v]) => `${v.n} ${esc(KIND[k]?.[0] || k)} (${v.estimated ? Math.round(v.actual / v.estimated * 100) : 0}% of the estimate)`).join(' · ')}. After 3 of a kind, estimates follow how yours actually went (the ×number next to a task's profit).</p>`;
+}
+
+function showDealKind() {
+  const kind = state.opts.deal, D = DEALS[kind];
+  $('#deals-title').textContent = D.house ? `${D.title} on ${houseName(state.house.deals)}` : D.title;
+  $('#deals-icon').innerHTML = `<use href="#i-${D.icon}"/>`;
+  $('#deals-info').setAttribute('popovertarget', `pop-deal-${kind}`);
+  $$('#tab-deals .deal-table').forEach((el) => { el.hidden = el.id !== `${D.table}-table`; });
+  $('#deals-house-group').hidden = !D.house;
+  $('#deals-unproven-group').hidden = !D.unproven;
+  const inp = $('#deals-filter');
+  inp.dataset.filter = D.table;
+  inp.value = state.filters[D.table] || '';
+  $('#deals-meta').innerHTML = '';
+  $('#deals-extra').innerHTML = '';
+  $('#containers-card').hidden = true; // Crates shows it once its own download is in
+}
+
+async function loadDeals(force) {
+  showDealKind();
+  const kind = state.opts.deal;
+  if (kind === 'flips') return loadFlips(force);
+  if (kind === 'cross') return loadArbitrage(force);
+  if (kind === 'vendor') return loadVendor(force);
+  if (kind === 'vendorbuy') return loadVendorBuy(force);
+  return loadForever(kind, force);
+}
+
+function dealExpand(r, extra = '') {
+  return facts([
+    ['Cost', money(r.cost)],
+    r.roi != null && ['Return', pct(r.roi, false)],
+    r.return_per_day != null && ['Return per day', pct(r.return_per_day, false)],
+    r.deposit != null && ['Deposit lost if unsold', depositCell(r)],
+    r.sold_price != null && ['Average sold price', money(r.sold_price)],
+    r.sold_per_day !== undefined && ['Sold per day', perDay(r.sold_per_day)],
+    r.price_source && ['Priced from', sourceCell(r)],
+  ]) + extra;
+}
+
+const GATHER_IDS = [186, 182, 393, 356];
+
+function trainList(d, gathering) {
+  // trainers for your gathering professions (Gathering) or the rest (Crafting), with "Train now"
+  const names = Object.fromEntries(state.status.professions.map((x) => [x.id, x.name]));
+  const mine = state.status.profile.professions.filter((x) => GATHER_IDS.includes(x.id) === gathering);
+  const trainers = d.trainers || {}, training = d.training || {};
+  return mine.map((x) => {
+    const t = training[x.id] || training[String(x.id)];
+    const tr = trainers[x.id] || trainers[String(x.id)] || [];
+    let when = '';
+    if (t && t.can) when = badge('pos', `${icon('learn')}Train now`, `You can learn ${t.rank} (skill up to ${t.cap}) today.`);
+    else if (t && t.due) when = badge('later', `${icon('time')}at level ${t.level}`, `${t.rank} needs level ${t.level}; your skill is ready.`);
+    else if (t) when = `<span class="muted" title="${esc(t.rank)} from skill ${t.skill}${t.level ? ` and level ${t.level}` : ''}">${esc(t.rank)} at ${t.skill}</span>`;
+    // the nearest trainer at a glance, the others on hover
+    const at = (w) => `${w.name}, ${w.zone} (${(w.x / 10).toFixed(0)}, ${(w.y / 10).toFixed(0)})`;
+    const where = tr.length ? `<span title="${esc(tr.slice(0, 3).map(at).join(' · '))}">${esc(at(tr[0]))}${tr.length > 1 ? ` <span class="more-n">+${Math.min(tr.length, 3) - 1}</span>` : ''}</span>` : '<span class="muted">no trainer known yet</span>';
+    return `<div class="row-item train-row">${icon('learn', 'row-icon')}<div class="row-main"><span class="row-title"><b>${esc(names[x.id] || '#' + x.id)}</b> ${x.skill} ${when} · ${where}</span></div></div>`;
+  }).join('');
+}
+
+function craftReagents(r) {
+  return `<table class="reagents"><thead><tr><th>Reagent</th><th class="num">Qty</th><th class="num">Unit cost</th><th>Get it from</th><th class="num">Subtotal</th></tr></thead><tbody>
+    ${r.reagents.map((g) => `<tr><td>${itemCell({ key: String(g.item_id), name: g.name, quality: g.quality })}</td><td class="num">${g.qty}</td><td class="num">${money(g.unit_cost)}</td>
+      <td>${g.source === 'Own' ? badge('kind', `yours (${num(g.owned)})`, `You have ${num(g.owned)}. Valued at ${state.status.profile.own_value === 'free' ? 'nothing (set in My Character)' : 'what selling them raw would net you'}.`) : badge('kind', esc(g.source))}${g.gatherable ? badge('kind', 'gatherable', 'A gathering profession can collect this. See the Gathering tab.') : ''}</td><td class="num">${money(g.unit_cost * g.qty)}</td></tr>`).join('')}
+    </tbody></table>`;
+}
+
+function craftExpand(r) {
+  const notes = [
+    r.raw_value ? `<div class="note-line">${icon('gold')}<span>Selling these materials raw would net about ${money(r.raw_value)} per craft; crafting turns them into ${money(r.value)} (${r.vs_raw >= 0 ? `<span class="up">${money(r.vs_raw)} more</span>` : `<span class="down">${money(-r.vs_raw)} less</span>`}).</span></div>` : '',
+    r.teach_item ? `<div class="note-line">${icon('learn')}<span>Learned from <span class="item q-${esc(r.teach_item.quality)}" data-item="${esc(String(r.teach_item.item_id))}">${esc(r.teach_item.name)}</span>${r.teach_item.price ? ` (on the auction house from ${money(r.teach_item.price)})` : ''}. Check you know this recipe before buying reagents.</span></div>` : '',
+    r.station ? `<div class="note-line">${icon('craft')}<span>Needs a <b>${esc(r.station)}</b> nearby.</span></div>` : '',
+    r.cooldown_h ? `<div class="note-line">${icon('time')}<span>${r.cooldown_h}h cooldown${r.cooldown_group ? `, shared with other ${esc(r.cooldown_group)} recipes` : ''}: one craft per cooldown.</span></div>` : '',
+  ].join('');
+  const more = infoButton('How this craft is counted', `<p>Crafts limited by <b>${esc(r.limited_by)}</b>. ${r.bop ? 'Binds on pickup: vendor value only. ' : ''}${r.sold_price ? `Buyers paid ${money(r.sold_price)} on average. ` : ''}${r.hist_value ? `Median asking price over your price memory: ${money(r.hist_value)}.` : ''}</p>`);
+  return facts([
+    ['Return', pct(r.roi, false)],
+    ['Return per day', pct(r.return_per_day, false)],
+    ['Sold per day', perDay(r.sold_per_day)],
+    ['Deposit lost if unsold', depositCell(r)],
+    ['Listed now', num(r.listed)],
+    ['Counted', more],
+  ]) + craftReagents(r) + notes;
+}
+
+function craftEmpty(d, shown) {
+  const below = d.meta.skipped?.['below your minimums'];
+  const dr = state.dataRange;
+  const best = d.meta.best_below_minimum;
+  if (below) return stateBlock('empty', 'No crafts clear your minimums', `${below} ${below === 1 ? 'craft is' : 'crafts are'} profitable but below your minimum profit or return${best ? `. Best: <b>${esc(best.recipe)}</b>, ${money(best.total_profit)} in total` : ''}.`, { act: 'advanced', label: 'Lower your minimums', primary: true });
+  if (shown.hidden) return stateBlock('empty', 'No proven crafts right now', `${shown.hidden} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true });
+  if (dr && dr.newest && !dr.live) return stateBlock('empty', `No profitable crafts in the snapshot from ${fmtWhen(dr.newest)}`, 'Prices are not live, so this can change once newer snapshots arrive.');
+  return stateBlock('empty', 'No profitable crafts right now', 'Nothing you can craft sells for more than its reagents cost. The app checks again with every new snapshot.');
+}
+
+function addonHeard() {
+  const a = state.status?.addon;
+  return !!(a && (a.imported_at || a.saved_at));
+}
+
+function xpInfo(xs, combat) {
+  const out = ['<p>Kill XP follows the Classic formula for your level and the creature\'s; rested XP doubles kill XP until it is used up.</p>'];
+  if (xs && xs.measured_kills >= 10 && Math.abs(xs.ratio - 1) > 0.02) out.push(`<p>Your kills give ${Math.round(xs.ratio * 100)}% of the formula's XP (measured over ${num(xs.measured_kills)} kills), so the numbers here use that.</p>`);
+  out.push(combat && combat.kills ? `<p>Kill speed is measured from your last ${num(combat.kills)} fights by the addon: the fight, then looting, eating and the walk to the next one (each creature adds its own walk, from how close its spawns are).</p>`
+    : '<p>Kill speed uses a level model until the addon has measured 10 of your fights.</p>');
+  return out.join('');
+}
+
+async function openCreature(id, name) {
+  const cr = { id, req: 0 };
+  state.creature = cr;
+  $('#cdrawer').hidden = false;
+  $('#drawer-backdrop').hidden = false;
+  document.body.style.overflow = 'hidden';
+  $('#c-name').textContent = name || 'Loading…';
+  $('#c-sub').textContent = '';
+  $('#c-actions').innerHTML = '';
+  $('#c-body').innerHTML = stateBlock('loading', 'Loading…');
+  const lvl = $('#blevel').value;
+  let c;
+  try { c = await api(`creature?id=${id}${lvl ? '&level=' + lvl : ''}`); } catch (e) {
+    if (state.creature !== cr) return;
+    $('#c-body').innerHTML = stateBlock('error', "Couldn't load this creature", esc(e.message));
+    return;
+  }
+  if (state.creature !== cr) return; // closed, or another creature opened meanwhile
+  renderCreature(c);
+}
+
+function renderCreature(c) {
+  const lv = c.min_level === c.max_level ? c.max_level : `${c.min_level}–${c.max_level}`;
+  $('#c-name').textContent = c.name;
+  $('#c-sub').innerHTML = `${esc(c.rank_name)} · level ${lv}${c.type ? ` · ${esc(c.type)}${c.family ? ' (' + esc(c.family) + ')' : ''}` : ''}${c.dungeon ? ` · inside ${esc(c.dungeon)}` : ''}${reactionText(c.reaction)}`;
+  $('#c-actions').innerHTML = `${trackButton(c.npc_id, c.name)} <a class="btn ghost small" href="https://www.wowhead.com/classic/npc=${c.npc_id}" target="_blank" rel="noopener noreferrer" title="Opens Wowhead's page in your browser">${icon('external')}Wowhead</a>${infoButton('3D model', "<p>Wowhead's page has a 3D model viewer. A rotatable model is also in the addon's Enemies tab.</p>")}`;
+  const drops = (c.drops || []).map((x) => `<tr><td><span class="item q-${esc(x.quality || 'COMMON')}" data-item="${x.item_id}">${esc(x.name)}</span>${x.grey ? ' <span class="muted small">vendor</span>' : ''}</td><td class="num">${(x.chance * 100).toFixed(x.chance < 0.01 ? 2 : 1)}%</td><td class="minor">${badge('kind', esc(SRC_LABEL[x.src]?.[0] || x.src), SRC_LABEL[x.src]?.[1] || '')}${x.of ? ` <span class="muted small">${x.seen}/${x.of}</span>` : ''}</td><td class="num">${money(x.unit)}</td><td class="num">${money(x.value)}</td><td class="num minor">${money(x.value * c.kills_h)}</td></tr>`).join('');
+  const zones = (c.zones || []).slice(0, 8).map(([, n, k]) => `${esc(n)} <span class="muted small">${k}</span>`).join(' · ');
+  const moves = (c.spells || []).length ? c.spells.map(([s, n]) => `${esc(s)} <span class="muted small">×${n}</span>`).join(' · ') : '<span class="muted">none yet</span>';
+  $('#c-body').innerHTML = `<div class="d-stats">
+      <div><small>Coin</small><b>${money(c.money)}</b>${c.money_range ? ` <span class="muted small">${money(c.money_range[0])}–${money(c.money_range[1])}</span>` : ' <span class="muted small">estimate</span>'}</div>
+      <div><small>Per kill</small><b>${money(c.value_kill)}</b></div>
+      <div><small>Gold / hour</small><b>${money(c.gold_h)}</b> <span class="muted small">${num(c.kills_h)} kills</span></div>
+      <div><small>XP / hour</small><b class="xp">${c.xp ? num(c.xp_h) : '—'}</b> <span class="muted small">${c.xp ? `${num(c.xp)} a kill` : 'grey'}</span></div>
+    </div>
+    <div class="creature-facts">
+      <p><span class="ease ease-${esc(c.ease_label.replace(' ', '-').toLowerCase())}">${esc(c.ease_label)}</span>: ${c.fight_s}s fights, ${c.kill_s}s a kill with looting and walking (${esc(c.limited_by)})${c.xp_h_rested > c.xp_h ? ` · <span class="xp">${num(c.xp_h_rested)} XP an hour while rested</span>` : ''}</p>
+      <p><b>Lives in</b> ${zones || '—'}${c.respawn_s ? ` · respawns in about ${Math.round(c.respawn_s / 60)} min` : ''}</p>
+      ${c.note ? `<div class="note-line xp">${icon('info')}<span>${esc(c.note)}</span></div>` : ''}
+      <p><b>Moves seen</b> ${moves} ${infoButton('Moves seen', '<p>The addon records the spells creatures cast at you (or at anyone you target). They appear here after a sync.</p>')}</p>
+    </div>
+    <section class="d-section"><div class="section-head"><h3>Drops</h3><span class="section-meta">chance a kill, value at your kill speed</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Drop</th><th class="num">Chance</th><th class="minor">Source</th><th class="num">Each</th><th class="num">Per kill</th><th class="num minor">Per hour</th></tr></thead><tbody>${drops || '<tr><td colspan="6" class="muted">No drop data.</td></tr>'}</tbody></table></div>
+      ${c.world_value ? `<p class="muted small">Plus random world drops worth about ${money(c.world_value)} a kill at this level (pooled over every recorded kill nearby).</p>` : ''}
+    </section>`;
+}
+
+function closeCreature() {
+  $('#cdrawer').hidden = true;
+  state.creature = null;
+  if (!state.drawer) { $('#drawer-backdrop').hidden = true; document.body.style.overflow = ''; }
+}
+
+function holidayChip(hs) {
+  if (!hs || !hs.length) return '';
+  const day = (ts) => new Date(ts * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  const text = (h) => (h.now ? `${esc(h.name)}, on now${h.end ? ` until ${day(h.end)}` : ''}` : `${esc(h.name)} ${day(h.start)}${h.end ? ` (${Math.round((h.end - h.start) / 86400)} days)` : ''}`);
+  const first = hs[0];
+  return `<span class="chip">${icon('time')}${first.now ? '' : 'Coming up: '}${text(first)}</span>${infoButton('Holidays', `<p>From the game's own holiday calendar (forever-db). Forever may run events on its own dates. Prices of holiday goods move around these dates.</p><ul>${hs.map((h) => `<li>${text(h)}</li>`).join('')}</ul>`)}`;
+}
+
+function drawerLoading() {
+  // another house or date range: drop the old numbers at once, show the new ones when they come
+  const dr = state.drawer;
+  if (!dr) return;
+  dr.data = null;
+  clearDrawer(null);
+  $('#d-price').innerHTML = '<span class="spinner"></span> <span class="muted small">Loading…</span>';
+  renderHouseToggles();
+}
+
+function renderHouseToggles() {
+  const dr = state.drawer;
+  if (!dr) return;
+  const hn = dr.data?.house_names || {};
+  $('#d-houses').innerHTML = ['home', 'other', 'blackwater'].map((h) => {
+    const i = dr.houses.indexOf(h);
+    const tip = i === 0 ? 'Candles and numbers are for this house' : i > 0 ? 'Drawn as a line to compare' : 'Click to compare';
+    return `<button type="button" class="btn toggle small${i === 0 ? ' main' : ''}" data-dhouse="${h}" aria-pressed="${i >= 0}" title="${tip}">${houseSwatch(h)}${esc(hn[h] || houseName(h))}</button>`;
+  }).join('');
+}
+
+function toggleDrawerHouse(h) {
+  const dr = state.drawer;
+  if (!dr) return;
+  const i = dr.houses.indexOf(h);
+  if (i >= 0 && dr.houses.length === 1) return; // keep one house
+  if (i >= 0) dr.houses.splice(i, 1); else dr.houses.push(h);
+  if (!dr.houses.includes(dr.bookHouse)) dr.bookHouse = dr.houses[0];
+  if (dr.houses[0] !== dr.house) {
+    dr.house = dr.houses[0];
+    drawerLoading();
+    loadDrawer();
+    return;
+  }
+  renderHouseToggles();
+  if (dr.data) { renderChart(); renderBookFor(dr.data, dr.bookHouse); }
+}
+
+function moneyInput(c) {
+  // copper as you'd type it: "1g 20s", "5s", "35c"
+  if (c == null) return '';
+  c = Math.round(c);
+  const g = Math.floor(c / 10000), s = Math.floor((c % 10000) / 100), cp = c % 100;
+  return [g ? `${g}g` : '', s ? `${s}s` : '', cp && !g ? `${cp}c` : ''].filter(Boolean).join(' ') || '0c';
+}
+
+function parseMoney(text) {
+  // "5s", "1g 20s", "35c", "1g20s" or a plain number of gold -> copper; null when it isn't a price
+  const s = String(text ?? '').trim().toLowerCase().replace(/,/g, '');
+  if (/^\d+(\.\d+)?$/.test(s)) return Math.round(parseFloat(s) * 10000);
+  if (!/^(\d+(\.\d+)?\s*[gsc]\s*)+$/.test(s)) return null;
+  let c = 0;
+  for (const [, n, u] of s.matchAll(/(\d+(?:\.\d+)?)\s*([gsc])/g)) c += parseFloat(n) * { g: 10000, s: 100, c: 1 }[u];
+  return Math.round(c);
+}
+
+function alertPlaceholder() {
+  const kind = $('#d-alert-kind').value, cur = state.drawer?.data?.current;
+  $('#d-alert-value').hidden = kind === 'buy_signal';
+  if (kind === 'supply_below') $('#d-alert-value').placeholder = cur?.qty != null ? `units, now ${num(cur.qty)}` : 'units';
+  else {
+    const ref = kind === 'below' ? cur?.min_price : cur?.price;
+    $('#d-alert-value').placeholder = ref ? moneyInput(ref) : 'e.g. 1g 20s';
+  }
+}
+
+function markDirty(on) {
+  state.dirty = on;
+  const bar = $('#save-bar');
+  if (on) {
+    clearTimeout(state.savedTimer);
+    state.savedTimer = null;
+    bar.hidden = false;
+    $('#save-msg').textContent = 'Unsaved changes';
+    $('#btn-save').disabled = false;
+  } else if (!state.savedTimer) bar.hidden = true;
+}
+
+function landingTab(st, hashTab) {
+  // L11: Plan, unless there's no key and no data at all (then Setup); old tab names still work
+  let tab = hashTab || store('wowgold.tab');
+  if (!st.has_credentials && !st.houses.home.last_ts) return 'setup';
+  if (tab && OLD_TABS[tab]) return tab;
+  return tab && TABS.includes(tab) ? tab : 'plan';
+}
 init();
