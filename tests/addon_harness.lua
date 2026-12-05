@@ -1436,6 +1436,63 @@ step("price chart", function()
   if #ns.RangeLines(r.newest) < 3 then error("range tooltip too short") end
 end)
 
+step("quest stops, fishing pools, flight paths (D2)", function()
+  -- a quest's places: who gives it, its objective areas, who takes it back; a click pins the next
+  local q = { 1, "Q", 10, 8, 100, 0, nil, 0, 2007, "Pip", 1436, 550, 550, "Westfall", 0, 0, {}, {}, {}, nil,
+              12.5, { { 1436, 410, 410, "Kill 10 Defias Thug", "Westfall" } }, { "Stormwind Guard", 1429, 300, 300, "Elwynn Forest" } }
+  local stops = ns.QuestStops(q)
+  if #stops ~= 3 or not stops[2][4]:find("Defias") or not stops[3][4]:find("Hand in to Stormwind Guard") then error("quest stops") end
+  if ns.QuestNextStop(q, nil, false) ~= 1 then error("not on the quest: the giver first") end
+  if ns.QuestNextStop(q, 1, true, false) ~= 2 then error("on the quest: the objective area") end
+  if ns.QuestNextStop(q, 2, true, false) ~= 2 then error("on the quest, not done: not the hand-in yet") end
+  if ns.QuestNextStop(q, 2, true, true) ~= 3 then error("done: the hand-in") end
+  if ns.QuestNextStop(q, 3, nil, nil) ~= 1 then error("no quest log to ask: each click the next place") end
+  local est = 0
+  for _, r in ipairs(d.quests) do if r[21] then est = est + 1 end end
+  if est == 0 then error("no quest time estimates from the app") end
+  -- the Quests view: estimates marked, a click pins the next place
+  ns.db.settings.farmGoal = "quests"
+  ns.db.settings.farmLevel = "10"
+  ns.ShowTab("farming")
+  local fp = ns.main.pages.farming
+  local marked = false
+  for _, r in ipairs(fp.list.rows) do
+    if r.shown and (r.sub.text or ""):find("estimate") then marked = true end
+  end
+  if not marked then error("estimated quest times not marked as estimates") end
+  fp.list.rows[1].scripts.OnClick(fp.list.rows[1])
+  ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", nil
+  -- fishing pool loops at your live skill
+  d.gather.pools = { { map = 1436, zone = "Westfall", skill = 75, t = 300, f = 600, v = 50000, per = 400, pools_h = 10,
+                       names = { "Oily Blackmouth" }, waypoints = { { 100, 900, 2 }, { 300, 900, 2 } }, spots = { { 100, 900 } }, items = { 6358 } } }
+  local hi, lo = ns.PoolRows(300), ns.PoolRows(1)
+  if #hi ~= 1 or math.abs(hi[1].gold_h - 200000) > 1 then error("pool loop gold an hour") end
+  if #lo ~= 1 or lo[1].gold_h >= hi[1].gold_h then error("pool loops not by live skill") end
+  if #ns.PoolRows(nil) ~= 0 then error("no Fishing: no pool loops") end
+  ns.db.settings.gatherView = "fishing"
+  ns.ShowTab("gathering")
+  local gp = ns.main.pages.gathering
+  local poolRow
+  for _, r in ipairs(gp.list.rows) do if r.shown and (r.left.text or ""):find("^Pools: ") then poolRow = r end end
+  if not poolRow then error("no pool loop in the Fishing view") end
+  poolRow.scripts.OnClick(poolRow)
+  local pq = ns.db.quests["pools:1436"]
+  if not pq or #pq.task.waypoints ~= 2 or pq.task.steps[1].items[1] ~= 6358 then error("pool loop quest not started") end
+  ns.Finish("pools:1436", true)
+  ns.db.settings.gatherView = "routes"
+  -- the app's travel table is the Alliance's (the profile): this Horde character never gets it
+  if d.travel and ns.TravelData() then error("the other faction's flight masters used") end
+  if d.travel and not ns.TravelData("Alliance") then error("travel table missing") end
+  if ns.TravelTip(1436, 500, 500) then error("a travel tip from the other faction's table") end
+  -- the flight paths you know, read from your flight map
+  NumTaxiNodes = function() return 2 end
+  TaxiNodeName = function(i) return ({ "Sentinel Hill, Westfall", "Stormwind, Elwynn" })[i] end
+  TaxiNodeGetType = function(i) return i == 1 and "CURRENT" or "NONE" end
+  fire("TAXIMAP_OPENED")
+  local fl = ns.Char().flights or {}
+  if fl["Sentinel Hill, Westfall"] ~= true or fl["Stormwind, Elwynn"] ~= false then error("flight paths not recorded") end
+end)
+
 step("quests, trainers, holidays (forever-db)", function()
   if not d.quests or #d.quests == 0 then error("no quests from the app") end
   if ns.QuestXP(1000, 10, 16) ~= 800 or ns.QuestXP(1000, 10, 30) ~= 100 or ns.QuestXP(1000, 10, 12) ~= 1000 then error("quest XP falloff") end

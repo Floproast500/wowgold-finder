@@ -897,10 +897,20 @@ def build_data(app, p, user="local"):
                    "professions": gathering.data()["professions"],
                    "unlocks": g["unlocks"], **gather_extras(solo, geo, gathering.Prices(home, items, p["faction_cut"]), p),
                    "trainers": trainers_export(app, p)},
-        "quests": quests_export(app, p), "holidays": app.run_holidays(),
+        "quests": quests_export(app, p), "holidays": app.run_holidays(), "travel": travel_export(app, p),
         "party": party, "party_failed": ((app.db.kv_get("addon") or {}).get("last_import") or {}).get("party_failed") or [],
         "unknown": unknown,
     }
+
+
+def travel_export(app, p):
+    """The travel network for Core.lua's ns.TravelPlan: your faction's flight masters (the ones you
+    know, once the addon has seen your flight map), docks, the links between them and every map's
+    place in the world (Nighthaven only for druids)."""
+    data = app.travel_data()
+    if not data.get("nodes"):
+        return None
+    return travel.data_lua(data, p["faction"], (p.get("character") or {}).get("class_id"), app.db.kv_get("flights") or {})
 
 
 def quests_export(app, p):
@@ -1212,6 +1222,13 @@ def import_saved(app, user="local", force=False):
                                    "x": round(float(z["x"]) * 1000) if isinstance(z.get("x"), (int, float)) else None,
                                    "y": round(float(z["y"]) * 1000) if isinstance(z.get("y"), (int, float)) else None,
                                    "ts": seen or mtime}
+        # the flight paths you know (the addon reads your flight map): travel times use only these
+        fl = c.get("flights")
+        if isinstance(fl, dict) and fl:
+            known = dict(app.db.kv_get("flights") or {})
+            known.update({k: bool(v) for k, v in fl.items() if isinstance(k, str) and len(k) < 80})
+            if known != (app.db.kv_get("flights") or {}):
+                app.db.kv_set("flights", known)
         # a blank snapshot (the game returned nothing while reloading: no professions, no bags,
         # no money) says nothing about your gold or materials: keep what we have
         blank = not c.get("profs") and not c.get("bags") and not c.get("money")

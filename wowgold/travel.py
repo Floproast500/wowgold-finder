@@ -314,4 +314,6 @@ def data_lua(data, faction, cls=None, known=None):
             links.append([i + 1, j + 1, round(cost, 1), kind, round(seconds, 1), round(wait, 1)])
     return {"faction": faction, "nodes": [[n["name"], n["cont"], round(n["x"], 1), round(n["y"], 1), n["kind"]]
                                            for n in t.nodes],
-            "links": links, "walk": WALK, "mount": MOUNT, "mount_level": MOUNT_LEVEL, "detour": DETOUR}
+            "links": links, "walk": WALK, "mount": MOUNT, "mount_level": MOUNT_LEVEL, "detour": DETOUR,
+            # every map's place in the world: [continent, min x, min y, max x, max y]
+            "bounds": {mid: [b[0]] + [round(v, 2) for v in b[1:]] for mid, b in (data.get("bounds") or {}).items()}}

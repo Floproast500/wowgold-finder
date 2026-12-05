@@ -1,0 +1,145 @@
+"""Quest times for quests nobody has timed, fishing pool loops, and travel times in the Plan."""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _isolate  # noqa: F401  (must come first: keeps tests away from your real data/)
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import fdb_fixture
+
+from wowgold import bestiary, foreverdb, gathering, planner, questtime, travel, world
+from wowgold.db import DB
+
+ZONES = {1429: "Elwynn Forest", 1436: "Westfall", 1418: "Badlands"}
+
+
+class QuestTimes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.db = DB(Path(tempfile.mkdtemp()) / "q.db")
+        foreverdb.store(cls.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+        cls.bdata, cls.geo = bestiary.load(cls.db), gathering.load_geo(cls.db)
+        cls.qd, cls.tdata = questtime.load(cls.db), travel.load(cls.db)
+        cls.qs, cls.reqs = world.load_quests(cls.db), world.load_quest_reqs(cls.db)
+
+    def est(self, combat=None, level=10, faction="alliance"):
+        return questtime.Estimator(self.qd, self.bdata, self.geo, travel.Travel(self.tdata, faction, level), level,
+                                   combat, 0.5)
+
+    def rows(self, combat=None):
+        rows = world.quests(self.qs, self.bdata, ZONES, "alliance", 10, self.reqs)
+        return {r["name"]: r for r in questtime.add(rows, self.est(combat), self.qs)}
+
+    def test_measured_times_win_and_the_rest_get_an_estimate(self):
+        rows = self.rows()
+        defias = rows["The Defias Brotherhood"]
+        self.assertEqual((defias["minutes"], defias["est"], defias["xp_h"]), (15.0, False, 4800))  # measured
+        self.assertEqual([questtime.stop_text(s) for s in defias["stops"]],
+                         ["Kill 10 Defias Thug", "Collect 5 Red Burlap Bandana (Defias Thug)"])
+        self.assertEqual(defias["stops"][0]["zone"], "Westfall")
+        wolves = rows["Wolves Across the Border"]
+        self.assertTrue(wolves["est"])
+        self.assertTrue(2 < wolves["minutes"] < 30, wolves["minutes"])
+        self.assertEqual(wolves["xp_h"], int(wolves["xp"] * 60 / wolves["minutes"]))
+        self.assertEqual(questtime.stop_text(wolves["stops"][0]), "Kill 6 Young Wolf")
+        self.assertEqual(wolves["stops"][0]["map"], 1429)
+
+    def test_your_kill_speed_counts(self):
+        quick = self.rows()["Wolves Across the Border"]["minutes"]
+        slow = self.rows({"kills": 50, "ratio": 2.0, "downtime": 60})["Wolves Across the Border"]["minutes"]
+        self.assertGreater(slow, quick)
+
+    def test_exploration_and_the_way_to_whoever_takes_it_back(self):
+        e = self.est()
+        r = e.estimate(3011, {"map": 1436, "x": 550, "y": 550, "name": "Pip Quickwit", "zone": "Westfall"})
+        self.assertEqual(r["stops"][0]["do"], "explore")
+        self.assertEqual((r["ender"]["name"], r["ender"]["map"]), ("Stormwind Guard", 1429))
+        self.assertGreater(r["travel_min"], 1)  # Westfall to Elwynn on foot
+        self.assertGreaterEqual(r["minutes"], r["travel_min"])
+
+    def test_counts_nobody_recorded_are_guessed(self):
+        e = self.est()
+        start = e._world(1436, 550, 550)
+        o = e.objective(["c", 2000, 0], start, 1436)  # Defias Thug: 6 spawn points
+        self.assertEqual((o["n"], o["guess"]), (6, True))
+        self.assertEqual(questtime.stop_text(e._stop(o)), "Kill about 6 Defias Thug")
+        self.assertIsNone(e.objective(["c", 2003, 1], start, 1436))  # Hogger is an elite: a group fight
+
+    def test_nothing_to_do_but_talk(self):
+        e = self.est()
+        giver = {"map": 1436, "x": 550, "y": 550, "name": "Pip Quickwit", "zone": "Westfall"}
+        e.q["info"][99001] = {"enders": ["c2007"], "objectives": [], "spots": {}, "src": None}
+        self.assertIsNone(e.estimate(99001, giver))  # back to the giver: the data must be missing something
+        e.q["info"][99003] = {"enders": ["c2007"], "objectives": [], "spots": {"1436": [[551, 551]]}, "src": None}
+        self.assertIsNone(e.estimate(99003, giver))  # a "place" next to the giver: an escort or event, time unknown
+        e.q["info"][99002] = {"enders": ["c2002"], "objectives": [], "spots": {}, "src": None}
+        r = e.estimate(99002, giver)  # a delivery to Elwynn
+        self.assertGreater(r["minutes"], questtime.TALK_SECONDS / 60)
+        self.assertEqual(r["stops"], [])
+
+    def test_objects_give_their_items(self):
+        e = self.est(faction="horde")
+        r = e.estimate(3002, None, ["c2006"])  # For the Horde: orders from a strongbox
+        self.assertEqual(r["stops"][0]["do"], "collect")
+        self.assertEqual(r["stops"][0]["from"], "Defias Strongbox")
+
+
+class Pools(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db = DB(Path(tempfile.mkdtemp()) / "p.db")
+        foreverdb.store(db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+        cls.geo = gathering.load_geo(db)
+        items = {6358: {"sell_price": 400}, 3820: {"sell_price": 100}}
+        cls.prices = gathering.Prices(None, items, 0.05)
+
+    def test_pool_loops_by_skill(self):
+        self.assertEqual(self.geo["pools"][180582]["name"], "Oily Blackmouth School")
+        self.assertNotIn(1018, self.geo["pools"][180582]["loot"])  # a test item
+        rows = gathering.fishing_pools(self.geo, 150, self.prices, 0.5, 30)
+        self.assertEqual([r["zone"] for r in rows], ["Westfall"])
+        r = rows[0]
+        self.assertEqual((r["skill"], r["catch_rate"], r["pools"]), (75, 1.0, ["Oily Blackmouth"]))
+        self.assertGreater(r["gold_h"], 0)
+        self.assertGreater(r["pools_h"], 0)
+        self.assertEqual(r["items"][0]["name"], "Oily Blackmouth")
+        self.assertTrue(r["waypoints"])
+        # a loop's parts add up to its gold an hour (the addon redoes this for your live skill)
+        self.assertAlmostEqual(r["gold_loop"] * 3600 / (r["loop_travel_s"] + r["loop_fish_s"]), r["gold_h"], delta=r["gold_h"] * 0.02)
+        low = gathering.fishing_pools(self.geo, 1, self.prices, 0.5, 30)
+        self.assertLess(low[0]["gold_h"], r["gold_h"])  # fish get away: the same catches take longer
+        self.assertEqual(gathering.fishing_pools(self.geo, None, self.prices), [])
+
+
+class PlanTravel(unittest.TestCase):
+    def test_gathering_and_blackwater_trips_count_as_play_time(self):
+        route = {"map_id": 1436, "zone": "Westfall", "professions": ["Mining"], "items": [{"item_id": 2770}],
+                 "nodes_h": 40, "loop_minutes": 9, "gold_h": 20000, "proven_share": 1, "waypoints": [[1, 2, 3]],
+                 "trip": {"min": 12.4, "via": "fly Orgrimmar → Crossroads", "steps": []}}
+        arb = {"direction": "home_to_blackwater", "key": "2770", "item_id": 2770, "name": "Copper Ore", "units": 5,
+               "buy_up_to": 10, "sell_price": 30, "cost": 50, "profit": 80, "days_to_sell": 1, "verified": True}
+        tasks = {t["kind"]: t for t in planner.tasks_from({"gathering": {"routes": [route]}, "arbitrage": [arb],
+                                                            "blackwater_trip": 7.5}, {}, time.time())}
+        self.assertEqual(tasks["gather"]["play_minutes"], planner.GATHER_SESSION + 12.4)
+        self.assertIn("about 12.4 min to get there (fly Orgrimmar → Crossroads)", tasks["gather"]["detail"])
+        self.assertEqual(tasks["cross"]["play_minutes"], planner.AH_VISIT * 2 + 7.5)
+        self.assertIn("about 7.5 min there and back", tasks["cross"]["detail"])
+        # without a location: the old flat guesses
+        tasks = {t["kind"]: t for t in planner.tasks_from({"gathering": {"routes": [dict(route, trip=None)]},
+                                                            "arbitrage": [arb]}, {}, time.time())}
+        self.assertEqual(tasks["gather"]["play_minutes"], planner.GATHER_SESSION)
+        self.assertEqual(tasks["cross"]["play_minutes"], planner.AH_VISIT * 2 + planner.BLACKWATER_TRIP)
+
+    def test_blackwater_auction_houses(self):
+        creatures = {1: {"id": 1, "name": "Auctioneer Beardo", "fac": "AH"}, 2: {"id": 2, "name": "Auctioneer Thathung", "fac": "H"},
+                     3: {"id": 3, "name": "Auctioneer Chilton", "fac": "A"}, 4: {"id": 4, "name": "Zelena", "sub": "Auctioneer", "fac": "AH"}}
+        spawns = {1: {1446: [(520, 296)]}, 2: {1454: [(559, 627)]}, 3: {1453: [(608, 715)]}, 4: {2521: [(579, 771)]}}
+        neutral, own = travel.auction_houses(creatures, spawns, "horde")
+        self.assertEqual(neutral, [(1446, 520, 296), (2521, 579, 771)])
+        self.assertEqual(own, [(1454, 559, 627)])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -400,6 +400,15 @@ class Pipeline(unittest.TestCase):
             self.assertNotIn("Salve via Hunting", q)  # a Horde quest
             self.assertNotIn("Second Step", q)        # after a quest you can't pick up before level 15
             self.assertEqual(data["gather"]["trainers"]["Mining"][0][1], "Brant Ironhand")
+            # quest times nobody measured are estimated (Lua q[21]), with the objective areas (q[22])
+            self.assertTrue(any(r[20] for r in data["quests"]))
+            self.assertTrue(any(r[21] for r in data["quests"]))
+            self.assertIsNone(q["The Defias Brotherhood"][20])  # measured: no estimate needed
+            # the travel table: the Alliance's flight masters only
+            self.assertEqual(data["travel"]["faction"], "alliance")
+            fly = [n[0] for n in data["travel"]["nodes"] if n[4] == "fly"]
+            self.assertIn("Sentinel Hill, Westfall", fly)
+            self.assertNotIn("Orgrimmar, Durotar", fly)
             self.assertIsInstance(data["holidays"], list)
             self.assertTrue(data["charts"]["items"])
             first = next(iter(data["charts"]["items"].values()))
@@ -428,6 +437,8 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.app.db.kv_get("combat_stats")["kills"], 13)  # measured kill speed reached the app
             self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (1, 2))  # your class and race in game
             self.assertEqual(self.app.db.scalar("SELECT object_id FROM node_seen"), 1732)  # a node you mined
+            # the flight paths you know, read from your flight map
+            self.assertEqual(self.app.db.kv_get("flights"), {"Sentinel Hill, Westfall": True, "Stormwind, Elwynn": False})
             # settings and stars changed in game reach the app
             self.assertEqual((p["min_profit_gold"], p["min_roi"], p["own_value"]), (3, 0.25, "free"))
             self.assertIn("2770", p["watchlist"])

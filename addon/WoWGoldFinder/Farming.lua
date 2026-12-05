@@ -483,6 +483,7 @@ local function questsRefresh(page)
     elseif minutes then tip[#tip + 1] = string.format("Took players about %s (%d run%s measured): %d XP an hour.", ns.Minutes(minutes), runs or 0, runs == 1 and "" or "s", e.xp * 60 / minutes) end
     tip[#tip + 1] = gName and string.format("Given by %s in %s (%.0f, %.0f).", gName, gZone or "?", (gx or 0) / 10, (gy or 0) / 10)
       or "Started from an object or an item."
+    if gMap and ns.TravelTip then tip[#tip + 1] = ns.TravelTip(gMap, gx, gy) end
     for _, s in ipairs(type(q[22]) == "table" and q[22] or {}) do
       tip[#tip + 1] = string.format("  %s - %s (%.0f, %.0f)", s[4] or "?", s[5] or "?", (s[2] or 0) / 10, (s[3] or 0) / 10)
     end

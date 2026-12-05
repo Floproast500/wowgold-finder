@@ -236,8 +236,13 @@ class Estimator:
         if not stops:  # find a place (exploration), or just take something to someone
             for mid, pts in (info["spots"] or {}).items():
                 if str(mid).isdigit() and pts:
-                    stops.append({"do": "explore", "what": None, "n": 1, "s": 0, "map": int(mid),
-                                  "pts": [tuple(p) for p in pts]})
+                    spot = {"do": "explore", "what": None, "n": 1, "s": 0, "map": int(mid),
+                            "pts": [tuple(p) for p in pts]}
+                    at = self._world(spot["map"], *spot["pts"][0])
+                    # a spot next to the giver is an escort or an event, not a walk: no idea how long
+                    if at and (at["cont"] != start["cont"]
+                               or math.hypot(at["x"] - start["x"], at["y"] - start["y"]) > DELIVERY_YARDS):
+                        stops.append(spot)
                     break
             far = (end["cont"] != start["cont"] or math.hypot(end["x"] - start["x"], end["y"] - start["y"]) > DELIVERY_YARDS)
             if not stops and not (ender and far):

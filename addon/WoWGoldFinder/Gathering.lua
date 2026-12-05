@@ -152,6 +152,9 @@ end
 
 local function routeTip(z)
   local tip = { z.name, string.format("Nodes you can gather here: %d spots", z.count) }
+  local wp = z.route and z.route.waypoints and z.route.waypoints[1]
+  local trip = ns.TravelTip and ns.TravelTip(z.map, wp and wp[1], wp and wp[2])
+  if trip then tip[#tip + 1] = trip end
   for k = 1, math.min(6, #z.nodes) do
     tip[#tip + 1] = string.format("  %s: %d spots, about %s each", (function(n)
       local c = ns.COLOR_RGB[n.color or "grey"]
@@ -270,6 +273,7 @@ local function otherViewRows(view, skills)
         names[k] = string.format("|cff%02x%02x%02x%s|r %d", c[1] * 255, c[2] * 255, c[3] * 255, m.name, m.level or 0)
       end
       local tip = { z.zone, string.format("About %s a skin, %d kills an hour.", ns.Money(z.per), z.kills_h or 0) }
+      if ns.TravelTip then tip[#tip + 1] = ns.TravelTip(z.map) end
       for k = 1, math.min(6, #z.mobs) do
         local m = z.mobs[k]
         tip[#tip + 1] = string.format("  %s (level %d): %d spawns, %s a skin", m.name, m.level or 0, m.spawns or 0, ns.Money(m.value))
@@ -303,6 +307,7 @@ local function otherViewRows(view, skills)
         sub = table.concat(z.names, ", "),
         tip = { "Fishing pools in " .. z.zone, string.format("A loop through %s: about %.0f pools an hour, about %s a catch.", table.concat(z.names, ", "), z.pools_h or 0, ns.Money(z.per or 0)),
           string.format("Fishing skill %d zone: you land about %d%% at your skill.", z.skill, math.floor(z.land * 100 + 0.5)),
+          ns.TravelTip and ns.TravelTip(z.map, (z.pool.waypoints or {})[1] and z.pool.waypoints[1][1], (z.pool.waypoints or {})[1] and z.pool.waypoints[1][2]) or "",
           "|cffaaaaaaAn estimate (how many pools are up isn't published). Click: start the loop as a quest.|r" },
         onClick = function() ns.Accept(ns.PoolQuest(z)) end,
       }

@@ -4,13 +4,15 @@ import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import _isolate  # noqa: F401  (must come first: keeps tests away from your real data/)
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 import fdb_fixture
 
-from wowgold import foreverdb, travel
+from wowgold import foreverdb, luaparse, travel
 from wowgold.db import DB
 
 # map positions (0-1000) near the fixture's flight masters
@@ -156,6 +158,40 @@ class Trips(unittest.TestCase):
         self.assertNotIn("Theramore, Dustwallow Marsh", names)
         i, j = names.index("Orgrimmar, Durotar") + 1, names.index("Crossroads, The Barrens") + 1
         self.assertIn([i, j, 120 + travel.FLIGHT_OVERHEAD, "fly", 120, 0], lua["links"])
+
+
+class AddonParity(unittest.TestCase):
+    """The addon (Core.lua: ns.TravelPlan) plans the same trips as the app, from Data.lua's table."""
+
+    def test_lua_plans_the_same_trips(self):
+        lua = shutil.which("lua5.1")
+        if not lua:
+            self.skipTest("lua5.1 not installed")
+        db = DB(Path(tempfile.mkdtemp()) / "t.db")
+        foreverdb.store(db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+        data = travel.load(db)
+        f = Path(tempfile.mkdtemp()) / "Data.lua"
+        f.write_text("WoWGoldFinderData = " + luaparse.dumps({"travel": travel.data_lua(data, "horde")}) + "\n")
+        trips = [DUROTAR_ORG + TANARIS_GADGET + (30,), DUROTAR_ORG + STV_GROMGOL + (45,),
+                 (1411, 450, 100, 1411, 470, 130, 30), STV_GROMGOL + DUROTAR_ORG + (20,)]
+        here = Path(__file__).parent
+        r = subprocess.run([lua, str(here / "travel_harness.lua"), str(here.parent / "addon" / "WoWGoldFinder"), str(f),
+                            "Horde"] + [",".join(map(str, t)) for t in trips], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = [ln.split(" ", 2) for ln in r.stdout.splitlines() if ln.startswith("TRIP")]
+        self.assertEqual(len(lines), len(trips))
+        for (_tag, s, legs), t in zip(lines, trips):
+            tr = travel.Travel(data, "horde", t[6])
+            want = tr.trip(tr.point(*t[:3]), tr.point(*t[3:6]))
+            self.assertAlmostEqual(float(s), want["s"], delta=1.0)
+            self.assertEqual(legs, ";".join(f"{leg['do']}:{leg.get('from') or ''}>{leg.get('to') or ''}"
+                                             for leg in want["legs"]))
+        ms = float(next(ln for ln in r.stdout.splitlines() if ln.startswith("MS")).split()[1])
+        self.assertLess(ms, 6)
+        # an Alliance character never gets the Horde's table
+        r = subprocess.run([lua, str(here / "travel_harness.lua"), str(here.parent / "addon" / "WoWGoldFinder"), str(f),
+                            "Alliance", ",".join(map(str, trips[0]))], capture_output=True, text=True, timeout=60)
+        self.assertIn("NO DATA", r.stdout)
 
 
 if __name__ == "__main__":
