@@ -34,6 +34,27 @@ function ns.CharKey()
   return (name or "?") .. "-" .. (realm or "?"), name, realm
 end
 
+-- the surname last saved for a party member of this name (from the party you were last seen with)
+local function lastSurname(name)
+  local surname, at
+  for _, c in pairs(ns.db and ns.db.chars or {}) do
+    for _, m in ipairs(type(c) == "table" and type(c.party) == "table" and c.party or {}) do
+      if type(m) == "table" and m.name == name and given(m.surname) and (not at or (c.partyAt or 0) > at) then
+        surname, at = m.surname, c.partyAt or 0
+      end
+    end
+  end
+  return surname
+end
+
+-- a party member's surname (the realm in their full name), the way CharKey finds yours: from their
+-- full name, else the last one saved for them (the game can hand back an empty one). Never "": nil
+-- when it isn't known (Forever has no realms, so yours isn't theirs)
+function ns.MemberSurname(name, realm)
+  name = given(name)
+  return given(realm) or (name and lastSurname(name))
+end
+
 function ns.Char()
   if not ns.db then return nil end
   local key, name, realm = ns.CharKey()
