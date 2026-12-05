@@ -108,46 +108,37 @@ local VIEWS = {
 }
 
 local function build(page)
-  page.view = ns.Choice(page, "", VIEWS, function() return ns.db.settings.gatherView or "routes" end,
-    function(v) ns.db.settings.gatherView = v ns.RefreshOpen() end, 78)
-  page.view:SetPoint("TOPRIGHT", -2, -54)
-  page.skills = ns.OneLine(ns.Text(page, "GameFontHighlight"))
-  page.skills:SetPoint("TOPLEFT", 2, -2)
-  page.skills:SetPoint("TOPRIGHT", -2, -2)
-  page.here = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
-  page.here:SetPoint("TOPLEFT", 2, -20)
-  page.here:SetPoint("TOPRIGHT", -2, -20)
-  page.next = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
-  page.next:SetPoint("TOPLEFT", 2, -34)
-  page.next:SetPoint("TOPRIGHT", -2, -34)
+  -- row 1: the view (no caption) on the left, Plan for on the right; then what you have and where you are
+  page.view = ns.Choice(page, nil, VIEWS, function() return ns.db.settings.gatherView or "routes" end,
+    function(v) ns.db.settings.gatherView = v ns.RefreshOpen() end)
   page.who = ns.Choice(page, "Plan for:", {
     { value = false, label = "Just me", tip = "Zones for your own gathering professions." },
     { value = true, label = "My party", tip = "Zones for everyone's gathering professions together." },
   }, function() return ns.db.settings.party and true or false end,
-     function(v) ns.db.settings.party = v ns.RefreshOpen() end, 92)
-  page.who:SetPoint("TOPLEFT", 2, -54)
+     function(v) ns.db.settings.party = v ns.RefreshOpen() end)
+  page.toolbar = ns.Toolbar(page, 0)
+  page.toolbar:Add(page.view)
+  page.toolbar:Add(page.who, { right = true })
+  page.skills = ns.Wrap(ns.Text(page, "GameFontHighlight"))
+  page.here = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
+  page.next = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
   page.list = ns.List(page, 38)
-  page.list:SetPoint("TOPLEFT", 0, -82)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
-  -- in a narrow window the view choice goes on the line under "Plan for" instead of running into it
   function page:Layout(w)
-    local narrow = 2 + self.who:GetWidth() + 8 + self.view:GetWidth() + 2 > w
-    self.view:ClearAllPoints()
-    self.view:SetPoint("TOPRIGHT", -2, narrow and -80 or -54)
-    self.list:ClearAllPoints()
-    self.list:SetPoint("TOPLEFT", 0, narrow and -108 or -82)
-    self.list:SetPoint("BOTTOMRIGHT", -24, 18)
+    ns.Stack(self, self.toolbar:Layout(w), { self.skills, self.here, self.next }, self.list)
   end
-  page.hint = ns.Hint(page, "Click a zone to start its gathering route as a quest, with waypoints on your map.")
-  page.assume = ns.HoverTip(page.hint, function()
+  -- the hint's hover also says what the estimates assume
+  page.hint = ns.Hint(page, "Click a zone for its route and details.", function()
     local a = ((ns.Data() or {}).gather or {}).assume
-    if not a then return nil end
-    return { "Estimates, best used to compare zones",
+    local out = { "Start a route as a quest from its details, with waypoints on your map." }
+    if not a then return out end
+    return { out[1], " ", "Estimates, best used to compare zones:",
       string.format("%d%% of nodes taken by other players, travelling at %s yards a second, %ss a node, %d kills an hour, %d casts an hour.",
         math.floor((a.taken or 0) * 100 + 0.5), tostring(a.speed or "?"), tostring(a.per_node or "?"), a.kills_h or 0, a.casts_h or 0),
       "Change them in the app (My Character -> Advanced) or in Settings here.",
       "Node locations: forever-db community data. Yields: Classic loot tables and community reports." }
   end)
+  page.assume = page.hint.hover
 end
 
 local function routeTip(z)
@@ -182,7 +173,7 @@ local function routeTip(z)
     local mail = r.mail
     if mail then
       local mz = ((ns.Data() or {}).zinfo or {})[mail[1]]
-      tip[#tip + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies. Ctrl-click: pin it.",
+      tip[#tip + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies.",
         mz and mz.name or "?", mail[2] / 10, mail[3] / 10, mail[4] or 0)
     end
   end
@@ -200,9 +191,12 @@ end
 -- profession ranks: the next cap, and the skill and level it needs
 local NEXT_RANK = { [75] = { 150, "Journeyman", 50, 10 }, [150] = { 225, "Expert", 125, 20 }, [225] = { 300, "Artisan", 200, 35 } }
 
+ns.GATHERING_PROFS = { Mining = true, Herbalism = true, Skinning = true, Fishing = true }
+
 -- where to train your professions: one row each with the trainers the app found (nearest zones
--- first, yours on top); "train now" once you're close to your cap and can learn the next rank
-function ns.TrainingRows(profs, level)
+-- first, yours on top); "train now" once you're close to your cap and can learn the next rank.
+-- only(name) picks which professions (Gathering shows the gathering ones, Crafting the rest).
+function ns.TrainingRows(profs, level, only)
   local trainers = ((ns.Data() or {}).gather or {}).trainers or {}
   profs = profs or ns.Professions()
   level = level or ns.Plain(UnitLevel("player")) or 1
@@ -211,7 +205,7 @@ function ns.TrainingRows(profs, level)
   for _, p in ipairs(profs) do
     local list = trainers[p.name]
     local nr = NEXT_RANK[p.max or 0]
-    if list and #list > 0 and nr then
+    if list and #list > 0 and nr and (not only or only(p.name)) then
       local sorted = {}
       for i, t in ipairs(list) do sorted[i] = t end
       table.sort(sorted, function(a, b) if (a[3] == here) ~= (b[3] == here) then return a[3] == here end return false end)
@@ -224,13 +218,17 @@ function ns.TrainingRows(profs, level)
         local x = sorted[i]
         tip[#tip + 1] = string.format("  %s - %s (%.0f, %.0f)", x[2], x[6] or "?", (x[4] or 0) / 10, (x[5] or 0) / 10)
       end
-      tip[#tip + 1] = "|cffaaaaaaTrainers friendly to you, from forever-db. Click: pin the first.|r"
+      tip[#tip + 1] = "Trainers friendly to you, from forever-db."
+      ns.TipFooter(tip, { click = "pin the first on your map" })
       rows[#rows + 1] = {
-        left = string.format("%sTrain %s: %s|r", due and "|cffffd100" or "|cffaaaaaa", p.name, nr[2]),
-        right = due and (can and "|cff40ff40train now|r" or string.format("|cffff9933at level %d|r", nr[4])) or string.format("|cffaaaaaafrom skill %d|r", nr[3]),
+        icon = "learn",
+        left = string.format("Train %s: %s", p.name, nr[2]),
+        color = due and { 1, 0.82, 0 } or { 0.67, 0.67, 0.67 },
+        right = due and (can and ns.Badge("active", "train now") or ns.Badge("later", string.format("at level %d", nr[4])))
+          or ns.Badge("later", string.format("from skill %d", nr[3])),
         sub = string.format("%s - %s (%.0f, %.0f)", t[2], t[6] or "?", (t[4] or 0) / 10, (t[5] or 0) / 10),
         tip = tip, due = due,
-        onClick = function() ns.PinPlace(t[3], t[4], t[5], t[2]) ns.Print(string.format("Pinned %s (%s trainer) in %s.", t[2], p.name, t[6] or "?")) end,
+        onClick = function() ns.PinPlace(t[3], t[4], t[5], t[2]) ns.Say("chatPins", string.format("Pinned %s (%s trainer) in %s.", t[2], p.name, t[6] or "?")) end,
       }
     end
   end
@@ -248,8 +246,8 @@ local function otherViewRows(view, skills)
           rows[#rows + 1] = {
             left = string.format("%s: %s", prof, x[1]), right = string.format("+%.0f/h", x[3]), badge = ns.Money(x[4]) .. "/h",
             sub = string.format("%s #%d: about %.0f skill points an hour, %s an hour in gold", prof, i, x[3], ns.Money(x[4])),
-            tip = { prof .. " in " .. x[1], "About " .. string.format("%.0f", x[3]) .. " skill points an hour on the app's loop.",
-              "|cffaaaaaaClick: start the loop as a quest.|r" },
+            tip = ns.TipFooter({ prof .. " in " .. x[1], "About " .. string.format("%.0f", x[3]) .. " skill points an hour on the app's loop." },
+              { click = "start the loop as a quest" }),
             sortKey = prof .. string.format("%03d", i),
             onClick = function()
               for _, z in ipairs(ns.RankZones(skills)) do if z.map == x[2] then ns.Accept(ns.RouteQuest(z)) return end end
@@ -262,16 +260,24 @@ local function otherViewRows(view, skills)
     table.sort(rows, function(a, b) return a.sortKey < b.sortKey end)
     return rows, "No gathering profession to level (or nothing left to learn from nodes)."
   elseif view == "unlocks" then
-    for _, t in ipairs(ns.TrainingRows()) do rows[#rows + 1] = t end
-    for _, u in ipairs(ns.NextUnlocks(skills, 12)) do
+    -- gathering trainers only (crafting trainers are on the Crafting tab's Coming up)
+    local train = ns.TrainingRows(nil, nil, function(name) return ns.GATHERING_PROFS[name] end)
+    if #train > 0 then
+      rows[#rows + 1] = { header = "Where to train" }
+      for _, t in ipairs(train) do rows[#rows + 1] = t end
+    end
+    local unlocks = ns.NextUnlocks(skills, 12)
+    if #unlocks > 0 and #train > 0 then rows[#rows + 1] = { header = "Next unlocks" } end
+    for _, u in ipairs(unlocks) do
       rows[#rows + 1] = {
+        icon = "gather",
         left = u.name, right = string.format("+%d", u.away), badge = u.prof .. " " .. u.skill,
         sub = string.format("about %s a node%s", ns.Money(u.value or 0), u.best and (", most in " .. u.best) or ""),
         tip = { u.name, string.format("Opens at %s %d: %d more points.", u.prof, u.skill, u.away),
           string.format("About %s a node.", ns.Money(u.value or 0)), u.best and ("Grows most in " .. u.best .. ".") or nil },
       }
     end
-    return rows, "Nothing new to unlock for your gathering skills."
+    return rows, { tone = "neutral", title = "Nothing new to unlock for your gathering skills." }
   elseif view == "skinning" then
     local list = ns.SkinningRows(skills.Skinning)
     for _, z in ipairs(list) do
@@ -287,7 +293,7 @@ local function otherViewRows(view, skills)
         local m = z.mobs[k]
         tip[#tip + 1] = string.format("  %s (level %d): %d spawns, %s a skin", m.name, m.level or 0, m.spawns or 0, ns.Money(m.value))
       end
-      tip[#tip + 1] = "|cffaaaaaaClick: farm the first creature as a quest (kill, skin, loot).|r"
+      ns.TipFooter(tip, { click = "farm the first creature as a quest (kill, skin, loot)" })
       rows[#rows + 1] = {
         left = z.zone .. ns.ZoneFlagText(z.map), right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = ns.Money(z.per) .. " a skin",
         sub = table.concat(names, ", "), tip = tip,
@@ -317,7 +323,7 @@ local function otherViewRows(view, skills)
         tip = { "Fishing pools in " .. z.zone, string.format("A loop through %s: about %.0f pools an hour, about %s a catch.", table.concat(z.names, ", "), z.pools_h or 0, ns.Money(z.per or 0)),
           string.format("Fishing skill %d zone: you land about %d%% at your skill.", z.skill, math.floor(z.land * 100 + 0.5)),
           ns.TravelTip and ns.TravelTip(z.map, (z.pool.waypoints or {})[1] and z.pool.waypoints[1][1], (z.pool.waypoints or {})[1] and z.pool.waypoints[1][2]) or "",
-          "|cffaaaaaaAn estimate (how many pools are up isn't published). Click: start the loop as a quest.|r" },
+          "|cffaaaaaaAn estimate (how many pools are up isn't published).|r", actions = { click = "start the loop as a quest" } },
         onClick = function() ns.Accept(ns.PoolQuest(z)) end,
       }
     end
@@ -329,6 +335,7 @@ end
 local function refresh(page)
   page.who:Update()
   page.view:Update()
+  page:Layout(ns.PageWidth(page))
   if not ns.HasData() or not ns.Data().gather then
     page.skills:SetText("No gathering data from the app yet.")
     page.here:SetText("In the app: Setup -> In-game addon -> Install addon, then type /reload here.")
@@ -371,13 +378,15 @@ local function refresh(page)
     for k = 1, math.min(3, #z.nodes) do names[k] = colored(z.nodes[k].name, z.nodes[k].color) end
     local tip = routeTip(z)
     tip[#tip + 1] = "|cffaaaaaaOrange: always gives a skill point. Yellow: usually. Green: sometimes. Grey: never.|r"
-    tip[#tip + 1] = "|cffaaaaaaClick: start this route as a quest with waypoints.|r"
+    ns.TipFooter(tip, { click = "start this route as a quest (with waypoints)", ctrl = z.route and z.route.mail and "pin the nearest mailbox" or nil })
     rows[#rows + 1] = {
+      icon = "gather",
       left = (z.map == map and "|cff40ff40You are here: |r" or "") .. z.name .. ns.ZoneFlagText(z.map),
       right = z.route and ("|cff40ff40" .. ns.Money(z.route.gold_h) .. "/h|r") or ns.Money(z.avg),
       badge = z.route and "" or "per node",
       sub = table.concat(names, ", "),
       tip = tip,
+      more = z.route and z.route.mail and { { "Pin the nearest mailbox", function() ns.PinMailbox(z.route.mail) end } } or nil,
       onClick = function()
         if IsControlKeyDown and IsControlKeyDown() and z.route and z.route.mail then ns.PinMailbox(z.route.mail)
         elseif ns.Accept then ns.Accept(ns.RouteQuest(z)) end
@@ -389,7 +398,7 @@ end
 
 -- nodes you really gathered (where, and which kind): the app trusts those spots more
 ns.On("LOOT_OPENED", function()
-  if not GetLootSourceInfo or not ns.db then return end
+  if not GetLootSourceInfo or not ns.db or not ns.FeatureOn("recordNodes") then return end
   local ok, guid = pcall(GetLootSourceInfo, 1)
   guid = ok and ns.Plain(guid) or nil
   if type(guid) ~= "string" then return end

@@ -45,7 +45,9 @@ local function setWaypoint(task, i)
   local w = task.waypoints and task.waypoints[i]
   if not w or not task.map then return end
   pinned[task.id] = nil
-  if TomTom and TomTom.AddWaypoint then
+  if not ns.FeatureOn("pins") then
+    -- (map pins are off: the line to follow still leads there)
+  elseif TomTom and TomTom.AddWaypoint and ns.FeatureOn("tomtom") then
     pcall(TomTom.AddWaypoint, TomTom, task.map, w[1] / 1000, w[2] / 1000, { title = task.title .. " (" .. i .. ")" })
   elseif C_Map and C_Map.SetUserWaypoint and UiMapPoint then
     local ok = pcall(C_Map.SetUserWaypoint, UiMapPoint.CreateFromCoordinates(task.map, w[1] / 1000, w[2] / 1000))
@@ -246,11 +248,11 @@ local function arrived(id, q)
       wp[id], nxt[1] / 10, nxt[2] / 10)
   end
   if off then msg = msg .. " |cffff9933" .. find .. " is off: turn it on in your minimap's tracking menu.|r" end
-  ns.Print(msg)
-  if UIErrorsFrame and UIErrorsFrame.AddMessage then
+  ns.Say("chatQuests", msg)
+  if UIErrorsFrame and UIErrorsFrame.AddMessage and ns.FeatureOn("chatQuests") then
     UIErrorsFrame:AddMessage(string.format("Stop %d reached: look around for %s", i, here and here[4] or "nodes"), 0.25, 1, 0.25)
   end
-  if PlaySound and SOUNDKIT and SOUNDKIT.MAP_PING then pcall(PlaySound, SOUNDKIT.MAP_PING) end
+  if PlaySound and SOUNDKIT and SOUNDKIT.MAP_PING and ns.FeatureOn("sounds") then pcall(PlaySound, SOUNDKIT.MAP_PING) end
   setWaypoint(q.task, wp[id])
   ns.UpdateTracker()
 end
@@ -267,13 +269,13 @@ function ns.SkipUnreachableStop(id)
     q.visited = q.visited or {}
     q.visited[i] = time() + 3600
     wp[id] = (bestSpot(q, i))
-    ns.Print("That spot can't be reached on foot from where you are (it's up a cliff or across a bridge): going to the next best one.")
+    ns.Say("chatQuests", "That spot can't be reached on foot from where you are (it's up a cliff or across a bridge): going to the next best one.")
     setWaypoint(q.task, wp[id])
     ns.UpdateTracker()
     return true
   end
   wp[id] = i % #list + 1
-  ns.Print(string.format("Stop %d can't be reached on foot from where you are (it's up a cliff or across a bridge): going to stop %d instead.", i, wp[id]))
+  ns.Say("chatQuests", string.format("Stop %d can't be reached on foot from where you are (it's up a cliff or across a bridge): going to stop %d instead.", i, wp[id]))
   setWaypoint(q.task, wp[id])
   ns.UpdateTracker()
   return true
@@ -347,7 +349,7 @@ function ns.DrawRouteDots()
     local cx, cy = place(c, x, y)
     if cx then dot(cx, cy, s, r, g, b) end
   end
-  for id, q in pairs(ns.db.quests) do
+  for id, q in pairs(ns.FeatureOn("routeDots") and ns.db.quests or {}) do
     if q.task.map then
       for _, s in ipairs(q.task.spots or {}) do mapDot(q.task.map, s[1] / 1000, s[2] / 1000, size, 1, 0.82, 0) end
       local w = q.task.waypoints and q.task.waypoints[wp[id] or 1]
@@ -382,10 +384,10 @@ function ns.Accept(task)
     wp[task.id] = task.dynamic and (bestSpot(q)) or nearestWaypoint(task)
     setWaypoint(task, wp[task.id])
   end
-  ns.Print("Quest accepted: " .. (task.title or "?"))
+  ns.Say("chatQuests", "Quest accepted: " .. (task.title or "?"))
   if task.waypoints and #task.waypoints > 0 then
     local find = findHint(task)
-    ns.Print((task.dynamic and "The map pin always leads to the nearest spot worth checking, and skips spots you've just checked or mined. "
+    ns.Say("chatQuests", (task.dynamic and "The map pin always leads to the nearest spot worth checking, and skips spots you've just checked or mined. "
         or "Follow the map pin from stop to stop. ")
       .. "Yellow dots on your world map: every spot a node can spawn here."
       .. (find and (" Turn on " .. find .. " (minimap tracking) to see the nodes that are up.") or ""))
@@ -407,11 +409,11 @@ function ns.Finish(id, abandoned)
       minutes = math.floor(minutes + 0.5), started = q.accepted, finished = time(),
     })
     while #ns.db.results > 200 do table.remove(ns.db.results, 1) end
-    ns.Print(string.format("Quest complete: %s (%s, %s%s)", q.task.title or "?", ns.Minutes(minutes),
+    ns.Say("chatQuests", string.format("Quest complete: %s (%s, %s%s)", q.task.title or "?", ns.Minutes(minutes),
       q.task.kind == "gather" and "gathered " or (q.task.kind == "farm" and "looted " or "gold change "),
       ns.Money(q.task.kind == "gather" and gathered or (q.task.kind == "farm" and (gathered + math.max(0, GetMoney() - q.money0)))
         or (GetMoney() - q.money0))))
-    if PlaySound and SOUNDKIT then pcall(PlaySound, SOUNDKIT.IG_QUEST_LIST_COMPLETE) end
+    if PlaySound and SOUNDKIT and ns.FeatureOn("sounds") then pcall(PlaySound, SOUNDKIT.IG_QUEST_LIST_COMPLETE) end
   end
   ns.db.quests[id] = nil
   wp[id] = nil
@@ -468,14 +470,28 @@ local function stepLine(q, i)
   local color = p >= 1 and "|cff40ff40" or "|cffffffff"
   local suffix = ""
   if p < 1 then
-    if prog then suffix = "  |cffaaaaaa" .. prog .. "|r"
-    elseif MANUAL[st["do"]] then suffix = "  |cffaaaaaa(click when done)|r" end
+    if prog then suffix = "  |cffaaaaaa" .. prog .. "|r" end
   end
   return color .. "- " .. what .. "|r" .. suffix, p, what
 end
 
+local function finishDone()
+  if not ns.FeatureOn("autoFinish") then return end
+  for id, q in pairs(ns.db.quests) do
+    local n = #(q.task.steps or {})
+    if n > 0 and ns.StepProgress(q, n, ns.Count) >= 1 and ns.QuestDone(q, ns.Count) then
+      C_Timer.After(0.5, function() if ns.db.quests[id] then ns.Finish(id) end end)
+    end
+  end
+end
+
 function ns.UpdateTracker()
   if not ns.db then return end
+  finishDone()
+  if not ns.FeatureOn("tracker") then
+    if tracker then tracker:Hide() end
+    return
+  end
   if not tracker then
     tracker = ns.Panel("WoWGoldFinderTracker", UIParent, 320, 60, nil)
     tracker:SetPoint("RIGHT", UIParent, "RIGHT", -60, 120)
@@ -485,7 +501,14 @@ function ns.UpdateTracker()
     tracker.head:SetPoint("TOPLEFT", 10, -7)
     tracker.head:SetPoint("TOPRIGHT", -10, -7)
     tracker.head:SetJustifyH("LEFT")
-    tracker.head:SetText("|cffffd700Gold Finder quests|r  |cff888888(drag to move)|r")
+    tracker.head:SetText("|cffffd700Gold Finder quests|r")
+    tracker:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+      GameTooltip:SetText("Gold Finder quests", 1, 0.82, 0)
+      GameTooltip:AddLine("Drag to move. Hover a line for what a click does.", 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    tracker:SetScript("OnLeave", function() GameTooltip:Hide() end)
     tracker.lines = {}
   end
   local n, y = 0, -22
@@ -510,7 +533,7 @@ function ns.UpdateTracker()
     head:SetPoint("TOPRIGHT", -10, y)
     head.text:SetText(q.task.title or "?")
     head:SetScript("OnClick", function(_, button)
-      if button == "RightButton" then ns.Finish(id, true) ns.Print("Quest abandoned.") else ns.Toggle("quests") end
+      if button == "RightButton" then ns.Finish(id, true) ns.Say("chatQuests", "Quest abandoned.") else ns.Toggle("quests") end
     end)
     head:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_LEFT")
@@ -557,9 +580,6 @@ function ns.UpdateTracker()
       end)
       l:Show()
       y = y - 14
-      if p >= 1 and i == #q.task.steps and ns.QuestDone(q, ns.Count) then
-        C_Timer.After(0.5, function() if ns.db.quests[id] then ns.Finish(id) end end)
-      end
     end
     if q.task.waypoints and #q.task.waypoints > 0 then
       n = n + 1
@@ -580,9 +600,9 @@ function ns.UpdateTracker()
       l:SetPoint("TOPRIGHT", -10, y)
       if q.task.dynamic then
         local d = distanceTo(q, i)
-        l.text:SetText(string.format("  Next: %s spot%s (click to skip)", w[4] or "node", d and string.format(", %d yards", d) or ""))
+        l.text:SetText(string.format("  Next: %s spot%s", w[4] or "node", d and string.format(", %d yards", d) or ""))
       else
-        l.text:SetText(string.format("  Stop %d of %d at %.0f, %.0f%s (click to skip)", i, #q.task.waypoints, w[1] / 10, w[2] / 10,
+        l.text:SetText(string.format("  Stop %d of %d at %.0f, %.0f%s", i, #q.task.waypoints, w[1] / 10, w[2] / 10,
           w[3] and (": " .. stopText(w)) or ""))
       end
       l:SetScript("OnEnter", function(self)
@@ -635,8 +655,9 @@ ns.On("WGF_READY", function()
           setWaypoint(q.task, wp[id])
         end
         -- gathering: wandered off (mining what your minimap showed)? if a clearly better spot is
-        -- now closer, lead there instead
-        if q.task.dynamic and time() - (q.rechecked or 0) >= 6 then
+        -- now closer, lead there instead (both moves are the "next stop by itself" switch)
+        local auto = ns.FeatureOn("autoAdvance")
+        if auto and q.task.dynamic and time() - (q.rechecked or 0) >= 6 then
           q.rechecked = time()
           local k, score = bestSpot(q)
           local now = spotScore(q, wp[id])
@@ -652,7 +673,7 @@ ns.On("WGF_READY", function()
           local x, y = ns.XY(pos)
           -- arrived, or Blizzard cleared the pin because you got there first
           local cleared = pinned[id] and C_Map.HasUserWaypoint and not C_Map.HasUserWaypoint()
-          if x and (closeTo(map, w, x, y) or (cleared and closeTo(map, w, x, y, 3))) then
+          if auto and x and (closeTo(map, w, x, y) or (cleared and closeTo(map, w, x, y, 3))) then
             arrived(id, q)
           end
         end
@@ -678,116 +699,174 @@ end)
 ns.On("PLAYER_MONEY", function() ns.UpdateTracker() end)
 
 -------------------------------------------------------------------------------
--- the quest board
+-- the quest board (the Plan tab)
 -------------------------------------------------------------------------------
 local RANK_HELP = {
   gold = "the most profit for every gold you put in, per day it's tied up",
   hour = "the most profit for every hour you play (gathering counts)",
   quick = "the most gold actually back in your bags within a day",
 }
+local RANK_NAME = { gold = "Return on gold", hour = "Profit per hour", quick = "Quickest gold" }
+function ns.PlanMode() return ns.db.settings.mode or "gold" end
+
+-- what the summary's hover says: the totals, the choices behind them, your quest and paper record
+local function summaryLines(page)
+  local t = page.totals
+  local lines = { "Your plan" }
+  if t and t.profit > 0 then
+    lines[#lines + 1] = string.format("Spend %s (%s of it deposits, back when things sell), make about %s.", ns.Money(t.cost + (t.deposits or 0)),
+      ns.Money(t.deposits or 0), ns.Money(t.profit))
+    lines[#lines + 1] = string.format("Profit within a day: %s. Play time: %s. Left over: %s.", ns.Money(t.ev24 or 0), ns.Minutes(t.play), ns.Money(t.left or 0))
+    if (t.promised or 0) > t.profit + 0.5 then lines[#lines + 1] = "If it all sells: +" .. ns.Money(t.promised) .. "." end
+    if (t.slowest or 0) > 0 then lines[#lines + 1] = "All sold within " .. ns.Hours(t.slowest) .. "." end
+  end
+  local c = page.choices
+  if c then
+    lines[#lines + 1] = " "
+    lines[#lines + 1] = string.format("Ranked by %s: %s.", RANK_NAME[c.mode] or c.mode, RANK_HELP[c.mode] or "")
+    lines[#lines + 1] = "Planning for " .. c.who .. ". " .. c.unproven .. "."
+    lines[#lines + 1] = c.spend .. "."
+  end
+  local rec = ns.QuestRecord(ns.db.results)
+  local parts = {}
+  for k, x in pairs(rec) do
+    parts[#parts + 1] = string.format("%d %s (%d%% of the estimate)", x.n, k, x.est > 0 and math.floor(x.actual / x.est * 100 + 0.5) or 0)
+  end
+  table.sort(parts)
+  if #parts > 0 then
+    lines[#lines + 1] = " "
+    lines[#lines + 1] = "Your quests so far: " .. table.concat(parts, ", ") .. "."
+    lines[#lines + 1] = "After 3 of a kind, the app's estimates follow how yours actually went."
+  end
+  local paper = ns.PaperText((ns.Data() or {}).paper)
+  if paper then
+    lines[#lines + 1] = " "
+    lines[#lines + 1] = paper
+  end
+  return lines
+end
 
 local function build(page)
-  page.summary = ns.OneLine(ns.Text(page, "GameFontHighlight"))
-  page.summary:SetPoint("TOPLEFT", 2, -2)
-  page.summary:SetPoint("TOPRIGHT", -2, -2)
-  page.summaryHover = ns.HoverTip(page.summary, function()
-    local t = page.totals
-    local lines = { "Your plan" }
-    if t and t.profit > 0 then
-      lines[#lines + 1] = string.format("Spend %s (%s of it deposits, back when things sell), make about %s.", ns.Money(t.cost + (t.deposits or 0)),
-        ns.Money(t.deposits or 0), ns.Money(t.profit))
-      lines[#lines + 1] = string.format("Profit within a day: %s. Play time: %s. Left over: %s.", ns.Money(t.ev24 or 0), ns.Minutes(t.play), ns.Money(t.left or 0))
-    end
-    local rec = ns.QuestRecord(ns.db.results)
-    local parts = {}
-    for k, x in pairs(rec) do
-      parts[#parts + 1] = string.format("%d %s (%d%% of the estimate)", x.n, k, x.est > 0 and math.floor(x.actual / x.est * 100 + 0.5) or 0)
-    end
-    table.sort(parts)
-    if #parts > 0 then
-      lines[#lines + 1] = " "
-      lines[#lines + 1] = "Your quests so far: " .. table.concat(parts, ", ") .. "."
-      lines[#lines + 1] = "After 3 of a kind, the app's estimates follow how yours actually went."
-    end
-    return lines
-  end)
-  page.detail = ns.OneLine(ns.Text(page, "GameFontDisableSmall"))
-  page.detail:SetPoint("TOPLEFT", 2, -20)
-  page.detail:SetPoint("TOPRIGHT", -2, -20)
-  page.rank = ns.Choice(page, "Pick by:", {
-    { value = "gold", label = "Return on gold", tip = "Fill your gold with the tasks that give " .. RANK_HELP.gold .. "." },
-    { value = "hour", label = "Profit per hour", tip = "Fill your gold with the tasks that give " .. RANK_HELP.hour .. "." },
-    { value = "quick", label = "Quickest gold", tip = "Fill your gold with the tasks that give " .. RANK_HELP.quick .. "." },
-  }, function() return ns.db.settings.mode or "hour" end,
-     function(v) ns.db.settings.mode = v ns.RefreshOpen() end, 128)
-  page.rank:SetPoint("TOPLEFT", 2, -40)
+  -- row 1: which list (no caption); row 2: Rank by, Plan for, Include unproven (they wrap when narrow)
+  page.section = ns.Choice(page, nil, {
+    { value = "plan", label = "Plan", tip = "The tasks picked for your gold, best first." },
+    { value = "left", label = "Left out", tip = "Tasks the plan considered but left out, and why." },
+    { value = "gone", label = "Gone", tip = "Tasks whose cheap listings are gone (checked live at the auction house)." },
+  }, function() return ns.db.settings.planView or "plan" end,
+     function(v) ns.db.settings.planView = v ns.RefreshOpen() end)
+  page.rank = ns.Choice(page, "Rank by:", {
+    { value = "gold", label = RANK_NAME.gold, tip = "Fill your gold with the tasks that give " .. RANK_HELP.gold .. "." },
+    { value = "hour", label = RANK_NAME.hour, tip = "Fill your gold with the tasks that give " .. RANK_HELP.hour .. "." },
+    { value = "quick", label = RANK_NAME.quick, tip = "Fill your gold with the tasks that give " .. RANK_HELP.quick .. "." },
+  }, ns.PlanMode,
+     function(v) ns.db.settings.mode = v ns.db.settings.modeChosen = true ns.RefreshOpen() end)
   page.who = ns.Choice(page, "Plan for:", {
     { value = false, label = "Just me", tip = "Only tasks you can do with your own professions." },
     { value = true, label = "My party", tip = "Also tasks that need your party members' professions." },
   }, function() return ns.db.settings.party and true or false end,
-     function(v) ns.db.settings.party = v ns.RefreshOpen() end, 92)
-  page.who:SetPoint("TOPLEFT", 2, -66)
-  page.show = ns.Choice(page, "Show:", {
-    { value = false, label = "Proven only", tip = "Only tasks backed by real sales on your auction house." },
-    { value = true, label = "+ unproven", tip = "Also tasks priced from what sellers ask. Riskier: nobody may buy at that price." },
-  }, function() return ns.db.settings.unproven and true or false end,
-     function(v) ns.db.settings.unproven = v ns.RefreshOpen() end, 98)
-  page.show:SetPoint("TOPLEFT", page.who, "TOPRIGHT", 24, 0)
-  page.sort = ns.Choice(page, "Sort by:", {
-    { value = "profit", label = "Profit", tip = "Biggest expected profit first." },
-    { value = "hour", label = "Per hour", tip = "Most profit for the time it takes first." },
-    { value = "cost", label = "Cheapest", tip = "Least gold needed first." },
-    { value = "soon", label = "Sells soonest", tip = "Gold back in your bags soonest first." },
+     function(v) ns.db.settings.party = v ns.RefreshOpen() end)
+  page.show = ns.ToggleButton(page, "Include unproven", function() return ns.db.settings.unproven end,
+    function(v) ns.db.settings.unproven = v and true or false ns.RefreshOpen() end,
+    "Also tasks priced from what sellers ask. Riskier: nobody may buy at that price.")
+  -- the list's sort (row 1, right); under the toolbar the summary (hover: the totals and the choices
+  -- behind them) and the status line, each taking a second line when it doesn't fit
+  page.sort = ns.Cycle(page, "Sort:", {
+    { value = "profit", label = "Profit" },
+    { value = "hour", label = "Per hour" },
+    { value = "cost", label = "Cheapest" },
+    { value = "soon", label = "Sells soonest" },
   }, function() return ns.db.settings.sort or "profit" end,
-     function(v) ns.db.settings.sort = v ns.RefreshOpen() end, 100)
-  page.sort:SetPoint("TOPLEFT", 2, -92)
+     function(v) ns.db.settings.sort = v ns.RefreshOpen() end)
+  page.toolbar = ns.Toolbar(page, 0)
+  page.toolbar:Add(page.section)
+  page.toolbar:Add(page.sort, { right = true })
+  page.toolbar:Add(page.rank, { newLine = true })
+  page.toolbar:Add(page.who)
+  page.toolbar:Add(page.show)
+  page.summary = ns.Wrap(ns.Text(page, "GameFontHighlight"))
+  page.summaryHover = ns.HoverTip(page.summary, function() return summaryLines(page) end)
+  -- the status line: only the live check (or that the prices are old)
+  page.status = ns.Wrap(ns.Text(page, "GameFontDisableSmall"))
   page.list = ns.List(page, 38)
-  page.list:SetPoint("TOPLEFT", 0, -120)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
-  page.hint = ns.Hint(page, "Click a task to start it as a quest (it appears in your tracker). Shift-click: post it to party chat.")
+  page.hint = ns.Hint(page, "Click a task for details. Shift-click: post to party.",
+    { "A task's details have its steps and a button to start it as a quest (it shows in your tracker)." })
+  function page:Layout(w)
+    ns.Stack(self, self.toolbar:Layout(w), { self.summary, self.status }, self.list)
+  end
 end
 
 local function taskTip(t, who, active)
   local lines = { t.title or "?" }
   lines[#lines + 1] = string.format("|cff40ff40Expected profit: +%s|r%s%s", ns.Money(ns.Expected(t)), ns.IfAllSells(t),
-    t.verified and "" or "  |cffff9933(unproven: priced from asking prices)|r")
+    t.verified and "" or ("  " .. ns.Tone("caution", "(unproven: priced from asking prices)")))
   if (t.cost or 0) > 0 then
     lines[#lines + 1] = "Costs: " .. ns.Money(t.cost) .. ((t.dep or 0) > 0 and ("  + " .. ns.Money(t.dep) .. " deposit (back when it sells)") or "")
   end
   lines[#lines + 1] = string.format("Takes about %s to do; sold %s", ns.Minutes(t.play), t.sell_h and t.sell_h <= 0 and "instantly" or "within " .. ns.Hours(t.sell_h))
   if t.fill and t.fill < 0.95 then
-    lines[#lines + 1] = string.format("|cffff9933About %d%% chance the cheap listings are still there|r", t.fill * 100)
+    lines[#lines + 1] = ns.Tone("caution", string.format("About %d%% chance the cheap listings are still there", t.fill * 100))
   end
   if t.st and t.st < 0.95 then
-    lines[#lines + 1] = string.format("|cffaaaaaaAbout %d%% likely sells within 2 days (listings ahead of yours, bursty sales).|r", math.floor(t.st * 100 + 0.5))
+    lines[#lines + 1] = ns.Tone("neutral", string.format("About %d%% likely sells within 2 days (listings ahead of yours, bursty sales).", math.floor(t.st * 100 + 0.5)))
   end
   if t.cal and t.cal ~= 1 then
-    lines[#lines + 1] = string.format("|cffaaaaaaEstimate x%.2f: how your past quests of this kind went.|r", t.cal)
+    lines[#lines + 1] = ns.Tone("neutral", string.format("Estimate x%.2f: how your past quests of this kind went.", t.cal))
   end
   if #who > 0 then lines[#lines + 1] = "Who: " .. table.concat(who, ", ") end
   lines[#lines + 1] = " "
   lines[#lines + 1] = "Steps:"
   for i, st in ipairs(t.steps or {}) do lines[#lines + 1] = i .. ". " .. ns.StepText(st, t) end
   lines[#lines + 1] = " "
-  lines[#lines + 1] = active and "|cff40ff40You're on this quest (see your tracker).|r"
-    or "|cffaaaaaaClick: start this as a quest.  Shift-click: post it to party chat.|r"
+  if active then
+    lines[#lines + 1] = ns.Tone("pos", "You're on this quest (see your tracker).")
+    ns.TipFooter(lines, { shift = "post it to party chat" })
+  else
+    ns.TipFooter(lines, { click = "start this as a quest", shift = "post it to party chat" })
+  end
   return lines
 end
 
 ns.TaskTip = taskTip
+
+-- the status line: the live check only (STATES.md: scanning = waiting, checked = live, old = info)
+local function statusText(livecount, gone)
+  local running, left = false, 0
+  if ns.LiveBusy then running, left = ns.LiveBusy() end
+  local fstate, fpct
+  if ns.FullScanState then fstate, fpct = ns.FullScanState() end
+  local atAH = ns.AtAH and ns.AtAH()
+  if fstate == "waiting" then
+    return ns.Tone("caution", "Asking the auction house for a full scan...")
+  elseif fstate == "reading" then
+    return ns.Tone("caution", string.format("Scanning the whole auction house... %d%%", fpct or 0))
+  elseif running then
+    return ns.Tone("caution", string.format("Checking live prices... (%d to go)", left))
+  elseif livecount > 0 or gone > 0 then
+    return ns.Tone("pos", string.format("Checked live just now: %d still there, %d gone.", livecount, gone))
+  elseif (ns.DataAgeHours() or 0) > 1.1 and not atAH then
+    return ns.Tone("info", "Prices are over an hour old: Reload prices loads the app's newest.")
+  elseif not atAH then
+    return ns.Tone("neutral", "Prices can change fast: at an auction house, Scan checks them live.")
+  end
+  return ns.Tone("neutral", "At the auction house: Scan checks these tasks live.")
+end
+ns.PlanStatusText = statusText
 
 local function refresh(page)
   page.rank:Update()
   page.who:Update()
   page.show:Update()
   page.sort:Update()
+  page.section:Update()
+  page:Layout(ns.PageWidth(page))
   if not ns.HasData() then
     page.summary:SetText("No data from the WoW Gold Finder app yet.")
-    page.detail:SetText("In the app: Setup -> In-game addon -> Install addon, then type /reload here.")
+    page.status:SetText("In the app: Setup -> In-game addon -> Install addon, then type /reload here.")
     page.list:Set({}, "Once the app has sent its data, the best gold-making tasks for you appear here.")
     return
   end
-  local mode = ns.db.settings.mode or "hour"
+  local mode = ns.PlanMode()
   local party = ns.db.settings.party and true or false
   local members = party and ns.PartyMembers() or { { name = UnitName("player"), skills = select(2, ns.Professions()), me = true } }
   local skills, who = ns.PartySkills(members)
@@ -815,43 +894,72 @@ local function refresh(page)
   })
   page.totals = totals
   if #chosen > 0 then
-    local all = (totals.promised or 0) > totals.profit + 0.5 and (", +" .. ns.Money(totals.promised) .. " if it all sells") or ""
-    page.summary:SetText(string.format("Spend %s now, make about |cff40ff40+%s|r (%s within a day%s) in %s of play%s; %s left over",
-      ns.Money(totals.cost + (totals.deposits or 0)), ns.Money(totals.profit), ns.Money(totals.ev24 or 0), all, ns.Minutes(totals.play),
-      totals.slowest > 0 and (", all sold within " .. ns.Hours(totals.slowest)) or "", ns.Money(totals.left or 0)))
+    -- the glance; within a day, if it all sells, how soon and what's left over are in the hover
+    page.summary:SetText(string.format("Spend %s now, make about |cff40ff40+%s|r in %s of play",
+      ns.Money(totals.cost + (totals.deposits or 0)), ns.Money(totals.profit), ns.Minutes(totals.play)))
   else
     page.summary:SetText("Nothing worth doing right now with these choices.")
   end
-  local running, left = false, 0
-  if ns.LiveBusy then running, left = ns.LiveBusy() end
-  local status = ""
-  local fstate, fpct
-  if ns.FullScanState then fstate, fpct = ns.FullScanState() end
-  if fstate == "waiting" then
-    status = "|cffffd700Asking the auction house for a full scan...|r  "
-  elseif fstate == "reading" then
-    status = string.format("|cffffd700Scanning the whole auction house... %d%%|r  ", fpct or 0)
-  elseif running then
-    status = string.format("|cffffd700Checking live prices... (%d to go)|r  ", left)
-  elseif livecount > 0 or #gone > 0 then
-    status = string.format("|cff40ff40Checked live just now: %d still there, %d gone.|r  ", livecount, #gone)
-  elseif (ns.DataAgeHours() or 0) > 1.1 and not (ns.AtAH and ns.AtAH()) then
-    status = "|cffff9933Newer prices are ready: click Refresh.|r  "
-  elseif not (ns.AtAH and ns.AtAH()) then
-    status = "|cffaaaaaaPrices can change fast: at an auction house, Refresh checks them live.|r  "
-  end
+  page.status:SetText(statusText(livecount, #gone))
   local budget = ns.Budget and ns.Budget() or GetMoney()
-  local spend = budget < GetMoney() and string.format("Spending up to %s of your %s (Settings)", ns.Money(budget), ns.Money(GetMoney()))
-    or ("Gold in your bags: " .. ns.Money(GetMoney()))
-  local paper = ns.PaperText((ns.Data() or {}).paper)
-  page.detail:SetText(status .. string.format("Picked for %s. Planning for %s. %s. %s.",
-    RANK_HELP[mode], party and string.format("your party (%d)", #members) or "just you",
-    ns.db.settings.unproven and "Including unproven tasks" or "Proven tasks only", spend) .. (paper and ("  " .. paper) or ""))
-  -- the list order (which tasks were picked doesn't change)
+  page.choices = {
+    mode = mode,
+    who = party and string.format("your party (%d)", #members) or "just you",
+    unproven = ns.db.settings.unproven and "Including unproven tasks" or "Proven tasks only",
+    spend = budget < GetMoney() and string.format("Spending up to %s of your %s (Settings)", ns.Money(budget), ns.Money(GetMoney()))
+      or ("Gold in your bags: " .. ns.Money(GetMoney())),
+  }
+  local skipped = totals.skipped or {}
+  page.counts = { plan = #chosen, left = #skipped, gone = #gone }
+  page.section:SetLabel("plan", string.format("Plan (%d)", #chosen))
+  page.section:SetLabel("left", string.format("Left out (%d)", #skipped))
+  page.section:SetLabel("gone", string.format("Gone (%d)", #gone))
+  page:Layout(ns.PageWidth(page))
+  local view = ns.db.settings.planView or "plan"
+  local rows = {}
+  if view == "left" then
+    -- what the plan left out, and why
+    for _, sk in ipairs(skipped) do
+      local t = sk.task
+      rows[#rows + 1] = {
+        icon = "quest",
+        left = t.title or "?",
+        right = ns.Tone("neutral", "+" .. ns.Money(ns.Expected(t), true)),
+        badge = ns.Badge("later", "left out"),
+        sub = "left out: " .. sk.why,
+        color = { 0.75, 0.75, 0.75 },
+        tip = taskTip(t, {}, ns.db.quests[t.id]), share = t,
+        onClick = function()
+          if IsShiftKeyDown() then ns.ShareQuest(t) elseif not ns.db.quests[t.id] then ns.Accept(t) end
+        end,
+      }
+    end
+    page.list:Set(rows, { tone = "neutral", title = "Nothing was left out.",
+      body = "Every task that fits your choices is in the plan." })
+    return
+  elseif view == "gone" then
+    for _, g in ipairs(gone) do
+      local need = string.format("cheapest now %s, the task needed %s or less",
+        g.why.cheapest and ns.Money(g.why.cheapest) or "none listed", ns.Money(g.why.limit))
+      rows[#rows + 1] = {
+        icon = "quest",
+        left = g.task.title or "?",
+        right = ns.Badge("gone"),
+        sub = need,
+        color = { 0.6, 0.6, 0.6 },
+        tip = { g.task.title or "?", "Checked live: the cheap listings this task needed are gone.",
+                string.format("Cheapest now: %s. The task needed %s or less.",
+                  g.why.cheapest and ns.Money(g.why.cheapest) or "none listed", ns.Money(g.why.limit)) },
+      }
+    end
+    page.list:Set(rows, { tone = "neutral", title = "Nothing gone.",
+      body = (ns.AtAH and ns.AtAH()) and "Scan checks the plan's listings live." or "At an auction house, Scan checks whether the plan's cheap listings are still there." })
+    return
+  end
+  -- the plan, in the list order you picked (which tasks were picked doesn't change)
   local order = {}
   for i, t in ipairs(chosen) do order[i] = t end
   table.sort(order, ns.TaskSorter(ns.db.settings.sort or "profit"))
-  local rows = {}
   for _, t in ipairs(order) do
     local active = ns.db.quests[t.id]
     local by = {}
@@ -862,43 +970,21 @@ local function refresh(page)
     sub[#sub + 1] = (t.sell_h and t.sell_h <= 0) and "sells instantly" or ("sells within " .. ns.Hours(t.sell_h))
     if party and #by > 0 then sub[#sub + 1] = table.concat(by, ", ") end
     rows[#rows + 1] = {
+      icon = "quest",
       left = t.title or "?",
-      right = "|cff40ff40+" .. ns.Money(ns.Expected(t)) .. "|r",
-      badge = active and "|cff40ff40on it|r" or (not t.verified and "|cffff9933unproven|r" or nil),
+      right = ns.TaskNumber(t, ns.db.settings.sort or "profit"),
+      badge = active and ns.Badge("active") or (not t.verified and ns.Badge("unproven") or nil),
       sub = table.concat(sub, "  -  "),
       color = active and { 0.6, 0.9, 0.6 } or nil,
-      tip = taskTip(t, by, active),
+      tip = taskTip(t, by, active), share = t,
       onClick = function()
         if IsShiftKeyDown() then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
       end,
     }
   end
-  -- also considered: what the plan left out, and why
-  for i = 1, math.min(5, #(totals.skipped or {})) do
-    local sk = totals.skipped[i]
-    rows[#rows + 1] = {
-      left = "|cff888888" .. (sk.task.title or "?") .. "|r",
-      right = "|cff888888+" .. ns.Money(ns.Expected(sk.task)) .. "|r",
-      badge = "|cff888888not picked|r",
-      sub = "|cff888888also considered: " .. sk.why .. "|r",
-      tip = taskTip(sk.task, {}, false),
-      onClick = function() if not ns.db.quests[sk.task.id] then ns.Accept(sk.task) end end,
-    }
-  end
-  for i = 1, math.min(5, #gone) do
-    local g = gone[i]
-    rows[#rows + 1] = {
-      left = "|cff888888" .. (g.task.title or "?") .. "|r",
-      right = "|cffff6060gone|r",
-      sub = string.format("|cff888888cheapest now %s, the task needed %s or less|r",
-        g.why.cheapest and ns.Money(g.why.cheapest) or "none listed", ns.Money(g.why.limit)),
-      tip = { g.task.title or "?", "Checked live: the cheap listings this task needed are gone.",
-              string.format("Cheapest now: %s. The task needed %s or less.",
-                g.why.cheapest and ns.Money(g.why.cheapest) or "none listed", ns.Money(g.why.limit)) },
-    }
-  end
-  page.list:Set(rows, ns.db.settings.unproven and "Nothing fits right now. Try another ranking, or check back after the next auction snapshot."
-    or "No proven tasks fit right now. Try another ranking, \"+ unproven\", or check back after the next auction snapshot.")
+  page.list:Set(rows, ns.db.settings.unproven
+    and { title = "Nothing fits right now.", body = "Try another ranking, or check back after the next auction snapshot." }
+    or { title = "No proven tasks fit right now.", body = "Try another ranking, \"Include unproven\", or check back after the next auction snapshot." })
 end
 
-ns.AddTab("quests", "Quests", build, refresh, 1)
+ns.AddTab("quests", "Plan", build, refresh, 1)

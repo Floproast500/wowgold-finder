@@ -428,6 +428,21 @@ function ns.TaskSorter(by)
   end
 end
 
+-- the one number a task's row shows: the one its list is sorted by
+function ns.TaskNumber(t, by)
+  local profit = ns.Expected(t)
+  if by == "hour" then return "|cff40ff40+" .. ns.Money(profit * 60 / math.max(t.play or 5, 1)) .. "/h|r" end
+  if by == "cost" then
+    local c = (t.cost or 0) + (t.dep or 0)
+    return c > 0 and ns.Money(c) or "free"
+  end
+  if by == "soon" then return (t.sell_h and t.sell_h <= 0) and "instant" or ns.Hours(t.sell_h) end
+  if by == "roi" and t.roi then return string.format("%d%%", math.floor(t.roi * 100 + 0.5)) end
+  if by == "rpd" and t.rpd then return string.format("%.1f%%/day", t.rpd * 100) end
+  if by == "each" and t.each then return ns.Money(t.each) .. " each" end
+  return "|cff40ff40+" .. ns.Money(profit) .. "|r"
+end
+
 -------------------------------------------------------------------------------
 -- party: who's here and what they can do
 -------------------------------------------------------------------------------
@@ -705,7 +720,7 @@ function ns.PinMailbox(mb)
   end
   ns.PinPlace(map, x, y, "Mailbox")
   local z = ((ns.Data() or {}).zinfo or {})[map]
-  ns.Print(string.format("Pinned a mailbox in %s (%.0f, %.0f)%s.", z and z.name or "this zone", x / 10, y / 10,
+  ns.Say("chatPins", string.format("Pinned a mailbox in %s (%.0f, %.0f)%s.", z and z.name or "this zone", x / 10, y / 10,
     yards and string.format(", about %d yards from %s as the crow flies", yards, mb and "the loop" or "you") or ""))
   return true
 end
@@ -907,6 +922,7 @@ end
 
 -- "Getting there: about 12 min - fly Orgrimmar -> Crossroads (an estimate)", or nil
 function ns.TravelTip(map, x, y)
+  if not ns.FeatureOn("travelTips") then return nil end
   local plan = ns.TravelFromHere(map, x or 500, y or 500)
   if not plan then return nil end
   local via = ns.TravelVia(plan)

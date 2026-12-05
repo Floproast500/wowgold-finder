@@ -1408,6 +1408,9 @@ def _char_for(saved, p):
     return key, chars[key]
 
 
+ROSTER_RETRY = 6 * 3600  # a party member the app couldn't find is looked up again after this
+
+
 def import_saved(app, user="local", force=False):
     """Apply what the addon saved (if the file changed): skills, level, zone, gold, materials,
     party, item names and quest results. Returns a summary or None if nothing new."""
@@ -1485,16 +1488,27 @@ def import_saved(app, user="local", force=False):
     if isinstance(c, dict):
         p = app.profile(user)
         have = {(m["name"].lower(), m["surname"].lower()) for m in p["party"]}
-        for m in (c.get("party") or [])[:4]:
+        # a whole raid (up to PARTY_MAX others); only names the app doesn't know yet, and a name that
+        # wasn't found is tried again after ROSTER_RETRY (a raid of strangers would slow every import)
+        now = int(time.time())
+        tried = {k: t for k, t in (app.db.kv_get("party_roster_tried") or {}).items()
+                 if isinstance(t, (int, float)) and now - t < ROSTER_RETRY}
+        missed = False
+        for m in (c.get("party") or [])[:config.PARTY_MAX]:
             if not isinstance(m, dict) or not m.get("name") or not m.get("surname"):
                 continue
-            if (str(m["name"]).lower(), str(m["surname"]).lower()) in have:
+            key = (str(m["name"]).lower(), str(m["surname"]).lower())
+            if key in have or " ".join(key) in tried:
                 continue
             try:
                 app.add_party_member(user, str(m["name"]), str(m["surname"]))
                 added.append(m["name"])
+                have.add(key)
             except Exception:  # noqa: BLE001 - not found / API down: the Party card lets you retry
-                continue
+                tried[" ".join(key)] = now
+                missed = True
+        if missed or tried != (app.db.kv_get("party_roster_tried") or {}):
+            app.db.kv_set("party_roster_tried", tried)
     summary["party_added"] = added
     names = saved.get("names") or {}
     named = 0

@@ -47,13 +47,31 @@ function Frame:SetShown(v) self.shown = v and true or false end
 function Frame:IsShown() return self.shown ~= false end
 function Frame:SetText(t) self.text = t end
 function Frame:GetText() return self.text end
--- sizes and anchors are remembered (and text is about 6 px a character), so layoutCheck can work out
+-- sizes and anchors are remembered (and text is measured by its font), so layoutCheck can work out
 -- where each control ends up on a page
 function Frame:SetWidth(w) self._w = w end
 function Frame:SetHeight(h) self._h = h end
 function Frame:SetSize(w, h) self._w, self._h = w, h end
-function Frame:GetWidth() return self._w or 400 end
-function Frame:GetHeight() return self._h or 300 end
+-- a region anchored by its sides is as wide (tall) as its anchors make it, like in the game
+local absBox  -- (set further down: where a region sits on the screen)
+function Frame:GetWidth()
+  local w = rawget(self, "_w")
+  if w then return w end
+  if absBox and rawget(self, "_points") and next(self._points) then
+    local ok, L, R = pcall(absBox, self)
+    if ok and R and R - L > 0 then return R - L end
+  end
+  return 400
+end
+function Frame:GetHeight()
+  local h = rawget(self, "_h")
+  if h then return h end
+  if absBox and rawget(self, "_points") and next(self._points) then
+    local ok, _, _, T, B = pcall(absBox, self)
+    if ok and T and T - B > 0 then return T - B end
+  end
+  return 300
+end
 function Frame:GetPoint() return "CENTER", nil, "CENTER", 0, 0 end
 function Frame:ClearAllPoints() self._points = {} end
 -- does `region` hang off `target`, directly or through the regions it's anchored to?
@@ -83,15 +101,62 @@ function Frame:SetAllPoints(rel)
     BOTTOMRIGHT = { rel = rel or self.parent, relPoint = "BOTTOMRIGHT", x = 0, y = 0 },
   }
 end
-local function plainText(t) return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
-function Frame:GetStringWidth() return #plainText(self.text) * 6 end
-function Frame:GetTextWidth() return #plainText(self.text) * 6 end
-function Frame:CreateFontString() return setmetatable({ kind = "fs", parent = self }, Frame) end
+-- text is measured on the wide side of the game's fonts (Friz Quadrata): about 7.5 px a character at
+-- the normal size, 6.2 small, 9.5 large, so a control that fits here fits in the game. An icon in the
+-- text (|T..|t, |A..|a) counts as two characters.
+local FONT_W = { normal = 7.5, small = 6.2, large = 9.5, huge = 12 }
+local FONT_H = { normal = 14, small = 12, large = 17, huge = 22 }
+local function fontSize(font)
+  font = tostring(font or "")
+  if font:find("Huge") then return "huge" end
+  if font:find("Large") then return "large" end
+  if font:find("Small") or font:find("Tiny") then return "small" end
+  return "normal"
+end
+local function plainText(t)
+  return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "xx"):gsub("|A.-|a", "xx"))
+end
+-- the widest line of a text, in pixels
+local function measure(t, font)
+  local w = 0
+  for line in (plainText(t) .. "\n"):gmatch("(.-)\n") do w = math.max(w, #line) end
+  return w * FONT_W[fontSize(font)]
+end
+local function addKid(parent, r)
+  if type(parent) ~= "table" then return end
+  local k = rawget(parent, "_kids")
+  if not k then k = {} rawset(parent, "_kids", k) end
+  k[#k + 1] = r
+end
+function Frame:SetText(t)
+  self.text = t
+  local fs = rawget(self, "_fs")
+  if fs then fs.text = t end
+end
+function Frame:SetFontString(fs) self._fs = fs end
+function Frame:GetFontString() return rawget(self, "_fs") end
+function Frame:SetFontObject(f) self.font = f end
+function Frame:SetJustifyH(j) self._justH = j end
+function Frame:SetWordWrap(v) self._wrap = v end
+function Frame:SetMaxLines(n) self._maxLines = n end
+function Frame:SetSpacing(s) self._spacing = s end
+function Frame:GetStringWidth() return measure(self.text, self.font) end
+function Frame:GetTextWidth()
+  local fs = rawget(self, "_fs")
+  if fs then return measure(fs.text, fs.font) end
+  return measure(self.text, self.font or "GameFontNormal")
+end
+function Frame:CreateFontString(_, _, template)
+  local fs = setmetatable({ kind = "fs", parent = self, font = template }, Frame)
+  addKid(self, fs)
+  return fs
+end
 local textures = 0
 function Frame:CreateTexture() textures = textures + 1 return setmetatable({ kind = "tex", parent = self }, Frame) end
 function Frame:CreateLine() return setmetatable({ kind = "line" }, Frame) end
 function Frame:GetFrameLevel() return 5 end
 function Frame:SetScrollChild(c) self.child = c end
+function Frame:GetParent() return self.parent end
 function Frame:IsEnabled() return self.enabled ~= false end
 function Frame:SetEnabled(v) self.enabled = v end
 function Frame:GetItem() return nil, nil end
@@ -103,6 +168,8 @@ function Frame:StopMovingOrSizing() end
 function CreateFrame(kind, name, parent, template)
   local f = setmetatable({ kind = kind, name = name, parent = parent, template = template, shown = true }, Frame)
   frames[#frames + 1] = f
+  addKid(parent, f)
+  if template == "UIPanelCloseButton" then f._w, f._h = 32, 32 end
   if name then _G[name] = f end
   if template == "UIPanelScrollFrameTemplate" then f.ScrollBar = setmetatable({}, Frame) end
   return f
@@ -318,6 +385,23 @@ local function shownRows(list)
   for _, r in ipairs(list.rows or {}) do if r.shown ~= false then n = n + 1 end end
   return n
 end
+-- a row's details (a plain click opens them) and the page they're on
+local function detailsOf(row)
+  local list = row.parent and row.parent.parent
+  local page = list and list.parent
+  return page and rawget(page, "details"), page
+end
+-- a row's click: its details open, then their first action runs (what a click did before 1.12)
+local function act(row, button)
+  row.scripts.OnClick(row, button or "LeftButton")
+  local d = detailsOf(row)
+  if not d or d.shown == false then error("a click on '" .. tostring(row.left.text) .. "' didn't open its details") end
+  local b = d.actions[1]
+  if b.shown == false then error("the details of '" .. tostring(row.left.text) .. "' have no action") end
+  b.scripts.OnClick(b, "LeftButton")
+  if d.shown ~= false then error("the details should close after their action") end
+  return d
+end
 
 step("debug", function() ns.db.debug = true end)
 fire("PLAYER_ENTERING_WORLD")
@@ -460,144 +544,6 @@ step("resizable window", function()
   f.scripts.OnSizeChanged(f)
   f.grip.scripts.OnClick(f.grip)
   if ns.db.settings.size_main then error("right-click should reset the size") end
-end)
-
--- where a region sits on a page, from the anchors and sizes the stubs recorded:
--- left, right, top, bottom with the page's top-left at 0, 0 (y is negative going down)
-local HPART = { TOPLEFT = "L", LEFT = "L", BOTTOMLEFT = "L", TOPRIGHT = "R", RIGHT = "R", BOTTOMRIGHT = "R" }
-local VPART = { TOPLEFT = "T", TOP = "T", TOPRIGHT = "T", BOTTOMLEFT = "B", BOTTOM = "B", BOTTOMRIGHT = "B" }
-local function boxer(root, W, H)
-  local function box(r)
-    if r == root then return 0, W, 0, -H end
-    local L, R, C, T, B, M
-    for point, a in pairs(r._points or {}) do
-      if not a.rel then error("anchored to nothing: " .. tostring(r.text or r.kind)) end
-      local l, rr, t, b = box(a.rel)
-      local hp, vp = HPART[a.relPoint], VPART[a.relPoint]
-      local x = (hp == "L" and l or hp == "R" and rr or (l + rr) / 2) + a.x
-      local y = (vp == "T" and t or vp == "B" and b or (t + b) / 2) + a.y
-      local mh, mv = HPART[point], VPART[point]
-      if mh == "L" then L = x elseif mh == "R" then R = x else C = x end
-      if mv == "T" then T = y elseif mv == "B" then B = y else M = y end
-    end
-    local w = r._w or (r.kind == "fs" and r:GetStringWidth()) or r:GetWidth()
-    local h = r._h or (r.kind == "fs" and 12) or r:GetHeight()
-    if not (L or R or C) or not (T or B or M) then error("not placed: " .. tostring(r.text or r.kind)) end
-    L = L or (R and R - w) or (C - w / 2)
-    R = R or L + w
-    T = T or (B and B + h) or (M + h / 2)
-    B = B or T - h
-    return L, R, T, B
-  end
-  return box
-end
-
--- the parts of a control you see: a choice's caption and buttons, a cycle's caption and button,
--- a text box and its label
-local function parts(name, c)
-  local out = {}
-  local function add(r, what) out[#out + 1] = { r, name .. (what and (" " .. what) or "") } end
-  if c.buttons then
-    add(c.caption, "caption")
-    for _, b in ipairs(c.buttons) do add(b, "[" .. tostring(b.text) .. "]") end
-  elseif c.button and c.caption then
-    add(c.caption, "caption") add(c.button, "button")
-  else
-    if c.kind == "EditBox" and c.label then add(c.label, "label") end
-    add(c)
-  end
-  return out
-end
-
-local function visible(r, root)
-  while r and r ~= root do
-    if r.shown == false then return false end
-    r = r.parent
-  end
-  return true
-end
-
--- fails when two of a page's controls overlap or one runs past the page's left or right edge
-local function layoutCheck(where, root, W, H, controls)
-  local box = boxer(root, W, H)
-  local seen = {}
-  for _, nc in ipairs(controls) do
-    for _, p in ipairs(parts(nc[1], nc[2])) do
-      local r, label = p[1], p[2]
-      if visible(r, root) then
-        local l, rr, t, b = box(r)
-        if rr - l > 0.5 then
-          if l < -0.5 or rr > W + 0.5 then
-            fail(string.format("%s: %s runs past the page (%d to %d, page is %d wide)", where, label, l, rr, W))
-          end
-          seen[#seen + 1] = { l, rr, t, b, label }
-        end
-      end
-    end
-  end
-  for i = 1, #seen do
-    for j = i + 1, #seen do
-      local a, b = seen[i], seen[j]
-      if a[1] < b[2] - 0.5 and b[1] < a[2] - 0.5 and a[4] < b[3] - 0.5 and b[4] < a[3] - 0.5 then
-        fail(string.format("%s: %s (%d to %d, %d to %d) overlaps %s (%d to %d, %d to %d)", where,
-          a[5], a[1], a[2], a[3], a[4], b[5], b[1], b[2], b[3], b[4]))
-      end
-    end
-  end
-end
-
-step("controls don't overlap at the smallest window size", function()
-  local f = ns.Main()
-  local keep = { ns.db.settings.marketChip, ns.db.settings.tab }
-  local pagesChecked = {
-    gathering = function(p) return { { "skills", p.skills }, { "here", p.here }, { "next", p.next }, { "plan for", p.who },
-      { "view", p.view }, { "list", p.list }, { "hint", p.hint } } end,
-    market = function(p) return { { "chips", p.chips }, { "find label", p.searchLabel }, { "find", p.search },
-      { "thin", p.thin }, { "pattern", p.pattern }, { "house", p.house }, { "alert view", p.alertView },
-      { "mark read", p.markRead }, { "detail", p.detail }, { "list", p.list }, { "hint", p.hint } } end,
-    bestiary = function(p) return { { "find label", p.findLabel }, { "find", p.search }, { "show", p.show },
-      { "as level", p.asLevel }, { "kind", p.rank }, { "type", p.type }, { "drops", p.drops }, { "sort", p.sort },
-      { "levels from", p.lo }, { "levels to", p.hi }, { "detail", p.detail }, { "list", p.list }, { "hint", p.hint } } end,
-    settings = function(p)
-      local out = { { "page", p.pageChoice }, { "budget now", p.budgetNow }, { "status", p.status },
-        { "reload", p.reload }, { "update", p.updateBtn }, { "about", p.about } }
-      for i, c in ipairs(p.controls) do out[#out + 1] = { "setting " .. i, c } end
-      return out
-    end,
-  }
-  local function checkAll(W, H)
-    f:SetSize(W, H)
-    f.scripts.OnSizeChanged(f)
-    for key, controls in pairs(pagesChecked) do
-      local variants = { { "" } }
-      if key == "market" then variants = { { " (signals)", "signals" }, { " (alerts)", "alerts" } } end
-      if key == "settings" then variants = { { " (general)", "general" }, { " (advanced)", "advanced" } } end
-      for _, v in ipairs(variants) do
-        if key == "market" and v[2] then ns.db.settings.marketChip = v[2] end
-        if key == "settings" then f.pages.settings.sub = v[2] end
-        ns.ShowTab(key)
-        local p = f.pages[key]
-        layoutCheck(string.format("%s%s at %dx%d", key, v[1], W, H), p, W - 24, H - 74, controls(p))
-      end
-    end
-  end
-  local before = #errors
-  checkAll(620, 480)
-  checkAll(700, 580)
-  checkAll(1000, 760)
-  if #errors > before then error("controls overlap (see above)") end
-  -- the narrow layout really moved things: Gathering's view choice and Enemies' type picker get their own line
-  checkAll(620, 480)
-  local _, _, gt = boxer(f.pages.gathering, 596, 406)(f.pages.gathering.view)
-  if gt ~= -80 then error("Gathering's view choice should move under \"Plan for\" at 620 wide, top is " .. gt) end
-  local _, _, et = boxer(f.pages.bestiary, 596, 406)(f.pages.bestiary.type)
-  if et ~= -80 then error("Enemies' type picker should get its own line at 620 wide, top is " .. et) end
-  checkAll(700, 580)
-  _, _, gt = boxer(f.pages.gathering, 676, 506)(f.pages.gathering.view)
-  if gt ~= -54 then error("Gathering's view choice should stay beside \"Plan for\" at 700 wide, top is " .. gt) end
-  f.pages.settings.sub = nil
-  ns.db.settings.marketChip, ns.db.settings.tab = keep[1], keep[2]
-  f:Hide()
 end)
 
 step("route quest with waypoints", function()
@@ -867,7 +813,7 @@ step("deals tab", function()
   if shownRows(page.list) == 0 then error("deals list empty for " .. first) end
   local before = 0
   for _ in pairs(ns.db.quests) do before = before + 1 end
-  page.list.rows[1].scripts.OnClick(page.list.rows[1])
+  act(page.list.rows[1])
   local after = 0
   for id in pairs(ns.db.quests) do after = after + 1 end
   if after ~= before + 1 then error("clicking a deal should start it as a quest") end
@@ -894,7 +840,7 @@ step("deals tab", function()
   ns.RefreshOpen()
   if #d.deals.vendor_buy > 0 then
     if shownRows(page.list) == 0 then error("vendor-buy view empty") end
-    page.list.rows[1].scripts.OnClick(page.list.rows[1], "LeftButton")
+    act(page.list.rows[1])
   end
   for _, v in ipairs({ "crates", "writs" }) do ns.db.settings.dealView = v ns.RefreshOpen() end
   ns.db.settings.dealView = "flips"
@@ -922,20 +868,14 @@ step("market tab", function()
   ns.RefreshOpen()
   if shownRows(page.list) == 0 then error("search found nothing for '" .. name:sub(2, 6) .. "'") end
   if ns.ItemName(287013) == "item 287013" and d.names[287013] then error("names from the app not used") end
-  -- an item's detail and price chart
-  page.list.rows[1].scripts.OnClick(page.list.rows[1])
-  if not page.detailFrame.shown then error("detail view didn't open") end
-  ns.RefreshOpen()
-  page.detailFrame.back.scripts.OnClick(page.detailFrame.back)
+  -- a row opens the item view: the chart window (M9), with what it costs now
+  page.list.rows[1].scripts.OnClick(page.list.rows[1], "LeftButton")
+  local cf = _G.WoWGoldFinderChart
+  if not cf or not cf.shown then error("a Market row didn't open the item view (the chart window)") end
+  if not (cf.now.text or ""):find("cheapest") then error("the item view has no 'now' line: " .. tostring(cf.now.text)) end
+  if not ns.ChartMoreLines or #ns.ChartMoreLines() < 2 then error("no 'More numbers' in the item view") end
+  cf:Hide()
   page.search:SetText("")
-  for _, r in ipairs(d.market.rows) do
-    if r.spark and #r.spark > 1 then
-      ns.db.settings.marketChip = "signals"
-      local f = page.detailFrame
-      f.spark:Set(r.spark)
-      break
-    end
-  end
   -- watchlist: star, unstar, star another; the app gets the changes
   ns.ToggleWatch("2589")
   if not ns.Watched("2589") then error("star didn't stick") end
@@ -973,18 +913,21 @@ step("market tab", function()
   page.search:SetText("Copper")
   ns.RefreshOpen()
   page.list.rows[1].scripts.OnClick(page.list.rows[1], "LeftButton")
-  local f = page.detailFrame
+  local f = _G.WoWGoldFinderChart
   f.alert.scripts.OnClick(f.alert)
-  if not f.editor.shown then error("alert editor didn't open") end
+  if not f.editor.shown then error("the alert editor didn't open in the item view") end
+  if f.stats.shown ~= false then error("the alert editor should cover the bottom of the item view") end
   f.editor.kind.buttons[2].scripts.OnClick(f.editor.kind.buttons[2])   -- market value over
   f.editor.value:SetText("2g 50s")
   f.editor.save.scripts.OnClick(f.editor.save)
   local added = ns.db.alertOps[#ns.db.alertOps]
   if not (added.op == "add" and added.kind == "above" and added.value == 25000 and added.house == "home") then error("alert not saved for the app") end
+  if not tostring(added.name):find("^Copper") then error("the alert should carry the item's name: " .. tostring(added.name)) end
+  if f.editor.shown or f.stats.shown == false then error("saving should close the editor and show the item again") end
   local pending = 0
   for _, a in ipairs(ns.Alerts()) do if a.pending then pending = pending + 1 end end
   if pending ~= 1 then error("a new alert should show (pending) before the app has it") end
-  f.back.scripts.OnClick(f.back)
+  f:Hide()
   page.search:SetText("")
   ns.db.settings.marketChip = "alerts"
   ns.db.settings.alertView = "mine"
@@ -1073,7 +1016,7 @@ step("full scan: the quest board shows how far it got", function()
   local kept = ns.FullScanState
   ns.FullScanState = function() return "reading", 42 end
   ns.ShowTab("quests")
-  local said = ns.main.pages.quests.detail:GetText() or ""
+  local said = ns.main.pages.quests.status:GetText() or ""
   ns.FullScanState = kept
   if not said:find("42%%") then error("scan percent not shown: " .. said) end
 end)
@@ -1103,12 +1046,19 @@ step("settings tab", function()
   ns.db.settings.budget = "all"
   ns.ShowTab("settings")
   -- the app's settings: typed here, sent at the next reload
-  local minProfit, minRoi = page.controls[3], page.controls[4]
+  local function control(label)
+    for _, c in ipairs(page.controls) do
+      local t = (c.caption and c.caption.text) or (c.label and c.label.text)
+      if t == label then return c end
+    end
+    error("no setting called " .. label)
+  end
+  local minProfit, minRoi = control("Smallest profit worth it (gold):"), control("Smallest return (%):")
   minProfit:SetText("3")
   minProfit.scripts.OnEnterPressed(minProfit)
   minRoi:SetText("25")
   minRoi.scripts.OnEnterPressed(minRoi)
-  local own = page.controls[7]
+  local own = control("Your own materials:")
   own.buttons[2].scripts.OnClick(own.buttons[2])
   local s = ns.AppSettings()
   if s.min_profit_gold ~= 3 or math.abs(s.min_roi - 0.25) > 1e-9 or s.own_value ~= "free" then error("settings not changed") end
@@ -1122,13 +1072,32 @@ step("settings tab", function()
   ns.db.settings.chartKey, ns.db.settings.mobTooltip = nil, nil
   if ns.AppSettings().date_range ~= "7d" then error("date range choice not kept for the app") end
   -- the Advanced page: AH cut, auction length, the other faction's AH, your own dates
-  page.pageChoice.buttons[2].scripts.OnClick(page.pageChoice.buttons[2])
+  local function pageButton(v) for _, b in ipairs(page.pageChoice.buttons) do if b.value == v then return b end end end
+  local names = {}
+  for _, b in ipairs(page.pageChoice.buttons) do names[#names + 1] = b.text end
+  if table.concat(names, ",") ~= "General,In game,Advanced" then error("Settings pages: " .. table.concat(names, ",")) end
+  if (page.pageChoice.caption.text or "") ~= "" then error("the Settings page switch shouldn't have a caption") end
+  -- In game: switches, saved right away
+  pageButton("ingame").scripts.OnClick(pageButton("ingame"))
+  if not page.ingame.shown or page.general.shown then error("In game page didn't open") end
+  local tip = control("Prices in item tooltips")
+  if not (tip.button and tip.button.knob) then error("Price lines in tooltips should be a switch") end
+  local was = ns.db.settings.tooltip
+  tip.button.scripts.OnClick(tip.button)
+  if ns.db.settings.tooltip == was or (tip.button.text ~= "On" and tip.button.text ~= "Off") then error("the tooltip switch") end
+  tip.button.scripts.OnClick(tip.button)
+  pageButton("advanced").scripts.OnClick(pageButton("advanced"))
   if not page.advanced.shown or page.general.shown then error("advanced page didn't open") end
-  local cut = page.controls[16]
+  local cut = control("Your faction's AH cut (%):")
   cut:SetText("6")
   cut.scripts.OnEnterPressed(cut)
   if math.abs(ns.AppSettings().faction_cut - 0.06) > 1e-9 then error("faction cut not set") end
-  page.controls[23].buttons[1].scripts.OnClick(page.controls[23].buttons[1])   -- keep collecting the other faction
+  -- keep collecting the other faction (a switch: off, then on again, so the app gets it)
+  local other = control("Collect the other faction's AH:")
+  if not (other.button and other.button.knob) then error("Collect the other faction's AH should be a switch") end
+  other.button.scripts.OnClick(other.button)
+  if ns.AppSettings().track_other_faction ~= false then error("the other-faction switch didn't turn it off") end
+  other.button.scripts.OnClick(other.button)
   if ns.AppSettings().post_hours ~= 24 or ns.AppSettings().track_other_faction ~= true then error("advanced choices") end
   local d3 = ns.ParseDate("3 Dec", NOW)
   if not d3 or date("%d %m %H", d3) ~= "03 12 00" then error("ParseDate 3 Dec") end
@@ -1139,8 +1108,10 @@ step("settings tab", function()
   page.advanced.useDates.scripts.OnClick(page.advanced.useDates)
   if ns.AppSettings().date_range ~= "custom" or ns.AppSettings().date_from ~= d3 then error("own dates not kept") end
   ns.RefreshOpen()
-  page.pageChoice.buttons[1].scripts.OnClick(page.pageChoice.buttons[1])
-  page.controls[13].buttons[4].scripts.OnClick(page.controls[13].buttons[4])  -- back to the last 7 days
+  pageButton("general").scripts.OnClick(pageButton("general"))
+  local from = control("Prices from:")
+  from.buttons[4].scripts.OnClick(from.buttons[4])  -- back to the last 7 days
+  if not (page.reload.text or ""):find("reloads") then error("Send to the app should say it reloads: " .. tostring(page.reload.text)) end
   if ns.AppSettings().date_range ~= "7d" then error("date range not back to 7d") end
 end)
 
@@ -1240,7 +1211,7 @@ step("farming tab and kill speed", function()
   if after.row.npc == target.npc and after.kills < before then error("faster fights should not mean fewer kills an hour") end
   -- farm it as a quest: spots on the map, kills counted
   local page = ns.main.pages.farming
-  page.list.rows[1].scripts.OnClick(page.list.rows[1])
+  act(page.list.rows[1])
   local q
   for _, qq in pairs(ns.db.quests) do if qq.task.kind == "farm" then q = qq end end
   if not q then error("farming quest not started") end
@@ -1363,6 +1334,8 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   unitCallback(GameTooltip, { guid = "Creature-0-1-2-3-2000-0001" })
   local tip = table.concat(GameTooltip.lines, "\n")
   if not tip:find("Gold an hour") or not tip:find("XP") or not tip:find("/h") then error("enemy tooltip incomplete:\n" .. tip) end
+  if not tip:find("For you = ") or not (tip:find("Easy") or tip:find("Fair") or tip:find("Hard")) then error("enemy tooltip has no ease (M12):\n" .. tip) end
+  if not tip:find("Moves seen: none yet") then error("enemy tooltip should say no moves seen yet:\n" .. tip) end
   GameTooltip.lines = {}
   unitCallback(GameTooltip, { guid = "Player-1-00000002" })
   if #GameTooltip.lines > 0 then error("players got creature lines") end
@@ -1375,6 +1348,9 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   if not ns.db.mobSpells or not ns.db.mobSpells[2000] or ns.db.mobSpells[2000].Fireball ~= 1 then error("cast not recorded once") end
   local moves = ns.MobMoves(ns.Mob(2000))
   if not moves[1] or moves[1][1] ~= "Fireball" then error("recorded move not listed") end
+  GameTooltip.lines = {}
+  unitCallback(GameTooltip, { guid = "Creature-0-1-2-3-2000-0001" })
+  if not table.concat(GameTooltip.lines, "\n"):find("Moves seen: Fireball") then error("the enemy tooltip doesn't list the moves seen") end
   -- XP: what a kill really gave (alone, not rested), against the formula
   IN_GROUP = false
   TARGET_LEVEL, TARGET_DEAD = 10, true
@@ -1395,7 +1371,7 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   if shownRows(fp.list) == 0 then error("XP view empty at level 10") end
   RESTED = 5000
   ns.RefreshOpen()
-  fp.list.rows[1].scripts.OnClick(fp.list.rows[1])
+  act(fp.list.rows[1])
   local started
   for id, q in pairs(ns.db.quests) do if q.task.kind == "farm" then started = id end end
   if not started then error("XP view click didn't start a farming quest") end
@@ -1469,7 +1445,7 @@ step("price chart", function()
   for k in pairs(C.items) do local x = ns.ChartEntry(k) if x.home and x.home.st then withStats = k end end
   if not withStats then error("no chart has the app's stats (median, RSI...)") end
   ns.OpenChart(withStats)
-  if not (cf.stats.text or ""):find("median") then error("stats block missing") end
+  if not table.concat(ns.ChartMoreLines(), "\n"):find("median") then error("the indicators (median...) are missing from More numbers") end
   local withDaily
   for k in pairs(C.items) do local x = ns.ChartEntry(k) if x.home and x.home.d then withDaily = k end end
   if not withDaily then error("no daily candles from the app") end
@@ -1484,8 +1460,13 @@ step("price chart", function()
   if ns.Watched(withDaily) == watched then error("watch button in the chart did nothing") end
   cf.watch.scripts.OnClick(cf.watch)
   cf.alert.scripts.OnClick(cf.alert)
-  if not ns.main.pages.market.detailFrame.editor.shown then error("chart's Alert didn't open the alert editor") end
-  ns.main.pages.market.detailFrame.editor.cancel.scripts.OnClick(ns.main.pages.market.detailFrame.editor.cancel)
+  if not cf.editor.shown then error("the chart's alert button didn't open the alert editor") end
+  cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
+  if cf.editor.shown or cf.stats.shown == false then error("Cancel should close the editor") end
+  -- Market's alert shortcut opens the same editor
+  ns.ShowMarketItem(tonumber(withDaily:match("^%d+")), withDaily, true)
+  if not cf.editor.shown then error("ShowMarketItem(..., true) didn't open the alert editor in the item view") end
+  cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
   ns.OpenChart(key)
   cf.canvas.IsMouseOver = function() return true end
   cf.canvas.GetEffectiveScale = function() return 1 end
@@ -1547,10 +1528,10 @@ step("quest stops, fishing pools, flight paths (D2)", function()
   local fp = ns.main.pages.farming
   local marked = false
   for _, r in ipairs(fp.list.rows) do
-    if r.shown and (r.sub.text or ""):find("estimate") then marked = true end
+    if r.shown and tostring(r.data and r.data.sub or ""):find("estimate") then marked = true end
   end
   if not marked then error("estimated quest times not marked as estimates") end
-  fp.list.rows[1].scripts.OnClick(fp.list.rows[1])
+  act(fp.list.rows[1])
   ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", nil
   -- fishing pool loops at your live skill
   d.gather.pools = { { map = 1436, zone = "Westfall", skill = 75, t = 300, f = 600, v = 50000, per = 400, pools_h = 10,
@@ -1565,7 +1546,7 @@ step("quest stops, fishing pools, flight paths (D2)", function()
   local poolRow
   for _, r in ipairs(gp.list.rows) do if r.shown and (r.left.text or ""):find("^Pools: ") then poolRow = r end end
   if not poolRow then error("no pool loop in the Fishing view") end
-  poolRow.scripts.OnClick(poolRow)
+  act(poolRow)
   local pq = ns.db.quests["pools:1436"]
   if not pq or #pq.task.waypoints ~= 2 or pq.task.steps[1].items[1] ~= 6358 then error("pool loop quest not started") end
   ns.Finish("pools:1436", true)
@@ -1603,7 +1584,7 @@ step("quests, trainers, holidays (forever-db)", function()
   if shownRows(fp.list) == 0 then error("Quests view empty") end
   if not (fp.list.rows[1].left.text or ""):find("Defias Brotherhood") then error("top quest: " .. tostring(fp.list.rows[1].left.text)) end
   if fp.band.shown or fp.sort.shown or fp.xpSort.shown then error("gold/XP controls shown on Quests") end
-  fp.list.rows[1].scripts.OnClick(fp.list.rows[1])
+  act(fp.list.rows[1])
   -- quests you've done are hidden
   DONE_QUESTS = { [3000] = true }
   ns.RefreshOpen()
@@ -1671,12 +1652,37 @@ step("party: remembered, forget, add by name", function()
   end
   local g = rowWith("Gerni")
   if not g then error("remembered member not listed") end
-  if not (g.sub.text or ""):find("read ") then error("no 'read ... ago' for a remembered member") end
-  SHIFT_DOWN = true
-  g.scripts.OnClick(g)
-  SHIFT_DOWN = false
+  if not tostring(g.data and g.data.sub or ""):find("read ") then error("no 'read ... ago' for a remembered member") end
+  g.scripts.OnClick(g, "LeftButton")
+  local gd = detailsOf(g)
+  if not gd or gd.shown == false then error("a click on a person should open their details") end
+  local forget
+  for _, a in ipairs(gd.acts) do if a[1]:find("^Forget") then forget = a end end
+  if not forget then error("no Forget in a person's details") end
+  gd.back.scripts.OnClick(gd.back)
+  ns.RefreshOpen()
+  if not rowWith("Gerni") then error("a plain click shouldn't forget anyone") end
+  g = rowWith("Gerni")
+  g.scripts.OnClick(g, "RightButton")
   ns.RefreshOpen()
   if rowWith("Gerni") then error("forgotten member still listed") end
+  if not table.concat(page.list.rows[1].tip or {}, "\n"):find("") then error("row tip") end
+  -- Shift+click still forgets (tried on Tessa, then undone so the app's list stays as it was)
+  local keepOps, keepHidden = #ns.db.partyOps, ns.db.partyHidden.tessa
+  local t = rowWith("Tessa")
+  if not t then error("Tessa not listed") end
+  if not table.concat(t.tip, "\n"):find("Right%-click: forget Tessa") then error("the tooltip should say right-click forgets: " .. table.concat(t.tip, " / ")) end
+  SHIFT_DOWN = true
+  t.scripts.OnClick(t, "LeftButton")
+  SHIFT_DOWN = false
+  if #ns.db.partyOps ~= keepOps + 1 then error("Shift+click no longer forgets") end
+  table.remove(ns.db.partyOps)
+  ns.db.partyHidden.tessa = keepHidden
+  ns.RefreshOpen()
+  -- the sections: People (with you, remembered, waiting) and Shared quests
+  local heads = {}
+  for _, r in ipairs(page.list.rows) do if r.shown and r.isHeader then heads[#heads + 1] = r.left.text end end
+  if heads[1] ~= "With you" then error("People should start with 'With you': " .. table.concat(heads, ",")) end
   if ns.KnownMember("Gerni") then error("forgotten member still planned with") end
   page.addName:SetText("Brumboldt")
   page.addSurname:SetText("Doomlet")
@@ -1685,7 +1691,7 @@ step("party: remembered, forget, add by name", function()
   page.addSurname:SetText("Here")
   page.addSurname.scripts.OnEnterPressed(page.addSurname)
   ns.RefreshOpen()
-  if not rowWith("Nobody") or not (rowWith("Nobody").right.text or ""):find("waiting") then error("added member not shown as waiting") end
+  if not rowWith("Nobody") or not (rowWith("Nobody").badge.text or ""):find("waiting") then error("added member not shown as waiting") end
   if ns.PartyOp("add", "Halfname", "") then error("added without a surname") end
   local n = 0
   for _, o in ipairs(ns.db.partyOps) do n = n + 1 end
@@ -1716,7 +1722,7 @@ step("a raid counts as your party", function()
   -- party plans count the whole raid
   ns.db.settings.party = true
   ns.ShowTab("quests")
-  local detail = ns.main.pages.quests.detail.text or ""
+  local detail = table.concat(ns.main.pages.quests.summaryHover.getLines(), "\n")
   if not detail:find("your party %(3%)") then error("party plan in a raid: " .. detail) end
   fire("GROUP_ROSTER_UPDATE")  -- the roster saved for the app has the raid in it
   local saved = {}
@@ -1743,13 +1749,13 @@ step("crates and writs: search at an auction house, say why not away from one", 
     local row = page.list.rows[1]
     AuctionHouseFrame.shown = false
     local before = #printed
-    row.scripts.OnClick(row, "LeftButton")
+    act(row)
     if not table.concat(printed, "\n", before + 1):find("Open an auction house to search for it") then
       error(view .. ": a click away from the auction house said nothing")
     end
     AuctionHouseFrame.shown = true
     AuctionHouseFrame.SearchBar.SearchBox.text = nil
-    row.scripts.OnClick(row, "LeftButton")
+    act(row)
     local want = "Item" .. (view == "crates" and 424201 or 424202)
     if AuctionHouseFrame.SearchBar.SearchBox.text ~= want then error(view .. ": no auction house search at the AH") end
   end
@@ -1781,7 +1787,7 @@ step("forever-db extras: quest gold and turn-ins, zones, mailboxes, containers, 
   if not tip:find("reward items", 1, true) then error("reward items in the tip: " .. tip) end
   -- before taking it: the click pins the giver, says what to do and who takes it back
   local n = #printed
-  row.scripts.OnClick(row)
+  act(row)
   local said = table.concat(printed, "\n", n + 1)
   if not said:find("Pick up from Pip Quickwit", 1, true) or not said:find("To do:", 1, true)
     or not said:find("Hand it in to Stormwind Guard in Elwynn Forest", 1, true) then
@@ -1790,12 +1796,12 @@ step("forever-db extras: quest gold and turn-ins, zones, mailboxes, containers, 
   -- on the quest: the next click pins where to do it; once it's done, who you hand it in to
   ON_QUESTS[3000] = true
   n = #printed
-  row.scripts.OnClick(row)
+  act(row)
   said = table.concat(printed, "\n", n + 1)
   if not said:find("Kill 10 Defias Thug", 1, true) then error("objective click: " .. said) end
   C_QuestLog.IsComplete = function(id) return id == 3000 end
   n = #printed
-  row.scripts.OnClick(row)
+  act(row)
   said = table.concat(printed, "\n", n + 1)
   if not said:find("Hand in to Stormwind Guard", 1, true) then error("turn-in click: " .. said) end
   C_QuestLog.IsComplete, ON_QUESTS[3000], ns.db.questStop[3000] = nil, nil, nil
@@ -1875,10 +1881,1324 @@ step("your own auction house buys are saved for the app (not demand)", function(
   if b[2].item ~= 15215 or b[2].qty ~= 1 then error("gear buy saved wrong") end
 end)
 
+-- where a region sits, from the anchors and sizes the stubs recorded: left, right, top, bottom with
+-- the root's top-left at 0, 0 (y is negative going down). A text is as wide as its words (or its
+-- anchors) and as tall as its lines, wrapped to its width unless it's a one-line text.
+local HPART = { TOPLEFT = "L", LEFT = "L", BOTTOMLEFT = "L", TOPRIGHT = "R", RIGHT = "R", BOTTOMRIGHT = "R" }
+local VPART = { TOPLEFT = "T", TOP = "T", TOPRIGHT = "T", BOTTOMLEFT = "B", BOTTOM = "B", BOTTOMRIGHT = "B" }
+local function oneLineText(fs) return fs._wrap == false or fs._maxLines == 1 end
+local function lineHeight(fs) return FONT_H[fontSize(fs.font)] + (fs._spacing or 0) end
+-- the lines a text needs at a width (wrapped unless it's a one-line text), and the lines it shows
+local function neededLines(fs, width)
+  local text = plainText(fs.text)
+  if text == "" then return 1 end
+  local n = 0
+  for line in (text .. "\n"):gmatch("(.-)\n") do
+    local lw = #line * FONT_W[fontSize(fs.font)]
+    n = n + ((oneLineText(fs) or not width or width <= 0) and 1 or math.max(1, math.ceil(lw / width)))
+  end
+  return n
+end
+local function textLines(fs, width)
+  if oneLineText(fs) then return 1 end
+  local n = neededLines(fs, width)
+  if fs._maxLines and fs._maxLines > 0 then n = math.min(n, fs._maxLines) end
+  return n
+end
+-- a text's height: its lines at its width (as the game wraps it)
+function Frame:GetStringHeight()
+  if self.kind ~= "fs" then return 0 end
+  return textLines(self, rawget(self, "_w")) * lineHeight(self)
+end
+local fixedHeight = setmetatable({}, { __mode = "k" })  -- texts whose height is set (not their lines')
+local function boxer(root, W, H)
+  local cache = {}
+  local function box(r)
+    if r == root then return 0, W, 0, -H end
+    local c = cache[r]
+    if c then return c[1], c[2], c[3], c[4] end
+    local L, R, C, T, B, M
+    for point, a in pairs(r._points or {}) do
+      if not a.rel then error("anchored to nothing: " .. tostring(r.text or r.kind)) end
+      local l, rr, t, b = box(a.rel)
+      local hp, vp = HPART[a.relPoint], VPART[a.relPoint]
+      local x = (hp == "L" and l or hp == "R" and rr or (l + rr) / 2) + a.x
+      local y = (vp == "T" and t or vp == "B" and b or (t + b) / 2) + a.y
+      local mh, mv = HPART[point], VPART[point]
+      if mh == "L" then L = x elseif mh == "R" then R = x else C = x end
+      if mv == "T" then T = y elseif mv == "B" then B = y else M = y end
+    end
+    if not (L or R or C) or not (T or B or M) then error("not placed: " .. tostring(r.text or r.kind)) end
+    local isText = r.kind == "fs"
+    local w = r._w
+    if not w then
+      if L and R then w = R - L elseif isText then w = r:GetStringWidth() else w = 400 end
+    end
+    L = L or (R and R - w) or (C - w / 2)
+    R = R or L + w
+    local h = r._h
+    if h or (T and B) then fixedHeight[r] = true end
+    if not h then
+      if T and B then h = T - B
+      elseif isText then h = textLines(r, R - L) * lineHeight(r)
+      else h = 300 end
+    end
+    T = T or (B and B + h) or (M + h / 2)
+    B = B or T - h
+    cache[r] = { L, R, T, B }
+    return L, R, T, B
+  end
+  return box
+end
+
+absBox = function(r)
+  return boxer(UIParent, rawget(UIParent, "_w") or 1920, rawget(UIParent, "_h") or 1080)(r)
+end
+
+local function visible(r, root)
+  while r and r ~= root do
+    if r.shown == false then return false end
+    r = r.parent
+  end
+  return true
+end
+
+-------------------------------------------------------------------------------
+-- the layout check: every visible control, text line, model and list in a window or page.
+-- Fails when two of them overlap, one sits outside its page or the window, or a text doesn't fit
+-- (a button's label, a one-line text cut short, a fixed-height text with more lines than room).
+-------------------------------------------------------------------------------
+local MODEL = { PlayerModel = true, DressUpModel = true, ModelScene = true, CinematicModel = true }
+local BUTTON = { Button = true, CheckButton = true }
+local function isList(r) return r.kind == "ScrollFrame" and r.rows ~= nil end
+local function isHover(r) return r.getLines ~= nil end
+local function name(r)
+  local t = plainText(r.text or (rawget(r, "_fs") and r._fs.text) or "")
+  if #t > 40 then t = t:sub(1, 37) .. "..." end
+  return string.format("%s%s", r.kind or "?", t ~= "" and (" '" .. t .. "'") or "")
+end
+
+-- the leaves under a region: buttons, edit boxes, texts, models and lists (a list is one area)
+local function leaves(r, out)
+  out = out or {}
+  for _, k in ipairs(rawget(r, "_kids") or {}) do
+    if k.shown ~= false and not isHover(k) then
+      -- (a list, or a scrolling text, is one area: what's in it scrolls)
+      if BUTTON[k.kind] or k.kind == "EditBox" or MODEL[k.kind] or isList(k) or k.scrolls or k.kind == "fs" then
+        out[#out + 1] = k
+      else
+        leaves(k, out)
+      end
+    end
+  end
+  return out
+end
+
+-- the part of a text's box its words take up (by its justification)
+local function inked(fs, L, R, T, B)
+  local tw = fs:GetStringWidth()
+  if tw >= R - L or textLines(fs, R - L) > 1 then return L, R, T, B end
+  local j = fs._justH or "CENTER"
+  if j == "LEFT" then return L, L + tw, T, B end
+  if j == "RIGHT" then return R - tw, R, T, B end
+  local c = (L + R) / 2
+  return c - tw / 2, c + tw / 2, T, B
+end
+
+local layoutFailures = {}
+local function layoutFail(where, msg)
+  local key = msg:gsub("%-?%d+", "#")  -- the same problem at another size or in another state: said once
+  if layoutFailures[key] then return end
+  layoutFailures[key] = true
+  fail(where .. ": " .. msg)
+end
+
+-- a list's rows: the amount and the badges fit their column, and no text runs into another (a long
+-- title or second line ends in "..." by design: the row's tooltip has it all)
+local function rowCheck(where, list)
+  for _, row in ipairs(list.rows or {}) do
+    if row.shown ~= false and row._w then
+      local box = boxer(row, row._w, row._h or 38)
+      local seen = {}
+      for _, fs in ipairs({ row.left, row.right, row.badge }) do
+        local text = plainText(fs.text)
+        if fs.shown ~= false and text ~= "" then
+          local ok, L, R, T, B = pcall(box, fs)
+          if ok then
+            if (fs == row.right or fs == row.badge) and fs:GetStringWidth() > R - L + 1 then
+              layoutFail(where, string.format("list row %s: %s is cut short (%d px of text in %d)", name(row.left), name(fs),
+                fs:GetStringWidth(), R - L))
+            end
+            L, R, T, B = inked(fs, L, R, T, B)
+            for _, o in ipairs(seen) do
+              if L < o[2] - 0.5 and o[1] < R - 0.5 and B < o[3] - 0.5 and o[4] < T - 0.5 then
+                layoutFail(where, string.format("list row %s: %s overlaps %s", name(row.left), name(fs), name(o[5])))
+              end
+            end
+            seen[#seen + 1] = { L, R, T, B, fs }
+          end
+        end
+      end
+    end
+  end
+end
+
+-- check(where, root, W, H, area): area(r) gives the box a leaf must stay in (default: the root)
+local function layoutCheck(where, root, W, H, area)
+  local box = boxer(root, W, H)
+  local seen = {}
+  for _, r in ipairs(leaves(root)) do
+    local ok, L, R, T, B = pcall(box, r)
+    if not ok then
+      layoutFail(where, name(r) .. ": " .. tostring(L))
+    elseif R - L > 0.5 and T - B > 0.5 then
+      local text = r.kind == "fs" and plainText(r.text) or nil
+      if not (text and text:match("^%s*$")) then
+        local al, ar, at, ab = 0, W, 0, -H
+        if area then al, ar, at, ab = area(r, box) end
+        if text then
+          -- a one-line text longer than its box is cut short; a fixed-height one can lose lines
+          local anchoredW = r._points and ((r._points.LEFT or r._points.TOPLEFT or r._points.BOTTOMLEFT)
+            and (r._points.RIGHT or r._points.TOPRIGHT or r._points.BOTTOMRIGHT))
+          if (anchoredW or r._w) and oneLineText(r) and r:GetStringWidth() > R - L + 1 then
+            layoutFail(where, string.format("%s is cut short (%d px of text in %d)", name(r), r:GetStringWidth(), R - L))
+          end
+          if not oneLineText(r) and r._maxLines and r._maxLines > 0 and neededLines(r, R - L) > r._maxLines then
+            layoutFail(where, string.format("%s is cut short (needs %d lines, shows %d)", name(r), neededLines(r, R - L), r._maxLines))
+          end
+          if not oneLineText(r) and fixedHeight[r] and textLines(r, R - L) * lineHeight(r) > T - B + 1 then
+            layoutFail(where, string.format("%s has more lines than room (%d lines in %d px)", name(r), textLines(r, R - L), T - B))
+          end
+          L, R, T, B = inked(r, L, R, T, B)
+        elseif BUTTON[r.kind] then
+          local fs = rawget(r, "_fs")
+          local label = fs and fs.text or r.text
+          if label and plainText(label) ~= "" then
+            local tw = measure(label, fs and fs.font or "GameFontNormal")
+            local room = (R - L) - (fs and 4 or 16)
+            if fs and fs._points and (fs._points.LEFT or fs._points.TOPLEFT) and (fs._points.RIGHT or fs._points.TOPRIGHT) then
+              local okf, fl, fr = pcall(box, fs)
+              if okf then room = fr - fl end
+            end
+            if tw > room + 0.5 then
+              layoutFail(where, string.format("%s: its label doesn't fit (%d px of text, room for %d)", name(r), tw, room))
+            end
+          end
+        end
+        -- (the close button sits on the window's corner, like Blizzard's)
+        if r.template ~= "UIPanelCloseButton" and (L < al - 0.5 or R > ar + 0.5 or T > at + 0.5 or B < ab - 0.5) then
+          layoutFail(where, string.format("%s (%d to %d, %d to %d) is outside its area (%d to %d, %d to %d)",
+            name(r), L, R, T, B, al, ar, at, ab))
+        end
+        seen[#seen + 1] = { L, R, T, B, r }
+        if isList(r) then rowCheck(where, r) end
+      end
+    end
+  end
+  for i = 1, #seen do
+    for j = i + 1, #seen do
+      local a, b = seen[i], seen[j]
+      if a[1] < b[2] - 0.5 and b[1] < a[2] - 0.5 and a[4] < b[3] - 0.5 and b[4] < a[3] - 0.5 then
+        layoutFail(where, string.format("%s (%d to %d, %d to %d) overlaps %s (%d to %d, %d to %d)",
+          name(a[5]), a[1], a[2], a[3], a[4], name(b[5]), b[1], b[2], b[3], b[4]))
+      end
+    end
+  end
+  return #seen
+end
+
+-- the main window: the header and tabs stay in the window, a page's things stay in the page
+local scrollsChecked = 0
+local function checkMain(where)
+  local f = ns.main
+  local W, H = f:GetWidth(), f:GetHeight()
+  local pageOf = {}
+  for key, p in pairs(f.pages) do pageOf[p] = key end
+  local function area(r, box)
+    local x = r
+    while x and x ~= f do
+      if pageOf[x] then return box(x) end
+      x = x.parent
+    end
+    return 0, W, 0, -H
+  end
+  local ok = layoutCheck(string.format("%s at %dx%d", where, W, H), f, W, H, area)
+  -- what scrolls (Settings' switches, a row's details): checked inside its own box, and only as
+  -- wide as the part it scrolls in (it scrolls up and down, never sideways)
+  local function scrolled(r, out)
+    for _, k in ipairs(rawget(r, "_kids") or {}) do
+      if k.shown ~= false and not isHover(k) then
+        if k.scrolls and rawget(k, "child") then out[#out + 1] = k
+        elseif not isList(k) then scrolled(k, out) end
+      end
+    end
+    return out
+  end
+  for _, sc in ipairs(scrolled(f, {})) do
+    local c = sc.child
+    local cw, sw = c:GetWidth(), sc:GetWidth()
+    if cw > sw + 0.5 then layoutFail(where, string.format("what scrolls in %s is wider than its part (%d px in %d)", name(sc), cw, sw)) end
+    layoutCheck(string.format("%s (scrolling part) at %dx%d", where, W, H), c, cw, c:GetHeight())
+    scrollsChecked = scrollsChecked + 1
+  end
+  return ok
+end
+
+-- the choices on a page you can switch between (views, chips, sorts, filters): each option is a
+-- state of the page to check
+local function stateControls(root, out)
+  out = out or {}
+  for _, k in ipairs(rawget(root, "_kids") or {}) do
+    if k.shown ~= false and not isHover(k) and not isList(k) then
+      if k.buttons and k.seg then out[#out + 1] = { kind = "choice", c = k }
+      elseif k.options and k.button then out[#out + 1] = { kind = "cycle", c = k }
+      elseif k.tick and k.Update then out[#out + 1] = { kind = "toggle", c = k }
+      elseif k.button and k.button.knob then out[#out + 1] = { kind = "switch", c = k }
+      elseif not BUTTON[k.kind] then stateControls(k, out) end
+    end
+  end
+  return out
+end
+
+local function deepCopy(v)
+  if type(v) ~= "table" then return v end
+  local o = {}
+  for k, x in pairs(v) do o[k] = deepCopy(x) end
+  return o
+end
+
+-- tooltips: every tooltip on a page (rows, hovers, buttons) fits on the smallest screen (1024x768
+-- UI units): no line wider than the screen, not taller than it. A line added with wrap=true wraps
+-- at the tooltip's width (the widest unwrapped line, or about 300 px); the others don't wrap.
+local TIP_WRAP, TIP_MAX_W, TIP_MAX_H = 300, 1000, 740
+local tipsSeen = { n = 0, text = {} }
+local function hoverAll(where, root)
+  local lines
+  local fields = { "SetOwner", "SetText", "AddLine", "AddDoubleLine", "SetItemByID", "Show" }
+  local keep = {}
+  for _, k in ipairs(fields) do keep[k] = rawget(GameTooltip, k) end
+  GameTooltip.SetOwner = function() lines = {} end
+  GameTooltip.SetText = function(_, t, _, _, _, _, wrap) lines[#lines + 1] = { tostring(t or ""), wrap } end
+  GameTooltip.AddLine = function(_, t, _, _, _, wrap) lines[#lines + 1] = { tostring(t or ""), wrap } end
+  GameTooltip.AddDoubleLine = function(_, l, r) lines[#lines + 1] = { tostring(l or "") .. "    " .. tostring(r or ""), false } end
+  GameTooltip.SetItemByID = function() lines[#lines + 1] = { "(the item's own tooltip)", false } end
+  GameTooltip.Show = function()
+    if not lines or #lines == 0 then return end
+    tipsSeen.n = tipsSeen.n + 1
+    local widest, width = 0, 0
+    for _, l in ipairs(lines) do
+      local w = measure(l[1], "GameFontNormal")
+      if l[2] then width = math.max(width, math.min(w, TIP_WRAP)) else widest = math.max(widest, w) end
+      tipsSeen.text[#tipsSeen.text + 1] = plainText(l[1])
+    end
+    width = math.max(width, widest, 1)
+    local h = 20
+    for _, l in ipairs(lines) do
+      for part in (plainText(l[1]) .. "\n"):gmatch("(.-)\n") do
+        local w = #part * FONT_W.normal
+        h = h + (l[2] and math.max(1, math.ceil(w / width)) or 1) * FONT_H.normal + 2
+      end
+    end
+    local title = plainText(lines[1][1]):sub(1, 40)
+    if widest > TIP_MAX_W then layoutFail(where, string.format("tooltip '%s' is wider than the screen (%d px)", title, widest)) end
+    if h > TIP_MAX_H then layoutFail(where, string.format("tooltip '%s' is taller than the screen (%d px)", title, h)) end
+  end
+  local function walk(r)
+    for _, k in ipairs(rawget(r, "_kids") or {}) do
+      if k.shown ~= false then
+        if k.scripts and k.scripts.OnEnter then
+          lines = nil
+          local ok, e = pcall(k.scripts.OnEnter, k)
+          if not ok then layoutFail(where, name(k) .. " hover: " .. tostring(e)) end
+        end
+        walk(k)
+      end
+    end
+  end
+  walk(root)
+  for _, k in ipairs(fields) do rawset(GameTooltip, k, keep[k]) end
+end
+
+-- glance, hover, click: a list row is one line (its title, one number, at most one short tag), its
+-- tooltip says more, and a click opens its details (with its actions as buttons) or the page's own
+-- view of it (an item, a creature). Long texts on a page go into a hover.
+local MAX_TITLE, MAX_NUMBER, MAX_TAG, MAX_HINT, MAX_LINE = 60, 16, 18, 64, 140
+local function glanceCheck(where, page)
+  local function lists(r, out)
+    for _, k in ipairs(rawget(r, "_kids") or {}) do
+      if k.shown ~= false then
+        if isList(k) then out[#out + 1] = k
+        elseif not k.scrolls then lists(k, out) end
+      end
+    end
+    return out
+  end
+  for _, list in ipairs(lists(page, {})) do
+    local clicked = 0
+    for _, row in ipairs(list.rows) do
+      if row.shown ~= false and not row.isHeader then
+        local label = plainText(row.left.text):sub(1, 40)
+        -- glance: one line
+        for _, fs in ipairs(rawget(row, "_kids") or {}) do
+          if fs.kind == "fs" and fs.shown ~= false and fs ~= row.left and fs ~= row.right and fs ~= row.badge and plainText(fs.text) ~= "" then
+            layoutFail(where, string.format("row '%s' has a second line: %s", label, plainText(fs.text)))
+          end
+        end
+        for _, x in ipairs({ { row.left, MAX_TITLE, "title" }, { row.right, MAX_NUMBER, "number" }, { row.badge, MAX_TAG, "tag" } }) do
+          local t = x[1].shown ~= false and plainText(x[1].text) or ""
+          if t:find("\n") or #t > x[2] then layoutFail(where, string.format("row '%s': its %s is too long to glance at (%s)", label, x[3], t)) end
+        end
+        -- hover: a tooltip with more than the title
+        GameTooltip.lines = {}
+        row.scripts.OnEnter(row)
+        if #(GameTooltip.lines or {}) == 0 then layoutFail(where, string.format("row '%s' has no tooltip", label)) end
+        -- click: the details (or the page's own view)
+        if clicked < 3 then
+          clicked = clicked + 1
+          local it = row.data
+          if _G.WoWGoldFinderChart then _G.WoWGoldFinderChart:Hide() end
+          row.scripts.OnClick(row, "LeftButton")
+          if it.opens then
+            local cf = _G.WoWGoldFinderChart
+            local opened = (cf and cf.shown ~= false)
+              or (page.detailFrame and page.detailFrame.shown ~= false and page.listView and page.listView.shown == false)
+            if not opened then layoutFail(where, string.format("a click on '%s' didn't open its view", label)) end
+            if cf then cf:Hide() end
+            if page.detailFrame and page.detailFrame.shown ~= false and page.detailFrame.back then page.detailFrame.back.scripts.OnClick(page.detailFrame.back) end
+          else
+            local d = rawget(list.parent, "details")
+            if not d or d.shown == false then
+              layoutFail(where, string.format("a click on '%s' didn't open its details", label))
+            else
+              if it.onClick and #(d.acts or {}) == 0 then
+                layoutFail(where, string.format("'%s' does something on a click, but its details have no button for it", label))
+              end
+              for _, a in ipairs(d.acts or {}) do
+                if not a[1] or a[1] == "" then layoutFail(where, string.format("the details of '%s' have an action with no name", label)) end
+              end
+              d:Close()
+            end
+          end
+        end
+      end
+    end
+  end
+  -- short hints; long lines on a page go into a hover
+  local hint = page.hint and page.hint.shown ~= false and plainText(page.hint.text) or ""
+  if #hint > MAX_HINT then layoutFail(where, "the hint is too long (" .. #hint .. " characters): " .. hint) end
+  local function texts(r)
+    for _, k in ipairs(rawget(r, "_kids") or {}) do
+      if k.shown ~= false and not isList(k) and not k.scrolls then
+        if k.kind == "fs" and k ~= page.hint and #plainText(k.text) > MAX_LINE then
+          layoutFail(where, string.format("a long text (%d characters) should be a hover: %s", #plainText(k.text), plainText(k.text):sub(1, 60)))
+        end
+        texts(k)
+      end
+    end
+  end
+  texts(page)
+end
+
+-- every state of the shown tab: each option of each choice, cycle, toggle and switch on it (and,
+-- with tips, every tooltip in each state)
+local TIPS = false
+local function sweepTab(key, where)
+  local f = ns.main
+  local page = f.pages[key]
+  local keepS, keepA, keepSub = deepCopy(ns.db.settings), deepCopy(ns.db.appSettings), page.sub
+  local n = 0
+  local function check(what)
+    n = n + 1
+    checkMain(where .. " " .. key .. what)
+    if TIPS then
+      hoverAll(where .. " " .. key .. what, page)
+      glanceCheck(where .. " " .. key .. what, page)
+    end
+  end
+  check("")
+  local done = {}
+  local function sweep()
+    for _, sc in ipairs(stateControls(page)) do
+      local c = sc.c
+      if not done[c] and visible(c, page) then
+        done[c] = true
+        if sc.kind == "choice" then
+          for _, b in ipairs(c.buttons) do
+            if visible(c, page) then
+              b.scripts.OnClick(b, "LeftButton")
+              check(string.format(" [%s]", plainText(b.text)))
+              -- a choice that changes the page (Settings' pages) has states of its own
+              sweep()
+            end
+          end
+        elseif sc.kind == "cycle" then
+          for _ = 1, #c.options do
+            if visible(c, page) then
+              c.button.scripts.OnClick(c.button, "LeftButton")
+              check(string.format(" [%s]", plainText(c.button.text)))
+            end
+          end
+        elseif sc.kind == "toggle" then
+          for _ = 1, 2 do
+            c.scripts.OnClick(c, "LeftButton")
+            check(string.format(" [%s %s]", plainText(c.text), c.pressed and "on" or "off"))
+          end
+        elseif sc.kind == "switch" then
+          for _ = 1, 2 do
+            c.button.scripts.OnClick(c.button, "LeftButton")
+            check(string.format(" [%s %s]", plainText(c.caption.text), c.on and "on" or "off"))
+          end
+        end
+      end
+    end
+  end
+  sweep()
+  ns.db.settings, ns.db.appSettings, page.sub = keepS, keepA, keepSub
+  ns.RefreshOpen()
+  return n
+end
+
+local SIZES = { { 620, 480 }, { 800, 600 }, { 1000, 700 }, { 1400, 1100 }, { 1920, 1080, full = true }, { 2560, 1440, full = true } }
+
+-- sets the main window to a size (or fullscreen on a screen that size) and lays it out
+local function sizeMain(s)
+  local f = ns.Main()
+  if s.full then
+    UIParent:SetSize(s[1], s[2])
+    ns.SetFullscreen(true)
+  else
+    if f.fullscreen then ns.SetFullscreen(false) end
+    f:SetSize(s[1], s[2])
+    f.scripts.OnSizeChanged(f)
+  end
+  return f
+end
+
+step("layout: nothing overlaps, runs off or is cut short, in any state, at any size", function()
+  local f = ns.Main()
+  local keepTab = ns.db.settings.tab
+  local keepUI = { UIParent:GetWidth(), UIParent:GetHeight() }
+  local before = #errors
+  local states = 0
+  for i, s in ipairs(SIZES) do
+    sizeMain(s)
+    TIPS = i == 1  -- (a tooltip is the same size whatever the window's)
+    local where = s.full and string.format("fullscreen on %dx%d", s[1], s[2]) or "window"
+    for _, tab in ipairs(ns.tabs) do
+      ns.ShowTab(tab.key)
+      states = states + sweepTab(tab.key, where)
+    end
+    -- the quest rows (estimates marked "~", gold, turn-ins elsewhere, zone flags) at a level the app
+    -- sent quests for, by XP and by gold
+    ns.db.settings.farmGoal, ns.db.settings.farmLevel = "quests", "10"
+    ns.ShowTab("farming")
+    if shownRows(f.pages.farming.list) == 0 then fail("no quest rows to check at level 10") end
+    local estimated = false
+    for _, r in ipairs(f.pages.farming.list.rows) do
+      if r.shown ~= false and plainText(r.data and r.data.badge or ""):find("^~") then estimated = true end
+    end
+    if not estimated then fail("no quest row with an estimated time (~) to check") end
+    states = states + sweepTab("farming", where .. " (XP quests at level 10)")
+    ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", nil
+    -- travel times in the tooltips (the app's travel table is the Alliance's): quests, routes,
+    -- skinning zones, fishing and its pool loops
+    if TIPS and WoWGoldFinderData.travel then
+      local keepFaction = UnitFactionGroup
+      UnitFactionGroup = function() return "Alliance" end
+      local seen = #tipsSeen.text
+      ns.db.settings.farmGoal, ns.db.settings.farmLevel = "quests", "10"
+      ns.ShowTab("farming")
+      states = states + sweepTab("farming", where .. " (as Alliance: travel times)")
+      ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", nil
+      ns.ShowTab("gathering")
+      states = states + sweepTab("gathering", where .. " (as Alliance: travel times)")
+      local travel = 0
+      for k = seen + 1, #tipsSeen.text do if tipsSeen.text[k]:find("^Getting there: ") then travel = travel + 1 end end
+      if travel == 0 then fail("no tooltip had a travel time (Getting there: ...) to check") end
+      UnitFactionGroup = keepFaction
+    end
+    TIPS = false
+    -- a row's details on every tab (Back first, its actions, all its lines)
+    for _, tab in ipairs(ns.tabs) do
+      ns.ShowTab(tab.key)
+      local page = f.pages[tab.key]
+      local list = page.list
+      for _, row in ipairs(list and list.rows or {}) do
+        if row.shown ~= false and not row.isHeader and row.data and not row.data.opens then
+          row.scripts.OnClick(row, "LeftButton")
+          local d = rawget(list.parent, "details")
+          if d and d.shown ~= false then
+            if page.shown ~= false then fail(tab.key .. ": the details should replace the list") end
+            if d.toolbar.items[1].widget ~= d.back then fail(tab.key .. ": Back should come first in the details") end
+            checkMain(where .. " " .. tab.key .. " (details of " .. plainText(row.left.text):sub(1, 30) .. ")")
+            states = states + 1
+            d.back.scripts.OnClick(d.back)
+          end
+          break
+        end
+      end
+    end
+    -- the creature view: only its own controls (Back first), none of the list's
+    ns.ShowTab("bestiary")
+    local bp = f.pages.bestiary
+    if bp.list.rows[1] and bp.list.rows[1].shown ~= false then
+      bp.list.rows[1].scripts.OnClick(bp.list.rows[1], "LeftButton")
+      if not bp.detailFrame.shown then error("creature view didn't open") end
+      if bp.listView.shown ~= false then fail("the creature view should hide the list's controls") end
+      checkMain(where .. " bestiary creature view")
+      states = states + 1
+      bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
+    end
+    -- the Party tab while a sync waits for step 2 (the button and the line count down)
+    ns.ShowTab("party")
+    ns.db.partySync = { ts = time() }
+    local gen = WoWGoldFinderData.generated
+    WoWGoldFinderData.generated = time() - 60
+    ns.RefreshOpen()
+    checkMain(where .. " party (sync step 2)")
+    WoWGoldFinderData.generated, ns.db.partySync = gen, nil
+    ns.RefreshOpen()
+    -- no data from the app yet: every tab says so without breaking its layout
+    local data = WoWGoldFinderData
+    WoWGoldFinderData = nil
+    for _, tab in ipairs(ns.tabs) do
+      local ok, e = pcall(ns.ShowTab, tab.key)
+      if not ok then fail(string.format("%s %s with no data: %s", where, tab.key, tostring(e)))
+      else checkMain(where .. " " .. tab.key .. " (no data)") end
+      states = states + 1
+    end
+    WoWGoldFinderData = data
+  end
+  sizeMain(SIZES[2])
+  ns.SetFullscreen(false)
+  UIParent:SetSize(keepUI[1], keepUI[2])
+  -- the item view (the chart window): with a chart, without one, each range and house, the alert editor
+  local C = (WoWGoldFinderData.charts or {}).items or {}
+  local key = next(C)
+  if key then
+    ns.OpenChart(key)
+    local cf = _G.WoWGoldFinderChart
+    local function checkChart(what)
+      states = states + 1
+      return layoutCheck("item view " .. what, cf, cf:GetWidth(), cf:GetHeight())
+    end
+    checkChart("")
+    for _, b in ipairs(cf.range.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
+    for _, b in ipairs(cf.bookChoice.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
+    cf.alert.scripts.OnClick(cf.alert)
+    checkChart("(alert editor open)")
+    for _, b in ipairs(cf.editor.kind.buttons) do b.scripts.OnClick(b) checkChart("(alert editor: " .. plainText(b.text) .. ")") end
+    cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
+    ns.OpenChart("424243")
+    checkChart("(no price history)")
+    ns.OpenChart(key)
+    cf:Hide()
+  end
+  -- the auction house panel: each view
+  if _G.WoWGoldFinderAH then
+    local panel = _G.WoWGoldFinderAH
+    local shown = panel.shown
+    panel:Show()
+    for _, b in ipairs(panel.views.buttons) do
+      b.scripts.OnClick(b)
+      states = states + 1
+      local where = "AH panel [" .. plainText(b.text) .. "]"
+      layoutCheck(where, panel, panel:GetWidth(), panel:GetHeight())
+      if TIPS then glanceCheck(where, panel.body) end
+      local row = panel.list.rows[1]
+      if row and row.shown ~= false and row.data then
+        row.scripts.OnClick(row, "LeftButton")
+        local d = rawget(panel.body, "details")
+        if not d or d.shown == false then fail(where .. ": a click on a row should open its details")
+        else
+          if panel.body.shown ~= false then fail(where .. ": the details should replace the list") end
+          states = states + 1
+          layoutCheck(where .. " (details)", panel, panel:GetWidth(), panel:GetHeight())
+          d.back.scripts.OnClick(d.back)
+          if panel.body.shown == false then fail(where .. ": Back should bring the list back") end
+        end
+      end
+    end
+    panel.views.buttons[1].scripts.OnClick(panel.views.buttons[1])
+    panel.shown = shown
+  end
+  -- the tooltips checked had the quests' new lines in them
+  for pattern, what in pairs({ ["an estimate: what it asks for"] = "a quest time estimate", ["^Hand it in to "] = "a hand-in",
+                               ["^  .- %- .- %(%d+, %d+%)$"] = "an objective area", ["^Getting there: "] = "a travel time" }) do
+    local found = false
+    for _, t in ipairs(tipsSeen.text) do if t:find(pattern) then found = true break end end
+    if not found then fail("no tooltip with " .. what .. " was checked") end
+  end
+  real_print(string.format("layout sweep: %d states at %d sizes, %d tooltips, %d scrolling parts", states, #SIZES, tipsSeen.n, scrollsChecked))
+  if scrollsChecked == 0 then fail("no scrolling part was checked") end
+  ns.db.settings.tab = keepTab
+  f:Hide()
+  if #errors > before then error("layout problems (see above)") end
+end)
+
+step("fullscreen: fills the screen, remembered, no resize grip, back to the window", function()
+  local f = ns.Main()
+  f:SetSize(760, 560)
+  f.scripts.OnSizeChanged(f)
+  UIParent:SetSize(1920, 1080)
+  f.full.scripts.OnClick(f.full)
+  if not f.fullscreen or not ns.db.settings.fullscreen then error("the fullscreen button didn't go fullscreen") end
+  local w, h = f:GetWidth(), f:GetHeight()
+  if w < 1880 or h < 1040 or w > 1920 or h > 1080 then error(string.format("fullscreen is %dx%d on a 1920x1080 screen", w, h)) end
+  if f.grip.shown ~= false then error("the resize grip should be hidden while fullscreen") end
+  if f.pages.quests.pw ~= w - 24 then error("pages weren't laid out again for fullscreen") end
+  f.full.scripts.OnClick(f.full)
+  if f.fullscreen or ns.db.settings.fullscreen then error("the button didn't go back to the window") end
+  if f:GetWidth() ~= 760 or f:GetHeight() ~= 560 then error(string.format("back to %dx%d, not the window's 760x560", f:GetWidth(), f:GetHeight())) end
+  if f.grip.shown == false then error("the resize grip should be back") end
+  -- /wgf full, and it's remembered across a reload
+  SlashCmdList.WOWGOLDFINDER("full")
+  if not f.fullscreen then error("/wgf full didn't go fullscreen") end
+  if not (ns.HelpText()):find("/wgf full") then error("/wgf help doesn't mention /wgf full") end
+  if not table.concat(UISpecialFrames, ","):find("WoWGoldFinderMain") then error("Esc wouldn't close the window") end
+  SlashCmdList.WOWGOLDFINDER("full")
+  if f.fullscreen then error("/wgf full again should go back to the window") end
+  UIParent:SetSize(400, 300)
+  f:Hide()
+end)
+
+-------------------------------------------------------------------------------
+-- the stories of docs/UX_REVIEW.md, one step each (1.12)
+-------------------------------------------------------------------------------
+step("names (UX 1.1, 6.1, H6): Plan, Enemies, Rank by, Include unproven, Patterns, XP quests", function()
+  local labels = {}
+  for _, t in ipairs(ns.tabs) do labels[t.key] = t.label end
+  if labels.quests ~= "Plan" or labels.bestiary ~= "Enemies" then error("tab names: " .. tostring(labels.quests) .. ", " .. tostring(labels.bestiary)) end
+  local f = ns.Main()
+  ns.ShowTab("quests")
+  local q = f.pages.quests
+  if q.rank.caption.text ~= "Rank by:" then error("Plan's ranking is captioned " .. tostring(q.rank.caption.text)) end
+  for key, page in pairs({ quests = q, deals = f.pages.deals, crafting = f.pages.crafting }) do
+    if page.show.text ~= "Include unproven" then error(key .. ": the unproven switch reads " .. tostring(page.show.text)) end
+  end
+  if f.pages.market.chips.buttons[1].text ~= "Patterns" then error("Market's first chip: " .. tostring(f.pages.market.chips.buttons[1].text)) end
+  -- L7: alerts are set from any item here (the item view's alert editor) or in the app
+  for _, b in ipairs(f.pages.market.chips.buttons) do
+    if b.value == "alerts" then
+      GameTooltip.lines = {}
+      b.scripts.OnEnter(b)
+      if not table.concat(GameTooltip.lines, " "):find("Set them from any item here or in the app", 1, true) then
+        error("the Alerts chip tip: " .. table.concat(GameTooltip.lines, " "))
+      end
+    end
+  end
+  local goals = {}
+  for _, b in ipairs(f.pages.farming.goal.buttons) do goals[#goals + 1] = b.text end
+  if table.concat(goals, ",") ~= "Gold,XP,XP quests" then error("Farming goals: " .. table.concat(goals, ",")) end
+  if f.pages.bestiary.asLevel.label.text ~= "At level:" then error("Enemies' level box: " .. tostring(f.pages.bestiary.asLevel.label.text)) end
+  -- the section switches have no caption (M10)
+  for key, c in pairs({ quests = q.section, deals = f.pages.deals.view, gathering = f.pages.gathering.view, market = f.pages.market.chips,
+                        party = f.pages.party.section, settings = f.pages.settings.pageChoice }) do
+    if (c.caption.text or "") ~= "" then error(key .. "'s section switch has a caption: " .. c.caption.text) end
+  end
+  f:Hide()
+end)
+
+step("default ranking: Return on gold; a choice you made still wins (UX 1.3)", function()
+  local s = ns.db.settings
+  local keepMode, keepChosen = s.mode, s.modeChosen
+  s.mode, s.modeChosen = "hour", nil
+  fire("ADDON_LOADED", "WoWGoldFinder")
+  if ns.db.settings.mode ~= "gold" then error("the old default (per hour) should become Return on gold, got " .. tostring(ns.db.settings.mode)) end
+  ns.db.settings.mode, ns.db.settings.modeChosen = "hour", true
+  fire("ADDON_LOADED", "WoWGoldFinder")
+  if ns.db.settings.mode ~= "hour" then error("a ranking you picked yourself must stay") end
+  ns.db.settings.mode = nil
+  if ns.PlanMode() ~= "gold" then error("no saved ranking should mean Return on gold") end
+  ns.ShowTab("quests")
+  local page = ns.main.pages.quests
+  ns.db.settings.modeChosen = nil
+  local b = page.rank.buttons[2]
+  b.scripts.OnClick(b)
+  if not ns.db.settings.modeChosen then error("picking a ranking should mark it as your choice") end
+  ns.db.settings.mode, ns.db.settings.modeChosen = keepMode, keepChosen
+  ns.main:Hide()
+end)
+
+step("Plan / Left out / Gone, the status line, the summary hover (UX 1.3 H9, M18, L8)", function()
+  ns.ShowTab("quests")
+  local page = ns.main.pages.quests
+  local labels = {}
+  for _, b in ipairs(page.section.buttons) do labels[#labels + 1] = b.text end
+  local all = table.concat(labels, ",")
+  if not (all:find("^Plan %(%d+%)") and all:find("Left out %(%d+%)") and all:find("Gone %(%d+%)")) then error("sections: " .. all) end
+  for _, v in ipairs({ "left", "gone", "plan" }) do
+    for _, b in ipairs(page.section.buttons) do if b.value == v then b.scripts.OnClick(b) end end
+    if (ns.db.settings.planView or "plan") ~= v then error("section " .. v .. " not shown") end
+  end
+  -- the hover has the rest: the choices, the record
+  local lines = table.concat(page.summaryHover.getLines(), "\n")
+  if not lines:find("Return on gold") and not lines:find("Profit per hour") and not lines:find("Quick") then error("summary hover: " .. lines) end
+  -- L8: old prices say what to do
+  local keepAge, keepAt = ns.DataAgeHours, ns.AtAH
+  ns.DataAgeHours = function() return 5 end
+  ns.AtAH = function() return false end
+  local text = ns.PlanStatusText(0, 0)
+  ns.DataAgeHours, ns.AtAH = keepAge, keepAt
+  if not text:find("Reload prices loads the app's newest") then error("L8 wording: " .. text) end
+  ns.main:Hide()
+end)
+
+step("Reload prices away from the AH, Scan at it (UX 6.4 L12)", function()
+  local f = ns.Main()
+  local shown = AuctionHouseFrame and AuctionHouseFrame.shown
+  if AuctionHouseFrame then AuctionHouseFrame.shown = false end
+  ns.ShowTab("quests")
+  if f.refresh.text ~= "Reload prices" then error("away from the AH the button reads " .. tostring(f.refresh.text)) end
+  if AuctionHouseFrame then
+    AuctionHouseFrame.shown = true
+    ns.UpdateRefreshButton()
+    if f.refresh.text ~= "Scan" then error("at the AH the button reads " .. tostring(f.refresh.text)) end
+    AuctionHouseFrame.shown = shown
+    ns.UpdateRefreshButton()
+  end
+  f:Hide()
+end)
+
+step("every hint has a hover with the whole text (UX 6.4 L9)", function()
+  local f = ns.Main()
+  for _, tab in ipairs(ns.tabs) do
+    ns.ShowTab(tab.key)
+    local page = f.pages[tab.key]
+    if page.hint then
+      if not page.hint.hover then error(tab.key .. "'s hint has no hover") end
+      local lines = table.concat(page.hint.hover.getLines(), "\n")
+      if not lines:find(page.hint.text, 1, true) then error(tab.key .. "'s hint hover lacks its text") end
+    elseif tab.key ~= "settings" then
+      error(tab.key .. " has no hint")
+    end
+  end
+  -- Farming: a hint for each goal (M8)
+  ns.ShowTab("farming")
+  local page, said = f.pages.farming, {}
+  for _, b in ipairs(page.goal.buttons) do
+    b.scripts.OnClick(b)
+    said[page.hint.text] = true
+  end
+  local n = 0
+  for _ in pairs(said) do n = n + 1 end
+  if n ~= #page.goal.buttons then error("Farming should have a hint per goal, has " .. n) end
+  page.goal.buttons[1].scripts.OnClick(page.goal.buttons[1])
+  f:Hide()
+end)
+
+step("the AH panel stays on your view and counts the deals (M14); Buy rows say plan or quest (H10)", function()
+  fire("AUCTION_HOUSE_SHOW")
+  local panel = _G.WoWGoldFinderAH
+  local function button(v) for _, b in ipairs(panel.views.buttons) do if b.value == v then return b end end end
+  button("buy").scripts.OnClick(button("buy"))
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2770)
+  if ns.AHView() ~= "buy" then error("a deal switched the AH panel to " .. tostring(ns.AHView())) end
+  if not tostring(button("deals").text):find("^Deals %(%d+%)$") then error("the Deals button should count: " .. tostring(button("deals").text)) end
+  local subs = {}
+  for _, r in ipairs(panel.list.rows) do if r.shown ~= false then subs[#subs + 1] = r.data and r.data.sub or "" end end
+  local all = table.concat(subs, "\n")
+  if #(WoWGoldFinderData.shopping or {}) > 0 and not all:find("app plan %(return on gold%)") then error("Buy rows don't say they're the app's plan: " .. all) end
+  for _, line in ipairs(subs) do
+    if line ~= "" and not (line:find("app plan") or line:find("your quest")) then error("a Buy row without its source: " .. line) end
+  end
+  fire("AUCTION_HOUSE_CLOSED")
+end)
+
+step("party chat: 2-3 lines with the steps (M16); raid chat and raid messages in a raid", function()
+  local keepGroup = IN_GROUP
+  IN_GROUP = true
+  local t = { id = "t:chat", title = "Flip Copper Ore", zone = "Orgrimmar", profit = 12345,
+              steps = { { ["do"] = "buy", item = 2770, qty = 20, max = 500, house = "home" },
+                        { ["do"] = "post", item = 2770, qty = 20, price = 900, house = "home" } } }
+  local c0 = #chat
+  ns.ShareQuest(t)
+  local said = {}
+  for i = c0 + 1, #chat do said[#said + 1] = chat[i] end
+  if #said < 2 or #said > 3 then error("party chat should get 2-3 lines, got " .. #said .. ": " .. table.concat(said, " | ")) end
+  if not said[1]:find("^PARTY: %[Gold Finder%] Flip Copper Ore %- Orgrimmar") then error("first line: " .. said[1]) end
+  if not said[2]:find("^PARTY: 1%) Buy ") or not said[2]:find("; 2%) Post ") then error("steps line: " .. said[2]) end
+  for _, l in ipairs(said) do
+    if l:find("|c") or l:find("|T") or #l > 250 + 8 then error("chat line not plain or too long: " .. l) end
+  end
+  -- a route: its first stops
+  local lines = ns.ShareLines({ id = "route:x", title = "Mining loop", zone = "Westfall", waypoints = { { 100, 200 }, { 300, 400 } } })
+  if not (lines[2] or ""):find("Stops in Westfall: 10%.0, 20%.0 > 30%.0, 40%.0") then error("route stops: " .. tostring(lines[2])) end
+  -- a long one: at most 3 lines, the last ending "..."
+  local many = { id = "t:long", title = "Long", steps = {} }
+  for i = 1, 30 do many.steps[i] = { ["do"] = "buy", item = 2770, qty = i, max = 500, house = "home" } end
+  lines = ns.ShareLines(many)
+  if #lines ~= 3 or not lines[3]:find("%.%.%.$") then error("a long quest should be 3 lines ending '...': " .. #lines) end
+  for _, l in ipairs(lines) do if #l > 250 then error("a chat line over 250 characters") end end
+  -- in a raid: raid chat and raid addon messages, and quests come in over the raid
+  RAID = true
+  local a0, c1 = #addonMessages, #chat
+  ns.ShareQuest(t)
+  if not chat[c1 + 1]:find("^RAID: ") then error("in a raid the quest should go to raid chat: " .. chat[c1 + 1]) end
+  if addonMessages[#addonMessages][3] ~= "RAID" then error("in a raid the addon message should go to RAID") end
+  ns.incoming["t:chat"] = nil
+  for i = a0 + 1, #addonMessages do local m = addonMessages[i]; fire("CHAT_MSG_ADDON", m[1], m[2], "RAID", "Tessa-Ironbrook") end
+  if not ns.incoming["t:chat"] then error("a quest shared over the raid wasn't received") end
+  RAID = false
+  -- Shared quests: their own section, with a count; right-click dismisses
+  ns.ShowTab("party")
+  local page = ns.main.pages.party
+  local sharedB
+  for _, b in ipairs(page.section.buttons) do if b.value == "shared" then sharedB = b end end
+  if not tostring(sharedB.text):find("^Shared quests %(%d+%)$") then error("the Shared quests button should count: " .. tostring(sharedB.text)) end
+  sharedB.scripts.OnClick(sharedB)
+  local row
+  for _, r in ipairs(page.list.rows) do if r.shown ~= false and (r.left.text or ""):find("Flip Copper Ore") then row = r end end
+  if not row then error("the shared quest isn't in Shared quests") end
+  if page.addName.shown ~= false then error("Shared quests shouldn't show the add-by-name row") end
+  row.scripts.OnClick(row, "RightButton")
+  if ns.incoming["t:chat"] then error("right-click should dismiss a shared quest") end
+  for _, b in ipairs(page.section.buttons) do if b.value == "people" then b.scripts.OnClick(b) end end
+  IN_GROUP = keepGroup
+  ns.main:Hide()
+end)
+
+step("party sync: the button says it reloads; step 2 of 2 counts down (UX 5.2)", function()
+  ns.ShowTab("party")
+  local page = ns.main.pages.party
+  if not tostring(page.sync.text):find("reloads") then error("the sync button should say it reloads: " .. tostring(page.sync.text)) end
+  if page.info2 then error("the repeated 'Party plans are on/off' line should be gone") end
+  local r0 = reloads
+  page.sync.scripts.OnClick(page.sync)
+  if reloads ~= r0 + 1 or not ns.db.partySync then error("step 1 didn't save and reload") end
+  -- after the reload, with data older than the sync: step 2 counts down
+  local gen = WoWGoldFinderData.generated
+  WoWGoldFinderData.generated = ns.db.partySync.ts - 5
+  local before = #printed
+  ns.Fire("WGF_READY")
+  if not table.concat(printed, "\n", before + 1):find("step 2 of 2") then error("no step-2 note in chat") end
+  ns.RefreshOpen()
+  if not tostring(page.info.text):find("Step 2 of 2") or not tostring(page.info.text):find("30 seconds") then error("countdown line: " .. tostring(page.info.text)) end
+  if not tostring(page.sync.text):find("step 2") then error("the button during step 2: " .. tostring(page.sync.text)) end
+  NOW = NOW + 31
+  runTickers(1)
+  if page.sync.text ~= "Reload now (step 2)" or not tostring(page.info.text):find("Reload now") then
+    error("after the wait: " .. tostring(page.sync.text) .. " / " .. tostring(page.info.text))
+  end
+  page.sync.scripts.OnClick(page.sync)
+  if reloads ~= r0 + 2 then error("step 2 didn't reload") end
+  -- the app answered: done, said once
+  WoWGoldFinderData.generated = NOW
+  before = #printed
+  ns.Fire("WGF_READY")
+  if not table.concat(printed, "\n", before + 1):find("Party synced") then error("no 'Party synced' note") end
+  if ns.db.partySync then error("the sync wasn't cleared") end
+  ns.RefreshOpen()
+  if tostring(page.info.text):find("Step 2") or page.sync.text ~= "Sync with app (reloads)" then error("still showing step 2") end
+  WoWGoldFinderData.generated = gen
+  ns.main:Hide()
+end)
+
+step("/wgf for every tab, the help and the minimap tooltip list them all (UX 6.4 L6)", function()
+  local f = ns.Main()
+  for cmd, key in pairs(ns.TAB_COMMANDS) do
+    f:Hide()
+    SlashCmdList.WOWGOLDFINDER(cmd)
+    if not f.shown or ns.db.settings.tab ~= key then error("/wgf " .. cmd .. " didn't open " .. key) end
+  end
+  local wanted = {}
+  for _, tab in ipairs(ns.tabs) do
+    local found = false
+    for _, key in pairs(ns.TAB_COMMANDS) do if key == tab.key then found = true end end
+    if not found then error("no /wgf command for " .. tab.key) end
+    wanted[#wanted + 1] = tab.label
+  end
+  local help = ns.HelpText():lower()
+  for _, w in ipairs({ "plan", "deals", "crafting", "gather", "farming", "enemies", "market", "party", "settings", "full" }) do
+    if not help:find(w, 1, true) then error("/wgf help doesn't mention " .. w) end
+  end
+  local mm = _G.WoWGoldFinderMinimapButton
+  GameTooltip.lines = {}
+  mm.scripts.OnEnter(mm)
+  local tip = table.concat(GameTooltip.lines, "\n")
+  for _, label in ipairs(wanted) do
+    if not tip:find(label, 1, true) then error("the minimap tooltip doesn't list " .. label) end
+  end
+  f:Hide()
+end)
+
 step("slash commands", function()
   for _, c in ipairs({ "", "gather", "party", "ah", "ah", "tooltip", "tooltip", "minimap", "minimap", "help" }) do
     SlashCmdList.WOWGOLDFINDER(c)
   end
+end)
+
+-- every switch in Settings: on by default (today's behaviour), its feature works; switched off (by
+-- clicking it on its page) the feature stops: no tooltip line, no panel, no message, no pin; switched
+-- on again it's back. Each switch has a short label and a one-line hover.
+step("every switch in Settings turns its feature off and on again", function()
+  local f = ns.Main()
+  f:Show()
+  ns.ShowTab("settings")
+  local page = f.pages.settings
+  local function said(n, pattern) return table.concat(printed, "\n", n + 1):find(pattern) ~= nil end
+  local function tip(id)
+    GameTooltip.lines = {}
+    tooltipCallback(GameTooltip, { id = id })
+    return table.concat(GameTooltip.lines or {}, "\n")
+  end
+  -- as an Alliance character (the app's travel table is the Alliance's here), with the zones the
+  -- line to follow needs (the walking itself is nav_harness.lua's)
+  local function asAlliance(fn)
+    local keep, keepNav = UnitFactionGroup, WoWGoldFinderNav
+    UnitFactionGroup = function() return "Alliance" end
+    WoWGoldFinderNav = { maps = { ["1436"] = { 0, -11733.33, -483.33, -9400, 3016.67 }, ["1446"] = { 1, -10475, -7118.75, -5875, -218.75 } } }
+    local ok, r = pcall(fn)
+    UnitFactionGroup, WoWGoldFinderNav = keep, keepNav
+    if not ok then error(r) end
+    return r
+  end
+  -- items with each kind of tooltip line
+  local function priced(test)
+    local ids = {}
+    for k in pairs(d.prices) do if type(k) == "number" then ids[#ids + 1] = k end end
+    table.sort(ids)
+    for _, id in ipairs(ids) do
+      local p = ns.Price(id)
+      if p and test(p, id) then return id end
+    end
+    error("no item for a tooltip check")
+  end
+  local anyId = priced(function(p) return p.sale end)
+  local mvId = priced(function(p) return (p.mv and p.mv ~= p.sale) or p.min end)
+  local spdId = priced(function(p) return (p.spd or 0) > 0 end)
+  local bwId = priced(function(_, id) local b = ns.Price(id, true) return b and (b.sale or b.mv) end)
+  local craftId
+  for k in pairs(d.crafts or {}) do craftId = k break end
+  local shopId = d.shopping and d.shopping[1] and d.shopping[1].item
+  if not craftId or not shopId then error("no craft or shopping item in the app's data for the tooltip checks") end
+  -- a quest to point at (a manual step: it never finishes by itself), one whose steps are done
+  local probe = { id = "probe:switches", title = "Probe", kind = "flip", map = MAP, waypoints = { { 100, 100 }, { 900, 900 } },
+                  spots = { { 100, 100, 1 }, { 900, 900, 1 }, { 500, 300, 1 } },
+                  steps = { { ["do"] = "post", item = 2770, qty = 1, price = 1, house = "home" } } }
+  local doneTask = { id = "probe:done", title = "Probe done", kind = "flip", steps = { { ["do"] = "have", item = 2770, qty = 1 } } }
+  local shared = { id = "probe:shared", title = "Probe shared", kind = "flip", map = MAP, waypoints = { { 100, 200 } },
+                   steps = { { ["do"] = "post", item = 2770, qty = 1, price = 1, house = "home" } } }
+  ns.Accept(probe)
+  local a0 = #addonMessages
+  ns.ShareQuest(shared)
+  local messages = {}
+  for i = a0 + 1, #addonMessages do messages[#messages + 1] = addonMessages[i] end
+  if #messages == 0 then error("no addon message to replay for the receiving checks") end
+  local function receive()
+    ns.incoming[shared.id] = nil
+    for _, m in ipairs(messages) do fire("CHAT_MSG_ADDON", m[1], m[2], "PARTY", "Tessa-Ironbrook") end
+    local got = ns.incoming[shared.id] ~= nil
+    ns.incoming[shared.id] = nil
+    return got
+  end
+  local function farQuest() return asAlliance(function()
+    ns.navState = nil
+    NOW = NOW + 200  -- (the same ride is said once every 2 minutes)
+    ns.NavigateTo(1446, 0.5, 0.5, "Probe")
+    local ride = ns.navState and ns.navState.ride
+    ns.NavigateStop()
+    return ride
+  end) end
+  local panel = _G.WoWGoldFinderAH
+  local function view(v)
+    AuctionHouseFrame.shown = true
+    ns.db.settings.ahPanel = true
+    for _, b in ipairs(panel.views.buttons) do if b.value == v then b.scripts.OnClick(b) end end
+    local r = panel.list.rows[1]
+    return r and r.shown ~= false and plainText(r.left.text) or ""
+  end
+  local PROBES = {
+    tooltip = function() return tip(anyId):find("WoW Gold Finder") ~= nil end,
+    mobTooltip = function()
+      GameTooltip.lines = {}
+      unitCallback(GameTooltip, { guid = "Creature-0-1-2-3-2000-0001" })
+      return #(GameTooltip.lines or {}) > 0
+    end,
+    rowTips = function()
+      ns.ShowTab("quests")
+      local row = f.pages.quests.list.rows[1]
+      GameTooltip.lines = {}
+      row.scripts.OnEnter(row)
+      ns.ShowTab("settings")
+      return #(GameTooltip.lines or {}) > 0
+    end,
+    travelTips = function() return asAlliance(function() return ns.TravelTip(1446, 500, 500) ~= nil end) end,
+    ahPanel = function()
+      AuctionHouseFrame.shown = true
+      ns.UpdateAHPanel()
+      return panel.shown ~= false
+    end,
+    autoScan = function()
+      local calls, keep = 0, ns.AutoLiveCheck
+      ns.AutoLiveCheck = function() calls = calls + 1 end
+      fire("AUCTION_HOUSE_SHOW")
+      ns.AutoLiveCheck = keep
+      return calls > 0
+    end,
+    ahDeals = function()
+      local keep = COMMODITY
+      COMMODITY = { { unitPrice = 1, quantity = 50 } }
+      fire("AUCTION_HOUSE_SHOW")
+      fire("COMMODITY_SEARCH_RESULTS_UPDATED", shopId)
+      COMMODITY = keep
+      local label
+      for _, b in ipairs(panel.views.buttons) do if b.value == "deals" then label = plainText(b.text) end end
+      return label:find("^Deals %(%d+%)$") ~= nil
+    end,
+    tracker = function()
+      ns.UpdateTracker()
+      local t = _G.WoWGoldFinderTracker
+      return t ~= nil and t.shown ~= false
+    end,
+    autoAdvance = function()
+      local q = ns.db.quests[probe.id]
+      local before = ns.QuestTarget(probe.id)
+      local w = q.task.waypoints[before]
+      PX, PY = w[1] / 1000, w[2] / 1000
+      runTickers(1)
+      local moved = ns.QuestTarget(probe.id) ~= before
+      PX, PY = 0.5, 0.5
+      return moved
+    end,
+    pins = function()
+      local w0 = waypointsSet
+      ns.PinPlace(MAP, 500, 500, "Probe")
+      ns.NavigateStop()
+      return waypointsSet > w0
+    end,
+    routeLine = function() return asAlliance(function()  -- (the app's map of the world is the Alliance's here)
+      ns.navState = nil
+      ns.NavigateTo(MAP, 0.5, 0.6, "Probe")
+      local on = ns.navState ~= nil
+      ns.NavigateStop()
+      return on
+    end) end,
+    routeDots = function()
+      WorldMapFrame = CreateFrame("Frame", "WorldMapFrame")
+      local canvas = CreateFrame("Frame")
+      WorldMapFrame.GetCanvas = function() return canvas end
+      WorldMapFrame.GetMapID = function() return MAP end
+      local drawn = 0
+      Frame.SetColorTexture = function() drawn = drawn + 1 end
+      local ok, e = pcall(ns.DrawRouteDots)
+      Frame.SetColorTexture = nil
+      WorldMapFrame = nil
+      if not ok then error(e) end
+      return drawn >= #probe.spots
+    end,
+    flyTo = function() return farQuest() ~= nil end,
+    chatQuests = function()
+      local n = #printed
+      ns.Accept(shared)
+      ns.Finish(shared.id, true)
+      return said(n, "Quest accepted")
+    end,
+    chatPins = function()
+      local n = #printed
+      ns.PinMailbox({ MAP, 500, 500, 10 })
+      ns.NavigateStop()
+      return said(n, "Pinned a mailbox")
+    end,
+    shareSend = function()
+      local c0 = #chat
+      ns.ShareQuest(shared)
+      return #chat > c0
+    end,
+    shareReceive = receive,
+    alerts = function()
+      local keep = d.market.alerts
+      d.market.alerts = { { id = "p1", key = "2770", house = "home", kind = "below", value = 99999999, name = "Copper Ore" } }
+      local n = #printed
+      ns.Fire("WGF_SCANNED")
+      d.market.alerts = keep
+      return said(n, "Alert:")
+    end,
+    hideMinimap = function() return ns.minimap.shown ~= false end,
+    syncGold = function()
+      local c = ns.Char()
+      c.money = nil
+      ns.SaveState("zone")
+      return c.money ~= nil
+    end,
+    syncBags = function()
+      local c = ns.Char()
+      c.bags = nil
+      ns.SaveState("bags")
+      return c.bags ~= nil
+    end,
+    syncBank = function()
+      local c = ns.Char()
+      c.bank = nil
+      fire("BANKFRAME_OPENED")
+      return c.bank ~= nil
+    end,
+    tipBuyers = function() local t = tip(anyId) return t:find("Buyers pay") ~= nil or t:find("Asking price") ~= nil end,
+    tipMarket = function() local t = tip(mvId) return t:find("Market value") ~= nil or t:find("Cheapest listed") ~= nil end,
+    tipSold = function() return tip(spdId):find("Sells per day") ~= nil end,
+    tipLive = function()
+      local keep = ns.scan
+      ns.scan = { ts = NOW, house = ns.House(), auctions = 1, items = { [anyId] = { min = 5, qty = 3 } } }
+      local t = tip(anyId)
+      ns.scan = keep
+      return t:find("Live %(scanned") ~= nil
+    end,
+    tipVendor = function() return tip(anyId):find("Vendor pays") ~= nil end,
+    tipBlackwater = function() return tip(bwId):find("At Blackwater") ~= nil end,
+    tipCraft = function() return tip(craftId):find("Craft %(") ~= nil end,
+    tipPlan = function() return tip(shopId):find("Your plan") ~= nil end,
+    tipBox = function() local t = tip(900030) return t:find("Open it") ~= nil or t:find("Sell it") ~= nil end,
+    tipAge = function()
+      local keep = d.generated
+      d.generated = NOW - 6 * 3600
+      local t = tip(anyId)
+      d.generated = keep
+      return t:find("prices .- old") ~= nil
+    end,
+    tipChart = function() return tip(anyId):find("price chart") ~= nil end,
+    tipReward = function()
+      local s = ns.db.settings
+      local keep = { s.farmGoal, s.farmLevel, s.farmQuestSort }
+      s.farmGoal, s.farmLevel, s.farmQuestSort = "quests", "10", "gold"
+      ns.ShowTab("farming")
+      local found = false
+      for _, r in ipairs(f.pages.farming.list.rows) do
+        if r.shown ~= false and type(r.tip) == "table" and table.concat(r.tip, "\n"):find("reward items", 1, true) then found = true end
+      end
+      s.farmGoal, s.farmLevel, s.farmQuestSort = keep[1], keep[2], keep[3]
+      ns.ShowTab("settings")
+      return found
+    end,
+    ahBuy = function() return not view("buy"):find("is off") end,
+    ahSell = function() return not view("sell"):find("are off") end,
+    autoFinish = function()
+      local r0 = #ns.db.results
+      ns.Accept(doneTask)
+      ns.UpdateTracker()
+      local finished = ns.db.quests[doneTask.id] == nil
+      if not finished then ns.Finish(doneTask.id, true) end
+      while #ns.db.results > r0 do table.remove(ns.db.results) end
+      return finished
+    end,
+    tomtom = function()
+      local calls = 0
+      TomTom = { AddWaypoint = function() calls = calls + 1 end }
+      ns.Accept(shared)
+      ns.Finish(shared.id, true)
+      TomTom = nil
+      ns.NavigateStop()
+      return calls > 0
+    end,
+    sounds = function()
+      local played, keep, r0 = 0, PlaySound, #ns.db.results
+      PlaySound = function() played = played + 1 end
+      ns.Accept(shared)
+      ns.Finish(shared.id)
+      PlaySound = keep
+      while #ns.db.results > r0 do table.remove(ns.db.results) end
+      ns.NavigateStop()
+      return played > 0
+    end,
+    chatRoute = function()
+      local n = #printed
+      farQuest()
+      return said(n, "The line leads to the")
+    end,
+    chatScan = function()
+      AuctionHouseFrame.shown = true
+      ns.db.lastFullScan = NOW
+      local n = #printed
+      ns.Refresh()
+      return said(n, "Full scan available again")
+    end,
+    chatParty = function()
+      local n = #printed
+      receive()
+      return said(n, "shared a quest")
+    end,
+    chatUpdates = function()
+      local keepU, keepSaid = d.update, ns.db.updateSaid
+      d.update = { latest = "99.0.0", have = ns.version, can = true }
+      ns.db.updateSaid = nil
+      local n = #printed
+      ns.SayUpdates()
+      d.update, ns.db.updateSaid = keepU, keepSaid
+      return said(n, "is out")
+    end,
+    share = function()
+      local a = #addonMessages
+      ns.ShareQuest(shared)
+      return #addonMessages > a
+    end,
+    killTiming = function()
+      local keep = ns.db.combat
+      ns.db.combat = nil
+      ns.RecordFight(2000, 8, 30, 5)
+      local measured = ns.db.combat ~= nil
+      ns.db.combat = keep
+      return measured
+    end,
+    recordMoves = function()
+      ns.db.mobSpells = ns.db.mobSpells or {}
+      local m = ns.db.mobSpells[2000] or {}
+      local before = m.Fireball or 0
+      TARGET_GUID = "Creature-0-1-2-3-2000-0002"
+      NOW = NOW + 1
+      fire("UNIT_SPELLCAST_SUCCEEDED", "target", "Cast-probe-" .. NOW, 133)
+      TARGET_GUID = nil
+      local recorded = ((ns.db.mobSpells[2000] or {}).Fireball or 0) > before
+      -- leave the record as it was (the app checks it later)
+      if ns.db.mobSpells[2000] then ns.db.mobSpells[2000].Fireball = before > 0 and before or nil end
+      return recorded
+    end,
+    recordNodes = function()
+      local n = #(ns.db.mined or {})
+      fire("LOOT_OPENED")
+      local recorded = #(ns.db.mined or {}) > n
+      while ns.db.mined and #ns.db.mined > n do table.remove(ns.db.mined) end
+      return recorded
+    end,
+  }
+  -- every switch has a check, every check a switch
+  local seen = {}
+  for _, sw in ipairs(ns.SWITCHES) do
+    if seen[sw.key] then error("two switches for " .. sw.key) end
+    seen[sw.key] = true
+    if not PROBES[sw.key] then error("no check for the switch " .. sw.label .. " (" .. sw.key .. ")") end
+  end
+  for key in pairs(PROBES) do if not seen[key] then error("a check for a switch that isn't in Settings: " .. key) end end
+  if #ns.SWITCHES < 40 then error("only " .. #ns.SWITCHES .. " switches") end
+  local function widget(key)
+    for _, c in ipairs(page.controls) do if c.key == key then return c end end
+    error("no switch on the Settings page for " .. key)
+  end
+  local function click(w) w.button.scripts.OnClick(w.button, "LeftButton") end
+  for _, sw in ipairs(ns.SWITCHES) do
+    local name = sw.label .. " (" .. sw.key .. ")"
+    if #sw.label > 28 then error("switch label too long: " .. sw.label) end
+    if not sw.tip or sw.tip == "" or #sw.tip > 100 or sw.tip:find("\n") then error("switch hover should be one short line: " .. name) end
+    -- its page: the switch is on it, on, and says so
+    page.sub = sw.page
+    ns.RefreshOpen()
+    local w = widget(sw.key)
+    if not visible(w, page) then error(name .. " isn't on its page (" .. sw.page .. ")") end
+    if not sw.get() or not w.on then error(name .. " should be on by default") end
+    if not PROBES[sw.key]() then error(name .. ": on, but it did nothing") end
+    click(w)
+    if sw.get() or w.on then error(name .. " didn't switch off") end
+    if PROBES[sw.key]() then error(name .. ": still works when switched off") end
+    click(w)
+    if not sw.get() or not w.on then error(name .. " didn't switch on again") end
+    if not PROBES[sw.key]() then error(name .. ": didn't come back when switched on again") end
+  end
+  -- nothing left off, nothing left over
+  for k in pairs(ns.db.settings.off or {}) do error("left switched off: " .. k) end
+  if ns.db.quests[shared.id] or ns.db.quests[doneTask.id] then error("a probe quest was left behind") end
+  ns.Finish(probe.id, true)
+  fire("AUCTION_HOUSE_CLOSED")
+  AuctionHouseFrame.shown = false
+  page.sub = nil
+  f:Hide()
 end)
 
 -- logging out (or reloading on a lift): the game hands back nothing; the snapshot must keep what we knew
