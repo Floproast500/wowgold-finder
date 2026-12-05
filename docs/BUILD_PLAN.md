@@ -547,6 +547,17 @@ model ID; Forever's own creatures load through the game and are learned as you m
     1,941 items lose it (e.g. the Stormcloth set, Thorium Greatsword); Data.lua is 1.5 KB smaller and loads as fast.
 - In-game checks are listed in each release's notes.
 
+## 7. Waiting for in-game data (from the 1.12 builders)
+These build on what the addon only started recording in 1.12: merchant goods, loot and models. Each can be checked
+on real data once your copy holds a few days of those records (`vendor_seen`, `loot_seen`, `trainer_services`).
+- ☐ Craft costs use the vendor prices you saw in game, including your reputation discount, over the 1.12 tables.
+- ☐ Money per kill recorded in game, next to forever-db's coin range.
+- ☐ Creatures forever-db has few recordings for: blend your own loot counts into their drop rates.
+- Decided (no build): classic look-alike models have no switch of their own. They are a last-resort picture inside
+  the model box, which has no switch, and they record nothing.
+- Yours to decide: your saved kill rate (36 an hour) counts as your own setting, so measured kill speed doesn't
+  replace it. Reset it in Settings if you want it measured.
+
 ## Standing rules
 - Python stdlib only; tests import `_isolate` first and never touch `data/`.
 - Never ship or commit the API key or `config.json`.
