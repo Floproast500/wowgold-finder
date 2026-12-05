@@ -216,6 +216,32 @@ local function build(page)
   page.list = ns.List(page, 38)
   page.list:SetPoint("TOPLEFT", 0, -96)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  -- in a narrow window the type, "has drops", the level range and "as level" get a line of their own
+  -- instead of running into the choices on the left
+  function page:Layout(w)
+    local function sw(fs) return fs:GetStringWidth() or 0 end
+    local row1 = 2 + sw(self.findLabel) + 10 + self.search:GetWidth() + 10 + self.show:GetWidth() + 8 <= w - 38 - sw(self.asLevel.label)
+    local row2 = 2 + self.rank:GetWidth() + 8 <= w - 84 - self.type:GetWidth()
+    local row3 = 2 + self.sort:GetWidth() + 8 <= w - 100 - sw(self.lo.label)
+    local narrow = not (row1 and row2 and row3)
+    for _, r in ipairs({ self.type, self.drops, self.lo.label, self.asLevel.label, self.detail, self.list }) do r:ClearAllPoints() end
+    if narrow then
+      self.type:SetPoint("TOPLEFT", 2, -80)
+      self.drops:SetPoint("LEFT", self.type, "RIGHT", 6, 0)
+      self.lo.label:SetPoint("LEFT", self.drops, "RIGHT", 16, 0)
+      self.asLevel.label:SetPoint("LEFT", self.hi, "RIGHT", 16, 0)
+    else
+      self.type:SetPoint("TOPRIGHT", -84, -30)
+      self.drops:SetPoint("TOPRIGHT", -2, -30)
+      self.lo.label:SetPoint("TOPRIGHT", self, "TOPRIGHT", -100, -58)
+      self.asLevel.label:SetPoint("TOPRIGHT", self, "TOPRIGHT", -2 - 36, -6)
+    end
+    local top = narrow and -26 or 0
+    self.detail:SetPoint("TOPLEFT", 2, -80 + top)
+    self.detail:SetPoint("TOPRIGHT", -2, -80 + top)
+    self.list:SetPoint("TOPLEFT", 0, -96 + top)
+    self.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  end
 
   -- one creature
   local f = CreateFrame("Frame", nil, page)

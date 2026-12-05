@@ -578,6 +578,14 @@ local function build(page)
   f.sparkLabel:SetPoint("BOTTOMRIGHT", -4, 4)
   f.editor = buildEditor(page, f)
   page.detailFrame = f
+  -- in a narrow window: narrower chips, and a shorter search box so it stops before the controls on its right
+  function page:Layout(w)
+    self.chips:FitWidth(w + 4)
+    local right = math.max(self.thin:GetWidth() + 6 + self.pattern:GetWidth() + 8 + self.house:GetWidth() + 2,
+      self.alertView:GetWidth() + 96)
+    local room = w - right - 8 - (2 + self.searchLabel:GetStringWidth() + 12)
+    self.search:SetWidth(math.max(100, math.min(200, room)))
+  end
   page.hint = ns.Hint(page, "Click an item for its details. Alt-click: its price chart. Shift-click: add it to (or remove it from) your watchlist.")
 end
 

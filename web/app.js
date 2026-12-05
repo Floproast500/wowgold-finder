@@ -42,7 +42,9 @@ async function api(path, body) {
   try { data = await r.json(); } catch { /* empty */ }
   if (r.status === 401 && data.login_required) {
     showLogin();
-    throw new Error('Sign in first.');
+    const err = new Error('Sign in first.');
+    err.login = true; // the app answered: polling mustn't report it as unreachable
+    throw err;
   }
   if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
   if (data && data.data_range) renderDataRange(data.data_range);
@@ -52,7 +54,17 @@ async function api(path, body) {
 /* ---------- where the numbers come from + the date filter ---------- */
 const fmtWhen = (ts) => new Date(ts * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const fmtDay = (ts) => new Date(ts * 1000).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+// a date range with no snapshots in it: "between 1 Dec, 10:00 and 2 Dec, 10:00" (or "before"/"after" one end)
+function rangeSpan(f) {
+  if (f && f.from && f.to) return `between ${fmtWhen(f.from)} and ${fmtWhen(f.to)}`;
+  if (f && f.from) return `after ${fmtWhen(f.from)}`;
+  if (f && f.to) return `before ${fmtWhen(f.to)}`;
+  return 'in your date range';
+}
 function rangeText(dr, short = false) {
+  if (dr && !dr.from && dr.newest) { // there are snapshots, just none in the date range
+    return short ? 'No snapshots in your date range' : `No snapshots ${esc(rangeSpan(dr.filter))} (your date range) · newest snapshot ${fmtWhen(dr.newest)}`;
+  }
   if (!dr || !dr.from) return 'No auction data yet';
   const names = { home: 'Horde', other: 'Alliance', blackwater: 'Blackwater' };
   if (state.status?.profile?.faction === 'alliance') { names.home = 'Alliance'; names.other = 'Horde'; }
@@ -69,7 +81,9 @@ function renderDataRange(dr) {
   const ban = $('#stale-banner');
   if (dr.newest && !dr.live) {
     ban.hidden = false;
-    ban.innerHTML = `⚠ <b>Not live.</b> The newest auction snapshot is from ${fmtWhen(dr.newest)} (${ago(dr.newest)}). Everything here describes the market between ${fmtDay(dr.from)} and ${fmtDay(dr.to)}, not today. Add your Blizzard API key in Setup and turn on background collection to get current prices.`;
+    const span = dr.from ? `Everything here describes the market between ${fmtDay(dr.from)} and ${fmtDay(dr.to)}, not today.`
+      : 'Your date range has no snapshots in it, so there is nothing to show.';
+    ban.innerHTML = `⚠ <b>Not live.</b> The newest auction snapshot is from ${fmtWhen(dr.newest)} (${ago(dr.newest)}). ${span} Add your Blizzard API key in Setup and turn on background collection to get current prices.`;
   } else ban.hidden = true;
 }
 const toLocalInput = (ts) => { if (!ts) return ''; const d = new Date(ts * 1000); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
@@ -247,11 +261,16 @@ function sigBadge(s) {
 }
 
 /* ---------- generic sortable table ---------- */
+// does a row pass the text in a table's filter box? (searchText: what the box searches, the name by default)
+function matchesFilter(name, r, searchText) {
+  const filter = (state.filters[name] || '').toLowerCase();
+  return !filter || (searchText ? searchText(r) : r.name).toLowerCase().includes(filter);
+}
 function table(name, rows, cols, opts = {}) {
   const el = $(`#${name}-table`);
   const filter = (state.filters[name] || '').toLowerCase();
   let list = rows;
-  if (filter && !opts.serverFiltered) list = list.filter((r) => (opts.searchText ? opts.searchText(r) : r.name).toLowerCase().includes(filter));
+  if (filter && !opts.serverFiltered) list = list.filter((r) => matchesFilter(name, r, opts.searchText));
   const sort = state.sort[name] || opts.defaultSort;
   if (sort) {
     const col = cols.find((c) => c.k === sort.k);
@@ -269,7 +288,9 @@ function table(name, rows, cols, opts = {}) {
     });
   }
   if (!list.length) {
-    el.innerHTML = `<div class="empty">${opts.empty || 'Nothing here yet.'}</div>`;
+    // rows exist but the filter box hides them all: say so, not "there's nothing"
+    const hidden = filter && !opts.serverFiltered && rows.length;
+    el.innerHTML = `<div class="empty">${hidden ? `Nothing matches "${esc(state.filters[name])}". Clear the filter box to see all ${rows.length}.` : (opts.empty || 'Nothing here yet.')}</div>`;
     return;
   }
   const limit = state.limit[name] || 150;
@@ -309,6 +330,8 @@ const rulesetList = (st) => (Array.isArray(st.rulesets) ? st.rulesets : Object.e
 
 async function loadStatus() {
   state.status = await api('status');
+  state.heardAt = Date.now();
+  state.pollFails = 0;
   renderStatus();
 }
 
@@ -411,21 +434,39 @@ function showTab(tab) {
   loadTab();
 }
 
+// where a tab shows its spinner, errors and "no data" text: its main table (#<tab>-table on most tabs)
+const TAB_TABLE = { gathering: 'routes', forever: 'crates' };
+const tabTable = (tab) => $(`#${TAB_TABLE[tab] || tab}-table`);
+// the cards below a tab's main table: hidden while the tab shows a state instead of data
+const SUB_CARDS = {
+  plan: ['#shopping-card'],
+  gathering: ['#gather-more', '#skin-card', '#fish-card', '#gathering-notes'],
+  forever: ['#disenchant-card', '#writs-card'],
+};
+function hideSubCards(tab) {
+  (SUB_CARDS[tab] || []).forEach((s) => { const el = $(s); if (el) el.hidden = true; });
+}
+
 async function loadTab(force = false) {
-  const fn = loaders[state.tab];
+  const tab = state.tab;
+  const fn = loaders[tab];
   if (!fn) return;
   try {
     await fn(force);
   } catch (e) {
-    const el = $(`#${state.tab}-table`);
+    const el = tabTable(tab);
     if (el) el.innerHTML = `<div class="empty error">${esc(e.message)}</div>`;
+    hideSubCards(tab);
   }
 }
 
 async function cached(key, path, force) {
   if (!force && state.data[key]) return state.data[key];
-  const el = $(`#${state.tab}-table`);
-  if (el && !state.data[key]) el.innerHTML = '<div class="empty"><span class="spinner"></span> Crunching numbers…</div>';
+  const el = tabTable(state.tab);
+  if (el && !state.data[key]) {
+    el.innerHTML = '<div class="empty"><span class="spinner"></span> Crunching numbers…</div>';
+    hideSubCards(state.tab);
+  }
   state.data[key] = await api(path);
   return state.data[key];
 }
@@ -452,8 +493,9 @@ function depositCell(r) {
   if (!r.deposit) return '<span class="muted">—</span>';
   return `<span title="Expected deposit lost on postings that expire before selling (deposit to post: ${esc(moneyText(r.deposit_reserve || 0))}, refunded on sale)">${money(r.deposit)}</span>`;
 }
-function provenOnly(name, rows) {
-  const unproven = rows.filter((r) => !r.verified).length;
+function provenOnly(name, rows, searchText) {
+  // count only the unproven rows the filter box would let through
+  const unproven = rows.filter((r) => !r.verified && matchesFilter(name, r, searchText)).length;
   const el = $(`#${name}-meta`);
   const learning = !state.status.houses.home.snapshots || state.status.houses.home.snapshots < 7;
   let note = '';
@@ -497,7 +539,8 @@ async function loadCrafting(force) {
   }
   if (d.meta.professions_pending?.length) meta += ` <span class="warning-inline">Still downloading recipes for ${d.meta.professions_pending.map((id) => esc(names[id] || id)).join(', ')}.</span>`;
   if (!d.meta.has_thresholds) meta += ' Recipe skill data isn\'t loaded, so recipes aren\'t filtered by skill.';
-  const shown = provenOnly('crafting', d.rows);
+  const craftText = (r) => `${r.name} ${r.recipe} ${r.profession}`; // what the filter box searches
+  const shown = provenOnly('crafting', d.rows, craftText);
   $('#crafting-meta').innerHTML = meta + (shown.note ? `<div style="margin-top:6px">${shown.note}</div>` : '');
   const cols = [
     { k: 'name', label: 'Craft', fmt: (r) => `${itemCell(r)}${r.out_qty > 1 ? ` <span class="muted">×${r.out_qty}</span>` : ''}<span class="sub">${esc(r.profession || '')} · ${esc(r.recipe)}${r.category ? ' · ' + esc(r.category) : ''}</span>`, sortVal: (r) => r.name },
@@ -517,7 +560,7 @@ async function loadCrafting(force) {
   table('crafting', shown.rows, cols, {
     rowId: (r) => r.recipe_id,
     defaultSort: { k: 'total_profit', asc: false },
-    searchText: (r) => `${r.name} ${r.recipe} ${r.profession}`,
+    searchText: craftText,
     empty: 'No profitable crafts right now with your professions, skill and gold. Check back after the next snapshot.',
     pinFirst: (r) => r.verified,
     expand: (r) => `
@@ -584,7 +627,7 @@ function paperText(pp) {
 }
 async function loadPlan(force) {
   const nd = noData();
-  if (nd) { $('#plan-table').innerHTML = `<div class="empty">${nd}</div>`; $('#plan-summary').innerHTML = ''; return; }
+  if (nd) { $('#plan-table').innerHTML = `<div class="empty">${nd}</div>`; $('#plan-summary').innerHTML = ''; hideSubCards('plan'); return; }
   const mode = state.opts.planMode, party = state.opts.party;
   const d = await cached(`plan:${mode}:${party}:${state.showUnproven ? 1 : 0}`, `plan?mode=${mode}&party=${party}&unproven=${state.showUnproven ? 1 : 0}`, force);
   const t = d.totals;
@@ -639,7 +682,7 @@ function routeSvg(wp) {
 }
 async function loadGathering(force) {
   const nd = noData();
-  if (nd) { $('#routes-table').innerHTML = `<div class="empty">${nd}</div>`; return; }
+  if (nd) { $('#routes-table').innerHTML = `<div class="empty">${nd}</div>`; hideSubCards('gathering'); return; }
   const party = state.opts.party;
   const d = await cached(`gathering:${party}`, `gathering?party=${party}`, force);
   const gatherers = d.members.some((m) => ['Mining', 'Herbalism', 'Skinning', 'Fishing'].some((p) => p in m.skills));
@@ -666,6 +709,7 @@ async function loadGathering(force) {
       </tbody></table>
       <p class="small">${r.mix.map((x) => `${colorDot(x.color)}${esc(x.node)} (skill ${x.skill}, ${money(x.value_node)} per node, ${x.spawns} spots on the loop)`).join(' · ')}</p></div></div>`,
   });
+  $('#gather-more').hidden = false;
   $('#leveling').innerHTML = Object.entries(d.leveling).map(([prof, rows]) => `<h4>${esc(prof)}</h4>${rows.length ? `<ol class="small">${rows.slice(0, 5).map((x) => `<li><b>${esc(x.zone)}</b>: ~${num(x.skillups_h)} skill-ups an hour, ${money(x.gold_h)}/h</li>`).join('')}</ol>` : '<p class="muted small">Nothing gives skill-ups at your level here.</p>'}`).join('') || '<p class="muted small">No gathering professions.</p>';
   $('#unlocks').innerHTML = d.unlocks.length ? `<ul class="small">${d.unlocks.map((u) => `<li><b>${esc(u.profession)} ${u.skill}</b> <span class="muted">(+${u.points_away})</span>: ${esc(u.node)}, about ${money(u.value_node)} per node${u.best_zone ? `, most in ${esc(u.best_zone)}` : ''}</li>`).join('')}</ul>` : '<p class="muted small">Nothing new to unlock.</p>';
   const pnames = Object.fromEntries(state.status.professions.map((x) => [x.id, x.name]));
@@ -686,7 +730,8 @@ async function loadGathering(force) {
     { k: 'catch_rate', label: 'Landed', num: true, title: 'Below the zone\'s skill some fish get away', fmt: (r) => pct(r.catch_rate, false) },
   ], { rowId: (r) => r.zone, defaultSort: { k: 'gold_h', asc: false } });
   const a = d.assumptions;
-  $('#gathering-notes').innerHTML = `Estimates, best used to compare zones: ${Math.round(a.node_competition * 100)}% of nodes taken by other players, travelling at ${a.speed_yards_per_sec} yards/s, ${a.gather_seconds}s per node, ${a.kill_rate} kills an hour, ${a.casts_per_hour} casts an hour (change these in My Character → Advanced). Node locations and zones: forever-db community data (GPL-3.0); yields: Classic loot tables and community reports. 🟠 always / 🟡 usually / 🟢 sometimes gives a skill point.`;
+  $('#gathering-notes').innerHTML = `Estimates, best used to compare zones: ${Math.round(a.node_competition * 100)}% of nodes taken by other players, travelling at ${a.speed_yards_per_sec} yards/s, ${a.gather_seconds}s per node, ${a.kill_rate} kills an hour, ${a.casts_per_hour} casts an hour (change these in My Character → Advanced). Node locations and zones: forever-db community data (GPL-3.0); yields: Classic loot tables and community reports. ${colorDot('orange')}always / ${colorDot('yellow')}usually / ${colorDot('green')}sometimes gives a skill point.`;
+  $('#gathering-notes').hidden = false;
 }
 
 /* ---------- party ---------- */
@@ -696,7 +741,7 @@ function renderParty(p) {
   const known = new Set(p.party.map((m) => `${m.name} ${m.surname}`.toLowerCase()));
   const missing = seen.filter((n) => !known.has(n.toLowerCase()));
   $('#party-msg').innerHTML = missing.length ? `In your party in game: ${missing.map((n) => `<b>${esc(n)}</b>`).join(', ')}. If they weren't added automatically, enter their name and surname above.` : '';
-  $('#party-rows').innerHTML = p.party.length ? p.party.map((m) => `<div class="party-row"><span><b>${esc(m.name)} ${esc(m.surname)}</b>${m.level ? ` <span class="muted">level ${m.level}</span>` : ''}<span class="sub">${m.professions.map((x) => `${esc(names[x.id] || '#' + x.id)} ${x.skill}`).join(', ') || 'no professions'}${m.imported_at ? ` · read ${ago(m.imported_at)}` : ''}</span></span><button type="button" class="btn ghost" data-party-del="${esc(m.name)}|${esc(m.surname)}" title="Remove">✕</button></div>`).join('') : '<p class="muted small">Nobody yet.</p>';
+  $('#party-rows').innerHTML = p.party.length ? p.party.map((m) => `<div class="party-row"><span><b>${esc(m.name)} ${esc(m.surname)}</b>${m.level ? ` <span class="muted">level ${m.level}</span>` : ''}<span class="sub">${m.professions.map((x) => `${esc(names[x.id] || '#' + x.id)} ${x.skill}`).join(', ') || 'no professions'}${m.imported_at ? ` · read ${ago(m.imported_at)}` : ''}</span></span><button type="button" class="btn ghost icon-only" data-party-del="${esc(m.name)}|${esc(m.surname)}" title="Remove">✕</button></div>`).join('') : '<p class="muted small">Nobody yet.</p>';
   $$('#party-rows [data-party-del]').forEach((b) => {
     b.onclick = async () => {
       const [name, surname] = b.dataset.partyDel.split('|');
@@ -822,6 +867,11 @@ function dropsText(r, n = 3) {
     return `<span class="q-${esc(x.quality || 'COMMON')}">${esc(x.name)}</span>${pct}`;
   }).join(', ');
 }
+// Gold and XP with no rows: no creature data at all, or just nothing around this level
+function farmEmpty(d) {
+  if (d.has_data === false) return 'No creature data yet (forever-db downloads on the next refresh).';
+  return `No creatures worth farming at level ${esc(d.level)}: nothing in the data around that level. Try another level in the "At level" box.`;
+}
 async function loadFarming(force) {
   const mode = state.opts.farmMode;
   const lvl = $('#farm-level').value;
@@ -852,7 +902,7 @@ async function loadFarming(force) {
       { k: 'to_level', label: 'To level', num: true, sortVal: (r) => d.to_level && r.xp_h ? d.to_level / r.xp_h : null, fmt: (r) => d.to_level && r.xp_h ? hoursText(d.to_level / r.xp_h) : '—' },
       { k: 'gold_h', label: 'Gold / h too', num: true, fmt: (r) => money(r.gold_h) },
       { k: 'track', label: '', fmt: (r) => trackButton(r.npc_id, r.name) },
-    ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: 'No creature data yet (forever-db downloads on the next refresh).' });
+    ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
     return;
   }
   $('#farming-meta').innerHTML = `Level ${d.level}${d.combat && d.combat.kills ? ` · kill speed measured over ${num(d.combat.kills)} kills` : ' · kill speed: level model until the addon has measured 10 of your fights'}`;
@@ -864,7 +914,7 @@ async function loadFarming(force) {
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'drops', label: 'Best drops', fmt: (r) => dropsText(r) },
     { k: 'track', label: '', fmt: (r) => trackButton(r.npc_id, r.name) },
-  ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: 'No creature data yet (forever-db downloads on the next refresh).' });
+  ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
 }
 
 /* ---------- encyclopedia ---------- */
@@ -948,7 +998,7 @@ async function loadArbitrage(force) {
 /* ---------- Forever markets ---------- */
 async function loadForever(force) {
   const nd = noData();
-  if (nd) { $('#crates-table').innerHTML = `<div class="empty">${nd}</div>`; return; }
+  if (nd) { $('#crates-table').innerHTML = `<div class="empty">${nd}</div>`; hideSubCards('forever'); return; }
   const d = await cached('forever', 'forever', force);
   const el = $(`#crates-table`);
   if (el) el.dataset.loaded = '1';
@@ -971,6 +1021,8 @@ async function loadForever(force) {
       </tbody></table>`,
   });
 
+  $('#disenchant-card').hidden = false;
+  $('#writs-card').hidden = false;
   $('#disenchant-meta').innerHTML = (d.has_enchanting ? '' : '<span class="warning-inline">Disenchanting needs the Enchanting profession (any skill level in Forever, according to player guides).</span> ')
     + 'Green, blue and purple gear listed for less than the enchanting materials it disenchants into, priced at what buyers pay for those materials (after the auction house cut). Uses the Classic disenchant tables, which players report are unchanged in Forever; results are random, so profit is an average over many items. Items the game won\'t disenchant (enchanter-made wands and similar) are excluded.';
   table('disenchant', d.disenchant, [
@@ -1110,7 +1162,8 @@ async function loadMarket(force) {
     { k: 'signals', label: 'Patterns', fmt: (r) => r.signals.map(sigBadge).join(''), sortVal: (r) => r.strength },
   ], {
     serverFiltered: true, // search and chip filters run on the server
-    empty: chip === 'watch' ? 'Your watchlist is empty. Click ☆ next to an item to add it.' : 'No items match.',
+    // a search that hides every starred item isn't an empty watchlist
+    empty: q ? `No items match "${esc(q)}".` : chip === 'watch' ? 'Your watchlist is empty. Click ☆ next to an item to add it.' : 'No items match.',
   });
 }
 
@@ -1153,7 +1206,7 @@ function renderOwnMaterials() {
   const names = state.status.own_material_names || {};
   const rows = Object.entries(state.ownMaterials || {});
   $('#own-rows').innerHTML = rows.length
-    ? rows.map(([id, qty]) => `<div class="prof-row"><span class="item" data-item="${esc(id)}">${esc(names[id] || state.ownNames?.[id] || 'Item #' + id)}</span><input type="number" min="0" value="${qty}" data-own="${esc(id)}" title="How many you have"><button type="button" class="btn ghost" data-own-del="${esc(id)}" title="Remove">✕</button></div>`).join('')
+    ? rows.map(([id, qty]) => `<div class="prof-row"><span class="item" data-item="${esc(id)}">${esc(names[id] || state.ownNames?.[id] || 'Item #' + id)}</span><input type="number" min="0" value="${qty}" data-own="${esc(id)}" title="How many you have"><button type="button" class="btn ghost icon-only" data-own-del="${esc(id)}" title="Remove">✕</button></div>`).join('')
     : '<p class="muted small">None yet. The in-game addon fills this in from your bags and bank, or add them here.</p>';
   $$('#own-rows [data-own]').forEach((i) => { i.onchange = () => { state.ownMaterials[i.dataset.own] = Number(i.value || 0); }; });
   $$('#own-rows [data-own-del]').forEach((b) => {
@@ -1191,7 +1244,7 @@ function profOptions(selected) {
 function addProfRow(id, skill) {
   const row = document.createElement('div');
   row.className = 'prof-row';
-  row.innerHTML = `<select class="p-id">${profOptions(id)}</select><input class="p-skill" type="number" min="0" max="1000" value="${skill ?? 1}" title="Skill level"><button type="button" class="btn ghost" title="Remove">✕</button>`;
+  row.innerHTML = `<select class="p-id">${profOptions(id)}</select><input class="p-skill" type="number" min="0" max="1000" value="${skill ?? 1}" title="Skill level"><button type="button" class="btn ghost icon-only" title="Remove">✕</button>`;
   row.querySelector('button').onclick = () => row.remove();
   $('#prof-rows').appendChild(row);
 }
@@ -1435,8 +1488,21 @@ async function openItem(key, house = 'home') {
   $('#drawer').hidden = false;
   $('#drawer-backdrop').hidden = false;
   document.body.style.overflow = 'hidden';
-  $('#d-name').textContent = 'Loading…';
+  clearDrawer('Loading…');
   await loadDrawer();
+}
+
+// empty the drawer, so another item's numbers never show under this one's name
+function clearDrawer(title) {
+  if (chart) { chart.remove(); chart = null; }
+  $('#d-name').className = 'd-name';
+  $('#d-name').textContent = title;
+  ['#d-sub', '#d-range', '#d-price', '#d-change', '#d-stats', '#d-signals', '#d-chart', '#d-legend', '#d-alert-list', '#d-book', '#d-profile']
+    .forEach((s) => { $(s).innerHTML = ''; });
+  $('#d-book-ts').textContent = 'cheapest 25 prices';
+  $('#d-where').hidden = true;
+  $('#d-star').classList.remove('on');
+  $('#d-star').textContent = '☆';
 }
 
 function closeDrawer() {
@@ -1449,16 +1515,22 @@ function closeDrawer() {
 
 async function loadDrawer() {
   const dr = state.drawer;
+  let data;
   try {
-    dr.data = await api(`item?key=${encodeURIComponent(dr.key)}&house=${dr.house}&tz=${TZ}`);
+    data = await api(`item?key=${encodeURIComponent(dr.key)}&house=${dr.house}&tz=${TZ}`);
   } catch (e) {
-    $('#d-name').textContent = e.message;
+    if (state.drawer !== dr) return; // closed, or another item opened meanwhile
+    clearDrawer("Couldn't load this item.");
+    $('#d-sub').textContent = e.message;
     return;
   }
+  if (state.drawer !== dr) return; // an answer for an item that's no longer open
+  dr.data = data;
   renderDrawer();
 }
 
 function renderDrawer() {
+  if (!state.drawer?.data) return; // still loading, or it failed: the drawer says so
   const dr = state.drawer, d = dr.data, st = d.stats || {}, cur = d.current;
   const fac = state.status.profile.faction === 'horde' ? 'Horde AH' : 'Alliance AH';
   $('#d-name').className = `d-name q-${esc(d.item.quality || 'COMMON')}`;
@@ -1527,6 +1599,7 @@ function sma(bars, n) {
 }
 
 function renderChart() {
+  if (!state.drawer?.data) return;
   const dr = state.drawer, d = dr.data, el = $('#d-chart');
   if (chart) { chart.remove(); chart = null; }
   el.innerHTML = '';
@@ -1679,7 +1752,7 @@ function renderItemAlerts() {
   const dr = state.drawer;
   if (!dr) return;
   const mine = (state.status.profile.alerts || []).filter((a) => a.key === dr.key && a.house === dr.house);
-  $('#d-alert-list').innerHTML = mine.map((a) => `<div class="small">🔔 When ${ALERT_LABEL[a.kind]} ${a.kind === 'buy_signal' ? '' : a.kind === 'supply_below' ? num(a.value) : money(a.value)} <button class="btn ghost" data-alert-id="${esc(a.id)}" title="Remove">✕</button></div>`).join('');
+  $('#d-alert-list').innerHTML = mine.map((a) => `<div class="small">🔔 When ${ALERT_LABEL[a.kind]} ${a.kind === 'buy_signal' ? '' : a.kind === 'supply_below' ? num(a.value) : money(a.value)} <button class="btn ghost icon-only" data-alert-id="${esc(a.id)}" title="Remove">✕</button></div>`).join('');
   document.querySelectorAll('#d-alert-list [data-alert-id]').forEach((b) => {
     b.onclick = async () => {
       const r = await api('alerts', { action: 'remove', id: b.dataset.alertId });
@@ -1712,7 +1785,7 @@ function stampOf(st) {
 async function poll(soon = false) {
   clearTimeout(pollTimer);
   if (!soon) {
-    try { await loadStatus(); } catch { /* server stopped? */ }
+    try { await loadStatus(); } catch (e) { if (!e.login) serverLost(); }
   }
   const running = state.status?.job.running;
   const stamp = stampOf(state.status);
@@ -1723,6 +1796,19 @@ async function poll(soon = false) {
   if (!running) dataStamp = stamp;
   wasRunning = running;
   pollTimer = setTimeout(poll, soon ? 500 : running ? 1500 : 15000);
+}
+
+// the app stopped answering: after two missed polls in a row (one can be a restart), say so instead
+// of leaving the header's "Prices from 5 min ago" frozen. The next answer puts everything back.
+function serverLost() {
+  state.pollFails = (state.pollFails || 0) + 1;
+  if (state.pollFails < 2) return;
+  const at = state.heardAt ? new Date(state.heardAt).toLocaleTimeString([], { timeStyle: 'short' }) : null;
+  const age = $('#data-age');
+  age.textContent = at ? `Last heard from the app at ${at}` : "Can't reach the app";
+  age.classList.remove('stale');
+  const what = state.status?.remote_session ? 'Check that your PC is on.' : 'Start it with WoWGold.sh / WoWGold.bat.';
+  $('#warnings').innerHTML = `<div class="warning"><b>Can't reach WoW Gold Finder.</b> The app on your PC isn't answering (stopped, restarting, or the PC is asleep).${at ? ` Showing what loaded at ${at}.` : ''} ${what}</div>`;
 }
 
 /* ---------- wiring ---------- */

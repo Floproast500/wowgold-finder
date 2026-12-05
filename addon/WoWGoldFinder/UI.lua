@@ -261,6 +261,13 @@ local function setButtonColor(b, r, g, bl)
   if fs then fs:SetTextColor(r, g, bl) end
 end
 
+-- how wide a button's label is
+local function textWidth(b)
+  local w = b.GetTextWidth and b:GetTextWidth()
+  if type(w) == "number" and w > 0 then return w end
+  return #(b:GetText() or "") * 7
+end
+
 -- A labelled choice: "Rank by: [A] [B] [C]". The selected button stays lit (and white); the
 -- others are dimmer. Every button stays clickable, so "grey" never means "unavailable".
 -- options: {{value =, label =, tip =}}; get() returns the current value; set(v) changes it.
@@ -273,6 +280,7 @@ function ns.Choice(parent, caption, options, get, set, buttonWidth)
   f:SetHeight(22)
   f.caption:SetPoint("LEFT", f, "LEFT", 0, 0)
   x = (f.caption.GetStringWidth and f.caption:GetStringWidth() or 60) + 8
+  f.capW = x
   for _, o in ipairs(options) do
     local b = ns.Button(f, o.label, buttonWidth or 112, function()
       set(o.value)
@@ -293,6 +301,30 @@ function ns.Choice(parent, caption, options, get, set, buttonWidth)
     x = x + (buttonWidth or 112) + 2
   end
   f:SetWidth(x)
+  f.bw, f.fullWidth = buttonWidth or 112, x
+  -- In a narrow window: narrower buttons so the whole choice fits in maxW (all the same width while
+  -- every label still fits, else each as wide as its label). Back to the normal width when it fits.
+  function f:FitWidth(maxW)
+    local n = #self.buttons
+    local widths = {}
+    local even = n > 0 and (math.floor((maxW - self.capW) / n) - 2) or 0
+    local widest = 0
+    for _, b in ipairs(self.buttons) do widest = math.max(widest, textWidth(b)) end
+    for i, b in ipairs(self.buttons) do
+      if self.fullWidth <= maxW then widths[i] = self.bw
+      elseif even >= widest + 8 then widths[i] = even
+      else widths[i] = math.min(self.bw, textWidth(b) + 12) end
+    end
+    local x = self.capW
+    for i, b in ipairs(self.buttons) do
+      b:SetWidth(widths[i])
+      b:ClearAllPoints()
+      b:SetPoint("LEFT", self, "LEFT", x, 0)
+      x = x + widths[i] + 2
+    end
+    self:SetWidth(x)
+    return x
+  end
   function f:Update()
     local cur = get()
     for _, b in ipairs(self.buttons) do
@@ -554,6 +586,12 @@ function ns.Main()
       b:SetWidth(bw)
       b:ClearAllPoints()
       b:SetPoint("TOPLEFT", 12 + (i - 1) * (bw + 4), -32)
+    end
+    -- pages whose controls move or shrink so they don't overlap in a narrow window
+    local pw = self:GetWidth() - 24
+    for _, tab in ipairs(ns.tabs) do
+      local page = self.pages[tab.key]
+      if page.Layout then page:Layout(pw) end
     end
   end
   ns.Resizable(f, "main", 620, 480, 1400, 1100)

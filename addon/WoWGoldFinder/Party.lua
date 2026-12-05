@@ -15,28 +15,47 @@ local function unitInfo(unit)
   return { name = name, surname = realm, level = UnitLevel(unit), unit = unit }
 end
 
--- everyone here: you (live skills) + party members (skills the app knows, by name)
+local function isMe(unit)
+  local same = UnitIsUnit and ns.Plain(UnitIsUnit(unit, "player"))
+  if same ~= nil then return same end
+  return UnitName(unit) == UnitName("player")
+end
+
+-- the units of everyone grouped with you: party1-4, or raid1-40 in a raid (a raid counts as your
+-- party; its list includes you, so you're skipped)
+local function groupUnits()
+  local units = {}
+  if not (IsInGroup and IsInGroup()) then return units end
+  if IsInRaid and IsInRaid() then
+    for i = 1, 40 do
+      local unit = "raid" .. i
+      if UnitExists(unit) and not isMe(unit) then units[#units + 1] = unit end
+    end
+  else
+    for i = 1, 4 do units[#units + 1] = "party" .. i end
+  end
+  return units
+end
+
+-- everyone here: you (live skills) + party (or raid) members (skills the app knows, by name)
 function ns.PartyMembers()
   local _, mine = ns.Professions()
   local me = { name = UnitName("player"), me = true, skills = mine, known = true }
   local out = { me }
-  if IsInGroup and IsInGroup() and not IsInRaid() then
-    for i = 1, 4 do
-      local unit = "party" .. i
-      if UnitExists(unit) then
-        local info = unitInfo(unit)
-        if info then
-          local known = ns.KnownMember(info.name)
-          if known then
-            known.unit, known.level = unit, info.level or known.level
-            out[#out + 1] = known
-          else
-            info.skills, info.known = {}, false
-            out[#out + 1] = info
-          end
-          local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit(unit)
-          out[#out].map = map
+  for _, unit in ipairs(groupUnits()) do
+    if UnitExists(unit) then
+      local info = unitInfo(unit)
+      if info then
+        local known = ns.KnownMember(info.name)
+        if known then
+          known.unit, known.level = unit, info.level or known.level
+          out[#out + 1] = known
+        else
+          info.skills, info.known = {}, false
+          out[#out + 1] = info
         end
+        local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit(unit)
+        out[#out].map = map
       end
     end
   end
@@ -242,7 +261,8 @@ local function refresh(page)
   end
   page.list:Set(rows)
   if #members > 1 then
-    page.info:SetText(string.format("%d in your party%s", #members, unknown > 0 and string.format(", |cffff9933%d not known to the app yet|r", unknown) or ""))
+    page.info:SetText(string.format("%d in your %s%s", #members, (IsInRaid and IsInRaid()) and "raid" or "party",
+      unknown > 0 and string.format(", |cffff9933%d not known to the app yet|r", unknown) or ""))
   else
     page.info:SetText("You're not in a party.")
   end

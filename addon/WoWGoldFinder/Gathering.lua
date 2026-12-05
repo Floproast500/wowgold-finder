@@ -100,6 +100,15 @@ local function build(page)
   page.list = ns.List(page, 38)
   page.list:SetPoint("TOPLEFT", 0, -82)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  -- in a narrow window the view choice goes on the line under "Plan for" instead of running into it
+  function page:Layout(w)
+    local narrow = 2 + self.who:GetWidth() + 8 + self.view:GetWidth() + 2 > w
+    self.view:ClearAllPoints()
+    self.view:SetPoint("TOPRIGHT", -2, narrow and -80 or -54)
+    self.list:ClearAllPoints()
+    self.list:SetPoint("TOPLEFT", 0, narrow and -108 or -82)
+    self.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  end
   page.hint = ns.Hint(page, "Click a zone to start its gathering route as a quest, with waypoints on your map.")
   page.assume = ns.HoverTip(page.hint, function()
     local a = ((ns.Data() or {}).gather or {}).assume

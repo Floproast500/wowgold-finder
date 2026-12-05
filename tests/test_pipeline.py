@@ -257,6 +257,22 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(d["order_book"])
         self.assertGreater(d["stats"]["trend_per_day"], 0.03)
 
+    def test_farming_and_xp_tell_no_data_from_nothing_at_this_level(self):
+        """Gold and XP lists with no rows say why: no creature data at all (has_data false), or
+        nothing around the level asked for (has_data true): level 80 has no creatures here."""
+        import fdb_fixture
+        from wowgold import foreverdb
+        if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):
+            foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+            self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
+        for run in (self.app.run_farming, self.app.run_xp):
+            near = run(self.p, level=10)
+            self.assertTrue(near["has_data"], run.__name__)
+            self.assertTrue(near["rows"], run.__name__)
+            far = run(self.p, level=80)
+            self.assertTrue(far["has_data"], run.__name__)
+            self.assertEqual(far["rows"], [], run.__name__)
+
     def test_character_import(self):
         self.app.save_profile("other", {"region": "eu"})  # wrong region: import must find it in US
         p = self.app.import_character("other", "Brumboldt", "Doomlet")

@@ -90,7 +90,7 @@
     <div class="meta" id="plan-meta"></div>
     <div id="plan-summary" class="plan-summary"></div>
     <div class="table-wrap" id="plan-table"></div>
-    <div class="card" id="shopping-card">
+    <div class="card" id="shopping-card" hidden>
       <h3>Shopping list <small class="muted">the in-game addon shows this at the auction house</small></h3>
       <div class="table-wrap" id="shopping-table"></div>
     </div>
@@ -148,13 +148,13 @@
       <h3>Best routes for gold</h3>
       <div class="table-wrap" id="routes-table"></div>
     </div>
-    <div class="grid2">
+    <div class="grid2" id="gather-more" hidden>
       <div class="card"><h3>Level up fastest</h3><div id="leveling"></div></div>
       <div class="card"><h3>Coming up</h3><div id="unlocks"></div><h4>Where to train</h4><div id="trainers"></div></div>
     </div>
-    <div class="card" id="skin-card"><h3>Skinning</h3><div class="table-wrap" id="skinning-table"></div></div>
-    <div class="card" id="fish-card"><h3>Fishing</h3><div class="table-wrap" id="fishing-table"></div></div>
-    <p class="muted small" id="gathering-notes"></p>
+    <div class="card" id="skin-card" hidden><h3>Skinning</h3><div class="table-wrap" id="skinning-table"></div></div>
+    <div class="card" id="fish-card" hidden><h3>Fishing</h3><div class="table-wrap" id="fishing-table"></div></div>
+    <p class="muted small" id="gathering-notes" hidden></p>
   </section>
 
   <section class="panel" id="tab-flips" hidden>
@@ -253,12 +253,12 @@
       <div id="favor-buys" class="small"></div>
       <div class="table-wrap" id="crates-table"></div>
     </div>
-    <div class="card">
+    <div class="card" id="disenchant-card" hidden>
       <h3>Disenchanting</h3>
       <div class="meta" id="disenchant-meta"></div>
       <div class="table-wrap" id="disenchant-table"></div>
     </div>
-    <div class="card">
+    <div class="card" id="writs-card" hidden>
       <h3>Craftsman's Writs</h3>
       <p class="muted small">Writs on your auction house, with the cost of the item each one asks for (bought or crafted). Turning one in gives reputation (75 / 125 / 200 by tier) and a coin pouch. Reported pouch averages are about 35s / 75s / 1g 52s, not confirmed. Mostly a cheap way to buy reputation; each order is a daily quest.</p>
       <div class="table-wrap" id="writs-table"></div>
@@ -487,7 +487,7 @@
       <div id="d-sub" class="muted small"></div>
       <div id="d-range" class="muted small"></div>
     </div>
-    <button class="btn ghost" id="d-close" aria-label="Close">✕</button>
+    <button class="btn ghost icon-only" id="d-close" aria-label="Close">✕</button>
   </div>
   <div class="d-quote">
     <div class="d-price" id="d-price"></div>

@@ -87,7 +87,9 @@ main { padding: 18px 20px 60px; }
 .btn:hover { border-color: #3a4150; }
 .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .btn.primary:hover { filter: brightness(1.08); }
-.btn.ghost { background: none; border: 0; color: var(--muted); font-size: 18px; padding: 4px 8px; }
+.btn.ghost { background: none; border: 0; color: var(--muted); padding: 4px 8px; }
+.btn.ghost.icon-only { font-size: 18px; } /* ✕ and the like; text ghost buttons keep the body size */
+.btn.small { font-size: 12.5px; }
 .btn:disabled { opacity: .5; cursor: default; }
 input, select {
   background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
@@ -242,7 +244,7 @@ tr.expand td { background: var(--bg); white-space: normal; padding: 10px 16px 14
 /* ---- 1.5: plan, gathering, party ---- */
 .plan-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 0 0 14px; }
 .plan-summary .stat { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; }
-.plan-summary .stat span { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.plan-summary .stat > span { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .plan-summary .stat b { font-size: 20px; }
 .plan-summary .stat small { color: var(--muted); font-size: 12px; }
 ol.steps { margin: 4px 0 8px 18px; padding: 0; }
