@@ -164,7 +164,7 @@ Phones stay signed in for 30 days (**Sign out all phones** in Setup ends that; a
 
 ## Sharing it with friends
 
-Send them the [Releases page](https://github.com/Floproast500/wowgold-finder-releases/releases/latest) (or the original download), **not your own folder**. Your folder's `data/` contains your API key, profile and price history.
+Send them the [Releases page](https://github.com/Floproast500/wowgold-finder/releases/latest) (or the original download), **not your own folder**. Your folder's `data/` contains your API key, profile and price history.
 
 Each person creates their own free API key (step 2 above). It takes two minutes and keeps everyone's key private.
 
@@ -285,7 +285,7 @@ python3 tools/build_portable.py         # build the Windows installer zip, the L
                                         # the portable Linux tar.gz and the source zip into dist/
 ```
 
-Releases: `tools/build_portable.py` also builds `WoWGold-Finder-<version>-update.zip` (the app and the addon only) and `SHA256SUMS.txt`. Attach both to a release on `Floproast500/wowgold-finder-releases` tagged `v<version>`; installed copies find it within a day.
+Releases: `tools/build_portable.py` also builds `WoWGold-Finder-<version>-update.zip` (the app and the addon only) and `SHA256SUMS.txt`. Attach both, with the other packages, to a release on this repo tagged `v<version>`; installed copies find it within a day.
 
 Environment variables: `WOWGOLD_PORT` (default 8650), `WOWGOLD_DATA_DIR`, `WOWGOLD_REFRESH_MINUTES` (default 10, 0 = off), `BLIZZARD_CLIENT_ID` / `BLIZZARD_CLIENT_SECRET` (instead of the Setup page), `WOWGOLD_WOW_DIR` (the `_forever_` folder, if it isn't found), `WOWGOLD_FOREVERDB_URL` (empty = don't download community data), `WOWGOLD_UPDATE_REPO` / `WOWGOLD_UPDATE_API` (where updates come from).
 

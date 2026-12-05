@@ -1,32 +1,32 @@
 {
- "made": 1796443510,
- "app_version": "1.10.0",
- "bytes": 163192832,
- "sha256": "a30c043b0146ad3e628ca192536fed4151e4122f7e4c60cad847f0b2990568fc",
+ "made": 1796449060,
+ "app_version": "1.11.0",
+ "bytes": 168304640,
+ "sha256": "71e325e1b0b8ba245ab7459caf750e55577b112b6c579b28117d664d4fa3fd44",
  "parts": [
   "wowgold.db.xz.001"
  ],
- "compressed": 36308236,
+ "compressed": 37496084,
  "source": "Blizzard auction house API (hourly snapshots collected by WoW Gold Finder)",
  "from": 1796151869,
- "to": 1796439897,
+ "to": 1796447101,
  "houses": {
   "us:110": {
    "from": 1796162684,
-   "to": 1796439893,
-   "snapshots": 81
+   "to": 1796447097,
+   "snapshots": 83
   },
   "us:113": {
    "from": 1796151879,
-   "to": 1796439897,
-   "snapshots": 83
+   "to": 1796447101,
+   "snapshots": 85
   },
   "us:116": {
    "from": 1796151869,
-   "to": 1796439871,
-   "snapshots": 85
+   "to": 1796447072,
+   "snapshots": 87
   }
  },
- "price_points": 1949871,
- "sales_rows": 485095
+ "price_points": 2003853,
+ "sales_rows": 502316
 }

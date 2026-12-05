@@ -150,12 +150,14 @@ From the data quality audit (not shipped: each changes what the app recommends):
 Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress, ☑ done.
 
 **A. Release 1.11.0**
-- ☐ A1 A git checkout updates from the same buttons: fetch, check the remote has the new version and is a fast-forward,
+- ☑ A1 A git checkout updates from the same buttons: fetch, check the remote has the new version and is a fast-forward,
   try it on the side, then `git merge --ff-only` (refused while tracked files have uncommitted changes).
-- ☐ A2 Commit and push to the private dev repo.
+- ☑ A2 Commit and push.
 - ☐ A3 Rebuild the snapshot from today's data; build every package.
-- ☐ A4 Public repo `Floproast500/wowgold-finder-releases` (README, licences) and release v1.11.0 with all packages,
-  the update zip and SHA256SUMS.txt. Nothing personal.
+- ◐ A4 One repo, made public (5 Dec, your call: no second repo): history rewritten so no commit holds the old
+  third-party spot file, its fetcher, mentions of it or your character's name (backup bundle in `private/`); the
+  1.10.0 release (its packages held that file) deleted; release v1.11.0 with all packages, the update zip and
+  SHA256SUMS.txt.
 - ☐ A5 Restart the background service.
 
 **B. 1.11.1: numbers you can trust**

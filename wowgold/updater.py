@@ -38,7 +38,7 @@ from pathlib import Path
 from . import config
 from .version import VERSION
 
-REPO = os.environ.get("WOWGOLD_UPDATE_REPO", "Floproast500/wowgold-finder-releases")
+REPO = os.environ.get("WOWGOLD_UPDATE_REPO", "Floproast500/wowgold-finder")
 API = os.environ.get("WOWGOLD_UPDATE_API", "https://api.github.com").rstrip("/")
 CHECK_EVERY = 24 * 3600
 ASSET = "WoWGold-Finder-{version}-update.zip"
