@@ -118,6 +118,26 @@ function ns.FightSeconds(mobLevel, level, ratio)
   return ((m.base or 12) + (m.per_level or 0.25) * level) * rel * (ratio or 1)
 end
 
+-- your Competition (the share of respawns other players take first): changed on a tab, else the app's
+local function competition(d)
+  local mine = ns.db and ns.db.appSettings
+  if mine and mine.ts and mine.ts > (d.generated or 0) and mine.node_competition ~= nil then return mine.node_competition end
+  local v = (d.settings or {}).node_competition
+  if v == nil then v = 0.5 end
+  return v
+end
+
+-- kills an hour the respawns allow at your Competition: the app's figure (worked out at the
+-- competition `was`, the Data's unless given) scaled to yours, so changing it on the Farming or
+-- Enemies tab shows at once
+function ns.SpawnCap(cap, was)
+  if not cap or cap <= 0 then return cap end
+  local d = ns.Data() or {}
+  if was == nil then was = (d.settings or {}).node_competition or 0.5 end
+  if was >= 1 then return cap end
+  return cap * (1 - competition(d)) / (1 - was)
+end
+
 -- kills an hour for a farming row at your level -> kills/h, fight s, seconds per kill, limited by
 function ns.FarmRate(r, level)
   local m = farm().model or {}
@@ -131,8 +151,9 @@ function ns.FarmRate(r, level)
     perKill = (fight + between) / (1 - (m.rest or 0.25))
   end
   local bySpeed = 3600 / perKill
-  local kills = math.min(bySpeed, r.cap or bySpeed)
-  return kills, fight, perKill, (r.cap and r.cap < bySpeed) and "respawns" or "kill speed"
+  local cap = ns.SpawnCap(r.cap)
+  local kills = math.min(bySpeed, cap or bySpeed)
+  return kills, fight, perKill, (cap and cap < bySpeed) and "respawns" or "kill speed"
 end
 
 -- how a creature's level compares to yours (the game's own colours)
@@ -336,9 +357,12 @@ local function build(page)
     { value = "gold", label = "Most gold", tip = "Most gold first: money plus the reward items (vendor price, or what buyers pay on your auction house for ones you can sell; with a choice, the best one). An estimate." },
   }, function() return ns.db.settings.farmQuestSort or "xp" end,
      function(v) ns.db.settings.farmQuestSort = v ns.RefreshOpen() end)
+  -- how many respawns other players take first (gold and XP an hour follow at once)
+  page.competition = ns.TabSetting(page, "node_competition", { now = true })
   page.top:Add(page.band, { newLine = true })
   page.top:Add(page.sort)
   page.top:Add(page.xpSort)
+  page.top:Add(page.competition)
   page.top:Add(page.qSort, { newLine = true })
   page.zones = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"), 3)
   page.zones:Hide()
@@ -384,7 +408,7 @@ local function farmTip(e, level)
   lines[#lines + 1] = string.format("A kill takes about %.0f s: %.0f s fighting%s, then looting and walking to the next one%s.",
     e.perKill, e.fight, c and " (measured from your fights)" or " (estimate for your level)", c and "" or ", plus resting")
   if e.limit == "respawns" then
-    lines[#lines + 1] = ns.Tone("caution", string.format("Limited by respawns: %d spawns on the loop, about %.0f kills an hour.", r.spawns or 0, r.cap or 0))
+    lines[#lines + 1] = ns.Tone("caution", string.format("Limited by respawns: %d spawns on the loop, about %.0f kills an hour.", r.spawns or 0, ns.SpawnCap(r.cap) or 0))
   end
   if (r.kills or 0) < 15 then lines[#lines + 1] = ns.Tone("caution", "Few recorded kills: the drop rates are rough.") end
   local flag = ns.ZoneFlag(r.map)
@@ -595,7 +619,7 @@ local function questClick(e)
 end
 
 local function questsRefresh(page)
-  for _, w in ipairs({ page.sort, page.xpSort, page.band }) do w:Hide() end
+  for _, w in ipairs({ page.sort, page.xpSort, page.band, page.competition }) do w:Hide() end
   page.qSort:Show()
   page.qSort:Update()
   local level, ahead = farmLevel()
@@ -652,6 +676,7 @@ local function refresh(page)
   page.band:Update()
   page.sort:Update()
   page.goal:Update()
+  page.competition:Update()
   if not page.atLevel:HasFocus() then page.atLevel:SetText(ns.db.settings.farmLevel or "") end
   local goal = ns.db.settings.farmGoal or "gold"
   page.hint:SetHint(HINTS[goal] or HINTS.gold, HINTS_MORE[goal] or HINTS_MORE.gold)
@@ -659,6 +684,7 @@ local function refresh(page)
   page.qSort:Hide()
   page.zones:Hide()
   page.band:Show()
+  page.competition:Show()
   if goal == "xp" then return xpRefresh(page) end
   page.xpSort:Hide()
   page.sort:Show()

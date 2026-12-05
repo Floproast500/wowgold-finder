@@ -236,7 +236,8 @@ function ns.MobRate(m, level)
   local bySpeed = 3600 / perKill
   -- only ever inside a dungeon (no spawn point outside): not something to farm
   if m.dungeon and (m.spawns or 0) == 0 and (m.raw.zones or "") == "" then return 0, fight, perKill, "dungeon" end
-  local cap = (m.cap and m.cap > 0) and m.cap or nil
+  -- (respawns at your Competition: the Enemies and Farming tabs change it)
+  local cap = (m.cap and m.cap > 0) and ns.SpawnCap(m.cap, (ns.Bestiary() or {}).comp) or nil
   local kills = cap and math.min(bySpeed, cap) or bySpeed
   return kills, fight, perKill, (cap and cap < bySpeed) and "respawns" or "kill speed"
 end

@@ -1362,18 +1362,20 @@ def bestiary_lua(app, p):
         mobs[c["id"]] = "|".join(str(f).replace("|", "/") for f in fields)
     return {"made": int(time.time()), "level": level, "mobs": mobs, "zones": zones, "names": names,
             "model": {"elite_hp": bestiary.ELITE_HP, "loot_s": farming.LOOT_SECONDS, "rest": farming.REST_SHARE,
-                      "rare_respawn": bestiary.RARE_RESPAWN_SECONDS}}
+                      "rare_respawn": bestiary.RARE_RESPAWN_SECONDS},
+            "comp": comp}  # the competition the respawn caps assume (the Enemies tab scales them to yours)
 
 
 def write_bestiary(app, p, force=False):
-    """Bestiary.lua: rewritten when the creatures, prices or your level change."""
+    """Bestiary.lua: rewritten when the creatures, prices, your level or your competition change."""
     root = wow_dir(app.db)
     if not root or not addon_dir(root).is_dir():
         return None
     st = app.db.kv_get("addon") or {}
     m = app.market(p, "home")
     stamp = (f"{(app.db.kv_get('foreverdb_meta') or {}).get('fetched_at')}|{m.ts}|{app.xp_state(p)['level']}|"
-             f"{app.db.scalar('SELECT COUNT(*) || COALESCE(SUM(n), 0) FROM mob_spells', default=0)}|{p['faction']}")
+             f"{app.db.scalar('SELECT COUNT(*) || COALESCE(SUM(n), 0) FROM mob_spells', default=0)}|{p['faction']}"
+             f"|{p.get('node_competition')}")
     dest = addon_dir(root) / BESTIARY_FILE
     if not force and st.get("bestiary_for") == stamp and _still_ours(dest, st, "bestiary_file"):
         return None

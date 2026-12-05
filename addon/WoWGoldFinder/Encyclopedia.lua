@@ -211,6 +211,8 @@ local function build(page)
     return ns.StringWidth(page.lo.label) + 10 + page.lo:GetWidth() + 6 + ns.StringWidth(page.hi.label) + 8 + page.hi:GetWidth()
   end })
   page.toolbar:Add(page.sort)
+  -- how many respawns other players take first (gold and XP an hour follow at once)
+  page.competition = page.toolbar:Add(ns.TabSetting(lv, "node_competition", { now = true }))
   page.detail = ns.Wrap(ns.Text(lv, "GameFontHighlightSmall"))
   page.list = ns.List(lv, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
@@ -304,6 +306,7 @@ local function refresh(page)
   end
   page.type:Update()
   page.drops:Update()
+  page.competition:Update()
   page:Layout(ns.PageWidth(page))
   for _, b in ipairs({ { page.lo, "mobLo" }, { page.hi, "mobHi" }, { page.asLevel, "mobLevel" } }) do
     if not b[1]:HasFocus() then b[1]:SetText(settings()[b[2]] or "") end
