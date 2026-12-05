@@ -98,6 +98,8 @@ CREATE TABLE IF NOT EXISTS sales (
     region TEXT, house_id INTEGER, feed TEXT, item_key TEXT, ts INTEGER, units INTEGER, value INTEGER,
     auctions INTEGER);
 CREATE INDEX IF NOT EXISTS sales_idx ON sales(region, house_id, ts);
+-- one item's sales (its chart, the item view) without reading every item's
+CREATE INDEX IF NOT EXISTS sales_item ON sales(region, house_id, item_key, ts);
 
 -- how often listings at a given discount to market value are gone by the next snapshot
 -- (bought or pulled): one row per house, feed, discount bucket and UTC day
