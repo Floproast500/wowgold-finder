@@ -372,6 +372,63 @@ the big tables.
   - The character key survives an empty realm name.
   - Warn on `SAVED_VARIABLES_TOO_LARGE`.
 
+**I. New users: keyless, nothing to set up** (roadmap research)
+- I1 Snapshot hygiene:
+  - Strip `update_check`, `update_result`, `flights`, `prof_caps` and `party_roster_tried` (other players' names)
+    from any shipped copy.
+  - A test makes every kv key the code writes be classed as market, cache or personal.
+- I2 With no API import, the profile takes faction, level, class and race from the addon. Farming uses the real
+  level from `xp_state`, not level 1. Keyless wording says the addon fills these.
+- I3 Static data reaches keyless users:
+  - The feed collector (it has the key) syncs every profession's recipes, quest rewards and items weekly. The base
+    carries them, and clients merge them.
+  - Facts learned in game (vendor prices, creature facts, loot) ship as a small static pack in each release.
+- I4 Installer:
+  - No prompts when WoW is found.
+  - Battle.net's own install record is used to find WoW.
+  - Background collection on by default for new installs (yours is already on).
+- I5 Recipes:
+  - Check every teach item, not just the first. Keep rare drops (<0.5%) and chest drops for recipe items: 188 more
+    recipes get a source.
+  - Label trainer, quest and auto-learned recipes, with exact skill, from cMaNGOS classic-db (GPL-3.0, credited like
+    forever-db).
+  - Flag the 131 recipes whose teach items aren't in the Forever client as "not on Forever".
+  - The addon reads known recipes when the profession window opens, and trainer and vendor lists when they open.
+- I6 Repeatable money quests (AV supplies, Argent Dawn, the fishing contest…) list under "Most gold".
+- I7 The addon records creature loot as it already does for nodes. Your own data fills the 943 creatures with no
+  loot over time.
+
+**J. Bug batch**
+- J1 One "prices are old" rule (2 h) for the tooltip, Mobs and Core.
+- J2 "Shift-click: post to party" hints only when posting to party is on.
+- J3 Farming's head lines sit above its filters (two toolbars). Swept at all sizes.
+- J4 Profit per hour: upgraders keep "hour", new installs start on "gold".
+- J5 The hour profile is centred, so "Priciest around 04 (-0.0%)" can't happen.
+- J6 "Sign out all phones" is hidden while phone access is off.
+- J7 Crates names wrap at word breaks on phones.
+- J8 The addon's kill time uses the app's formula, with each creature's own walk.
+
+**K. 1.13: your sales and session (C4), after F6 and H**
+- K1 Session tracker:
+  - One line in game: "Session +12g · 8g/h", with the split by source (loot, quests, vendor, AH sales, buys,
+    training, flights) in its hover.
+  - The last 30 sessions are kept, against the Plan's estimate.
+  - A switch, on by default.
+- K2 Undercut watch:
+  - Every post is logged with its auction ID.
+  - At the AH: one owned-auctions query per visit plus throttled searches. The row tag is "Undercut"; the hover
+    gives how many are cheaper; the details say Keep or Repost, with a Cancel button (one per click).
+  - Away from the AH: each hourly snapshot checks your auction IDs and raises a desktop/phone alert.
+  - A switch, on by default.
+
+**Releases:**
+- **1.12:** E validated on GitHub, F, G, H, I1–I3 and J, merged and tested.
+  1. Bump the version.
+  2. Restart the service so a full static sync runs.
+  3. Build the packages and publish the release.
+- **1.13:** K plus the remaining I.
+- In-game checks are listed in each release's notes.
+
 ## Standing rules
 - Python stdlib only; tests import `_isolate` first and never touch `data/`.
 - Never ship or commit the API key or `config.json`.
