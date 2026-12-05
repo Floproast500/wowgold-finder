@@ -1,0 +1,7 @@
+[Unit]
+Description=WoW Gold Finder: start the shared prices workflow if GitHub's schedule hasn't (tools/feed_kick.py)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/Desktop/WoWGold/tools/feed_kick.py

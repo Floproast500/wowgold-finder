@@ -1,0 +1,9 @@
+[Unit]
+Description=WoW Gold Finder: hourly fallback start of the shared prices workflow
+
+[Timer]
+OnCalendar=*-*-* *:17:00
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
