@@ -132,10 +132,8 @@ class Estimator:
         lv = max(1, min(c["max"] or c["min"] or self.level, 83))
         fight = farming.fight_seconds(lv, self.level, self.ratio)
         walk = bestiary._spacing(self.zones.get(mid), count) / farming.RUN_YARDS_S
-        if self.measured:
-            per = fight + max(self.measured.get("downtime") or 0, farming.LOOT_SECONDS + walk)
-        else:
-            per = (fight + farming.LOOT_SECONDS + walk) / (1 - farming.REST_SHARE)
+        # the same kill time as Farming and Enemies: measured, it keeps this creature's own walk
+        per = farming.kill_seconds(fight, farming.LOOT_SECONDS, walk, self.measured)
         return self._repeat(per, n, count, c["respawn"] or farming.RESPAWN_SECONDS)
 
     def use_seconds(self, mid, n, count):

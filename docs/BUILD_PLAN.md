@@ -187,20 +187,20 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
   Houses toggle in the item view, freshness said once: a data bar and one banner worded by its cause, Live again;
   helper text in ⓘ; no NaN%; one name per thing; core columns, the rest in each row's drill-down; likely-gone rows
   last; the bundled history before a key). Every story in UX_REVIEW "Status after 1.12".*
-- ◐ C2 UX open questions as recommended (same default plan mode; Train now and Coming up crafts in the app; right-click
+- ☑ C2 UX open questions as recommended (same default plan mode; Train now and Coming up crafts in the app; right-click
   to forget; the chart window is the addon's item view; ease and moves in the enemy tooltip; the AH panel stops
   auto-switching; the Farming XP kill-time bug; party chat stays short).
   *Addon side done: the Plan ranks by Return on gold unless you picked another ranking, right-click forgets, the chart
   window is the item view (alert editor inside), ease and moves in the enemy tooltip, the AH panel stays on your view
   ("Deals (n)"), party chat is 2–3 lines with the steps (raid chat in a raid). App side done: Return on gold by
   default, Coming up crafts, Where to train with Train now (Crafting and Gathering each list their own professions),
-  the kill-time bug (each creature's walk from its own spawns). Still to do: the addon's own kill time (Farming and
-  Enemies) is still `fight + max(measured downtime, walk)`, so once kills are measured each creature's own walk is lost.*
+  the kill-time bug (each creature's walk from its own spawns). The addon's kill time matches the app's since 1.12
+  (J8), and quest kills (the XP quest times) use the same kill time since 6 Dec.*
 - ☑ C3 UI decisions B1–B8 (names: Plan, Enemies, Patterns).
   *Addon: Plan, Enemies, Patterns, XP quests, Rank by, Include unproven; Settings pages General / In game / Advanced.
   App: the same names, Deals' seven groups, one Houses toggle (the first one picked draws the candles), a Save bar on
   My Character.*
-- ☐ C4 Session tracker; undercut watch.
+- ☑ C4 Session tracker; undercut watch. *Built as K1 and K2 (1.12.0).*
 - ☑ C5 forever-db #7, 9, 11, 12, 13, 15, 18, 23: quest reward items in quest gold and a Most gold order (#7); open or
   sell for containers, and dropped containers at the better of the two in Farming (#9); contested / other faction's
   zones marked, never re-ranked (#11); turn-ins and objectives, the turn-in pinned once you're on the quest (#12);
@@ -567,8 +567,7 @@ on real data once your copy holds a few days of those records (`vendor_seen`, `l
   (1.12.3: under 50 forever-db kills, yours are pooled in; the drop's hover says how many are yours.)
 - Decided (no build): classic look-alike models have no switch of their own. They are a last-resort picture inside
   the model box, which has no switch, and they record nothing.
-- Yours to decide: your saved kill rate (36 an hour) counts as your own setting, so measured kill speed doesn't
-  replace it. Reset it in Settings if you want it measured.
+- Decided 6 Dec: your saved kill rate (36 an hour) was reset, so kill speed is measured from your fights.
 
 ## Standing rules
 - Python stdlib only; tests import `_isolate` first and never touch `data/`.

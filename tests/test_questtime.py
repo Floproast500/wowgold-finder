@@ -9,7 +9,7 @@ from pathlib import Path
 
 import fdb_fixture
 
-from wowgold import bestiary, foreverdb, gathering, planner, questtime, travel, world
+from wowgold import bestiary, farming, foreverdb, gathering, planner, questtime, travel, world
 from wowgold.db import DB
 
 ZONES = {1429: "Elwynn Forest", 1436: "Westfall", 1418: "Badlands"}
@@ -61,6 +61,20 @@ class QuestTimes(unittest.TestCase):
         quick = self.rows()["Wolves Across the Border"]["minutes"]
         slow = self.rows({"kills": 50, "ratio": 2.0, "downtime": 60})["Wolves Across the Border"]["minutes"]
         self.assertGreater(slow, quick)
+
+    def test_measured_kills_keep_each_creatures_own_walk(self):
+        """With your kills measured, a quest kill still adds the walk to that creature's next spawn: the
+        same kill time as Farming and Enemies, not only the downtime between your kills."""
+        combat = {"kills": 50, "ratio": 1.0, "downtime": 60}
+        e = self.est(combat)
+        c = self.bdata["creatures"][2000]  # Defias Thug
+        lv = max(1, min(c["max"] or c["min"] or 10, 83))
+        fight = farming.fight_seconds(lv, 10, 1.0)
+        walk = bestiary._spacing(e.zones.get(1436), 6) / farming.RUN_YARDS_S
+        per = e.kill_seconds(c, 1, 1436, 6)
+        self.assertAlmostEqual(per, farming.kill_seconds(fight, farming.LOOT_SECONDS, walk, combat))
+        # the walk comes on top of your downtime, less the walk already inside it
+        self.assertAlmostEqual(per, fight + combat["downtime"] - farming.MEASURED_WALK_S + walk)
 
     def test_exploration_and_the_way_to_whoever_takes_it_back(self):
         e = self.est()
