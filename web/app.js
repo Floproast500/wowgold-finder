@@ -254,7 +254,7 @@ const SIGNALS = {
 };
 function sigBadge(s) {
   const [label] = SIGNALS[s.type] || [s.type];
-  return `<span class="sig ${s.tone}" title="${esc(s.text)}">${esc(label)}</span>`;
+  return `<span class="sig sig-${esc(s.tone)}" title="${esc(s.text)}">${esc(label)}</span>`;
 }
 
 /* ---------- generic sortable table ---------- */
@@ -443,6 +443,7 @@ function showTab(tab) {
   if (old) { tab = old[0]; if (old[1]) setOpt('deal', old[1], false); }
   if (!TABS.includes(tab)) tab = 'plan';
   state.tab = tab;
+  document.body.dataset.tab = tab; // e.g. the banner's "Open Setup" hides while Setup is open
   if (tab === 'setup') loadRemote();
   store('wowgold.tab', tab);
   try { history.replaceState(null, '', '#' + tab); } catch { /* file:// etc. */ }
@@ -464,9 +465,20 @@ const SUB_CARDS = {
   crafting: ['#craft-below', '#craft-train'],
   gathering: ['#gather-more', '#gather-train', '#skin-card', '#fish-card'],
   deals: ['#deals-extra'],
+  patterns: ['#hour-card'],
+};
+// counts and notes that describe the data on screen: emptied while it's loading, failed or filtered away
+const SUB_TEXT = {
+  plan: ['#plan-context', '#plan-meta'],
+  crafting: ['#crafting-context', '#crafting-meta', '#crafting-notes'],
+  gathering: ['#gathering-meta', '#routes-meta'],
+  deals: ['#deals-context', '#deals-meta'],
+  market: ['#market-meta', '#market-holidays'],
+  patterns: ['#signal-chips'],
 };
 function hideSubCards(tab) {
   (SUB_CARDS[tab] || []).forEach((s) => { const el = $(s); if (el) el.hidden = true; });
+  (SUB_TEXT[tab] || []).forEach((s) => { const el = $(s); if (el) el.innerHTML = ''; });
 }
 
 async function loadTab(force = false) {
@@ -481,10 +493,11 @@ async function loadTab(force = false) {
     hideSubCards(tab);
     return;
   }
+  const seq = state.loadSeq = (state.loadSeq || 0) + 1;
   try {
     await fn(force);
   } catch (e) {
-    if (e.login) return;
+    if (e.login || e.stale || seq !== state.loadSeq) return; // a newer load of this or another view owns the page now
     const el = tabTable(tab);
     if (el) el.innerHTML = stateBlock('error', "Couldn't load this view", esc(e.message), { act: 'reload-tab', label: 'Try again' });
     hideSubCards(tab);
@@ -498,8 +511,12 @@ async function cached(key, path, force) {
     el.innerHTML = stateBlock('loading', 'Crunching numbers…');
     hideSubCards(state.tab);
   }
-  state.data[key] = await api(path);
-  return state.data[key];
+  const seq = state.loadSeq;
+  const d = await api(path);
+  state.data[key] = d;
+  // the view or one of its options changed while this was downloading: let the newer load draw
+  if (seq !== state.loadSeq) throw Object.assign(new Error('superseded'), { stale: true });
+  return d;
 }
 
 /* Sell prices are "proven" when they come from what buyers actually paid (auctions that
@@ -575,8 +592,8 @@ async function loadCrafting(force) {
     table('crafting', shown.rows, [
       { k: 'name', label: 'Craft', fmt: (r) => `${itemCell(r)}${r.out_qty > 1 ? ` <span class="muted">×${r.out_qty}</span>` : ''}<span class="sub">${esc(r.profession || '')} · ${esc(r.recipe)}</span>`, sortVal: (r) => r.name },
       { k: 'away', label: 'At skill', num: true, title: 'The skill this recipe needs (estimated from game data), and how many points away that is', fmt: (r) => `~${r.required_skill}<span class="sub">+${r.away} from ${r.have}</span>` },
-      { k: 'cost', label: 'Cost per craft', num: true, fmt: (r) => money(r.cost) },
-      { k: 'sell_price', label: 'Sells for', num: true, fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)}${badge('kind', 'vendor')}` : sellCell(r.sell_price, r) },
+      { k: 'cost', label: 'Cost per craft', minor: true, num: true, fmt: (r) => money(r.cost) },
+      { k: 'sell_price', label: 'Sells for', minor: true, num: true, fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)}${badge('kind', 'vendor')}` : sellCell(r.sell_price, r) },
       { k: 'profit', label: 'Profit per craft', num: true, fmt: (r) => money(r.profit) },
       { k: 'total_profit', label: 'Total profit', num: true, minor: true, fmt: (r) => `<b>${money(r.total_profit)}</b>` },
       { k: 'days_to_sell', label: 'Time to sell', num: true, minor: true, fmt: (r) => (r.sell_to === 'Vendor' ? '<span class="muted">instant</span>' : days(r)) },
@@ -590,7 +607,7 @@ async function loadCrafting(force) {
     $('#crafting-context').innerHTML = `${num(d.meta.craftable)} ${d.meta.craftable === 1 ? 'recipe' : 'recipes'} · ${num(d.rows.length)} profitable now ${infoButton('Recipes checked', `<p>${num(d.meta.craftable)} recipes are available to you; ${num(d.rows.length)} make a profit.</p>${skipped ? `<p>Left out:</p><ul>${skipped}</ul>` : ''}`)}`;
     const below = d.meta.skipped?.['below your minimums'];
     const b = d.meta.best_below_minimum;
-    $('#craft-below').hidden = !(below && b);
+    $('#craft-below').hidden = !(below && b && shown.rows.length); // with no rows the empty state says it
     if (below && b) {
       $('#craft-below').innerHTML = `<div class="section-head"><svg class="i lg" aria-hidden="true"><use href="#i-filter"/></svg><h3>Below your minimums</h3><span class="section-meta">${num(below)} more profitable ${below === 1 ? 'craft' : 'crafts'}</span></div>
         <p>Best: <b>${esc(b.recipe)}</b>, ${money(b.total_profit)} in total. They're profitable, but below your minimum profit or return.</p>
@@ -599,12 +616,12 @@ async function loadCrafting(force) {
     table('crafting', shown.rows, [
       { k: 'name', label: 'Craft', fmt: (r) => `${itemCell(r)}${r.out_qty > 1 ? ` <span class="muted">×${r.out_qty}</span>` : ''}<span class="sub">${esc(r.profession || '')} · ${esc(r.recipe)}${r.category ? ' · ' + esc(r.category) : ''}</span>`, sortVal: (r) => r.name },
       { k: 'required_skill', label: 'Skill', num: true, minor: true, title: '~ = estimated from game data. A tick = your imported character knows it.', fmt: (r) => r.known ? `<span class="up" title="Known recipe">${icon('done')}</span>` : r.required_skill != null ? `~${r.required_skill}` : '<span class="muted">?</span>' },
-      { k: 'cost', label: 'Cost per craft', num: true, fmt: (r) => money(r.cost) },
-      { k: 'sell_price', label: 'Sells for', num: true, title: 'Per item. Profit is after the auction house cut.', fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)}${badge('kind', 'vendor')}` : sellCell(r.sell_price, r) },
+      { k: 'cost', label: 'Cost per craft', minor: true, num: true, fmt: (r) => money(r.cost) },
+      { k: 'sell_price', label: 'Sells for', minor: true, num: true, title: 'Per item. Profit is after the auction house cut.', fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)}${badge('kind', 'vendor')}` : sellCell(r.sell_price, r) },
       { k: 'profit', label: 'Profit per craft', num: true, title: 'After the auction house cut', fmt: (r) => money(r.profit) },
-      { k: 'crafts', label: 'Crafts', num: true, fmt: (r) => `<span title="Limited by ${esc(r.limited_by)}">${r.crafts}</span>${r.cooldown_h ? badge('warn', `every ${r.cooldown_h >= 24 ? Math.round(r.cooldown_h / 24 * 10) / 10 + 'd' : r.cooldown_h + 'h'}`, r.cooldown_group ? 'Shares its cooldown with other ' + r.cooldown_group + ' recipes' : 'Cooldown') : ''}` },
+      { k: 'crafts', label: 'Crafts', minor: true, num: true, fmt: (r) => `<span title="Limited by ${esc(r.limited_by)}">${r.crafts}</span>${r.cooldown_h ? badge('warn', `every ${r.cooldown_h >= 24 ? Math.round(r.cooldown_h / 24 * 10) / 10 + 'd' : r.cooldown_h + 'h'}`, r.cooldown_group ? 'Shares its cooldown with other ' + r.cooldown_group + ' recipes' : 'Cooldown') : ''}` },
       { k: 'total_profit', label: 'Total profit', num: true, fmt: (r) => `<b>${money(r.total_profit)}</b>` },
-      { k: 'days_to_sell', label: 'Time to sell', num: true, fmt: (r) => (r.sell_to === 'Vendor' ? '<span class="muted">instant</span>' : days(r)) },
+      { k: 'days_to_sell', label: 'Time to sell', minor: true, num: true, fmt: (r) => (r.sell_to === 'Vendor' ? '<span class="muted">instant</span>' : days(r)) },
     ], {
       rowId: (r) => r.recipe_id, defaultSort: { k: 'total_profit', asc: false }, searchText: craftText,
       empty: craftEmpty(d, shown), pinFirst: (r) => r.verified, expand: craftExpand,
@@ -681,14 +698,14 @@ async function loadPlan(force) {
     ? stateBlock('empty', 'Nothing fits your gold and minimums right now', 'Lower your minimums, or check back after the next snapshot.', { act: 'advanced', label: 'Open My Character → Assumptions' })
     : stateBlock('empty', 'No proven tasks fit right now', `${num(d.available.tasks - d.available.verified)} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true });
   table('plan', d.tasks, [
-    { k: 'n', label: 'Order', num: true, title: 'The order to do them in (click a heading to sort by it)', fmt: (r) => d.tasks.indexOf(r) + 1, sortVal: (r) => d.tasks.indexOf(r) },
+    { k: 'n', label: 'Order', minor: true, num: true, title: 'The order to do them in (click a heading to sort by it)', fmt: (r) => d.tasks.indexOf(r) + 1, sortVal: (r) => d.tasks.indexOf(r) },
     { k: 'title', label: 'Task', sortVal: (r) => r.title, fmt: (r) => `${badge('kind', KIND[r.kind]?.[0] || esc(r.kind))} ${taskTitle(r)}${r.partial ? badge('warn', 'partial', 'Scaled down to fit your gold') : ''}${r.verified ? '' : badge('unproven', 'unproven')}<span class="sub">${esc(r.detail.replace(/(\d+)c/g, (m0, c) => moneyText(Number(c))))}</span>` },
     ...(solo ? [] : [{ k: 'who', label: 'Who', fmt: (r) => (r.who || []).map((w) => `${esc(w.member)}${w.profession ? ` <span class="muted small">${esc(w.profession)}</span>` : ''}`).join('<br>') }]),
     { k: 'cost', label: 'Cost', num: true, fmt: (r) => (r.cost ? money(r.cost) : '<span class="muted">free</span>') },
     { k: 'expected', label: 'Profit', num: true, info: '<p>Expected profit: what is likely to sell within 2 days, after the cut and deposits. Below it: the profit if it all sells. A % is the chance the cheap listings are still there; ×number means your past quests of this kind adjusted it.</p>', fmt: (r) => `<b>${money(r.expected)}</b>${r.fill < 0.95 ? ` <span class="muted small" title="Chance the cheap listings are still there">${Math.round(r.fill * 100)}%</span>` : ''}${r.calibration ? ` <span class="muted small" title="Adjusted by how your past quests of this kind went">×${r.calibration}</span>` : ''}${r.profit > r.expected + 0.5 ? `<span class="sub">+${money(r.profit)} if it all sells</span>` : ''}` },
     { k: 'gold_per_hour', label: 'Per hour played', num: true, minor: true, fmt: (r) => money(r.gold_per_hour) },
     { k: 'play_minutes', label: 'Play time', num: true, minor: true, fmt: (r) => minutesText(r.play_minutes) },
-    { k: 'hours_to_sell_est', label: 'Sold within', num: true, sortVal: (r) => r.hours_to_sell, fmt: (r) => `${hoursText(r.hours_to_sell)}${r.sell_through != null && r.sell_through < 0.95 ? `<span class="sub" title="Share expected to sell within 2 days, given the listings ahead of yours and how bursty sales are">${Math.round(r.sell_through * 100)}% sells in 2 days</span>` : ''}` },
+    { k: 'hours_to_sell_est', label: 'Sold within', minor: true, num: true, sortVal: (r) => r.hours_to_sell, fmt: (r) => `${hoursText(r.hours_to_sell)}${r.sell_through != null && r.sell_through < 0.95 ? `<span class="sub" title="Share expected to sell within 2 days, given the listings ahead of yours and how bursty sales are">${Math.round(r.sell_through * 100)}% sells in 2 days</span>` : ''}` },
   ], {
     rowId: (r) => r.id, defaultSort: { k: 'n', asc: true }, empty,
     expand: (r) => `<ol class="steps">${r.steps.map((st) => `<li>${stepText(st, r)}</li>`).join('')}</ol>${r.waypoints ? routeSvg(r.waypoints) : ''}`,
@@ -743,9 +760,9 @@ async function loadGathering(force) {
   table('routes', d.routes, [
     { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? badge('active', `${icon('pin')}you are here`) : ''}<span class="sub">${esc(r.professions.join(' & '))}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimated: nodes found per hour × what they sell for (after the cut, capped by demand)', fmt: (r) => `<b>${money(r.gold_h)}</b>` },
-    { k: 'nodes_h', label: 'Nodes / hour', num: true, fmt: (r) => num(r.nodes_h) },
-    { k: 'value_node', label: 'Per node', num: true, fmt: (r) => money(r.value_node) },
-    { k: 'mix', label: 'Nodes', info: `<p>The colour is the chance a node gives a skill point at your skill: ${colorDot('orange')}always, ${colorDot('yellow')}usually, ${colorDot('green')}sometimes, ${colorDot('grey')}never. The number is how many spots of it the loop passes.</p>`, fmt: (r) => r.mix.slice(0, 4).map((x) => `${colorDot(x.color)}${esc(x.node)} <span class="muted small">${num(x.spawns, 1)}</span>`).join('<br>'), sortVal: (r) => r.mix.length },
+    { k: 'nodes_h', label: 'Nodes / hour', minor: true, num: true, fmt: (r) => num(r.nodes_h) },
+    { k: 'value_node', label: 'Per node', minor: true, num: true, fmt: (r) => money(r.value_node) },
+    { k: 'mix', label: 'Nodes', minor: true, info: `<p>The colour is the chance a node gives a skill point at your skill: ${colorDot('orange')}always, ${colorDot('yellow')}usually, ${colorDot('green')}sometimes, ${colorDot('grey')}never. The number is how many spots of it the loop passes.</p>`, fmt: (r) => r.mix.slice(0, 4).map((x) => `${colorDot(x.color)}${esc(x.node)} <span class="muted small">${num(x.spawns, 1)}</span>`).join('<br>'), sortVal: (r) => r.mix.length },
     { k: 'skill', label: 'Skill-ups / hour', num: true, minor: true, fmt: (r) => Object.entries(r.skillups_h).map(([k, v]) => `${num(v)} <span class="muted small">${esc(k)}</span>`).join('<br>') || '—', sortVal: (r) => Object.values(r.skillups_h).reduce((x, y) => x + y, 0) },
     { k: 'loop_minutes', label: 'Loop', num: true, minor: true, fmt: (r) => `${r.loop_minutes} min <span class="muted small">${num(r.loop_yards)} yd</span>` },
     { k: 'proven_share', label: 'Proven prices', num: true, minor: true, fmt: (r) => pct(r.proven_share, false) },
@@ -769,7 +786,7 @@ async function loadGathering(force) {
     { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'value_skin', label: 'Per skin', num: true, fmt: (r) => money(r.value_skin) },
-    { k: 'mobs', label: 'Skin these', fmt: (r) => r.mobs.slice(0, 4).map((m) => `${colorDot(m.color)}${esc(m.name)} <span class="muted small">level ${m.level}</span>`).join('<br>'), sortVal: (r) => r.mobs.length },
+    { k: 'mobs', label: 'Skin these', minor: true, fmt: (r) => r.mobs.slice(0, 4).map((m) => `${colorDot(m.color)}${esc(m.name)} <span class="muted small">level ${m.level}</span>`).join('<br>'), sortVal: (r) => r.mobs.length },
   ], { rowId: (r) => r.map_id, defaultSort: { k: 'gold_h', asc: false } });
   $('#fish-card').hidden = !d.fishing.length;
   table('fishing', d.fishing, [
@@ -822,11 +839,11 @@ async function loadFlips(force) {
   $('#deals-meta').innerHTML = `${num(shown.rows.length)} ${shown.rows.length === 1 ? 'flip' : 'flips'}${shown.note ? ' · ' + shown.note : ''}`;
   table('flips', shown.rows, [
     { k: 'name', label: 'Item', fmt: (r) => itemCell(r, house) + goneTag(r, house) + (r.market_share > 0.3 ? badge('warn', 'big share', `Buys ${Math.round(r.market_share * 100)}% of everything listed: a market reset, riskier if others relist cheaper`) : '') },
-    { k: 'units', label: 'Buy', num: true, fmt: (r) => `${num(r.units)}<span class="sub">${r.listings} listing${r.listings > 1 ? 's' : ''}</span>` },
+    { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => `${num(r.units)}<span class="sub">${r.listings} listing${r.listings > 1 ? 's' : ''}</span>` },
     { k: 'buy_up_to', label: 'Buy up to', num: true, title: 'Buy every listing at or below this price', fmt: (r) => money(r.buy_up_to) },
     { k: 'sell_price', label: 'Relist at', num: true, fmt: (r) => sellCell(r.sell_price, r) },
     { k: 'profit', label: 'Profit', num: true, title: 'After the auction house cut', fmt: (r) => `<b>${money(r.profit)}</b>` },
-    { k: 'days_to_sell', label: 'Time to sell', num: true, fmt: days },
+    { k: 'days_to_sell', label: 'Time to sell', minor: true, num: true, fmt: days },
   ], {
     defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r, house), expand: (r) => dealExpand(r),
     empty: shown.hidden ? stateBlock('empty', 'No proven flips right now', `${shown.hidden} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true })
@@ -841,7 +858,7 @@ async function loadVendor(force) {
   $('#deals-meta').textContent = `${num(d.rows.length)} ${d.rows.length === 1 ? 'listing' : 'listings'} under vendor price`;
   table('vendor', d.rows, [
     { k: 'name', label: 'Item', fmt: (r) => itemCell(r, house) + goneTag(r, house) },
-    { k: 'units', label: 'Buy', num: true, fmt: (r) => num(r.units) },
+    { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => num(r.units) },
     { k: 'min_price', label: 'Cheapest', num: true, fmt: (r) => money(r.min_price) },
     { k: 'vendor_price', label: 'Vendor pays', num: true, fmt: (r) => money(r.vendor_price) },
     { k: 'cost', label: 'Cost', num: true, minor: true, fmt: (r) => money(r.cost) },
@@ -858,10 +875,10 @@ async function loadVendorBuy(force) {
   ).slice(0, 2).join('<br>') + (r.vendor_count > 2 ? `<span class="sub">+${r.vendor_count - 2} more vendors</span>` : '');
   table('vendorbuy', d.rows, [
     { k: 'name', label: 'Item', fmt: (r) => itemCell(r, house) },
-    { k: 'vendors', label: 'Sold by', fmt: where, sortVal: (r) => r.vendor_count },
+    { k: 'vendors', label: 'Sold by', minor: true, fmt: where, sortVal: (r) => r.vendor_count },
     { k: 'vendor_price', label: 'Vendor price', num: true, fmt: (r) => money(r.vendor_price) },
     { k: 'sell_price', label: 'Buyers pay', num: true, fmt: (r) => money(r.sell_price) },
-    { k: 'units', label: 'Buy', num: true, fmt: (r) => `${num(r.units)}${r.sold_per_day != null ? `<span class="sub">${num(Math.round(r.sold_per_day * 10) / 10)} sold a day</span>` : ''}` },
+    { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => `${num(r.units)}${r.sold_per_day != null ? `<span class="sub">${num(Math.round(r.sold_per_day * 10) / 10)} sold a day</span>` : ''}` },
     { k: 'cost', label: 'Cost', num: true, minor: true, fmt: (r) => money(r.cost) },
     { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
   ], { defaultSort: { k: 'profit', asc: false }, empty: 'No vendor goods sell for more here right now (proven sales only).' });
@@ -923,12 +940,12 @@ async function loadFarming(force) {
     $('#farming-meta-info').innerHTML = infoButton('XP quests', '<p>Quests you can take, from forever-db: your faction\'s (your class\'s and race\'s once the character import or the addon has told the app), none whose earlier quests you can\'t have done yet; the addon also hides the ones you\'ve done.</p><p>XP at your level: full until you\'re 6 levels above a quest, then less. "Show giver in game" sends the quest giver to the addon, which shows the way after its next sync.</p>');
     table('farming', d.rows, [
       { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? badge('later', `${icon('time')}at level ${r.min_level}`) : ''}<span class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${(r.giver.x / 10).toFixed(0)}, ${(r.giver.y / 10).toFixed(0)})` : 'started from an object or item'}</span>` },
-      { k: 'level', label: 'Level', num: true, fmt: (r) => `${r.level}<span class="sub">from ${r.min_level}</span>` },
+      { k: 'level', label: 'Level', minor: true, num: true, fmt: (r) => `${r.level}<span class="sub">from ${r.min_level}</span>` },
       { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b class="xp">${num(r.xp)}</b>${r.xp < r.xp_full ? `<span class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</span>` : ''}` },
-      { k: 'money', label: 'Money', num: true, hideEmpty: true, fmt: (r) => r.money ? money(r.money) : '—' },
-      { k: 'minutes', label: 'Took players', num: true, hideEmpty: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? `${r.minutes} min<span class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</span>` : '<span class="muted">not measured</span>' },
+      { k: 'money', label: 'Money', minor: true, num: true, hideEmpty: true, fmt: (r) => r.money ? money(r.money) : '—' },
+      { k: 'minutes', label: 'Took players', minor: true, num: true, hideEmpty: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? `${r.minutes} min<span class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</span>` : '<span class="muted">not measured</span>' },
       { k: 'xp_h', label: 'XP / hour', num: true, hideEmpty: true, fmt: (r) => r.xp_h ? num(r.xp_h) : '—' },
-      { k: 'track', label: '', fmt: (r) => r.giver ? trackButton(r.giver.npc, r.giver.name, 'Show giver in game') : '' },
+      { k: 'track', label: '', minor: true, fmt: (r) => r.giver ? trackButton(r.giver.npc, r.giver.name, 'Show giver in game') : '' },
     ], { defaultSort: { k: 'xp', asc: false }, rowId: (r) => r.id, empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
     return;
   }
@@ -937,25 +954,25 @@ async function loadFarming(force) {
     $('#farming-meta').innerHTML = `${xpStateText(xs) || `Level ${d.level}`}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} ${ahead}`;
     table('farming', d.rows, [
       { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}<span class="sub">${esc(r.zone || '')} · ${num(r.spawns)} spawns</span>` },
-      { k: 'max_level', label: 'Level', num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
-      { k: 'xp', label: 'XP per kill', num: true, fmt: (r) => `<span class="xp">${num(r.xp)}</span>` },
-      { k: 'kills_h', label: 'Kills / hour', num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${r.kill_s}s each${r.measured ? ' (measured)' : ''}</span>` },
+      { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
+      { k: 'xp', label: 'XP per kill', minor: true, num: true, fmt: (r) => `<span class="xp">${num(r.xp)}</span>` },
+      { k: 'kills_h', label: 'Kills / hour', minor: true, num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${r.kill_s}s each${r.measured ? ' (measured)' : ''}</span>` },
       { k: 'xp_h', label: `${icon('xp')} XP / hour`, num: true, fmt: (r) => `<b class="xp">${num(r.xp_h)}</b>${r.xp_h_rested > r.xp_h ? `<span class="sub">${num(r.xp_h_rested)} while rested</span>` : ''}` },
-      ...(d.to_level ? [{ k: 'to_level', label: 'To level', num: true, sortVal: (r) => (r.xp_h ? d.to_level / r.xp_h : null), fmt: (r) => (r.xp_h ? hoursText(d.to_level / r.xp_h) : '—') }] : []),
+      ...(d.to_level ? [{ k: 'to_level', label: 'To level', minor: true, num: true, sortVal: (r) => (r.xp_h ? d.to_level / r.xp_h : null), fmt: (r) => (r.xp_h ? hoursText(d.to_level / r.xp_h) : '—') }] : []),
       { k: 'gold_h', label: 'Gold / hour too', num: true, minor: true, fmt: (r) => money(r.gold_h) },
-      { k: 'track', label: '', fmt: (r) => trackButton(r.npc_id, r.name) },
+      { k: 'track', label: '', minor: true, fmt: (r) => trackButton(r.npc_id, r.name) },
     ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
     return;
   }
   $('#farming-meta').innerHTML = `Level ${d.level} · ${d.combat && d.combat.kills ? `kill speed measured over ${num(d.combat.kills)} kills` : 'kill speed: level model until the addon has measured 10 of your fights'} ${ahead}`;
   table('farming', d.rows, [
     { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b><span class="sub">${esc(r.zone || '')} · ${num(r.spawns)} spawns · ${num(r.kills_recorded)} kills recorded</span>` },
-    { k: 'max_level', label: 'Level', num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
-    { k: 'value_kill', label: 'Per kill', num: true, fmt: (r) => `${money(r.value_kill)}<span class="sub">${money(r.money)} coin${r.money_estimated ? ' (estimate)' : ''}</span>` },
-    { k: 'kills_h', label: 'Kills / hour', num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${esc(r.limited_by)}</span>` },
+    { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
+    { k: 'value_kill', label: 'Per kill', minor: true, num: true, fmt: (r) => `${money(r.value_kill)}<span class="sub">${money(r.money)} coin${r.money_estimated ? ' (estimate)' : ''}</span>` },
+    { k: 'kills_h', label: 'Kills / hour', minor: true, num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${esc(r.limited_by)}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'drops', label: 'Best drops', minor: true, fmt: (r) => dropsText(r) },
-    { k: 'track', label: '', fmt: (r) => trackButton(r.npc_id, r.name) },
+    { k: 'track', label: '', minor: true, fmt: (r) => trackButton(r.npc_id, r.name) },
   ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
 }
 
@@ -979,8 +996,8 @@ async function loadBestiary(force) {
   const then = ($('#bsort').value || '').split(':')[1] || 'gold_h';
   table('bestiary', d.rows, [
     { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}${r.rank ? badge(r.rank === 4 || r.rank === 2 ? 'warn' : 'kind', esc(r.rank_name)) : ''}<span class="sub">${esc(r.dungeon ? 'Inside ' + r.dungeon : (r.zone || 'unknown zone'))}${r.type ? ' · ' + esc(r.type) : ''}${reactionText(r.reaction)}</span>` },
-    { k: 'max_level', label: 'Level', num: true, fmt: (r) => r.min_level === r.max_level ? (r.max_level ?? '?') : `${r.min_level}–${r.max_level}` },
-    { k: 'ease', label: 'Ease', num: true, fmt: (r) => `<span class="ease ease-${esc(r.ease_label.replace(' ', '-').toLowerCase())}">${esc(r.ease_label)}</span><span class="sub">${r.kill_s}s a kill</span>` },
+    { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? (r.max_level ?? '?') : `${r.min_level}–${r.max_level}` },
+    { k: 'ease', label: 'Ease', minor: true, num: true, fmt: (r) => `<span class="ease ease-${esc(r.ease_label.replace(' ', '-').toLowerCase())}">${esc(r.ease_label)}</span><span class="sub">${r.kill_s}s a kill</span>` },
     { k: 'value_kill', label: 'Per kill', num: true, minor: true, fmt: (r) => money(r.value_kill) },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => then === 'gold_h' ? `<b>${money(r.gold_h)}</b>` : money(r.gold_h) },
     { k: 'xp', label: 'XP per kill', num: true, minor: true, fmt: (r) => r.xp ? `<span class="xp">${num(r.xp)}</span>` : '<span class="muted">grey</span>' },
@@ -1001,11 +1018,11 @@ async function loadArbitrage(force) {
   table('arbitrage', shown.rows, [
     { k: 'name', label: 'Item', fmt: (r) => itemCell(r, from(r)) + goneTag(r, from(r)) },
     { k: 'direction', label: 'Route', fmt: (r) => { const a = from(r), b = a === 'home' ? 'blackwater' : 'home'; return `${houseSwatch(a)}${esc(houseName(a))} → ${houseSwatch(b)}${esc(houseName(b))}`; } },
-    { k: 'units', label: 'Buy', num: true, fmt: (r) => num(r.units) },
-    { k: 'buy_up_to', label: 'Buy up to', num: true, fmt: (r) => money(r.buy_up_to) },
-    { k: 'sell_price', label: 'Sell at', num: true, title: 'What buyers actually paid there, but no higher than just under the competition you would have to beat', fmt: (r) => sellCell(r.sell_price, r) },
+    { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => num(r.units) },
+    { k: 'buy_up_to', label: 'Buy up to', minor: true, num: true, fmt: (r) => money(r.buy_up_to) },
+    { k: 'sell_price', label: 'Sell at', minor: true, num: true, title: 'What buyers actually paid there, but no higher than just under the competition you would have to beat', fmt: (r) => sellCell(r.sell_price, r) },
     { k: 'profit', label: 'Profit', num: true, title: "After the selling house's cut", fmt: (r) => `<b>${money(r.profit)}</b>` },
-    { k: 'days_to_sell', label: 'Time to sell', num: true, title: 'Including the units already listed below your price', fmt: days },
+    { k: 'days_to_sell', label: 'Time to sell', minor: true, num: true, title: 'Including the units already listed below your price', fmt: days },
   ], {
     rowId: (r) => r.key + r.direction, defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r, from(r)), expand: (r) => dealExpand(r),
     empty: shown.hidden ? stateBlock('empty', 'No proven price gaps right now', `${shown.hidden} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true })
@@ -1022,8 +1039,8 @@ async function loadForever(kind, force) {
     $('#deals-extra').innerHTML = d.favor_buys.length ? `<div class="chips favor"><span class="seg-label">Favor buys</span>${d.favor_buys.slice(0, 6).map((b) => `<span class="chip">${esc(b.what)} <b>${esc(String(b.favor))}</b></span>`).join('')}${infoButton('What Merchant\'s Favor buys', `<ul>${d.favor_buys.map((b) => `<li>${esc(b.what)}: ${esc(String(b.favor))} Favor</li>`).join('')}</ul>`)}</div>` : '';
     table('crates', d.crates, [
       { k: 'name', label: 'Crate', fmt: (r) => `${itemCell({ ...r, name: r.name.replace('Waylaid Crate: ', '') })}<span class="sub">${esc(r.tier)} · ${r.kind === 'crafted' ? 'crafted goods (double Favor)' : 'gathered goods'}</span>` },
-      { k: 'favor', label: 'Favor', num: true, fmt: (r) => num(r.favor) },
-      { k: 'crate_price', label: 'Crate', num: true, fmt: (r) => (r.crate_price ? `${money(r.crate_price)} <span class="muted small">(${num(r.crate_listed)})</span>` : '<span class="muted">not listed</span>') },
+      { k: 'favor', label: 'Favor', minor: true, num: true, fmt: (r) => num(r.favor) },
+      { k: 'crate_price', label: 'Crate', minor: true, num: true, fmt: (r) => (r.crate_price ? `${money(r.crate_price)} <span class="muted small">(${num(r.crate_listed)})</span>` : '<span class="muted">not listed</span>') },
       { k: 'best', label: 'Cheapest bundle', fmt: (r) => `${r.best.qty} × ${itemCell({ key: String(r.best.item_id), name: r.best.name, quality: r.best.quality })} ${src(r.best)}`, sortVal: (r) => r.best.cost },
       { k: 'bundle_cost', label: 'Bundle cost', num: true, minor: true, fmt: (r) => money(r.best.cost), sortVal: (r) => r.best.cost },
       { k: 'silver', label: 'Silver back', num: true, minor: true, fmt: (r) => (r.silver ? money(r.silver) : '<span class="muted">—</span>') },
@@ -1043,9 +1060,9 @@ async function loadForever(kind, force) {
     $('#deals-meta').innerHTML = `${num(shown.rows.length)} ${shown.rows.length === 1 ? 'item' : 'items'}${d.has_enchanting ? '' : ' ' + badge('warn', `${icon('warning')}needs Enchanting`, 'Disenchanting needs the Enchanting profession (any skill level in Forever, according to player guides).')}${shown.note ? ' · ' + shown.note : ''}`;
     table('disenchant', shown.rows, [
       { k: 'name', label: 'Item', fmt: (r) => `${itemCell(r)}${goneTag(r)}<span class="sub">item level ${r.item_level} · ${esc(r.item_class || '')}</span>` },
-      { k: 'units', label: 'Buy', num: true, fmt: (r) => num(r.units) },
+      { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => num(r.units) },
       { k: 'buy_up_to', label: 'Buy up to', num: true, fmt: (r) => money(r.buy_up_to) },
-      { k: 'de_value', label: 'Disenchants into (average)', num: true, fmt: (r) => sellCell(r.de_value, r) },
+      { k: 'de_value', label: 'Disenchants into (average)', minor: true, num: true, fmt: (r) => sellCell(r.de_value, r) },
       { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
     ], {
       rowId: (r) => r.key, defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r),
@@ -1060,8 +1077,8 @@ async function loadForever(kind, force) {
   table('writs', d.writs, [
     { k: 'name', label: 'Writ', fmt: (r) => itemCell(r) },
     { k: 'target', label: 'Asks for', fmt: (r) => (r.sealed_tier ? `<span class="muted">a random ${esc(r.sealed_tier)} order</span>` : r.target ? itemCell({ key: String(r.target.item_id), name: r.target.name, quality: 'COMMON' }) : '<span class="muted">unknown item</span>'), sortVal: (r) => r.target?.name || '' },
-    { k: 'writ_price', label: 'Writ price', num: true, fmt: (r) => `${money(r.writ_price)} <span class="muted small">(${num(r.listed)})</span>` },
-    { k: 'item_cost', label: 'Item cost', num: true, fmt: (r) => (r.item_cost ? `${money(r.item_cost)} ${src({ source: r.item_source })}` : '<span class="muted">—</span>') },
+    { k: 'writ_price', label: 'Writ price', minor: true, num: true, fmt: (r) => `${money(r.writ_price)} <span class="muted small">(${num(r.listed)})</span>` },
+    { k: 'item_cost', label: 'Item cost', minor: true, num: true, fmt: (r) => (r.item_cost ? `${money(r.item_cost)} ${src({ source: r.item_source })}` : '<span class="muted">—</span>') },
     { k: 'total', label: 'Total cost', num: true, fmt: (r) => `<b>${money(r.total)}</b>` },
   ], { rowId: (r) => r.key, defaultSort: { k: 'total', asc: true }, empty: "No Craftsman's Writs are listed right now." });
 }
@@ -1113,6 +1130,7 @@ async function loadTrends(force) {
   const since = d.first_ts ? new Date(d.first_ts * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '-';
   $('#patterns-coverage').innerHTML = `${num(d.snapshots)} snapshots over the last week (since ${esc(since)}), analysing ${num(d.liquid)} items that trade regularly (stackable goods, and gear with 3 or more listings). An item needs about 12 hours of history before patterns are flagged.`;
   hourProfile($('#hour-profile'), d.profile, '');
+  $('#hour-card').hidden = false;
 
   const counts = {};
   d.rows.forEach((r) => r.signals.forEach((s) => { counts[s.type] = (counts[s.type] || 0) + 1; }));
@@ -1130,8 +1148,8 @@ async function loadTrends(force) {
   table('trends', rows, [
     { k: 'name', label: 'Item', fmt: (r) => `${starCell(r)}${itemCell(r, house)}` },
     { k: 'strength', label: 'Patterns', fmt: (r) => r.signals.map(sigBadge).join(''), title: 'Hover a badge for details. Sorts by pattern strength (0-100, comparable across types).' },
-    { k: 'price', label: 'Price', num: true, fmt: (r) => money(r.price) },
-    { k: 'change_24h', label: '24h', num: true, fmt: (r) => pct(r.change_24h) },
+    { k: 'price', label: 'Price', minor: true, num: true, fmt: (r) => money(r.price) },
+    { k: 'change_24h', label: '24h', minor: true, num: true, fmt: (r) => pct(r.change_24h) },
     { k: 'spark', label: '3 days', minor: true, fmt: (r) => sparkline(r.spark), sortVal: (r) => r.change_72h },
     { k: 'sold_per_day', label: 'Sold / day', num: true, minor: true, fmt: (r) => perDay(r.sold_per_day) },
     { k: 'opp', label: 'Opportunity', fmt: signalOpportunity, title: 'Expected profit of the buy patterns, for your gold', sortVal: (r) => (r.rank || 0) + r.strength / 1000 },
@@ -1165,10 +1183,10 @@ async function loadMarket(force) {
     { k: 'price', label: 'Market value', num: true, fmt: (r) => money(r.price) },
     { k: 'min_price', label: 'Cheapest', num: true, minor: true, fmt: (r) => money(r.min_price) },
     { k: 'change_24h', label: '24h', num: true, fmt: (r) => pct(r.change_24h) },
-    { k: 'change_7d', label: '7 days', num: true, minor: true, fmt: (r) => pct(r.change_7d) },
+    { k: 'change_7d', label: '7 days', num: true, minor: true, hideEmpty: true, fmt: (r) => pct(r.change_7d) },
     { k: 'spark', label: '3 days', minor: true, fmt: (r) => sparkline(r.spark), sortVal: (r) => r.change_72h },
-    { k: 'qty', label: 'Listed', num: true, fmt: listed },
-    { k: 'sold_per_day', label: 'Sold / day', num: true, fmt: (r) => perDay(r.sold_per_day) },
+    { k: 'qty', label: 'Listed', minor: true, num: true, fmt: listed },
+    { k: 'sold_per_day', label: 'Sold / day', minor: true, num: true, fmt: (r) => perDay(r.sold_per_day) },
     { k: 'sold_price', label: 'Average sold', num: true, minor: true, fmt: (r) => money(r.sold_price) },
     { k: 'signals', label: 'Patterns', minor: true, fmt: (r) => r.signals.map(sigBadge).join(''), sortVal: (r) => r.strength },
   ], {
@@ -1749,11 +1767,11 @@ function renderWhere(d) {
   el.hidden = false;
   el.className = `d-where ${w.tone || ''}`;
   const hn = d.house_names || {};
-  const row = (label, x) => !x ? '' : `<tr><td>${esc(label)}</td><td>${x.price ? money(x.price) : '—'}</td><td>${x.sold_per_day != null ? perDay(x.sold_per_day) : '<span class="muted">not watched yet</span>'}</td><td>${x.sales != null ? num(x.sales) : '—'}</td><td>${x.expected_sold != null ? `${Math.round(100 * (x.sell_through || 0))}%` : '—'}</td><td>${x.value != null ? money(x.value) : '—'}</td><td>${num(x.listed || 0)}</td></tr>`;
+  const row = (label, x) => !x ? '' : `<tr><td>${esc(label)}</td><td>${x.price ? money(x.price) : '—'}</td><td>${x.sold_per_day != null ? perDay(x.sold_per_day) : '<span class="muted">not watched yet</span>'}</td><td class="minor">${x.sales != null ? num(x.sales) : '—'}</td><td class="minor">${x.expected_sold != null ? `${Math.round(100 * (x.sell_through || 0))}%` : '—'}</td><td>${x.value != null ? money(x.value) : '—'}</td><td class="minor">${num(x.listed || 0)}</td></tr>`;
   const o = w.other;
   const otherNote = o && (o.price || o.sold_per_day) ? infoButton(`${hn.other || 'Other faction'}`, `<p>${esc(hn.other || 'Other faction')}: ${o.price ? money(o.price) : 'not listed'}${o.sold_per_day ? `, ${perDay(o.sold_per_day)} sold a day` : ''}. Blackwater buyers are mostly the other faction, so its prices cap what Blackwater pays. Shown for comparison only.</p>`) : '';
   el.innerHTML = `<b>Where to sell${w.units > 1 ? ` your ${num(w.units)}` : ''}:</b> ${esc(w.verdict)} ${otherNote}
-    <table><thead><tr><th></th><th>List at</th><th>Sold / day</th><th title="Hours with sales in the date range">Sales seen</th><th title="Chance a posting sells within ${w.hours}h (cautious sales rate, cheaper listings go first)">Sells in ${w.hours}h</th><th title="Expected net within ${w.hours}h after the cut and lost deposits">Expected</th><th>Listed now</th></tr></thead>
+    <table><thead><tr><th></th><th>List at</th><th>Sold / day</th><th class="minor" title="Hours with sales in the date range">Sales seen</th><th class="minor" title="Chance a posting sells within ${w.hours}h (cautious sales rate, cheaper listings go first)">Sells in ${w.hours}h</th><th title="Expected net within ${w.hours}h after the cut and lost deposits">Expected</th><th class="minor">Listed now</th></tr></thead>
     <tbody>${row(hn.home || 'Your faction', w.home)}${row(hn.blackwater || 'Blackwater', w.blackwater)}</tbody></table>`;
 }
 
@@ -2118,6 +2136,7 @@ function bannerFor(st, dr) {
     return null;
   }
   if (dr.live) {
+    if (!st.has_credentials) return { kind: 'setup', title: 'Add your Blizzard API key', body: `These prices come with the app and stop at ${fmtWhen(dr.newest)}: the app needs a key to download newer snapshots (about 2 minutes to set up).${remote ? ' Add it in Setup on your PC.' : ''}`, action: setup };
     return state.liveAgain ? { kind: 'live', title: 'Live again', body: `Prices are current: newest snapshot ${ago(dr.newest)}.`, close: 'live-ok' } : null;
   }
   const span = dr.from ? `Everything here describes ${fmtDay(dr.from)} to ${fmtDay(dr.to)}, not today.` : 'Your date range has no snapshots in it, so there is nothing to show.';
@@ -2328,7 +2347,7 @@ function trainList(d, gathering) {
     else if (t && t.due) when = badge('later', `${icon('time')}at level ${t.level}`, `${t.rank} needs level ${t.level}; your skill is ready.`);
     else if (t) when = `<span class="muted small">${esc(t.rank)} from skill ${t.skill}${t.level ? ` and level ${t.level}` : ''}</span>`;
     const where = tr.slice(0, 3).map((w) => `${esc(w.name)} <span class="muted">${esc(w.zone)} (${(w.x / 10).toFixed(0)}, ${(w.y / 10).toFixed(0)})</span>`).join(' · ');
-    return `<div class="row-item train-row">${icon('learn', 'row-icon')}<div class="row-main"><span class="row-title"><b>${esc(names[x.id] || '#' + x.id)}</b> ${x.skill}${when}</span><span class="row-sub">${where || 'No trainer known yet.'}</span></div></div>`;
+    return `<div class="row-item train-row">${icon('learn', 'row-icon')}<div class="row-main"><span class="row-title"><b>${esc(names[x.id] || '#' + x.id)}</b> ${x.skill} ${when}</span><span class="row-sub">${where || 'No trainer known yet.'}</span></div></div>`;
   }).join('');
 }
 
@@ -2360,7 +2379,8 @@ function craftExpand(r) {
 function craftEmpty(d, shown) {
   const below = d.meta.skipped?.['below your minimums'];
   const dr = state.dataRange;
-  if (below) return stateBlock('empty', 'No crafts clear your minimums', `${below} ${below === 1 ? 'craft is' : 'crafts are'} profitable but below your minimum profit or return.`, { act: 'advanced', label: 'Lower your minimums', primary: true });
+  const best = d.meta.best_below_minimum;
+  if (below) return stateBlock('empty', 'No crafts clear your minimums', `${below} ${below === 1 ? 'craft is' : 'crafts are'} profitable but below your minimum profit or return${best ? `. Best: <b>${esc(best.recipe)}</b>, ${money(best.total_profit)} in total` : ''}.`, { act: 'advanced', label: 'Lower your minimums', primary: true });
   if (shown.hidden) return stateBlock('empty', 'No proven crafts right now', `${shown.hidden} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true });
   if (dr && dr.newest && !dr.live) return stateBlock('empty', `No profitable crafts in the snapshot from ${fmtWhen(dr.newest)}`, 'Prices are not live, so this can change once newer snapshots arrive.');
   return stateBlock('empty', 'No profitable crafts right now', 'Nothing you can craft sells for more than its reagents cost. The app checks again with every new snapshot.');
@@ -2405,7 +2425,7 @@ function renderCreature(c) {
   $('#c-name').textContent = c.name;
   $('#c-sub').innerHTML = `${esc(c.rank_name)} · level ${lv}${c.type ? ` · ${esc(c.type)}${c.family ? ' (' + esc(c.family) + ')' : ''}` : ''}${c.dungeon ? ` · inside ${esc(c.dungeon)}` : ''}${reactionText(c.reaction)}`;
   $('#c-actions').innerHTML = `${trackButton(c.npc_id, c.name)} <a class="btn ghost small" href="https://www.wowhead.com/classic/npc=${c.npc_id}" target="_blank" rel="noopener noreferrer" title="Opens Wowhead's page in your browser">${icon('external')}Wowhead</a>${infoButton('3D model', "<p>Wowhead's page has a 3D model viewer. A rotatable model is also in the addon's Enemies tab.</p>")}`;
-  const drops = (c.drops || []).map((x) => `<tr><td><span class="item q-${esc(x.quality || 'COMMON')}" data-item="${x.item_id}">${esc(x.name)}</span>${x.grey ? ' <span class="muted small">vendor</span>' : ''}</td><td class="num">${(x.chance * 100).toFixed(x.chance < 0.01 ? 2 : 1)}%</td><td>${badge('kind', esc(SRC_LABEL[x.src]?.[0] || x.src), SRC_LABEL[x.src]?.[1] || '')}${x.of ? ` <span class="muted small">${x.seen}/${x.of}</span>` : ''}</td><td class="num">${money(x.unit)}</td><td class="num">${money(x.value)}</td><td class="num minor">${money(x.value * c.kills_h)}</td></tr>`).join('');
+  const drops = (c.drops || []).map((x) => `<tr><td><span class="item q-${esc(x.quality || 'COMMON')}" data-item="${x.item_id}">${esc(x.name)}</span>${x.grey ? ' <span class="muted small">vendor</span>' : ''}</td><td class="num">${(x.chance * 100).toFixed(x.chance < 0.01 ? 2 : 1)}%</td><td class="minor">${badge('kind', esc(SRC_LABEL[x.src]?.[0] || x.src), SRC_LABEL[x.src]?.[1] || '')}${x.of ? ` <span class="muted small">${x.seen}/${x.of}</span>` : ''}</td><td class="num">${money(x.unit)}</td><td class="num">${money(x.value)}</td><td class="num minor">${money(x.value * c.kills_h)}</td></tr>`).join('');
   const zones = (c.zones || []).slice(0, 8).map(([, n, k]) => `${esc(n)} <span class="muted small">${k}</span>`).join(' · ');
   const moves = (c.spells || []).length ? c.spells.map(([s, n]) => `${esc(s)} <span class="muted small">×${n}</span>`).join(' · ') : '<span class="muted">none yet</span>';
   $('#c-body').innerHTML = `<div class="d-stats">
@@ -2421,7 +2441,7 @@ function renderCreature(c) {
       <p><b>Moves seen</b> ${moves} ${infoButton('Moves seen', '<p>The addon records the spells creatures cast at you (or at anyone you target). They appear here after a sync.</p>')}</p>
     </div>
     <section class="d-section"><div class="section-head"><h3>Drops</h3><span class="section-meta">chance a kill, value at your kill speed</span></div>
-      <div class="table-wrap"><table><thead><tr><th>Drop</th><th class="num">Chance</th><th>Source</th><th class="num">Each</th><th class="num">Per kill</th><th class="num minor">Per hour</th></tr></thead><tbody>${drops || '<tr><td colspan="6" class="muted">No drop data.</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>Drop</th><th class="num">Chance</th><th class="minor">Source</th><th class="num">Each</th><th class="num">Per kill</th><th class="num minor">Per hour</th></tr></thead><tbody>${drops || '<tr><td colspan="6" class="muted">No drop data.</td></tr>'}</tbody></table></div>
       ${c.world_value ? `<p class="muted small">Plus random world drops worth about ${money(c.world_value)} a kill at this level (pooled over every recorded kill nearby).</p>` : ''}
     </section>`;
 }

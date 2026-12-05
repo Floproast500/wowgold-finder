@@ -148,7 +148,7 @@ class WebHelpers(unittest.TestCase):
         """Gathering and the Deals sections have no #<tab>-table: their spinner and errors go
         in the routes table and the open deal kind's table, and the cards under them hide
         while there's no data."""
-        out = self.js(KIT + ("DEALS", "TAB_TABLE", "tabTable", "SUB_CARDS", "AUCTION_TABS", "function tabBlocked",
+        out = self.js(KIT + ("DEALS", "TAB_TABLE", "tabTable", "SUB_CARDS", "SUB_TEXT", "AUCTION_TABS", "function tabBlocked",
                              "function hideSubCards", "function loadTab", "function cached"),
                       "await loadTab();"
                       "\nout = { gathering: $('#routes-table').innerHTML, gatherCards: SUB_CARDS.gathering.map((s) => $(s).hidden) };"
@@ -167,6 +167,31 @@ class WebHelpers(unittest.TestCase):
         self.assertIn("spinner", out["crates"])
         self.assertTrue(all(out["dealCards"]))
         self.assertEqual(out["wrong"], ["", "", ""])
+
+    def test_a_slow_view_never_draws_over_the_one_you_switched_to(self):
+        """Switching Craft now -> Coming up (or tabs) while the first is still downloading: the
+        late answer is kept for later but doesn't draw over the newer view, and its errors are
+        not shown either."""
+        out = self.js(KIT + ("DEALS", "TAB_TABLE", "tabTable", "SUB_CARDS", "SUB_TEXT", "AUCTION_TABS", "function tabBlocked",
+                             "function hideSubCards", "function loadTab", "function cached"),
+                      "const first = loadTab();"
+                      "\nstate.opts.craftView = 'soon'; const second = loadTab();"
+                      "\nanswers['crafting?view=soon']('soon rows'); await second;"
+                      "\nanswers.crafting('now rows'); await first;"
+                      "\nout = { table: $('#crafting-table').innerHTML, kept: state.data.crafting };"
+                      "\nstate.opts.craftView = 'now'; const third = loadTab(true);"
+                      "\nstate.tab = 'plan'; state.opts.craftView = 'soon'; const fourth = loadTab();"
+                      "\nfails.crafting(new Error('Server exploded')); await third;"
+                      "\nout.afterError = $('#crafting-table').innerHTML;",
+                      pre="const state = { tab: 'crafting', data: {}, opts: { craftView: 'now' } };\n"
+                          "const answers = {}, fails = {};\n"
+                          "const api = (path) => new Promise((ok, no) => { answers[path] = ok; fails[path] = no; });\n"
+                          "const loaders = { plan: async () => {}, crafting: async (force) => { const soon = state.opts.craftView === 'soon';"
+                          " const d = await cached(soon ? 'crafting:soon' : 'crafting', soon ? 'crafting?view=soon' : 'crafting', force);"
+                          " $('#crafting-table').innerHTML = d; } };")
+        self.assertEqual(out["table"], "soon rows")
+        self.assertEqual(out["kept"], "now rows")
+        self.assertNotIn("Server exploded", out["afterError"])
 
     def test_item_drawer_never_shows_another_items_numbers(self):
         """Opening an item empties the drawer until its numbers arrive; a failed load says so
@@ -269,7 +294,8 @@ class WebHelpers(unittest.TestCase):
     def test_not_live_banner_is_worded_by_its_cause(self):
         """One banner, worded by why prices aren't live (STATES.md STALE / SAMPLE_DATA): no key
         (Open Setup; on a phone, "on your PC"), downloads failing (Details lists them), catching
-        up, only collecting while the app runs, Blizzard late. Live again says so once."""
+        up, only collecting while the app runs, Blizzard late. Live again says so once. Fresh
+        bundled data without a key still asks for the key."""
         now = 1_800_000_000
         old = {"from": now - 3 * 86400, "to": now - 5 * 3600, "newest": now - 5 * 3600, "live": False, "filter": {"preset": "all"}}
         base = {"has_credentials": True, "houses": {"home": {}}, "job": {"running": False}, "next_check_at": now + 600,
@@ -287,6 +313,7 @@ class WebHelpers(unittest.TestCase):
                       f"const cases = {json.dumps(cases)};"
                       f"\nfor (const [k, st] of Object.entries(cases)) out[k] = bannerFor(st, {json.dumps(old)});"
                       f"\nout.live = bannerFor(cases.late, {json.dumps(live)});"
+                      f"\nout.liveNoKey = bannerFor(cases.nokey, {json.dumps(live)});"
                       f"\nstate.status = cases.late; state.dataRange = {json.dumps(old)}; renderBanners();"
                       f"\nstate.dataRange = {json.dumps(live)}; renderBanners(); out.again = $('#stale-banner').innerHTML;"
                       "\nrenderBanners(); out.againStill = $('#stale-banner').innerHTML;"
@@ -309,6 +336,10 @@ class WebHelpers(unittest.TestCase):
         for k in ("failing", "catching", "bgoff", "late"):
             self.assertTrue(out[k]["title"].startswith("Not live: newest snapshot"), k)
         self.assertIsNone(out["live"])
+        # bundled data that is still fresh: no "not live", but the key is still needed for newer prices
+        self.assertEqual(out["liveNoKey"]["title"], "Add your Blizzard API key")
+        self.assertIn("download newer snapshots", out["liveNoKey"]["body"])
+        self.assertEqual(out["liveNoKey"]["action"]["act"], "setup")
         self.assertIn("Live again", out["again"])
         self.assertIn("Live again", out["againStill"])
         self.assertTrue(out["dismissed"])
@@ -359,8 +390,9 @@ class WebHelpers(unittest.TestCase):
               "filter": {"preset": "custom", "from": now - 30 * 86400, "to": now - 29 * 86400}}
         st = {"has_credentials": True, "houses": {"home": {"last_ts": now - 3600}}, "job": {"running": False}}
         out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function noData", "AUCTION_TABS", "function tabBlocked",
-                             "DEALS", "TAB_TABLE", "tabTable", "SUB_CARDS", "function hideSubCards", "function loadTab"),
-                      "await loadTab(); out.market = $('#market-table').innerHTML; out.called = called;"
+                             "DEALS", "TAB_TABLE", "tabTable", "SUB_CARDS", "SUB_TEXT", "function hideSubCards", "function loadTab"),
+                      "$('#market-meta').innerHTML = 'showing 300 of 8,447';"
+                      "\nawait loadTab(); out.market = $('#market-table').innerHTML; out.called = called; out.meta = $('#market-meta').innerHTML;"
                       "\nout.blocked = AUCTION_TABS.map((t) => !!tabBlocked(t)); out.farming = tabBlocked('farming');",
                       pre=f"const state = {{ tab: 'market', status: {json.dumps(st)}, dataRange: {json.dumps(dr)}, opts: {{ deal: 'flips' }} }};\n"
                           "let called = false; const loaders = { market: async () => { called = true; } };\n"
@@ -369,6 +401,7 @@ class WebHelpers(unittest.TestCase):
         self.assertIn('data-act="all-dates"', out["market"])
         self.assertNotIn("1970", out["market"])
         self.assertFalse(out["called"])
+        self.assertEqual(out["meta"], "")  # no counts left over from the data that was on screen
         self.assertTrue(all(out["blocked"]))
         self.assertIsNone(out["farming"])
 
@@ -477,7 +510,7 @@ class WebHelpers(unittest.TestCase):
               "professions": [{"id": 171, "name": "Alchemy"}, {"id": 186, "name": "Mining"}]}
         names = KIT + FORMAT + TABLE + ("function provenOnly", "function itemCell", "function sellCell", "function depositCell",
                                         "GATHER_IDS", "function trainList", "function craftReagents", "function craftExpand",
-                                        "function craftEmpty", "function hideSubCards", "SUB_CARDS", "function loadCrafting")
+                                        "function craftEmpty", "function hideSubCards", "SUB_CARDS", "SUB_TEXT", "function loadCrafting")
         out = self.js(names,
                       "await loadCrafting(); out.title = $('#crafting-title').textContent; out.table = $('#crafting-table').innerHTML;"
                       "\nout.train = $('#craft-trainers').innerHTML; out.trainHidden = $('#craft-train').hidden; out.path = asked;"
