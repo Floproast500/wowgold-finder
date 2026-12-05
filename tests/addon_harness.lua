@@ -872,7 +872,10 @@ step("market tab", function()
   page.list.rows[1].scripts.OnClick(page.list.rows[1], "LeftButton")
   local cf = _G.WoWGoldFinderChart
   if not cf or not cf.shown then error("a Market row didn't open the item view (the chart window)") end
-  if not (cf.now.text or ""):find("cheapest") then error("the item view has no 'now' line: " .. tostring(cf.now.text)) end
+  local hl = cf.hdr and cf.hdr[1] and cf.hdr[1].text or ""
+  if not hl:find(ns.HouseName("home"), 1, true) or not (hl:find("cheapest") or hl:find("listed")) then
+    error("the item view has no line for your house: " .. tostring(hl))
+  end
   if not ns.ChartMoreLines or #ns.ChartMoreLines() < 2 then error("no 'More numbers' in the item view") end
   cf:Hide()
   page.search:SetText("")
@@ -916,14 +919,14 @@ step("market tab", function()
   local f = _G.WoWGoldFinderChart
   f.alert.scripts.OnClick(f.alert)
   if not f.editor.shown then error("the alert editor didn't open in the item view") end
-  if f.stats.shown ~= false then error("the alert editor should cover the bottom of the item view") end
+  if f.sections.shown ~= false then error("the alert editor should cover the bottom of the item view") end
   f.editor.kind.buttons[2].scripts.OnClick(f.editor.kind.buttons[2])   -- market value over
   f.editor.value:SetText("2g 50s")
   f.editor.save.scripts.OnClick(f.editor.save)
   local added = ns.db.alertOps[#ns.db.alertOps]
   if not (added.op == "add" and added.kind == "above" and added.value == 25000 and added.house == "home") then error("alert not saved for the app") end
   if not tostring(added.name):find("^Copper") then error("the alert should carry the item's name: " .. tostring(added.name)) end
-  if f.editor.shown or f.stats.shown == false then error("saving should close the editor and show the item again") end
+  if f.editor.shown or f.sections.shown == false then error("saving should close the editor and show the item again") end
   local pending = 0
   for _, a in ipairs(ns.Alerts()) do if a.pending then pending = pending + 1 end end
   if pending ~= 1 then error("a new alert should show (pending) before the app has it") end
@@ -1406,84 +1409,319 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   PLAYER_LEVEL = 34
 end)
 
-step("price chart", function()
+-- a tiny writer for the app's price series ("E2", wowgold/charts.py), for made-up charts: short
+-- history, gaps, nothing in a timeframe's window
+E2 = {}
+do
+  local all = {}
+  for c = 33, 126 do
+    if c ~= 34 and c ~= 91 and c ~= 92 and c ~= 93 then all[#all + 1] = string.char(c) end
+  end
+  local function uv(n)
+    local s = all[46 + n % 45]
+    n = math.floor(n / 45)
+    while n > 0 do s = all[1 + n % 45] .. s n = math.floor(n / 45) end
+    return s
+  end
+  local function sv(n) return uv(n >= 0 and 2 * n or -2 * n - 1) end
+  local function col(vals, delta)
+    local out, prev = {}, 0
+    for _, v in ipairs(vals) do
+      local x = delta and v - prev or v
+      prev = v
+      out[#out + 1] = x == 0 and (sv(0) .. uv(0)) or sv(x)
+    end
+    return table.concat(out)
+  end
+  local function runs(idx)
+    local out, cur, n = {}, idx[1], 0
+    for _, i in ipairs(idx) do
+      if i == cur then n = n + 1 cur = cur + 1
+      else out[#out + 1] = uv(n) out[#out + 1] = uv(i - cur) n, cur = 1, i + 1 end
+    end
+    out[#out + 1] = uv(n)
+    return table.concat(out)
+  end
+  -- hourly points {{hour, value, cheapest, listed}} (sorted) -> the hourly series
+  function E2.hourly(pts, endH)
+    local idx, c, sp, q = {}, {}, {}, {}
+    for i, p in ipairs(pts) do idx[i], c[i], sp[i], q[i] = p[1], p[2], p[2] - p[3], p[4] end
+    return table.concat({ sv(idx[1] - endH), runs(idx), col(c, true), col(sp, true), col(q, true), "" }, " ")
+  end
+  -- days {{day, close, high, low, cheapest, listed, sold}} -> the daily series (open: the first close)
+  function E2.daily(days, endD)
+    local idx, c, h, l, m, q, v = {}, {}, {}, {}, {}, {}, {}
+    for i, r in ipairs(days) do
+      idx[i], c[i], h[i], l[i], m[i], q[i], v[i] = r[1], r[2], r[3] - r[2], r[2] - r[4], r[4] - r[5], r[6], r[7]
+    end
+    return table.concat({ sv(0), sv(idx[1] - endD), runs(idx), col(c, true), col(h), col(l), col(m), col(q, true), col(v) }, " ")
+  end
+end
+
+-- candles worked out here, another way than Chart.lua (group the rows by slot first): open = the
+-- close before, high = max, low = min, close = the last, volume = the sum
+local function expected(rows, t, last)
+  local groups, order = {}, {}
+  for _, r in ipairs(rows) do
+    local s = math.floor((r.i - t.off) / t.k)
+    if not groups[s] then groups[s] = {} order[#order + 1] = s end
+    table.insert(groups[s], r)
+  end
+  local out, prevClose = {}, nil
+  for _, s in ipairs(order) do
+    local priced, v = {}, 0
+    for _, r in ipairs(groups[s]) do
+      if r.c then priced[#priced + 1] = r end
+      v = v + r.v
+    end
+    local o = prevClose or (priced[1] and priced[1].o)
+    local candle
+    if #priced > 0 then
+      local h, l = o, o
+      for _, r in ipairs(priced) do h, l = math.max(h, r.h), math.min(l, r.l) end
+      prevClose = priced[#priced].c
+      candle = { s = s, o = o, h = h, l = l, c = prevClose, v = v }
+    elseif o then
+      candle = { s = s, o = o, h = o, l = o, c = o, v = v }
+    end
+    if candle and s > last - t.n and s <= last then out[#out + 1] = candle end
+  end
+  return out
+end
+
+step("item view: timeframes, candles, hover", function()
   local C = d.charts
   if not C or not C.items or not next(C.items) then error("no charts from the app") end
-  local bars, st = ns.DecodeCandles("0;8c0;0.5i.5k.5i.5k.3.55,2.5l.5q.5l.5m.0.4q")
-  if #bars ~= 2 or st ~= 10800 or bars[1].o ~= 198 or bars[2].t ~= 2 * 10800 or bars[1].v ~= 3 or bars[2].m ~= 170 then
-    error("candles decoded wrong")
-  end
+  if C.fmt ~= 2 or not C.eh or not C.ed then error("the charts should come with their series (fmt 2, eh, ed)") end
   local book = ns.DecodeBook("5e.rc,5f.fm")
   if #book ~= 2 or book[1][1] ~= 194 or book[1][2] ~= 984 then error("listings decoded wrong") end
-  local key = next(C.items)
-  if type(C.items[key]) ~= "string" then error("charts should come packed, one string an item") end
-  local c = ns.ChartEntry(key)
-  if not c or not (c.home or c.other or c.blackwater) then error("packed chart didn't decode") end
-  ns.OpenChart(key)
-  local cf = _G.WoWGoldFinderChart
-  if not cf or not cf.shown then error("chart window not shown") end
-  for _, h in ipairs({ "home", "other", "blackwater" }) do
-    if c[h] and c[h].c and (not cf.canvas.bars or #cf.canvas.bars == 0) then error("no candles drawn") end
-  end
-  for i = 1, 3 do cf.houseButtons[i].scripts.OnClick(cf.houseButtons[i]) end
-  for i = 1, 3 do cf.houseButtons[i].scripts.OnClick(cf.houseButtons[i]) end
-  for _, b in ipairs(cf.range.buttons) do b.scripts.OnClick(b) end
-  for _, b in ipairs(cf.bookChoice.buttons) do b.scripts.OnClick(b) end
-  if not (cf.book.text or ""):find("Listed now") and not (cf.book.text or ""):find("nothing listed") then error("no listings text") end
-  if c.w and (cf.verdict.text or "") == "" then error("no where-to-sell verdict") end
-  if c.w and not (cf.where.text or ""):find("list at") then error("no where-to-sell table") end
-  -- the new pieces: paid / listed in candles, lines, daily ranges, stats, watch and alert
-  local nb = ns.DecodeCandles("0;8c0;0.5i.5k.5i.5k.3.55.5j.a")
-  if nb[1].p ~= 199 or nb[1].q ~= 10 then error("paid / listed not decoded") end
   local sma = ns.SMA({ { c = 1 }, { c = 2 }, { c = 3 } }, 2)
   if sma[1] ~= nil or sma[2] ~= 1.5 or sma[3] ~= 2.5 then error("moving average wrong") end
   local lo, hi = ns.HourExtremes({ 5, -20, 3, [24] = 40 })
   if lo ~= 1 or hi ~= 23 then error("hour extremes wrong") end
+  -- an item with a lot of hourly history at your house
+  local key, e, most = nil, nil, 0
+  for k, raw in pairs(C.items) do
+    if type(raw) ~= "string" then error("charts should come packed, one string an item") end
+    local x = ns.ChartEntry(k)
+    local hr = ns.ChartRows(x, "home")
+    if #hr > most then key, e, most = k, x, #hr end
+  end
+  if most < 48 then error("no item with two days of hourly prices to check (" .. most .. ")") end
+  local hr, dr = ns.ChartRows(e, "home")
+  if #dr == 0 then error("no daily rows at your house") end
+  ns.db.settings.chartTF = nil
+  ns.OpenChart(key)
+  local cf = _G.WoWGoldFinderChart
+  if not cf or not cf.shown then error("chart window not shown") end
+  if not cf.tfAuto or cf.tfKey ~= ns.ChartAuto(e) then error("Auto should pick the timeframe (" .. tostring(cf.tfKey) .. ")") end
+  if not (cf.hdr[1].text or ""):find("cheapest") and not (cf.hdr[1].text or ""):find("last listed") then
+    error("the header line for your house: " .. tostring(cf.hdr[1].text))
+  end
+  for i = 1, 3 do if plainText(cf.hdr[i].text or "") == "" then error("a house line is empty") end end
+  local sources = {}
+  for _, t in ipairs(ns.TIMEFRAMES) do
+    for _, b in ipairs(cf.tf.buttons) do if b.value == t.key then b.scripts.OnClick(b) end end
+    if cf.tfKey ~= t.key then error(t.key .. ": clicking its button didn't show it (" .. tostring(cf.tfKey) .. ")") end
+    if ns.db.settings.chartTF ~= t.key then error(t.key .. ": the pick isn't remembered") end
+    local rows = t.base == "h" and hr or dr
+    local last = math.floor(((t.base == "h" and C.eh or C.ed) - t.off) / t.k)
+    local want = expected(rows, t, last)
+    local drawn = {}
+    for _, sl in ipairs(cf.canvas.slots or {}) do if sl.b then drawn[#drawn + 1] = sl.b end end
+    if #drawn ~= #want then error(string.format("%s: %d candles drawn, %d expected", t.key, #drawn, #want)) end
+    if #drawn == 0 or #drawn > t.n then error(t.key .. ": " .. #drawn .. " candles (at most " .. t.n .. ")") end
+    for i, w in ipairs(want) do
+      local g = drawn[i]
+      if g.s ~= w.s or g.o ~= w.o or g.h ~= w.h or g.l ~= w.l or g.c ~= w.c or g.v ~= w.v then
+        error(string.format("%s candle %d: got %s %s/%s/%s/%s sold %s, expected %s %s/%s/%s/%s sold %s", t.key, i, g.s, g.o, g.h, g.l, g.c,
+          g.v, w.s, w.o, w.h, w.l, w.c, w.v))
+      end
+    end
+    -- the right source: hourly rows for 1h, 3h, 12h; daily rows for 1d, 3d, 1w
+    local unit = t.base == "h" and 3600 or 86400
+    for _, b in ipairs(drawn) do
+      if b.t ~= (b.s * t.k + t.off) * unit then error(t.key .. ": a candle's time is off") end
+    end
+    sources[t.key] = #drawn
+    -- the 1h candles are the hourly rows themselves
+    if t.key == "1h" then
+      local n = 0
+      for _, r in ipairs(hr) do if r.i > C.eh - 72 and r.i <= C.eh and (r.c or r.v > 0) then n = n + 1 end end
+      if n ~= #drawn then error(string.format("1h: %d candles for %d hours with prices", #drawn, n)) end
+    end
+    -- the volume bars line up with the candles: one slot each, at the candle's x
+    -- hover: the candle under the mouse, with its time, open, high, low, close and volume
+    local sl = cf.canvas.slots[#cf.canvas.slots]
+    cf.canvas.IsMouseOver = function() return true end
+    cf.canvas.GetEffectiveScale = function() return 1 end
+    cf.canvas.GetLeft = function() return 100 - sl.x end
+    cf.canvas.hoverIdx = nil
+    GameTooltip.lines = {}
+    cf.canvas.scripts.OnUpdate(cf.canvas)
+    local tip = table.concat(GameTooltip.lines or {}, "\n")
+    for _, want in ipairs({ "Open / close", "High / low", "Units sold" }) do
+      if not tip:find(want, 1, true) then error(t.key .. ": the candle's hover has no '" .. want .. "': " .. tip) end
+    end
+    if not (GameTooltip.text or ""):find("%d") then error(t.key .. ": the hover has no time: " .. tostring(GameTooltip.text)) end
+    cf.canvas.scripts.OnLeave(cf.canvas)
+  end
+  -- the pick is remembered for the next item too
+  ns.db.settings.chartTF = "3h"
+  ns.OpenChart(key)
+  if cf.tfKey ~= "3h" or cf.tfAuto then error("the remembered timeframe wasn't used") end
+  ns.db.settings.chartTF = nil
+  -- Auto: the finest with 12 candles or more, a third of them moving or selling
+  local auto = ns.ChartAuto(e)
+  for _, t in ipairs(ns.TIMEFRAMES) do
+    if t.key == auto then break end
+    local bars = ns.ChartCandles(e, "home", t.key)
+    local mv = 0
+    for _, b in ipairs(bars) do if b.h ~= b.l or b.v > 0 then mv = mv + 1 end end
+    if #bars >= 12 and mv * 3 >= #bars then error("Auto skipped " .. t.key .. " for " .. tostring(auto)) end
+  end
+  -- house toggles, lines, volume
+  for i = 1, 3 do cf.houseButtons[i].scripts.OnClick(cf.houseButtons[i]) end
+  for i = 1, 3 do cf.houseButtons[i].scripts.OnClick(cf.houseButtons[i]) end
   for _, b in ipairs(cf.lineButtons) do b.scripts.OnClick(b) end
   for _, b in ipairs(cf.vol.buttons) do b.scripts.OnClick(b) end
+  -- F10: the arrow back, the title, the portrait, short lines (what it is, each house, how sure)
+  if not cf.back or not cf.portrait or plainText(cf.title.text or "") == "" then error("the item view's top is missing") end
+  if cf.back.action ~= "back" then error("Back should be the arrow button") end
+  local top = {}
+  for _, fs in ipairs(cf.top.lines) do if fs.shown ~= false then top[#top + 1] = plainText(fs.text or "") end end
+  top = table.concat(top, "\n")
+  for _, want in ipairs({ "Merchant pays", ns.HouseName("home"), ns.HouseName("blackwater") }) do
+    if not top:find(want, 1, true) then error("the lines beside the portrait have no '" .. want .. "':\n" .. top) end
+  end
+  if e.home and (e.home.n or 0) > 0 and not (top:find("Proven", 1, true) or top:find("Unproven", 1, true) or top:find("Nobody bought", 1, true)) then
+    error("no line on how sure the numbers are:\n" .. top)
+  end
+  GameTooltip:Hide()
+  cf.portrait.scripts.OnEnter(cf.portrait)
+  if not GameTooltip.shown then error("the portrait has no item tooltip") end
+  GameTooltip.text = nil
+  cf.hdr[1].hover.scripts.OnEnter(cf.hdr[1].hover)
+  if plainText(GameTooltip.text or "") ~= ns.HouseName("home") then error("your house's line has no hover") end
+  -- the sections: Listings (a header a house), Where to sell (a row a house), each row with a hover;
+  -- a click opens its details
+  local secs = {}
+  for _, s in ipairs(cf.secs) do secs[s.key] = s.list end
+  local function rowsOf(list)
+    local out = {}
+    for _, row in ipairs(list.rows) do if row.shown ~= false and row.data then out[#out + 1] = row end end
+    return out
+  end
+  local headers = 0
+  for _, row in ipairs(rowsOf(secs.book)) do if row.data.header then headers = headers + 1 end end
+  if headers ~= 3 then error("Listings should have a header for each house: " .. headers) end
+  if e.w and e.w.h and e.w.h[1] then
+    local found = false
+    for _, row in ipairs(rowsOf(secs.where)) do if plainText(row.left.text or "") == ns.HouseName("home") then found = true end end
+    if not found then error("Where to sell has no row for your house") end
+  end
+  local listing
+  for _, row in ipairs(rowsOf(secs.book)) do if not row.data.header and row.data.more then listing = row break end end
+  if listing then
+    GameTooltip.lines = {}
+    listing.scripts.OnEnter(listing)
+    if #(GameTooltip.lines or {}) == 0 then error("a listing row has no hover") end
+    listing.scripts.OnClick(listing, "LeftButton")
+    local dt = cf.sections.details
+    if not dt or dt.shown == false or cf.sections.shown ~= false then error("a click on a listing should open its details") end
+    dt.back.scripts.OnClick(dt.back)
+    if cf.sections.shown == false then error("Back should bring the sections back") end
+  end
+  -- where it comes from: Linen Cloth drops from the fixture's creatures; a click opens the creature
+  ns.OpenChart(ns.ChartKey(2589))
+  local creature
+  for _, row in ipairs(rowsOf(secs.src)) do if row.data.opens and row.data.icon == "farm" then creature = row break end end
+  if not creature then error("Sources should list the creatures that drop Linen Cloth") end
+  if not plainText(creature.right.text or ""):find("%%") then error("a creature row should show the drop chance") end
+  creature.scripts.OnClick(creature, "LeftButton")
+  local bp = ns.main and ns.main.pages.bestiary
+  if cf.shown ~= false or not (bp and bp.detailFrame and bp.detailFrame.shown ~= false) then error("a click on a creature should open it in Enemies") end
+  bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
+  ns.OpenChart(key)
   local withStats
   for k in pairs(C.items) do local x = ns.ChartEntry(k) if x.home and x.home.st then withStats = k end end
   if not withStats then error("no chart has the app's stats (median, RSI...)") end
   ns.OpenChart(withStats)
   if not table.concat(ns.ChartMoreLines(), "\n"):find("median") then error("the indicators (median...) are missing from More numbers") end
-  local withDaily
-  for k in pairs(C.items) do local x = ns.ChartEntry(k) if x.home and x.home.d then withDaily = k end end
-  if not withDaily then error("no daily candles from the app") end
-  ns.OpenChart(withDaily)
-  ns.db.settings.chartRange = 30 * 86400
-  cf.range:Update()
-  for _, b in ipairs(cf.range.buttons) do if b.value == 30 * 86400 then b.scripts.OnClick(b) end end
-  if not cf.canvas.bars or #cf.canvas.bars == 0 then error("daily candles not drawn") end
-  ns.db.settings.chartRange = 7 * 86400
-  local watched = ns.Watched(withDaily)
+  local watched = ns.Watched(cf.key)
   cf.watch.scripts.OnClick(cf.watch)
-  if ns.Watched(withDaily) == watched then error("watch button in the chart did nothing") end
+  if ns.Watched(cf.key) == watched then error("watch button in the chart did nothing") end
   cf.watch.scripts.OnClick(cf.watch)
   cf.alert.scripts.OnClick(cf.alert)
   if not cf.editor.shown then error("the chart's alert button didn't open the alert editor") end
   cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
-  if cf.editor.shown or cf.stats.shown == false then error("Cancel should close the editor") end
-  -- Market's alert shortcut opens the same editor
-  ns.ShowMarketItem(tonumber(withDaily:match("^%d+")), withDaily, true)
+  if cf.editor.shown or cf.sections.shown == false then error("Cancel should close the editor") end
+  ns.ShowMarketItem(tonumber(key:match("^%d+")), key, true)
   if not cf.editor.shown then error("ShowMarketItem(..., true) didn't open the alert editor in the item view") end
   cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
-  ns.OpenChart(key)
-  cf.canvas.IsMouseOver = function() return true end
-  cf.canvas.GetEffectiveScale = function() return 1 end
-  cf.canvas.GetLeft = function() return 0 end
-  cf.canvas.scripts.OnUpdate(cf.canvas)
-  -- an item with no price history: says so (every item with history has a chart; nothing to ask for)
+
+  -- made-up items: prices 40 days ago only (just the 3-day and weekly candles), a short history
+  -- with gaps (a dotted line carries the last close over them), none at all (the card)
+  local endH, endD = C.eh, C.ed
+  C.items["990001"] = "!!!!!!!!!" .. string.rep("\t", 6) .. "\n\n" .. E2.daily({ { endD - 40, 5000, 5200, 4900, 4800, 30, 2 },
+    { endD - 39, 5100, 5300, 5000, 4900, 28, 0 } }, endD)
+  local old = ns.ChartEntry("990001")
+  if not old then error("made-up chart didn't decode") end
+  ns.db.settings.chartTF = "1h"
+  ns.OpenChart("990001")
+  local oldAuto = ns.ChartAuto(old)
+  if (oldAuto ~= "3d" and oldAuto ~= "1w") or cf.tfKey ~= oldAuto or not cf.tfAuto then
+    error("a picked timeframe with nothing in it should fall back to Auto (3d or 1w): " .. tostring(cf.tfKey))
+  end
+  for _, k in ipairs({ "1h", "3h", "12h", "1d" }) do
+    if ns.ChartHas(old, k) then error(k .. " should be empty for prices 40 days ago") end
+    for _, b in ipairs(cf.tf.buttons) do
+      if b.value == k then
+        GameTooltip.lines = {}
+        b.scripts.OnEnter(b)
+        local tip = table.concat(GameTooltip.lines or {}, "\n")
+        if not tip:find("Not listed in the last") or not tip:find("last listed") then error(k .. ": a greyed timeframe should say when it was last listed: " .. tip) end
+        b.scripts.OnClick(b)
+        if cf.tfKey ~= oldAuto then error("a greyed timeframe can't be picked") end
+      end
+    end
+  end
+  if #ns.ChartCandles(old, "home", "3d") < 1 or #ns.ChartCandles(old, "home", "1w") < 1 then error("3d / 1w candles from 40 days ago missing") end
+  ns.db.settings.chartTF = nil
+  C.items["990002"] = "!!!!!!!!!" .. string.rep("\t", 6) .. E2.hourly({ { endH - 70, 1000, 990, 5 }, { endH - 60, 1100, 1000, 4 },
+    { endH - 59, 1050, 1000, 4 }, { endH - 10, 900, 880, 2 } }, endH)
+  local short = ns.ChartEntry("990002")
+  ns.db.settings.chartTF = "1h"
+  ns.OpenChart("990002")
+  ns.db.settings.chartTF = nil
+  if cf.tfKey ~= "1h" or #(cf.canvas.slots or {}) ~= 4 then error("a short history with gaps: 4 hourly candles, got " .. #(cf.canvas.slots or {})) end
+  local c3 = cf.canvas.slots[3].b
+  if c3.o ~= 1100 or c3.c ~= 1050 or c3.h ~= 1100 or c3.l ~= 1050 then error("open should be the close before") end
+  if cf.canvas.slots[4].b.o ~= 1050 then error("after a gap, open is the last close") end
+  if (cf.canvas.pools.tex.n or 0) < 12 then error("no dotted line over the gaps") end
+  if #ns.ChartCandles(short, "home", "1d") ~= 0 then error("hourly rows alone make no daily candles") end
   ns.OpenChart("424242")
-  if not (cf.empty.text or ""):find("No price history") then error("an item without history should say so") end
-  if ns.db.chartWanted then error("charts are never requested any more") end
-  -- the packed candles (pack_bars): changes from the previous close, moved bars, gaps, repeats
-  local pb, pst = ns.DecodeCandles("~0;8c0;.5k.3.4.1,.1:-1:2:3..2,,2.-2,.0.1.2.3.4")  -- (made by pack_bars)
-  if pst ~= 10800 or #pb ~= 5 then error("packed candles: wrong count " .. #pb) end
-  if pb[1].c ~= 200 or pb[1].o ~= 200 or pb[1].m ~= 197 or pb[1].q ~= 4 or pb[1].v ~= 1 then error("packed bar 1 wrong") end
-  if pb[2].c ~= 201 or pb[2].o ~= 200 or pb[2].h ~= 203 or pb[2].l ~= 198 or pb[2].m ~= 198 or pb[2].q ~= 2 then error("packed bar 2 wrong") end
-  if pb[3].t ~= 2 * 10800 or pb[3].c ~= 201 or pb[3].q ~= 2 then error("repeated bar wrong") end
-  if pb[4].t ~= 4 * 10800 or pb[4].c ~= 199 then error("gap / falling close wrong") end
-  if pb[5].t ~= 5 * 10800 or pb[5].c ~= 199 or pb[5].m ~= 198 or pb[5].q ~= 2 or pb[5].v ~= 3 or pb[5].p ~= 4 then error("packed bar 5 wrong") end
+  if cf.tfKey then error("an item with no prices should say why, not show a chart") end
+  if not (plainText(cf.cardLines[1].text or "")):find("Never listed") then error("it should say it was never listed: " .. tostring(cf.cardLines[1].text)) end
+  if cf.tf.shown ~= false or cf.more.shown ~= false then error("no timeframes or chart buttons with nothing to chart") end
+  d.iteminfo = d.iteminfo or {}
+  d.iteminfo[424242] = "1700000000,12000,11000;;|Bob the Vendor,1500|Tailoring,75,2500|20|2589,550|The Quest;Another Quest|p"
+  ns.OpenChart("424242")
+  local note = plainText(table.concat(cf.note or {}, "\n"))
+  if plainText(cf.cardLines[2].text or "") == "" then error("the reasons should be drawn") end
+  if not note:find("Not listed at any auction house in the last 60 days", 1, true) or not note:find("Binds when picked up", 1, true) then
+    error("the item view should say why there's no chart:\n" .. note)
+  end
+  local hl = plainText(cf.hdr[1].text or "")
+  if not hl:find("last listed", 1, true) then error("your house's line should say when it was last listed: " .. hl) end
+  local card = {}
+  for _, row in ipairs(rowsOf(secs.src)) do card[#card + 1] = plainText((row.left.text or "") .. " = " .. (row.right.text or "")) end
+  card = table.concat(card, "\n")
+  for _, want in ipairs({ "Bob the Vendor = 15s", "Tailoring 75 = 25s", "World drop", "Item2589 = 5.5%", "The Quest", "Another Quest" }) do
+    if not card:find(want, 1, true) then error("Sources has no '" .. want .. "':\n" .. card) end
+  end
+  d.iteminfo[424242] = nil
+  C.items["990001"], C.items["990002"] = nil, nil
   -- a gear variant with no chart of its own opens its item's chart
   local base = key:match("^(%d+)")
   ns.OpenChart(base .. ":b999999")
@@ -1499,6 +1737,11 @@ step("price chart", function()
   ALT = false
   if not cf.shown then error("Alt-click didn't open the chart") end
   SlashCmdList.WOWGOLDFINDER("chart " .. id)
+  -- fullscreen and back
+  cf.full.scripts.OnClick(cf.full)
+  if not cf.fullscreen or not ns.db.settings.chartFull then error("the item view didn't go fullscreen") end
+  cf.full.scripts.OnClick(cf.full)
+  if cf.fullscreen or ns.db.settings.chartFull then error("the item view didn't go back to the window") end
   -- the header says which days the prices are from, and whether they're live
   local r = d.range
   if not r or not r.to then error("no data range from the app") end
@@ -2472,26 +2715,75 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
   sizeMain(SIZES[2])
   ns.SetFullscreen(false)
   UIParent:SetSize(keepUI[1], keepUI[2])
-  -- the item view (the chart window): with a chart, without one, each range and house, the alert editor
-  local C = (WoWGoldFinderData.charts or {}).items or {}
-  local key = next(C)
-  if key then
+  -- the item view at each size, windowed and fullscreen: each timeframe, the sections (side by side,
+  -- or one at a time when narrow), a row's details, the alert editor, a short history with gaps,
+  -- prices from long ago only, nothing to chart (with and without where it comes from)
+  local CD = WoWGoldFinderData.charts or {}
+  local C = CD.items or {}
+  if next(C) then
+    local key = ns.ChartKey(2589)
+    C["990001"] = "!!!!!!!!!" .. string.rep("\t", 6) .. "\n\n" .. E2.daily({ { CD.ed - 40, 5000, 5200, 4900, 4800, 30, 2 },
+      { CD.ed - 39, 5100, 5300, 5000, 4900, 28, 0 } }, CD.ed)
+    C["990002"] = "!!!!!!!!!" .. string.rep("\t", 6) .. E2.hourly({ { CD.eh - 70, 1000, 990, 5 }, { CD.eh - 60, 1100, 1000, 4 },
+      { CD.eh - 59, 1050, 1000, 4 }, { CD.eh - 10, 900, 880, 2 } }, CD.eh)
+    WoWGoldFinderData.iteminfo = WoWGoldFinderData.iteminfo or {}
+    WoWGoldFinderData.iteminfo[424242] = "1700000000,12000,11000;;|Bob the Vendor,1500|Tailoring,75,2500|20|2589,550|The Quest;Another Quest|p"
     ns.OpenChart(key)
     local cf = _G.WoWGoldFinderChart
     local function checkChart(what)
       states = states + 1
-      return layoutCheck("item view " .. what, cf, cf:GetWidth(), cf:GetHeight())
+      return layoutCheck(string.format("item view %s%dx%d %s", cf.fullscreen and "fullscreen " or "", cf:GetWidth(), cf:GetHeight(), what),
+        cf, cf:GetWidth(), cf:GetHeight())
     end
-    checkChart("")
-    for _, b in ipairs(cf.range.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
-    for _, b in ipairs(cf.bookChoice.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
-    cf.alert.scripts.OnClick(cf.alert)
-    checkChart("(alert editor open)")
-    for _, b in ipairs(cf.editor.kind.buttons) do b.scripts.OnClick(b) checkChart("(alert editor: " .. plainText(b.text) .. ")") end
-    cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
-    ns.OpenChart("424243")
-    checkChart("(no price history)")
-    ns.OpenChart(key)
+    local narrow, wide = 0, 0
+    for i, s in ipairs(SIZES) do
+      if s.full then
+        UIParent:SetSize(s[1], s[2])
+        ns.ChartFullscreen(true)
+      else
+        ns.ChartFullscreen(false)
+        cf:SetSize(s[1], s[2])
+        cf.scripts.OnSizeChanged(cf)
+      end
+      ns.db.settings.chartTF = nil
+      ns.OpenChart(key)
+      if math.abs(cf:GetWidth() - (s.full and s[1] - 24 or s[1])) > 1 then fail(string.format("the item view is %d wide on %dx%d", cf:GetWidth(), s[1], s[2])) end
+      checkChart("")
+      if cf.canvas:GetHeight() < 100 or cf.canvas:GetWidth() < 500 then
+        fail(string.format("the chart is only %dx%d in a %dx%d item view", cf.canvas:GetWidth(), cf.canvas:GetHeight(), cf:GetWidth(), cf:GetHeight()))
+      end
+      for _, b in ipairs(cf.tf.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
+      if cf.secChoice.shown ~= false then
+        narrow = narrow + 1
+        for _, b in ipairs(cf.secChoice.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
+        cf.secChoice.buttons[1].scripts.OnClick(cf.secChoice.buttons[1])
+      else
+        wide = wide + 1
+      end
+      for _, row in ipairs(cf.secs[1].list.rows) do
+        if row.shown ~= false and row.data and not row.data.header and not row.data.opens then
+          row.scripts.OnClick(row, "LeftButton")
+          checkChart("(a listing's details)")
+          cf.sections.details.back.scripts.OnClick(cf.sections.details.back)
+          break
+        end
+      end
+      cf.alert.scripts.OnClick(cf.alert)
+      checkChart("(alert editor open)")
+      if i == 1 or i == #SIZES then
+        for _, b in ipairs(cf.editor.kind.buttons) do b.scripts.OnClick(b) checkChart("(alert editor: " .. plainText(b.text) .. ")") end
+      end
+      cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
+      for _, k in ipairs({ "990002", "990001", "424242", "424243" }) do
+        ns.OpenChart(k)
+        checkChart("(" .. k .. ")")
+      end
+    end
+    if narrow == 0 or wide == 0 then fail("the sweep should see the sections both side by side and one at a time") end
+    ns.ChartFullscreen(false)
+    UIParent:SetSize(keepUI[1], keepUI[2])
+    C["990001"], C["990002"], WoWGoldFinderData.iteminfo[424242] = nil, nil, nil
+    ns.db.settings.chartTF = nil
     cf:Hide()
   end
   -- the auction house panel: each view

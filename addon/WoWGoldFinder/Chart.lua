@@ -1,10 +1,10 @@
 -- WoW Gold Finder: the item view. Alt-click an item (in your bags, a chat link) or click one in the
--- Market tab: what it costs at the three auction houses, its patterns, watch and alerts, and its price
--- history as candles of the timeframe you pick (1h, 3h, 12h, 1d, 3d, 1w; Auto picks one that shows
--- something) with units sold below: your faction's house as candles, the other faction's and
--- Blackwater as lines. What's listed right now, and whether it's worth selling at Blackwater. An item
--- with no prices in the last 60 days gets a card instead: when it was last listed, what a merchant
--- pays, who sells it, what crafting it costs and where it comes from.
+-- Market tab. Laid out like every drill-down: the item's portrait and short lines (what it is, the
+-- deal, what it costs at the three auction houses, how sure that is); its price history as candles of
+-- the timeframe you pick (1h, 3h, 12h, 1d, 3d, 1w; Auto picks one that shows something) with units
+-- sold below: your faction's house as candles, the other faction's and Blackwater as lines; then
+-- Listings, Where to sell and Sources as row lists. An item with no prices in the last 60 days says
+-- why instead of a chart: when it was last listed, whether it binds, and where it comes from.
 local ADDON, ns = ...
 ns = ns or {}
 
@@ -393,8 +393,8 @@ function ns.ChartHas(e, key)
   return false
 end
 
--- the item index (wowgold/addon.py item_index): items the charts don't cover. Per item
--- "last listed (time,value,cheapest per house; ;-separated)|vendor (name,price)|craft (profession,
+-- the item index (wowgold/addon.py item_index): where every item comes from, and when it was last
+-- listed (for items the charts don't cover). Per item "last listed (time,value,cheapest per house; ;-separated)|vendor (name,price)|craft (profession,
 -- skill,cost)|world drop (lowest level)|containers (id,chance per 10000;...)|quests (name;...)|binds
 -- when picked up (p)"
 function ns.ItemInfo(id)
@@ -478,10 +478,20 @@ end
 if not CreateFrame then return end
 
 -------------------------------------------------------------------------------
--- the window
+-- the window, laid out like every drill-down (the Enemies detail): the arrow back, the title and the
+-- actions; the item's portrait with short lines beside it; the chart; then sections as row lists
+-- (Listings, Where to sell, Sources)
 -------------------------------------------------------------------------------
 local f
 local MIN_W, MIN_H, FULL_MARGIN = 620, 480, 12
+local PORTRAIT, LINE_H, CELL_W = 64, 14, 150
+local TOP_Y = 36           -- where the portrait and its lines start
+local SECTION_MIN = 96     -- the sections' least height: their labels and three rows (the alert editor fits)
+local SECTION_W = 220      -- a section's least width side by side; narrower windows show one at a time
+local WHEN_H = 26          -- the line at the bottom
+local SHORT_KINDS = { below = "Cheapest below", above = "Value above", supply_below = "Listed below", buy_signal = "Buy pattern" }
+local GREY = "|cffaaaaaa"
+local function grey(s) return GREY .. s .. "|r" end
 
 local function enabled(h)
   local s = ns.db.settings.chartHouses
@@ -564,6 +574,11 @@ local function lastText(ts, v)
   if not ts then return nil end
   return string.format("last listed %s at %s", (ts % DAY == 0) and day(ts) or when(ts), v and ns.Money(v) or "?")
 end
+local function capFirst(s) return s and (s:gsub("^%l", string.upper)) or nil end
+local function since()
+  local s = charts().since
+  return s and (" since " .. day(s)) or ""
+end
 
 local function lineOn(k)
   local s = ns.db.settings.chartLines
@@ -578,13 +593,23 @@ local function pickedTF()
   return ns.ChartAuto(f.chart), true
 end
 
--- a one-line text that fits its width: parts left out from the end until it does
+-- a one-line text that fits its width: parts left out from the end (down to `keep`), then words
+-- (ending in "...")
 local function fit(fs, parts, width, keep)
+  local sep = "   "
   local n = #parts
-  fs:SetText(table.concat(parts, "  -  "))
+  fs:SetText(table.concat(parts, sep))
   while n > (keep or 1) and ns.StringWidth(fs) > width do
     n = n - 1
-    fs:SetText(table.concat(parts, "  -  ", 1, n))
+    fs:SetText(table.concat(parts, sep, 1, n))
+  end
+  if ns.StringWidth(fs) <= width then return end
+  local words = {}
+  for w in table.concat(parts, sep, 1, n):gmatch("%S+") do words[#words + 1] = w end
+  while #words > 1 do
+    table.remove(words)
+    fs:SetText(table.concat(words, " ") .. "...|r")
+    if ns.StringWidth(fs) <= width then return end
   end
 end
 
@@ -592,8 +617,168 @@ local function colored(h, text)
   local c = COLORS[h]
   return string.format("|cff%02x%02x%02x%s|r", floor(c[1] * 255), floor(c[2] * 255), floor(c[3] * 255), text)
 end
+local function toneOf(t) return t == "buy" and "pos" or (t == "sell" and "caution" or "neutral") end
 
--- the header: a line a house: value, cheapest, sold a day, listed now (or when it was last listed)
+-------------------------------------------------------------------------------
+-- what the item is
+-------------------------------------------------------------------------------
+local QUALITY = { [0] = "Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Artifact", "Heirloom" }
+local QUALITY_RGB = { [0] = { 0.62, 0.62, 0.62 }, { 1, 1, 1 }, { 0.12, 1, 0 }, { 0, 0.44, 0.87 }, { 0.64, 0.21, 0.93 },
+  { 1, 0.5, 0 }, { 0.9, 0.8, 0.5 }, { 0, 0.8, 1 } }
+local BINDS = { "Binds when picked up", "Binds when equipped", "Binds when used", "Quest item" }
+
+-- the game's own data (asked for when it hasn't loaded yet; GET_ITEM_INFO_RECEIVED redraws), the
+-- app's index for binding when the game doesn't say: quality, type, item level, binding, stack,
+-- what a merchant pays
+local function itemFacts(id)
+  local info = ns.ItemInfo(id) or {}
+  local it = {}
+  if C_Item and C_Item.GetItemInfo then
+    local name, _, quality, level, _, kind, sub, stack, equip, icon, sell, class, _, bind = C_Item.GetItemInfo(id)
+    it = { name = name, quality = quality, level = level, kind = kind, sub = sub, stack = stack, equip = equip,
+           icon = icon, sell = sell, class = class, bind = bind }
+  end
+  if not it.name and C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+  if not it.icon and C_Item and C_Item.GetItemIconByID then it.icon = C_Item.GetItemIconByID(id) end
+  if C_Item and C_Item.GetItemInfoInstant and not (it.kind and it.icon) then
+    local _, kind, sub, equip, icon, class = C_Item.GetItemInfoInstant(id)
+    it.kind, it.sub, it.equip, it.class = it.kind or kind, it.sub or sub, it.equip or equip, it.class or class
+    if not it.icon or it.icon == 0 then it.icon = icon end
+  end
+  if it.icon == 0 or it.icon == "" then it.icon = nil end
+  if info.bop and not it.bind then it.bind = 1 end
+  local cells = {}
+  local q = QUALITY[it.quality or -1]
+  local rgb = QUALITY_RGB[it.quality or 1] or QUALITY_RGB[1]
+  if q then cells[#cells + 1] = string.format("|cff%02x%02x%02x%s|r", floor(rgb[1] * 255), floor(rgb[2] * 255), floor(rgb[3] * 255), q) end
+  if it.kind and it.kind ~= "" then
+    cells[#cells + 1] = grey(it.kind .. ((it.sub and it.sub ~= "" and it.sub ~= it.kind) and (", " .. it.sub) or ""))
+  end
+  local gear = (it.equip and it.equip ~= "" and it.equip ~= "INVTYPE_NON_EQUIP_IGNORE") or it.class == 2 or it.class == 4
+  if gear and (it.level or 0) > 0 then cells[#cells + 1] = grey("Item level ") .. it.level end
+  if BINDS[it.bind or 0] then cells[#cells + 1] = it.bind == 1 and ns.Tone("caution", BINDS[1]) or grey(BINDS[it.bind]) end
+  if (it.stack or 0) > 1 then cells[#cells + 1] = grey("Stacks to ") .. it.stack end
+  local vendor = it.sell
+  if vendor == nil then vendor = ns.VendorPrice(id) end
+  if vendor and vendor > 0 then cells[#cells + 1] = grey("Merchant pays ") .. ns.Money(vendor)
+  elseif vendor == 0 and it.name then cells[#cells + 1] = grey("Merchants won't buy it") end
+  it.cells, it.rgb = cells, rgb
+  return it
+end
+
+-------------------------------------------------------------------------------
+-- the detail top (F10, like the Enemies detail): the arrow back, the title, the actions on the
+-- right; a large portrait in the item's quality colour, short lines beside it. One small function,
+-- to swap for the shared detail kit (UI.lua).
+-------------------------------------------------------------------------------
+local function detailTop(frame, rightmost, onBack)
+  local top = { lines = {} }
+  top.back = ns.IconButton(frame, "back", { "Back", "Close the item view." }, onBack, 24)
+  top.back:SetPoint("TOPLEFT", 8, -6)
+  top.title = ns.OneLine(ns.Text(frame, "GameFontNormalLarge"))
+  top.title:SetPoint("LEFT", top.back, "RIGHT", 6, 0)
+  top.title:SetPoint("RIGHT", rightmost, "LEFT", -8, 0)
+  local p = CreateFrame("Button", nil, frame)
+  p:SetSize(PORTRAIT, PORTRAIT)
+  p:SetPoint("TOPLEFT", 12, -TOP_Y)
+  p.border = p:CreateTexture(nil, "BACKGROUND")
+  p.border:SetAllPoints()
+  p.icon = p:CreateTexture(nil, "ARTWORK")
+  p.icon:SetPoint("TOPLEFT", 3, -3)
+  p.icon:SetPoint("BOTTOMRIGHT", -3, 3)
+  p:SetScript("OnEnter", function(self)
+    if not self.item then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetItemByID(self.item)
+    GameTooltip:Show()
+  end)
+  p:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  top.portrait = p
+  local function line(n)
+    local fs = top.lines[n]
+    if not fs then
+      fs = ns.OneLine(ns.Text(frame, "GameFontHighlightSmall"))
+      local hover = CreateFrame("Frame", nil, frame)
+      hover:SetPoint("TOPLEFT", fs, "TOPLEFT", 0, 0)
+      hover:SetPoint("BOTTOMRIGHT", fs, "BOTTOMRIGHT", 0, 0)
+      hover:SetScript("OnEnter", function(self)
+        local t = fs.tip and fs.tip()
+        if not t or #t == 0 then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        for j, l in ipairs(t) do
+          if j == 1 then GameTooltip:SetText(l, 1, 0.82, 0) else GameTooltip:AddLine(l, 1, 1, 1, true) end
+        end
+        GameTooltip:Show()
+      end)
+      hover:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      fs.hover = hover
+      top.lines[n] = fs
+    end
+    fs:ClearAllPoints()
+    fs:Show()
+    return fs
+  end
+  -- top:Set(item id, icon, {r, g, b}, rows, width) -> the block's height. A row is {cells = {...}}
+  -- (short facts flowing into as many columns as fit) or {parts = {...}, keep =, tip = fn} (a line
+  -- of its own: parts left out from the end to fit; hover: tip()); row.fs is the line it got
+  function top:Set(item, icon, rgb, rows, width)
+    p.item = item
+    p.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+    p.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    p.border:SetColorTexture(rgb[1], rgb[2], rgb[3], 1)
+    local x0 = 12 + PORTRAIT + 10
+    local w = width - x0 - 12
+    local cols = max(1, floor(w / CELL_W))
+    local cw = w / cols
+    local n, y = 0, 0
+    for _, r in ipairs(rows) do
+      if r.cells then
+        local col = 0
+        for _, c in ipairs(r.cells) do
+          n = n + 1
+          local fs = line(n)
+          fs:SetWidth(w)
+          fs:SetText(c)
+          local wide = min(cols, max(1, math.ceil((ns.StringWidth(fs) + 10) / cw)))
+          if col + wide > cols then col, y = 0, y + LINE_H end
+          fs:SetPoint("TOPLEFT", frame, "TOPLEFT", x0 + floor(col * cw), -TOP_Y - y)
+          fs:SetWidth(floor(wide * cw) - 8)
+          fit(fs, { c }, floor(wide * cw) - 8)
+          fs.tip = nil
+          col = col + wide
+        end
+        if col > 0 then y = y + LINE_H end
+      else
+        n = n + 1
+        local fs = line(n)
+        fs:SetPoint("TOPLEFT", frame, "TOPLEFT", x0, -TOP_Y - y)
+        fs:SetWidth(w)
+        fit(fs, r.parts, w, r.keep)
+        fs.tip = r.tip
+        r.fs = fs
+        y = y + LINE_H
+      end
+    end
+    for i = n + 1, #top.lines do
+      local fs = top.lines[i]
+      fs:SetText("")
+      fs:Hide()
+      fs.tip = nil
+    end
+    return max(PORTRAIT, y)
+  end
+  return top
+end
+
+-------------------------------------------------------------------------------
+-- the lines beside the portrait: what it is, the deal, each house's prices, how sure they are
+-------------------------------------------------------------------------------
+local function lastParts(ts, v)
+  if not ts then return grey("never listed" .. since()) end
+  return grey(string.format("last listed %s at ", (ts % DAY == 0) and day(ts) or when(ts))) .. (v and ns.Money(v) or "?")
+end
+
+-- a house's line: value, cheapest, what buyers paid, sold a day, listed now (or when it was last listed)
 local function houseParts(h)
   local c = f.chart
   local x = c and c[h]
@@ -604,16 +789,17 @@ local function houseParts(h)
   local mv = now.mv or (s[1] and s[1] > 0 and s[1]) or nil
   local cheapest = now.min or (s[2] and s[2] > 0 and s[2]) or nil
   local listed = now.qty or (x and x.u) or 0
-  if listed > 0 or (x and (x.n or 0) > 0) then
-    parts[#parts + 1] = "value " .. (mv and ns.Money(mv) or "-")
-    parts[#parts + 1] = "cheapest " .. (cheapest and ns.Money(cheapest) or "-")
+  if listed > 0 or (x and (x.n or 0) > 0) or now.min then
+    parts[#parts + 1] = grey("value ") .. (mv and ns.Money(mv) or "-")
+    parts[#parts + 1] = grey("cheapest ") .. (cheapest and ns.Money(cheapest) or "-")
+    local paid = (s[4] and s[4] > 0 and s[4]) or (now.sale and now.sale > 0 and now.sale) or nil
+    if paid then parts[#parts + 1] = grey("buyers paid ") .. ns.Money(paid) end
     local spd = now.spd or s[3]
-    parts[#parts + 1] = (spd and spd > 0) and string.format("%g sold a day", spd) or "no sales seen"
-    parts[#parts + 1] = string.format("%d listed", listed)
+    parts[#parts + 1] = (spd and spd > 0) and (string.format("%g", spd) .. grey(" sold a day")) or grey("no sales seen")
+    if listed > 0 then parts[#parts + 1] = listed .. grey(" listed") end
   else
-    local ts, v = ns.LastListed(id, c, h)
-    parts[#parts + 1] = "-"
-    parts[#parts + 1] = lastText(ts, v) or ("never listed" .. (charts().since and (" since " .. day(charts().since)) or ""))
+    parts[#parts + 1] = grey("-")
+    parts[#parts + 1] = lastParts(ns.LastListed(id, c, h))
   end
   return parts
 end
@@ -624,81 +810,219 @@ local function houseTip(h)
   local s = x and x.s or {}
   local lines = { ns.HouseName(h) }
   local now = (h ~= "other" and ns.PriceNow) and ns.PriceNow(f.itemID, h) or {}
-  if now.live then lines[#lines + 1] = ns.Tone("pos", string.format("live scan: cheapest %s, %d listed", ns.Money(now.min), now.qty or 0)) end
+  if now.live then lines[#lines + 1] = ns.Tone("pos", string.format("Live scan: cheapest %s, %d listed", ns.Money(now.min), now.qty or 0)) end
   if s[1] and s[1] > 0 then lines[#lines + 1] = "Value " .. ns.Money(s[1]) end
   if s[2] and s[2] > 0 then lines[#lines + 1] = string.format("Cheapest %s (%d listed at %d prices)", ns.Money(s[2]), x.u or 0, x.n or 0) end
-  if s[3] and s[3] > 0 then lines[#lines + 1] = string.format("%g sold a day", s[3]) end
   if s[4] and s[4] > 0 then lines[#lines + 1] = "Buyers paid " .. ns.Money(s[4]) end
+  if s[3] and s[3] > 0 then lines[#lines + 1] = string.format("%g sold a day", s[3]) end
   if s[5] == 1 then lines[#lines + 1] = ns.Tone("pos", "Sales seen")
   elseif s[5] == 2 then lines[#lines + 1] = ns.Tone("neg", "Nobody bought it") end
   local r = f.row
   if h == "home" and r and r.c24 and ns.Pct then lines[#lines + 1] = "24h " .. ns.Pct(r.c24) end
-  local ts, v = ns.LastListed(f.itemID, c, h)
   if not (x and (x.n or 0) > 0) then
-    local t = lastText(ts, v)
-    lines[#lines + 1] = t and (t:sub(1, 1):upper() .. t:sub(2)) or "Never listed in the app's data"
+    local t = lastText(ns.LastListed(f.itemID, c, h))
+    lines[#lines + 1] = t and capFirst(t) or ("Never listed in the app's data" .. since())
   end
   return lines
 end
 
--- the card for an item with no prices in the last 60 days: why, and what else there is to know
-local function cardLines()
-  local id = f.itemID
+-- how sure the numbers are: sales seen at your house, nobody buying, or asking prices only
+local function sureParts(c)
+  local x = c and c.home
+  local ev = x and x.s and x.s[5]
+  local now = ns.PriceNow and ns.PriceNow(f.itemID, "home") or {}
+  if not ev and now.min then ev = now.proven and 1 or 0 end
+  if ev == 1 then return { ns.Tone("pos", "Proven") .. grey(": sales seen at " .. ns.HouseName("home")) } end
+  if ev == 2 then return { ns.Tone("neg", "Nobody bought it") .. grey(" at the prices listed") } end
+  if (x and (x.n or 0) > 0) or now.min then return { ns.Tone("caution", "Unproven") .. grey(": priced from what sellers ask") } end
+  return nil
+end
+
+local function topRows(c, facts)
+  local rows = { { cells = facts.cells } }
+  local w = c and c.w
+  if w and w.t and w.t ~= "" then
+    local tone = w.tone == "good" and "pos" or (w.tone == "bad" and "neg" or "neutral")
+    rows[#rows + 1] = { parts = { ns.Tone(tone, w.t) }, tip = function() return { "The deal", w.t } end }
+  end
+  for i, h in ipairs(HOUSES) do
+    rows[#rows + 1] = { parts = houseParts(h), keep = 2, house = i, tip = function() return houseTip(h) end }
+  end
+  local sure = sureParts(c)
+  if sure then
+    rows[#rows + 1] = { parts = sure, tip = function()
+      return { "How sure", "Proven: the app saw units bought (not cancelled) between its hourly snapshots.",
+        "Unproven: priced from what sellers ask; nobody may buy at that price." }
+    end }
+  end
+  return rows
+end
+
+-- an item with nothing to chart: why
+local function cardNote(facts)
   local out = {}
   local any = false
-  for _, h in ipairs(HOUSES) do
-    local ts, v = ns.LastListed(id, f.chart, h)
-    if ts then
-      any = true
-      out[#out + 1] = { colored(h, ns.HouseName(h)) .. ": " .. lastText(ts, v) }
-    end
-  end
-  if not any then
-    out[#out + 1] = { "Never listed at any auction house" .. (charts().since and (" since " .. day(charts().since)) or "") }
-  end
-  local info = ns.ItemInfo(id) or {}
-  local bind
-  if C_Item and C_Item.GetItemInfo then
-    local name, _, _, _, _, _, _, _, _, _, _, _, _, b = C_Item.GetItemInfo(id)
-    if name then bind = b end
-  end
-  if bind == 1 or bind == 4 or info.bop then
-    out[#out + 1] = { ns.Tone("caution", "Binds when picked up: can't be sold at the auction house") }
-  end
-  local vendor = ns.VendorPrice(id)
-  if vendor and vendor > 0 then out[#out + 1] = { "A merchant pays " .. ns.Money(vendor) }
-  elseif vendor == 0 then out[#out + 1] = { "Merchants won't buy it" } end
-  if info.vendor then out[#out + 1] = { string.format("Sold by %s for %s", info.vendor[1], ns.Money(info.vendor[2])) } end
-  if info.craft then
-    out[#out + 1] = { string.format("Crafted (%s%s): costs %s at today's prices", info.craft[1],
-      info.craft[2] and (" " .. info.craft[2]) or "", ns.Money(info.craft[3])) }
-  end
-  local drops = ns.DroppedBy(id)
-  if #drops > 0 then
-    local parts = { "Dropped by" }
-    for i = 1, min(3, #drops) do
-      local m = ns.Mob and ns.Mob(drops[i][1])
-      local pct = drops[i][2] * 100
-      parts[#parts + 1] = string.format("%s %s%%", m and m.name or ("creature " .. drops[i][1]),
-        pct >= 10 and string.format("%.0f", pct) or string.format("%.1f", pct))
-    end
-    out[#out + 1] = parts
-  end
-  if info.world then out[#out + 1] = { string.format("World drop from level %d creatures", info.world) } end
-  if #(info.boxes or {}) > 0 then
-    local parts = { "Found in" }
-    for _, b in ipairs(info.boxes) do parts[#parts + 1] = string.format("%s %.1f%%", ns.ItemName(b[1]), b[2] / 100) end
-    out[#out + 1] = parts
-  end
-  if #(info.quests or {}) > 0 then
-    local parts = { "Quest reward" }
-    for _, q in ipairs(info.quests) do parts[#parts + 1] = q end
-    out[#out + 1] = parts
-  end
+  for _, h in ipairs(HOUSES) do if ns.LastListed(f.itemID, f.chart, h) then any = true end end
+  if any then out[#out + 1] = "Not listed at any auction house in the last 60 days."
+  else out[#out + 1] = "Never listed at any auction house" .. since() .. "." end
+  if facts.bind == 1 then out[#out + 1] = ns.Tone("caution", "Binds when picked up: it can't be sold at the auction house.") end
   return out
 end
 
--- the chart (or the card)
+-------------------------------------------------------------------------------
+-- the sections: Listings, Where to sell, Sources (row lists: name left, number right, more on hover)
+-------------------------------------------------------------------------------
+local function findAtAH()
+  if f.itemID and ns.AtAH and ns.AtAH() and ns.SearchAH then ns.SearchAH(f.itemID) else ns.Print("Open an auction house to search for it.") end
+end
+
+local function bookRows()
+  local c = f.chart
+  local rows = {}
+  for _, h in ipairs(HOUSES) do
+    local x = c and c[h]
+    local levels = {}
+    if x and x.b and x.b ~= "" then levels = ns.DecodeBook(x.b) end
+    rows[#rows + 1] = { header = ns.HouseName(h), right = #levels > 0 and string.format("%d listed", x.u or 0) or "" }
+    if h == "home" and ns.ScanFor then
+      local live = ns.ScanFor(f.itemID, "home")
+      if live then
+        rows[#rows + 1] = { left = ns.Tone("pos", "Live scan"), right = ns.Money(live.min),
+          tip = { "Live scan", string.format("Checked at the auction house just now: cheapest %s, %d listed.", ns.Money(live.min), live.qty or 0) },
+          more = { { "Find at AH", findAtAH } } }
+      end
+    end
+    if #levels == 0 then
+      local t = lastText(ns.LastListed(f.itemID, c, h))
+      rows[#rows + 1] = { left = grey("Nothing listed"), right = "",
+        tip = { ns.HouseName(h), "Nothing listed in the app's newest snapshot.", t and capFirst(t) or ("Never listed in the app's data" .. since()) } }
+    else
+      local cum, cost = 0, 0
+      for i, l in ipairs(levels) do
+        if i > BOOK_ROWS then break end
+        cum, cost = cum + l[2], cost + l[1] * l[2]
+        rows[#rows + 1] = { left = ns.Money(l[1]), right = "x" .. l[2],
+          tip = { string.format("%d at %s each", l[2], ns.Money(l[1])),
+            string.format("Buying every unit up to here: %d for %s", cum, ns.Money(cost)),
+            "Snapshot " .. when(charts().listings_ts) },
+          more = { { "Find at AH", findAtAH } } }
+      end
+      if (x.n or 0) > #levels then
+        rows[#rows + 1] = { left = grey(string.format("+%d more prices", x.n - #levels)), right = "",
+          tip = { ns.HouseName(h), string.format("%d prices and %d units listed in all; the cheapest are above.", x.n, x.u or 0) } }
+      end
+    end
+  end
+  return rows
+end
+
+local function whereRows()
+  local c = f.chart
+  local w = c and c.w
+  local rows = {}
+  if w and w.h then
+    local hours = w.hours or 48
+    for _, row in ipairs({ { "home", w.h }, { "blackwater", w.b } }) do
+      local h, r = row[1], row[2]
+      if r and r[1] then
+        local tip = { ns.HouseName(h), string.format("Posting %d for %dh: list at %s", w.units or 1, hours, ns.Money(r[1])) }
+        if r[2] then tip[#tip + 1] = string.format("Sells within %dh: %d%%", hours, floor(r[2] * 100 + 0.5)) end
+        if r[3] then tip[#tip + 1] = "You'd get " .. ns.Money(r[3]) .. " after the house's cut" end
+        if r[4] then tip[#tip + 1] = string.format("Sold a day: %.1f", r[4]) end
+        tip[#tip + 1] = string.format("Sales seen: %d, listed now: %d", r[5] or 0, r[6] or 0)
+        rows[#rows + 1] = { left = colored(h, ns.HouseName(h)), right = ns.Money(r[1]), tip = tip,
+          badge = r[2] and ns.Tone(r[2] >= 0.5 and "pos" or "caution", string.format("%d%%", floor(r[2] * 100 + 0.5))) or nil }
+      end
+    end
+    if w.o then
+      rows[#rows + 1] = { left = colored("other", ns.HouseName("other")), right = ns.Money(w.o),
+        tip = { ns.HouseName("other"), "Market value " .. ns.Money(w.o) .. ". Blackwater's buyers are mostly the other faction." } }
+    end
+  end
+  -- the patterns this item shows (the Market's: with what to do and how often it worked), else the
+  -- chart's own pattern notes
+  local pats = {}
+  local r = f.row
+  for _, s in ipairs(r and r.signals or {}) do
+    if #pats >= 6 then break end
+    local tip = { s.text or "" }
+    local opp = ns.SignalOpportunity and ns.SignalOpportunity(s)
+    if opp then tip[#tip + 1] = opp end
+    local tr = s.type and ns.TrackText and ns.TrackText(s.type)
+    if tr then tip[#tip + 1] = tr end
+    pats[#pats + 1] = { left = ns.Tone(toneOf(s.tone), s.text or ""), right = "", tip = tip }
+  end
+  if #pats == 0 then
+    for _, sg in ipairs(c and c.sig or {}) do
+      pats[#pats + 1] = { left = ns.Tone(toneOf(sg.tone), sg.text or ""), right = "", tip = { sg.text or "" } }
+    end
+  end
+  if #pats > 0 then
+    rows[#rows + 1] = { header = "Patterns" }
+    for _, p in ipairs(pats) do rows[#rows + 1] = p end
+  end
+  return rows
+end
+
+local function sourceRows()
+  local id = f.itemID
+  local info = ns.ItemInfo(id) or {}
+  local rows = {}
+  if info.vendor then
+    rows[#rows + 1] = { icon = "vendor", left = info.vendor[1], right = ns.Money(info.vendor[2]),
+      tip = { info.vendor[1], "A merchant who sells it, for " .. ns.Money(info.vendor[2]) .. "." } }
+  end
+  if info.craft then
+    rows[#rows + 1] = { icon = "craft", left = info.craft[1] .. (info.craft[2] and (" " .. info.craft[2]) or ""),
+      right = ns.Money(info.craft[3]),
+      tip = { "Crafted", string.format("%s%s: the materials cost %s at today's prices.", info.craft[1],
+        info.craft[2] and (" (skill " .. info.craft[2] .. ")") or "", ns.Money(info.craft[3])) } }
+  end
+  local drops = ns.DroppedBy(id)
+  for i = 1, min(8, #drops) do
+    local npc, pct = drops[i][1], drops[i][2] * 100
+    local m = ns.Mob and ns.Mob(npc)
+    local name = m and m.name or ("creature " .. npc)
+    local tip = { name }
+    if m and ns.MobLevelText then tip[#tip + 1] = "Level " .. ns.MobLevelText(m) .. (m.zone and (", " .. m.zone) or "") end
+    tip[#tip + 1] = string.format("Drops it in %.1f%% of kills.", pct)
+    tip.actions = { click = "open the creature" }
+    rows[#rows + 1] = { icon = "farm", left = name, right = pct >= 10 and string.format("%.0f%%", pct) or string.format("%.1f%%", pct),
+      tip = tip, opens = true, onClick = function()
+        if ns.ShowCreature then f:Hide() ns.ShowCreature(npc) end
+      end }
+  end
+  if info.world then
+    rows[#rows + 1] = { icon = "farm", left = "World drop", right = "level " .. info.world .. "+",
+      tip = { "World drop", string.format("Any creature from level %d up can drop it, rarely.", info.world) } }
+  end
+  for _, b in ipairs(info.boxes or {}) do
+    local name = ns.ItemName(b[1])
+    rows[#rows + 1] = { icon = "buy", left = name, right = string.format("%.1f%%", b[2] / 100), chartItem = b[1],
+      tip = { name, string.format("Found in it %.1f%% of the time.", b[2] / 100), actions = { click = "its item view" } },
+      opens = true, onClick = function() ns.OpenChart(ns.ChartKey(b[1])) end }
+  end
+  for _, q in ipairs(info.quests or {}) do
+    rows[#rows + 1] = { icon = "quest", left = q, right = "", tip = { q, "A quest that gives it as a reward." } }
+  end
+  return rows
+end
+
+local SECTIONS = {
+  { key = "book", label = "Listings", rows = bookRows, empty = "Nothing listed.",
+    tip = function() return { "Listings", "What each auction house had listed at the app's newest snapshot ("
+      .. when(charts().listings_ts) .. "): the price, and the units at it. Cheapest first." } end },
+  { key = "where", label = "Where to sell", rows = whereRows, empty = "No price to sell at yet.",
+    tip = function() return { "Where to sell", "Posting at your faction's house or at Blackwater: the price to list at, "
+      .. "how much sells in time (the tag), and what you'd get. Then the patterns this item shows." } end },
+  { key = "src", label = "Sources", rows = sourceRows, empty = "Nothing in the app's data says where it comes from.",
+    tip = function() return { "Sources", "Where it comes from: merchants, crafting, creatures (the chance a kill), "
+      .. "world drops, containers and quests." } end },
+}
+
+-------------------------------------------------------------------------------
+-- the chart (or, with nothing to chart, why)
+-------------------------------------------------------------------------------
 local function draw()
   local c = f.chart
   clear(f.canvas)
@@ -711,22 +1035,12 @@ local function draw()
   local key = f.tfKey
   local t = key and TF[key]
   if not t then
-    -- nothing in 60 days (or never listed): the card
-    local lines = cardLines()
-    local room = max(1, floor((H - 16) / 16))
-    for i, parts in ipairs(lines) do
+    for i, text in ipairs(f.note or {}) do
       local fs = f.cardLines[i]
-      if fs and i <= room then
+      if fs then
         fs:Show()
         fs:SetWidth(W - 20)
-        if #parts == 1 then fs:SetText(parts[1]) else
-          local n = #parts
-          fs:SetText(parts[1] .. ": " .. table.concat(parts, ", ", 2, n))
-          while n > 2 and ns.StringWidth(fs) > W - 20 do
-            n = n - 1
-            fs:SetText(parts[1] .. ": " .. table.concat(parts, ", ", 2, n))
-          end
-        end
+        fit(fs, { text }, W - 20)
       end
     end
     return
@@ -843,48 +1157,6 @@ local function draw()
     ns.HouseName("home"), floor(vmax + 0.5)) or (listedVol and "nothing listed" or "no sales seen")))
 end
 
-local function bookText(c, rows)
-  local h = ns.db.settings.chartBook or "home"
-  local x = c and c[h]
-  local label = ns.HouseName(h)
-  if not x or not x.b or x.b == "" then
-    local ts, v = ns.LastListed(f.itemID, c, h)
-    return string.format("%s: nothing listed%s", label, ts and ("\n" .. ns.Tone("neutral", lastText(ts, v))) or "")
-  end
-  local lines = { string.format("Listed now at %s:", label), ns.Tone("neutral", "price x units (so far: cost)") }
-  local cum, cost = 0, 0
-  for i, l in ipairs(ns.DecodeBook(x.b)) do
-    if i > rows then break end
-    cum, cost = cum + l[2], cost + l[1] * l[2]
-    lines[#lines + 1] = string.format("%s x%d %s", ns.Money(l[1]), l[2], ns.Tone("neutral", string.format("(%d: %s)", cum, ns.Money(cost))))
-  end
-  if (x.n or 0) > rows then lines[#lines + 1] = string.format("|cffaaaaaa+%d more prices, %d units in all|r", x.n - rows, x.u or 0) end
-  lines[#lines + 1] = string.format("|cffaaaaaasnapshot %s|r", when(charts().listings_ts))
-  if h == "home" and ns.ScanFor then
-    local live = ns.ScanFor(f.itemID, "home")
-    if live then lines[#lines + 1] = ns.Tone("pos", string.format("live scan: %s, %d listed", ns.Money(live.min), live.qty)) end
-  end
-  return table.concat(lines, "\n")
-end
-
--- "where to sell" as a small table: one line per house
-function ns.WhereText(w, labels)
-  if not w or not w.h then return "" end
-  local lines = { string.format("|cffaaaaaaPosting %d at each house for %dh:  list at  -  sells  -  expect  -  sold a day  -  sales seen  -  listed now|r",
-    w.units or 1, w.hours or 48) }
-  for _, row in ipairs({ { "home", w.h }, { "blackwater", w.b } }) do
-    local r = row[2]
-    if r then
-      lines[#lines + 1] = string.format("%s:  %s  -  %s  -  %s  -  %s  -  %s  -  %s", labels[row[1]] or row[1],
-        r[1] and ns.Money(r[1]) or "no price", r[2] and string.format("%d%%", floor(r[2] * 100 + 0.5)) or "-",
-        r[3] and ns.Money(r[3]) or "-", r[4] and string.format("%.1f", r[4]) or "-", tostring(r[5] or 0), tostring(r[6] or 0))
-    end
-  end
-  if w.o then lines[#lines + 1] = string.format("|cffaaaaaa%s: market value %s (Blackwater's buyers are mostly the other faction).|r",
-    labels.other or "Other faction", ns.Money(w.o)) end
-  return table.concat(lines, "\n")
-end
-
 -- the auction houses by name, the same everywhere in the addon ("Horde AH", "Alliance AH", "Blackwater")
 local function houseLabel(h) return ns.HouseName(h) end
 
@@ -894,27 +1166,6 @@ local function statText(h, c, label)
   return string.format("%s: value %s, cheapest %s, %d listed%s, %s", colored(h, label),
     s[1] and s[1] > 0 and ns.Money(s[1]) or "-", s[2] and s[2] > 0 and ns.Money(s[2]) or "-", c.u or 0,
     (s[3] or 0) > 0 and string.format(", %g sold a day, paid %s", s[3], s[4] and s[4] > 0 and ns.Money(s[4]) or "-") or "", ev)
-end
-
--- the patterns this item shows (the Market's row: with what to do and how often it worked), else
--- the chart's own pattern notes
-local function patternLines(c)
-  local out = {}
-  local r = f.row
-  for _, s in ipairs(r and r.signals or {}) do
-    if #out >= 6 then break end
-    out[#out + 1] = ns.Tone(s.tone == "buy" and "pos" or (s.tone == "sell" and "caution" or "neutral"), s.text or "")
-    local opp = ns.SignalOpportunity and ns.SignalOpportunity(s)
-    if opp then out[#out + 1] = "    " .. opp end
-    local tr = s.type and ns.TrackText and ns.TrackText(s.type)
-    if tr then out[#out + 1] = "    " .. ns.Tone("neutral", tr) end
-  end
-  if #out == 0 then
-    for _, sg in ipairs(c and c.sig or {}) do
-      out[#out + 1] = ns.Tone(sg.tone == "buy" and "pos" or (sg.tone == "sell" and "caution" or "neutral"), sg.text or "")
-    end
-  end
-  return out
 end
 
 -- "More numbers": indicators, the usual price, time of day, each house's numbers
@@ -951,40 +1202,80 @@ end
 
 -- the alert editor covers the bottom of the window while it's open
 local function showBottom(on)
-  for _, w in ipairs({ f.stats, f.where, f.verdict, f.when }) do w:SetShown(on) end
-end
-
--- what fits under the chart at this height: lines of patterns
-local function statLines()
-  return max(2, min(6, floor((f:GetHeight() - MIN_H) / 30) + 3))
+  if not on then ns.CloseDetails(f.sections) end
+  f.sections:SetShown(on)
+  f.when:SetShown(on)
 end
 
 local update
 
--- lays the window out for its size (resizable, and fullscreen)
-local function layout()
+-- lays the window out for its size (resizable, and fullscreen) and the height of the lines beside
+-- the portrait
+local function layout(topH)
   local W, H = f:GetWidth(), f:GetHeight()
-  -- the toolbar: houses on the left, the timeframes on the right (on a row of their own when narrow)
-  local housesW = ns.StringWidth(f.housesLabel) + 8
-  for _, b in ipairs(f.houseButtons) do housesW = housesW + b:GetWidth() + 4 end
-  local tfW = f.tf:FitWidth(W - 24)
-  local top = -98
-  f.tf:ClearAllPoints()
-  if housesW + tfW + 24 > W - 24 then
-    f.tf:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -100)
-    top = -124
-  else
-    f.tf:SetPoint("TOPLEFT", f, "TOPLEFT", W - 12 - tfW, -76)
+  topH = topH or f.topH or PORTRAIT
+  f.topH = topH
+  local card = f.itemID ~= nil and not f.tfKey
+  local y = TOP_Y + topH + 8
+  -- the toolbar: houses on the left, the timeframes on the right (on a row of their own when narrow);
+  -- under the chart: the lines, the volume, more numbers. An item with nothing to chart has neither.
+  for _, w in ipairs(f.chartOnly) do w:SetShown(not card) end
+  local chartTop = y
+  if not card then
+    f.housesLabel:ClearAllPoints()
+    f.housesLabel:SetPoint("LEFT", f, "TOPLEFT", 12, -(y + 11))
+    local housesW = ns.StringWidth(f.housesLabel) + 8
+    for _, b in ipairs(f.houseButtons) do housesW = housesW + b:GetWidth() + 4 end
+    local tfW = f.tf:FitWidth(W - 24)
+    f.tf:ClearAllPoints()
+    if housesW + tfW + 24 > W - 24 then
+      f.tf:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -(y + 26))
+      chartTop = y + 50
+    else
+      f.tf:SetPoint("TOPLEFT", f, "TOPLEFT", W - 12 - tfW, -y)
+      chartTop = y + 24
+    end
   end
-  -- the bottom: when (1 line), the verdict (2), where to sell (4), the patterns (2-6), the lines row
-  local rows = statLines()
-  f.stats:SetMaxLines(rows)
-  local bottom = 8 + 14 + 4 + 2 * 14 + 6 + 4 * 15 + 8 + rows * 15 + 46
+  -- the sections, at the bottom: side by side, or one at a time (picked above them) when narrow
+  local avail = H - chartTop - WHEN_H
+  local noteH = 16 * #(f.note or {}) + 12
+  local secH
+  if card then secH = max(SECTION_MIN, avail - noteH - 8)
+  else secH = max(SECTION_MIN, min(floor(avail * 0.36), 22 + 12 * 24)) end
+  f.sections:ClearAllPoints()
+  f.sections:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, WHEN_H)
+  f.sections:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, WHEN_H)
+  f.sections:SetHeight(secH)
+  local colW = floor((W - 24 - 16) / 3)
+  local side = colW - 22 >= SECTION_W
+  f.secChoice:SetShown(not side)
+  if not side then f.secChoice:FitWidth(W - 24) end
+  local pick = ns.db.settings.chartSection or "book"
+  for i, s in ipairs(f.secs) do
+    local x = side and (i - 1) * (colW + 8) or 0
+    local w = side and colW or (W - 24)
+    s.label:SetShown(side)
+    s.label:ClearAllPoints()
+    s.label:SetPoint("TOPLEFT", f.sections, "TOPLEFT", x + 4, -4)
+    s.label:SetWidth(w - 26)
+    s.list:SetShown(side or s.key == pick)
+    s.list:ClearAllPoints()
+    s.list:SetPoint("TOPLEFT", f.sections, "TOPLEFT", x, -24)
+    s.list:SetPoint("BOTTOMRIGHT", f.sections, "BOTTOMLEFT", x + w - 22, 0)
+  end
+  local short = W < 760
+  for _, b in ipairs(f.editor.kind.buttons) do
+    f.editor.kind:SetLabel(b.value, short and SHORT_KINDS[b.value] or f.editor.longKinds[b.value] or b.value)
+  end
+  f.editor.kind:FitWidth(W - 48)
+  -- the chart in between
   f.canvas:ClearAllPoints()
-  f.canvas:SetPoint("TOPLEFT", f, "TOPLEFT", 12, top)
-  f.canvas:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -232, bottom)
-  f.bookRows = max(2, min(BOOK_ROWS, floor((H + top - bottom - 28 - 48) / 15)))
-  for i, fs in ipairs(f.hdr) do fs:SetWidth(W - 24 - (i == 1 and 0 or 0)) end
+  f.canvas:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -chartTop)
+  if card then
+    f.canvas:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", -12, -(chartTop + noteH))
+  else
+    f.canvas:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, WHEN_H + secH + 6 + 46)
+  end
 end
 
 update = function()
@@ -996,33 +1287,31 @@ update = function()
     local col = COLORS[h]
     b.swatch:SetColorTexture(col[1], col[2], col[3], 1)
   end
-  layout()
   local key, auto = pickedTF()
   f.tfKey, f.tfAuto = key, auto
+  local facts = itemFacts(f.itemID)
+  f.facts = facts
+  f.note = nil
+  if not key then f.note = cardNote(facts) end
+  local rows = topRows(c, facts)
+  local topH = f.top:Set(f.itemID, facts.icon, facts.rgb, rows, f:GetWidth())
+  f.hdr = {}
+  for _, r in ipairs(rows) do if r.house then f.hdr[r.house] = r.fs end end
+  layout(topH)
   f.tf:Update()
   for _, b in ipairs(f.tf.buttons) do
     if b.value ~= "auto" and not ns.ChartHas(c, b.value) then ns.SetButtonColor(b, 0.32, 0.32, 0.32) end
   end
-  for _, b in ipairs(f.bookChoice.buttons) do f.bookChoice:SetLabel(b.value, houseLabel(b.value)) end
-  f.bookChoice:Update()
   f.vol:Update()
   for _, b in ipairs(f.lineButtons) do b:Update() end
   local watched = f.key and ns.Watched and ns.Watched(f.key)
   f.watch:SetAction(watched and "watch" or "watchOff")
   f.watch:SetPressed(watched)
-  for i, h in ipairs(HOUSES) do fit(f.hdr[i], houseParts(h), f:GetWidth() - 24, 2) end
   draw()
-  local stats = patternLines(c)
-  if #stats == 0 and c then
-    for _, h in ipairs(HOUSES) do if c[h] and (c[h].n or 0) > 0 then stats[#stats + 1] = statText(h, c[h], houseLabel(h)) end end
-  end
-  while #stats > statLines() do table.remove(stats) end
-  f.stats:SetText(table.concat(stats, "\n"))
-  local w = c and c.w
-  local tone = w and w.tone
-  f.verdict:SetText(w and ns.Tone(tone == "good" and "pos" or tone == "bad" and "neg" or "neutral", w.t) or "")
-  f.where:SetText(ns.WhereText(w, setmetatable({}, { __index = function(_, k) return houseLabel(k) end })))
-  f.book:SetText(bookText(c, f.bookRows or BOOK_ROWS))
+  f.secChoice:Update()
+  for _, s in ipairs(f.secs) do s.list:Set(s.spec.rows(), s.spec.empty) end
+  local d = f.sections.details
+  if d and d:IsShown() then d:Layout(ns.PageWidth(f.sections)) end
   local r = (ns.Data() or {}).range
   f.when:SetText(r and r.from and string.format("History %s - %s from the auction house API (hourly snapshots)%s", when(r.from), when(r.to),
     (time() - (r.newest or r.to or 0)) > 2 * 3600 and ("  " .. ns.Tone("caution", "not live")) or "") or "")
@@ -1055,7 +1344,7 @@ local function setFull(on)
     if f.grip then f.grip:Show() end
   end
   f.full:SetAction(on and "window" or "fullscreen")
-  if f:IsShown() then update() else layout() end
+  if f:IsShown() and f.itemID then update() else layout() end
 end
 function ns.ChartFullscreen(on)
   if not f then return end
@@ -1094,19 +1383,19 @@ local function hoverCandle(self)
 end
 
 local function build()
-  f = ns.Panel("WoWGoldFinderChart", UIParent, 820, 600, "Price chart")
+  f = ns.Panel("WoWGoldFinderChart", UIParent, 820, 600)
   f.defaultW, f.defaultH = 820, 600
   f:SetPoint("CENTER", 80, 40)
   f:SetFrameStrata("DIALOG")
   ns.Movable(f, "chart")
   ns.CloseButton(f)
   table.insert(UISpecialFrames, "WoWGoldFinderChart")
-  -- header: the item's name; Find at AH, watch, alert, fullscreen on the right
+  -- the actions on the right: Find at AH, watch, alert, fullscreen
   f.full = ns.IconButton(f, "fullscreen", function()
     return f.fullscreen and { "Back to the window", "The item view goes back to the size and place it had." }
       or { "Fullscreen", "The item view fills the screen. Click again to go back." }
   end, function() setFull(not f.fullscreen) end, 22)
-  f.full:SetPoint("TOPRIGHT", -34, -6)
+  f.full:SetPoint("TOPRIGHT", -34, -7)
   f.alert = ns.IconButton(f, "alert", { "Price alert", "Get told when this item gets cheap, dear, scarce or shows a buy pattern. "
     .. "The app checks every hour; you see it here and at login." }, function()
     if f.itemID then
@@ -1123,35 +1412,18 @@ local function build()
     if f.key and ns.ToggleWatch then ns.ToggleWatch(f.key) update() end
   end, 22)
   f.watch:SetPoint("RIGHT", f.alert, "LEFT", -4, 0)
-  f.find = ns.Button(f, "Find at AH", nil, function()
-    if f.itemID and ns.AtAH and ns.AtAH() and ns.SearchAH then ns.SearchAH(f.itemID) else ns.Print("Open an auction house to search for it.") end
-  end, { tip = { "Find at AH", "Searches the auction house for this item (when one is open)." } })
+  f.find = ns.Button(f, "Find at AH", nil, findAtAH, { tip = { "Find at AH", "Searches the auction house for this item (when one is open)." } })
   f.find:SetPoint("RIGHT", f.watch, "LEFT", -8, 0)
-  ns.OneLine(f.title)
-  f.title:SetPoint("RIGHT", f.find, "LEFT", -8, 0)
-  -- the three auction houses, a line each (hover: the rest of its numbers)
-  f.hdr = {}
-  for i, h in ipairs(HOUSES) do
-    local fs = ns.OneLine(ns.Text(f, "GameFontHighlightSmall"))
-    fs:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -34 - (i - 1) * 14)
-    f.hdr[i] = fs
-    local hover = CreateFrame("Frame", nil, f)
-    hover:SetPoint("TOPLEFT", fs, "TOPLEFT", 0, 0)
-    hover:SetPoint("BOTTOMRIGHT", fs, "BOTTOMRIGHT", 0, 0)
-    hover:EnableMouse(true)
-    hover:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-      for j, l in ipairs(houseTip(h)) do
-        if j == 1 then GameTooltip:SetText(l, 1, 0.82, 0) else GameTooltip:AddLine(l, 1, 1, 1, true) end
-      end
-      GameTooltip:Show()
-    end)
-    hover:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  end
+  -- the arrow back and the title; the portrait and its lines
+  f.top = detailTop(f, f.find, function() f:Hide() end)
+  f.title = f.top.title
+  f.back = f.top.back
+  f.portrait = f.top.portrait
   -- the toolbar: which auction houses (yours as candles, the others as lines) and the timeframe
+  f.chartOnly = {}
   f.housesLabel = ns.Text(f, "GameFontNormal")
   f.housesLabel:SetText("Auction house:")
-  f.housesLabel:SetPoint("LEFT", f, "TOPLEFT", 12, -87)
+  f.chartOnly[#f.chartOnly + 1] = f.housesLabel
   f.houseButtons = {}
   local prev = f.housesLabel
   for i, h in ipairs(HOUSES) do
@@ -1169,6 +1441,7 @@ local function build()
     b:SetPoint("LEFT", prev, "RIGHT", i == 1 and 8 or 4, 0)
     prev = b
     f.houseButtons[i] = b
+    f.chartOnly[#f.chartOnly + 1] = b
   end
   local options = { { value = "auto", label = "Auto" } }
   for _, t in ipairs(TIMEFRAMES) do options[#options + 1] = { value = t.key, label = t.key } end
@@ -1177,6 +1450,7 @@ local function build()
     ns.db.settings.chartTF = v ~= "auto" and v or nil
     update()
   end)
+  f.chartOnly[#f.chartOnly + 1] = f.tf
   for _, b in ipairs(f.tf.buttons) do
     b:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -1190,8 +1464,8 @@ local function build()
         if ns.ChartHas(f.chart, t.key) then
           GameTooltip:AddLine(string.format("%d candles, the last %s.", t.n, t.span), 1, 1, 1, true)
         else
-          local ts, v = ns.LastListed(f.itemID, f.chart, "home")
-          GameTooltip:AddLine(string.format("Not listed in the last %s%s.", t.span, ts and ("; " .. lastText(ts, v)) or ""), 1, 1, 1, true)
+          local lt = lastText(ns.LastListed(f.itemID, f.chart, "home"))
+          GameTooltip:AddLine(string.format("Not listed in the last %s%s.", t.span, lt and ("; " .. lt) or ""), 1, 1, 1, true)
         end
       end
       GameTooltip:Show()
@@ -1206,8 +1480,8 @@ local function build()
   f.empty:SetPoint("TOPLEFT", 10, -10)
   f.empty:SetPoint("TOPRIGHT", -10, -10)
   f.cardLines = {}
-  for i = 1, 10 do
-    local fs = ns.OneLine(ns.Text(f.canvas, i == 1 and "GameFontHighlight" or "GameFontHighlightSmall"))
+  for i = 1, 3 do
+    local fs = ns.OneLine(ns.Text(f.canvas, "GameFontHighlight"))
     fs:SetPoint("TOPLEFT", 10, -8 - (i - 1) * 16)
     fs:Hide()
     f.cardLines[i] = fs
@@ -1225,17 +1499,6 @@ local function build()
   f.canvas:EnableMouse(true)
   f.canvas:SetScript("OnLeave", function() GameTooltip:Hide() f.canvas.hoverIdx = nil end)
   f.canvas:SetScript("OnUpdate", hoverCandle)
-  -- listings, by auction house name
-  f.bookChoice = ns.Choice(f, nil, {
-    { value = "home", label = ns.HouseName("home") }, { value = "other", label = ns.HouseName("other") },
-    { value = "blackwater", label = "Blackwater" },
-  }, function() return ns.db.settings.chartBook or "home" end, function(v) ns.db.settings.chartBook = v update() end)
-  f.bookChoice:FitWidth(214)
-  f.bookChoice:SetPoint("TOPLEFT", f.canvas, "TOPRIGHT", 8, 0)
-  f.book = ns.Text(f, "GameFontHighlightSmall")
-  f.book:SetPoint("TOPLEFT", f.canvas, "TOPRIGHT", 14, -28)
-  f.book:SetWidth(206)
-  f.book:SetSpacing(2)
   -- under the chart: the lines (each toggle is its own legend), the volume bars, more numbers
   f.lineButtons = {}
   local prevLine
@@ -1255,31 +1518,38 @@ local function build()
     if prevLine then b:SetPoint("LEFT", prevLine, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", f.canvas, "BOTTOMLEFT", 0, -18) end
     prevLine = b
     f.lineButtons[i] = b
+    f.chartOnly[#f.chartOnly + 1] = b
   end
   f.vol = ns.Choice(f, "Volume:", {
     { value = "sold", label = "Sold", tip = "Units sold in each candle (sales the app saw)." },
     { value = "listed", label = "Listed", tip = "Units listed on average in each candle." },
   }, function() return ns.db.settings.chartVol or "sold" end, function(v) ns.db.settings.chartVol = v update() end)
   f.vol:SetPoint("LEFT", prevLine, "RIGHT", 16, 0)
+  f.chartOnly[#f.chartOnly + 1] = f.vol
   f.more = ns.Button(f, "More numbers", nil, nil, { kind = "ghost", tip = function() return ns.ChartMoreLines() end })
   f.more:SetPoint("TOP", prevLine, "TOP", 0, 0)
   f.more:SetPoint("RIGHT", f, "RIGHT", -12, 0)
-  -- under that: the patterns; at the bottom, from the bottom up: where the dates are from, the
-  -- verdict (two lines at most) and where to sell (a line per house)
-  f.stats = ns.Wrap(ns.Text(f, "GameFontHighlightSmall"), 6)
-  f.stats:SetPoint("TOPLEFT", f.canvas, "BOTTOMLEFT", 0, -46)
-  f.stats:SetPoint("TOPRIGHT", f.canvas, "BOTTOMRIGHT", 220, -46)
-  f.stats:SetSpacing(2)
+  f.chartOnly[#f.chartOnly + 1] = f.more
+  -- the sections: a label (hover: what it is) and a row list each; one at a time when narrow
+  f.sections = CreateFrame("Frame", nil, f)
+  f.secs = {}
+  local secOptions = {}
+  for i, spec in ipairs(SECTIONS) do
+    local s = { key = spec.key, spec = spec }
+    s.label = ns.OneLine(ns.Text(f.sections, "GameFontNormal"))
+    s.label:SetText(spec.label)
+    ns.HoverTip(s.label, spec.tip)
+    s.list = ns.List(f.sections, 24)
+    f.secs[i] = s
+    secOptions[i] = { value = spec.key, label = spec.label, tip = spec.tip()[2] }
+  end
+  f.secChoice = ns.Choice(f.sections, nil, secOptions, function() return ns.db.settings.chartSection or "book" end,
+    function(v) ns.db.settings.chartSection = v ~= "book" and v or nil update() end)
+  f.secChoice:SetPoint("TOPLEFT", f.sections, "TOPLEFT", 0, 0)
+  -- at the bottom: where the dates are from
   f.when = ns.OneLine(ns.Text(f, "GameFontDisableSmall"))
   f.when:SetPoint("BOTTOMLEFT", 12, 8)
   f.when:SetPoint("BOTTOMRIGHT", -24, 8)
-  f.verdict = ns.Wrap(ns.Text(f, "GameFontHighlight"), 2)
-  f.verdict:SetPoint("BOTTOMLEFT", f.when, "TOPLEFT", 0, 4)
-  f.verdict:SetPoint("BOTTOMRIGHT", f.when, "TOPRIGHT", 12, 4)
-  f.where = ns.Wrap(ns.Text(f, "GameFontHighlightSmall"), 4)
-  f.where:SetPoint("BOTTOMLEFT", f.verdict, "TOPLEFT", 0, 6)
-  f.where:SetPoint("BOTTOMRIGHT", f.verdict, "TOPRIGHT", 0, 6)
-  f.where:SetSpacing(2)
   -- the alert editor opens here, over the bottom of the window (M9)
   f.editor = ns.AlertEditor(f, function()
     if not f.itemID then return nil end
@@ -1287,15 +1557,24 @@ local function build()
   end, function() showBottom(true) end)
   f.editor:SetPoint("BOTTOMLEFT", 8, 8)
   f.editor:SetPoint("BOTTOMRIGHT", -24, 8)
+  -- in a narrow window: shorter names for the kinds of alert, and the hint cut to fit
+  f.editor.longKinds = {}
+  for _, b in ipairs(f.editor.kind.buttons) do f.editor.longKinds[b.value] = b:GetText() end
+  local sync = f.editor.Sync
+  function f.editor:Sync()
+    sync(self)
+    local w = self.help:GetWidth()
+    if w and w > 0 then fit(self.help, { self.help:GetText() or "" }, w) end
+  end
   -- drag the corner to resize (remembered); fullscreen and back
   ns.Resizable(f, "chart", MIN_W, MIN_H, max(MIN_W, UIParent:GetWidth() or MIN_W), max(MIN_H, UIParent:GetHeight() or MIN_H))
-  f.Layout = function() layout() if f:IsShown() and f.itemID then update() end end
+  f.Layout = function() if f:IsShown() and f.itemID then update() else layout() end end
   if ns.db.settings.chartFull then setFull(true) else layout() end
   f:Hide()
 end
 
--- open the chart window (the addon's item view) for an item key ("2589" or a gear variant
--- "15305:b12736"); opts.house = the auction house it was opened from, opts.row = its Market row
+-- open the item view for an item key ("2589" or a gear variant "15305:b12736"); opts.house = the
+-- auction house it was opened from, opts.row = its Market row
 function ns.OpenChart(key, name, opts)
   if not f then build() end
   opts = opts or {}
@@ -1310,6 +1589,7 @@ function ns.OpenChart(key, name, opts)
   f.chart = ns.ChartEntry(key)
   f.title:SetText(f.name)
   f.editor:Hide()
+  ns.CloseDetails(f.sections)
   showBottom(true)
   f:Show()
   update()
@@ -1334,6 +1614,10 @@ end
 local function refit() if f and f.fullscreen then setFull(true) end end
 ns.On("DISPLAY_SIZE_CHANGED", refit)
 ns.On("UI_SCALE_CHANGED", refit)
+-- the game loaded the open item's data (its quality, type, binding): redraw the lines
+ns.On("GET_ITEM_INFO_RECEIVED", function(id)
+  if f and f:IsShown() and id == f.itemID then update() end
+end)
 
 ns.On("WGF_READY", function()
   if hooksecurefunc and HandleModifiedItemClick then
