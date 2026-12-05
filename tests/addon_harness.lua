@@ -544,7 +544,21 @@ step("crafting tab", function()
   if #now == 0 then error("nothing craftable at the app's skill") end
   for _, e in ipairs(now) do if e.away > 0 then error("'now' shows a recipe above your skill") end end
   local hi = ns.CraftRows("now", {}, { [now[1].task.prof] = 1 }, true)
-  for _, e in ipairs(hi) do if e.task.prof == now[1].task.prof then error("live skill 1 should hide that profession's recipes") end end
+  for _, e in ipairs(hi) do
+    if e.task.prof == now[1].task.prof and e.task.known ~= true then error("live skill 1 should hide that profession's recipes you don't know") end
+  end
+  -- a recipe you know is craftable now whatever skill the data says (as in the app): never "Coming up"
+  local kt = now[1].task
+  local keepKnown = kt.known
+  kt.known = true
+  local function has(rows) for _, e in ipairs(rows) do if e.task == kt then return e end end end
+  local e1 = has(ns.CraftRows("now", {}, { [kt.prof] = 1 }, true))
+  if not e1 or e1.away ~= 0 then error("a known recipe above your live skill should be under Craft now") end
+  if has(ns.CraftRows("soon", {}, { [kt.prof] = 1 }, true)) then error("a known recipe should never be Coming up") end
+  if kt.yellow and kt.grey and ns.RecipeColor(kt, 1) ~= "orange" then error("a known recipe under its skill: " .. tostring(ns.RecipeColor(kt, 1))) end
+  kt.known = nil
+  if has(ns.CraftRows("now", {}, { [kt.prof] = 1 }, true)) then error("a recipe not known above your skill under Craft now") end
+  kt.known = keepKnown
   -- the app's details: output, return, raw value, gatherable materials; the meta line
   local c1 = d.crafting[1]
   if not (c1.out and c1.reagents[1][5] ~= nil and c1.raw ~= nil) then error("crafting details missing (out, raw, gatherable)") end

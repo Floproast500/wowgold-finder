@@ -794,7 +794,8 @@ class App:
     def run_crafting_soon(self, p):
         """Crafts that unlock in your next addon.CRAFT_LOOKAHEAD skill points: the in-game Crafting
         tab's "Coming up", for the app. Same rows as the Crafting list, each with the skill you have
-        (`have`) and the points to go (`away`)."""
+        (`have`) and the points to go (`away`). A recipe you know is craftable now, whatever skill
+        the data says it needs: never "coming up"."""
         rows, meta = self.run_crafting(addon.lookahead(p))
         have = {x["id"]: x["skill"] for x in p["professions"]}
         ids = {x["name"]: x["id"] for x in self.professions_by_id().values()}
@@ -802,7 +803,7 @@ class App:
         for r in rows:
             skill = have.get(ids.get(r.get("profession")))
             need = r.get("required_skill") or 1
-            if skill is None or need <= skill:
+            if skill is None or need <= skill or r.get("known"):
                 continue  # craftable now: the main list has it
             out.append(dict(r, have=skill, away=need - skill))
         out.sort(key=lambda r: (r["away"], -(r.get("total_profit") or 0)))

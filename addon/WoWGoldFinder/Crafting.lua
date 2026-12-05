@@ -21,9 +21,10 @@ function ns.CraftSkill(r, byId, byName)
 end
 
 -- the skill-up colour of a recipe at this skill (Classic rules): orange below yellow, yellow up
--- to halfway to grey, then green, grey from the grey level on
+-- to halfway to grey, then green, grey from the grey level on (a recipe you know is craftable
+-- whatever skill the data says it needs)
 function ns.RecipeColor(r, skill)
-  if not skill or skill < (r.skill or 1) or not r.yellow or not r.grey then return nil end
+  if not skill or (skill < (r.skill or 1) and r.known ~= true) or not r.yellow or not r.grey then return nil end
   if skill < r.yellow then return "orange" end
   if skill >= r.grey then return "grey" end
   if skill < math.floor((r.yellow + r.grey) / 2) then return "yellow" end
@@ -116,7 +117,8 @@ function ns.CraftAdjust(r)
 end
 
 -- crafting rows for these skills. show: "now" (you can craft them) or "soon" (unlock within the
--- next points). Leaves out what your filters leave out, and ones that don't match q.
+-- next points; a recipe you know is always "now", as in the app). Leaves out what your filters
+-- leave out, and ones that don't match q.
 -- -> {{task, skill, away (points to go), color}}, and what the filters left out:
 -- {known = recipes you don't know, under = crafts under your minimums, best = the best of those}
 function ns.CraftRows(show, byId, byName, unproven, q)
@@ -128,6 +130,7 @@ function ns.CraftRows(show, byId, byName, unproven, q)
     local skill = ns.CraftSkill(r, byId, byName)
     if skill and (unproven or r.verified) and ns.CraftMatches(r, q) then
       local away = (r.skill or 1) - skill
+      if r.known == true and away > 0 then away = 0 end
       if (show == "now" and away <= 0) or (show == "soon" and away > 0) then
         if f.known and r.known == false then
           left.known = left.known + 1
