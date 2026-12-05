@@ -782,7 +782,8 @@ function ns.OpenDetails(list, it, row)
   for _, l in ipairs(body) do lines[#lines + 1] = l end
   if #lines == 0 then lines[1] = "Nothing more to show." end
   d.text:SetText(table.concat(lines, "\n"))
-  -- the actions: the click's own (primary), post to party, the right-click's, more, the price chart
+  -- the actions: the click's own (primary), Buy or Post (AuctionHouse.lua), post to party, the
+  -- right-click's, more, the price chart
   local acts = {}
   local label = it.action or (actions.click and actionLabel(actions.click))
   if it.onClick and label then
@@ -791,6 +792,9 @@ function ns.OpenDetails(list, it, row)
       d:Close()
     end }
   end
+  local tasks = ns.main and (page == ns.main.pages.quests or page == ns.main.pages.deals)  -- (a task's next buy)
+  local trade = ns.TradeFor and ns.TradeFor(it, tasks)
+  if trade then acts[#acts + 1] = { trade.kind == "post" and "Post" or "Buy", trade = trade } end
   if it.share and ns.ShareQuest then acts[#acts + 1] = { "Post to party chat", function() ns.ShareQuest(it.share) end } end
   if actions.right and it.onClick then
     acts[#acts + 1] = { actionLabel(actions.right), function()
@@ -804,7 +808,11 @@ function ns.OpenDetails(list, it, row)
   for k, b in ipairs(d.actions) do
     local a = acts[k]
     b:SetShown(a ~= nil)
-    if a then
+    if b.trade and ns.BindTrade then ns.BindTrade(b, nil) end
+    if a and a.trade then
+      -- Buy / Post: its label follows the auction house (Buy 20 -> Confirm: 20 for 4g 10s)
+      ns.BindTrade(b, a.trade, function() if d:IsShown() then d:Layout(ns.PageWidth(page)) end end)
+    elseif a then
       b:SetLabel(a[1])
       b:SetScript("OnClick", a[2])
     end

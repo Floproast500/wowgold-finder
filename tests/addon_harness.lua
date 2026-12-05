@@ -2536,6 +2536,249 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
   if #errors > before then error("layout problems (see above)") end
 end)
 
+-- Buy and Post in a row's details: every purchase and post is one call inside one click on the
+-- addon's own button, never above the plan's price limit, only at an auction house
+step("Buy and Post buttons: one click, one purchase or post; never over the limit; refused and cancelled", function()
+  local ah, panel = C_AuctionHouse, _G.WoWGoldFinderAH
+  local keepBuys, keepCommodity, keepMoney, keepShown = WoWGoldFinderDB.ahBuys, COMMODITY, MONEY, AuctionHouseFrame.shown
+  WoWGoldFinderDB.ahBuys = {}
+  -- every call to the auction house that searches, buys, cancels or posts
+  local calls, keep = {}, {}
+  for _, n in ipairs({ "SendSearchQuery", "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase",
+                       "PlaceBid", "PostCommodity", "PostItem", "GetNumItemSearchResults", "GetItemSearchResultInfo" }) do
+    keep[n] = ah[n]
+    if n:find("^Get") then ah[n] = keep[n] else
+      ah[n] = function(...) calls[#calls + 1] = { n, ... } if keep[n] then return keep[n](...) end end
+    end
+  end
+  local function count(n) local c = 0 for _, x in ipairs(calls) do if x[1] == n then c = c + 1 end end return c end
+  local function last(n) for k = #calls, 1, -1 do if calls[k][1] == n then return calls[k] end end end
+  local BUYPOST = { ConfirmCommoditiesPurchase = true, PlaceBid = true, PostCommodity = true, PostItem = true }
+  local function press(b)
+    local before = #calls
+    b.scripts.OnClick(b, "LeftButton")
+    local n = 0
+    for k = before + 1, #calls do if BUYPOST[calls[k][1]] then n = n + 1 end end
+    if n > 1 then error("one click made " .. n .. " purchases or posts") end
+  end
+  local function said(n, pattern) return table.concat(printed, "\n", n + 1):find(pattern) ~= nil end
+  local function label(b) return plainText(b.text) end
+  local function tradeButton(d)
+    for _, b in ipairs(d.actions) do if b.shown ~= false and b.trade then return b end end
+  end
+  local function hover(b)
+    GameTooltip.lines, GameTooltip.text = {}, nil
+    b.scripts.OnEnter(b)
+    return plainText(tostring(GameTooltip.text) .. "\n" .. table.concat(GameTooltip.lines or {}, "\n"))
+  end
+  local function open(it)
+    local d = ns.OpenDetails(panel.list, it)
+    local b = tradeButton(d)
+    if not b then error("no Buy or Post button in the details of " .. it.left) end
+    return d, b
+  end
+  AuctionHouseFrame.shown = true
+  fire("AUCTION_HOUSE_SHOW")
+
+  -- commodities: a search first, then Buy (capped at what's listed at or under the limit), Confirm
+  local ore = { left = "Probe ore", item = 990001, trade = { kind = "buy", item = 990001, qty = 20, max = 100 } }
+  local d, b = open(ore)
+  if label(b) ~= "Buy 20" or b.enabled == false then error("Buy before a search: " .. label(b)) end
+  local s0 = count("SendSearchQuery")
+  press(b)
+  if count("SendSearchQuery") ~= s0 + 1 or count("StartCommoditiesPurchase") > 0 then error("the first Buy should search, not buy") end
+  if label(b) ~= "Searching..." or b.enabled ~= false then error("while searching: " .. label(b)) end
+  COMMODITY = { { unitPrice = 80, quantity = 10 }, { unitPrice = 100, quantity = 5, numOwnerItems = 0 }, { unitPrice = 150, quantity = 30 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 990001)
+  if label(b) ~= "Buy 15" or b.enabled == false then error("Buy after the search should offer the 15 at or under the limit: " .. label(b)) end
+
+  -- the auction house closed: disabled, the hover says where; a click does nothing
+  AuctionHouseFrame.shown = false
+  fire("AUCTION_HOUSE_CLOSED")
+  if b.enabled ~= false then error("Buy should be disabled away from the auction house") end
+  if not hover(b):find("At an auction house", 1, true) then error("Buy's hover away from the AH: " .. hover(b)) end
+  local c0 = #calls
+  press(b)
+  if #calls ~= c0 then error("a click away from the auction house called " .. calls[#calls][1]) end
+  AuctionHouseFrame.shown = true
+  fire("AUCTION_HOUSE_SHOW")
+  d, b = open(ore)
+
+  -- over the limit: refused and cancelled; a second click while waiting does nothing
+  local n = #printed
+  press(b)
+  local st = last("StartCommoditiesPurchase")
+  if not st or st[2] ~= 990001 or st[3] ~= 15 then error("Buy should ask for 15 of 990001") end
+  if label(b) ~= "Checking price..." or b.enabled ~= false then error("while the price comes: " .. label(b)) end
+  press(b)
+  if count("StartCommoditiesPurchase") ~= 1 then error("a second click asked for the price again") end
+  fire("COMMODITY_PRICE_UPDATED", 120, 1800)
+  if count("CancelCommoditiesPurchase") ~= 1 or count("ConfirmCommoditiesPurchase") ~= 0 then error("a price over the limit wasn't refused and cancelled") end
+  if not said(n, "over your") then error("no message for a price over the limit") end
+  if label(b) ~= "Buy 15" then error("after a refusal Buy should be back: " .. label(b)) end
+  -- an average under the limit with a total over it is refused too
+  press(b)
+  fire("COMMODITY_PRICE_UPDATED", 100, 1600)
+  if count("CancelCommoditiesPurchase") ~= 2 then error("a total over 15 x the limit wasn't refused") end
+
+  -- no price, or no answer in time: cancelled
+  n = #printed
+  press(b)
+  fire("COMMODITY_PRICE_UNAVAILABLE")
+  if count("CancelCommoditiesPurchase") ~= 3 or not said(n, "No price") then error("an unavailable price wasn't cancelled") end
+  local keepAfter, timers = C_Timer.After, {}
+  C_Timer.After = function(_, fn) timers[#timers + 1] = fn end
+  press(b)
+  C_Timer.After = keepAfter
+  NOW = NOW + 6
+  for _, fn in ipairs(timers) do fn() end
+  if count("CancelCommoditiesPurchase") ~= 4 then error("no answer in time wasn't cancelled") end
+  if label(b) ~= "Buy 15" then error("after a timeout Buy should be back: " .. label(b)) end
+
+  -- too little gold: refused before asking, or when the price comes back
+  MONEY = 1000
+  n = #printed
+  local s1 = count("StartCommoditiesPurchase")
+  press(b)
+  if count("StartCommoditiesPurchase") ~= s1 or not said(n, "Not enough gold") then error("Buy without the gold should be refused") end
+  MONEY = keepMoney
+  press(b)
+  MONEY = 1000
+  fire("COMMODITY_PRICE_UPDATED", 90, 1350)
+  MONEY = keepMoney
+  if count("CancelCommoditiesPurchase") ~= 5 or count("ConfirmCommoditiesPurchase") ~= 0 then error("a price over your gold wasn't refused and cancelled") end
+
+  -- at or under the limit: Confirm buys the 15, once
+  press(b)
+  fire("COMMODITY_PRICE_UPDATED", 90, 1350)
+  if not label(b):find("^Confirm: 15 for 13s 50c$") or b.enabled == false then error("Confirm: " .. label(b)) end
+  layoutCheck("AH panel (details: Confirm)", panel, panel:GetWidth(), panel:GetHeight())
+  n = #printed
+  press(b)
+  local cf = last("ConfirmCommoditiesPurchase")
+  if not cf or cf[2] ~= 990001 or cf[3] ~= 15 then error("Confirm should buy 15 of 990001") end
+  press(b)
+  press(b)
+  if count("ConfirmCommoditiesPurchase") ~= 1 then error("more clicks bought again") end
+  fire("COMMODITY_PURCHASE_SUCCEEDED")
+  if not said(n, "Bought 15") then error("no message after the buy") end
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 990001)
+  if label(b) ~= "Buy 5" then error("after buying 15 of 20, Buy should offer the 5 left: " .. label(b)) end
+
+  -- gear: one click buys the cheapest at or under the limit (not your own, not bid-only)
+  local ITEMS = { { auctionID = 1, buyoutAmount = 6000 }, { auctionID = 2, buyoutAmount = 4500, quantity = 1 },
+                  { auctionID = 3, buyoutAmount = 3000, containsOwnerItem = true }, { auctionID = 4, buyoutAmount = 4000, quantity = 1 },
+                  { auctionID = 5, bidAmount = 100 } }
+  ah.GetNumItemSearchResults = function() return #ITEMS end
+  ah.GetItemSearchResultInfo = function(_, i) return ITEMS[i] end
+  d, b = open({ left = "Probe gear", item = 990002, trade = { kind = "buy", item = 990002, qty = 1, max = 5000 } })
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 990002 })
+  if not label(b):find("^Buy 1 for 40s") then error("gear Buy: " .. label(b)) end
+  press(b)
+  press(b)
+  local bid = last("PlaceBid")
+  if count("PlaceBid") ~= 1 or bid[2] ~= 4 or bid[3] ~= 4000 then error("gear should be bought once, the cheapest at or under the limit (auction 4)") end
+  fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 4)
+  ITEMS = { { auctionID = 6, buyoutAmount = 9000, quantity = 1 } }
+  d, b = open({ left = "Probe gear 2", item = 990004, trade = { kind = "buy", item = 990004, qty = 1, max = 5000 } })
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 990004 })
+  press(b)
+  if count("PlaceBid") ~= 1 then error("gear over the limit was bought") end
+
+  -- Post: the bag stack, at the suggested price, with the right call for its kind
+  ItemLocation = { CreateFromBagAndSlot = function(_, bag, slot) return { bag = bag, slot = slot } end }
+  Enum.ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 }
+  ah.GetItemCommodityStatus = function(loc) return loc.bag == 0 and 2 or 1 end
+  ah.CalculateCommodityDeposit = function(_, _, qty) return 3 * qty end
+  BAGS[1] = { { itemID = 990003, stackCount = 1 } }
+  local s = ns.db.appSettings
+  local hours = (s and s.post_hours and (s.ts or 0) > (WoWGoldFinderData.generated or 0)) and s.post_hours
+    or (WoWGoldFinderData.settings or {}).post_hours
+  local dur = ({ [2] = 1, [8] = 2, [24] = 3 })[hours] or 3
+  for _, v in ipairs(panel.views.buttons) do if v.value == "sell" then v.scripts.OnClick(v) end end
+  local sell
+  for _, r in ipairs(panel.list.rows) do
+    if r.shown ~= false and r.data and r.data.trade and r.data.trade.kind == "post" and r.data.item == 2770 then sell = r end
+  end
+  if not sell then error("no Sell row with Post for the Copper Ore in your bags") end
+  sell.scripts.OnClick(sell, "LeftButton")
+  d = rawget(panel.body, "details")
+  b = tradeButton(d)
+  local price = sell.data.trade.price
+  if label(b) ~= "Post 40 at " .. plainText(ns.Money(price)) or b.enabled == false then error("Post: " .. label(b)) end
+  if not hover(b):find("Deposit: 1s 20c", 1, true) then error("Post's hover should say the deposit: " .. hover(b)) end
+  layoutCheck("AH panel (details: Post)", panel, panel:GetWidth(), panel:GetHeight())
+  press(b)
+  press(b)
+  local pc = last("PostCommodity")
+  if count("PostCommodity") ~= 1 or pc[2].bag ~= 0 or pc[2].slot ~= 1 or pc[3] ~= dur or pc[4] ~= 40 or pc[5] ~= price then
+    error("Post should call PostCommodity once with the stack, " .. dur .. ", 40 and " .. price)
+  end
+  n = #printed
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 99)
+  if not said(n, "Posted 40") then error("no message after posting") end
+  d, b = open({ left = "Probe post gear", item = 990003, trade = { kind = "post", item = 990003, qty = 1, price = 2500 } })
+  press(b)
+  local pi = last("PostItem")
+  if count("PostItem") ~= 1 or pi[2].bag ~= 1 or pi[3] ~= dur or pi[4] ~= 1 or pi[5] ~= nil or pi[6] ~= 2500 then
+    error("gear should be posted with PostItem(location, duration, 1, nil, 2500)")
+  end
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 100)
+
+  -- the switch off: no buttons
+  ns.SetFeature("ahTrade", false)
+  d = ns.OpenDetails(panel.list, ore)
+  if tradeButton(d) then error("Buy shows with its switch off") end
+  ns.SetFeature("ahTrade", true)
+  d.back.scripts.OnClick(d.back)
+
+  -- the Plan's details: a task's next buy, and its Confirm at every window size
+  local f = ns.Main()
+  local function planButton()
+    ns.ShowTab("quests")
+    for _, r in ipairs(f.pages.quests.list.rows) do
+      local t = r.shown ~= false and r.data and r.data.share
+      for _, stp in ipairs(t and t.steps or {}) do
+        if stp["do"] == "buy" and stp.house == "home" and stp.item and stp.max and not ns.db.quests[t.id] then
+          r.scripts.OnClick(r, "LeftButton")
+          local pd = rawget(f.pages.quests, "details")
+          return pd and tradeButton(pd), stp
+        end
+      end
+    end
+  end
+  local pb = planButton()
+  if not pb then error("no Buy in the details of a Plan task that buys") end
+  COMMODITY = { { unitPrice = pb.trade.max, quantity = 500 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", pb.trade.item)
+  press(pb)
+  local asked = last("StartCommoditiesPurchase")
+  if not asked or asked[2] ~= pb.trade.item then error("the Plan's Buy didn't ask for the price: " .. label(pb)) end
+  fire("COMMODITY_PRICE_UPDATED", pb.trade.max, pb.trade.max * asked[3])
+  if not label(pb):find("^Confirm: ") then error("the Plan's Buy should come to Confirm: " .. label(pb)) end
+  for _, sz in ipairs(SIZES) do
+    sizeMain(sz)
+    pb = planButton()
+    if not label(pb):find("^Confirm: ") then error("the Plan's Confirm was lost at " .. sz[1] .. "x" .. sz[2]) end
+    checkMain(string.format("Plan details with Confirm at %dx%d", sz[1], sz[2]))
+  end
+  -- closing the auction house cancels a price nobody confirmed
+  local cancels = count("CancelCommoditiesPurchase")
+  AuctionHouseFrame.shown = false
+  fire("AUCTION_HOUSE_CLOSED")
+  if count("CancelCommoditiesPurchase") ~= cancels + 1 or pb.enabled ~= false then error("closing the AH should cancel the price and disable Buy") end
+  sizeMain(SIZES[2])
+  ns.SetFullscreen(false)
+  f:Hide()
+
+  -- leave the game as it was
+  for name, fn in pairs(keep) do ah[name] = fn end
+  ah.GetItemCommodityStatus, ah.CalculateCommodityDeposit, Enum.ItemCommodityStatus, ItemLocation = nil, nil, nil, nil
+  BAGS[1] = nil
+  COMMODITY, MONEY, WoWGoldFinderDB.ahBuys, AuctionHouseFrame.shown = keepCommodity, keepMoney, keepBuys, keepShown
+  for _, v in ipairs(panel.views.buttons) do if v.value == "buy" then v.scripts.OnClick(v) end end
+end)
+
 step("fullscreen: fills the screen, remembered, no resize grip, back to the window", function()
   local f = ns.Main()
   f:SetSize(760, 560)
@@ -2945,6 +3188,15 @@ step("every switch in Settings turns its feature off and on again", function()
       local label
       for _, b in ipairs(panel.views.buttons) do if b.value == "deals" then label = plainText(b.text) end end
       return label:find("^Deals %(%d+%)$") ~= nil
+    end,
+    ahTrade = function()
+      AuctionHouseFrame.shown = true
+      fire("AUCTION_HOUSE_SHOW")
+      local d = ns.OpenDetails(panel.list, { left = "Probe", item = 2770, trade = { kind = "buy", item = 2770, qty = 1, max = 100 } })
+      local found = false
+      for _, b in ipairs(d.actions) do if b.shown ~= false and b.trade then found = true end end
+      d.back.scripts.OnClick(d.back)
+      return found
     end,
     tracker = function()
       ns.UpdateTracker()

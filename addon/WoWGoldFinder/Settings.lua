@@ -197,6 +197,8 @@ local INGAME_SWITCHES = {
     own("ahPanel", "Auction house panel", "The Gold Finder panel beside the auction house: Buy, Sell and Deals.", false, panel),
     feature("autoScan", "Scan when it opens", "Scans the auction house (or your tasks' items) when you open it."),
     feature("ahDeals", "Highlight deals", "Listings under your price limit show under Deals as you search.", panel),
+    feature("ahTrade", "Buy and post buttons", "Buy and Post buttons in a row's details, at the auction house.",
+      function() panel() if ns.RepaintTrades then ns.RepaintTrades() end end),
   } },
   { "Quests and the map", {
     feature("tracker", "Quest tracker", "Your Gold Finder quests and their steps on screen.", function() ns.UpdateTracker() end),
