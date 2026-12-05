@@ -257,6 +257,82 @@ function sigBadge(s) {
   return `<span class="sig sig-${esc(s.tone)}" title="${esc(s.text)}">${esc(label)}</span>`;
 }
 
+/* ---------- glance, hover, click ----------
+   A table cell shows its value at a glance. Its grey hints (.sub lines and small muted notes), any
+   tag after the row's first, the rest of a list and over-long text go to the cell's hover text;
+   clicking the row opens its drill-down, where everything is shown in full. */
+// characters a cell shows before it's cut short (the rest on hover)
+const GLANCE_LONG = 48;
+function plainText(html) {
+  return String(html ?? '').replace(/<br\s*\/?>/g, ', ').replace(/<(?:span|div) class="(?:badge|sig|sub)\b/g, ' $&')
+    .replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+}
+// [start, end] of the closing tag that matches an opening <tag ...> ending at `from`
+function closeTag(html, tag, from) {
+  const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'g');
+  re.lastIndex = from;
+  let depth = 1;
+  for (let m; (m = re.exec(html));) {
+    depth += m[1] ? -1 : 1;
+    if (!depth) return [m.index, m.index + m[0].length];
+  }
+  return [html.length, html.length];
+}
+// the lines of a cell split at its own <br>s (not ones inside a tag, such as a hint's)
+function topLines(html) {
+  const lines = [];
+  let depth = 0, from = 0;
+  for (const m of html.matchAll(/<(\/?)([a-z0-9]+)\b[^>]*?(\/?)>/gi)) {
+    const tag = m[2].toLowerCase();
+    if (tag === 'br') { if (!depth) { lines.push(html.slice(from, m.index)); from = m.index + m[0].length; } continue; }
+    if (m[3] || ['img', 'input', 'hr', 'wbr'].includes(tag)) continue;
+    depth = Math.max(0, depth + (m[1] ? -1 : 1));
+  }
+  lines.push(html.slice(from));
+  return lines;
+}
+// one cell: { html: what shows, tips: [hover lines], tags: tags kept (0 or 1) }
+function glance(html, tagFree = true, first = false) {
+  let src = String(html ?? '');
+  const tips = [];
+  // a list (one line each): the first line shows, "+N" says how many more, the whole list on hover
+  const lines = topLines(src);
+  const list = lines.length > 1;
+  if (list) { tips.push(lines.map(plainText).filter(Boolean).join(' · ')); src = lines[0]; }
+  let out = '', at = 0, tags = 0, dropped = 0;
+  const open = /<(span|div)\b([^>]*)>/g;
+  for (let m; (m = open.exec(src));) {
+    const cls = ` ${(m[2].match(/class="([^"]*)"/) || [])[1] || ''} `;
+    const hint = cls.includes(' sub ') || (cls.includes(' muted ') && cls.includes(' small '));
+    const tag = cls.includes(' badge ') || cls.includes(' sig ');
+    if (!hint && !tag) continue;
+    const [inner, end] = closeTag(src, m[1], m.index + m[0].length);
+    open.lastIndex = end;
+    if (tag && tagFree && !tags) { tags = 1; continue; } // the row's one tag stays
+    const text = plainText(src.slice(m.index + m[0].length, inner));
+    const title = (m[2].match(/title="([^"]*)"/) || [])[1];
+    if (!list && (text || title)) tips.push(title && title !== text ? (text ? `${text} (${title})` : title) : text);
+    if (tag) dropped++;
+    out += src.slice(at, m.index);
+    at = end;
+  }
+  out += src.slice(at);
+  if (!plainText(out) && !/<(svg|button|img)\b/.test(out)) return { html, tips: [], tags: 0 }; // nothing but hints: keep it whole
+  if (dropped || list) out += ` <span class="more-n">+${dropped + (list ? lines.length - 1 : 0)}</span>`;
+  if (!first && plainText(out).length > GLANCE_LONG) { tips.unshift(plainText(out)); out = `<span class="clip">${out}</span>`; }
+  return { html: out, tips, tags };
+}
+// the drill-down's facts: every cell that hid something, in full, and (on a phone) the columns
+// the phone doesn't show; a column without a label (buttons) shows as is
+function drillFacts(cells) {
+  const items = cells.filter((x) => x.tips.length || x.c.minor).map((x) => {
+    const cls = x.tips.length ? '' : ' class="minor-fact"';
+    return x.c.label ? `<div${cls}><dt>${x.c.label}</dt><dd>${x.full}</dd></div>` : `<div${cls}><dd>${x.full}</dd></div>`;
+  });
+  return items.length ? `<dl class="facts drill">${items.join('')}</dl>` : '';
+}
+const isPhone = () => typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
+
 /* ---------- generic sortable table ---------- */
 // does a row pass the text in a table's filter box? (searchText: what the box searches, the name by default)
 function matchesFilter(name, r, searchText) {
@@ -301,16 +377,35 @@ function table(name, rows, cols, opts = {}) {
     return;
   }
   const limit = state.limit[name] || 150;
-  const chev = !!opts.expand;
   const cls = (c) => [c.num ? 'num' : '', c.minor ? 'minor' : ''].filter(Boolean).join(' ');
+  const phone = isPhone();
+  const nameCol = cols.findIndex((c) => !c.num); // the row's name may be longer than the rest
+  // glance, hover, click: each cell trimmed to its value (the rest in its hover text), each row's
+  // drill-down from what its cells hid, the phone's hidden columns and the view's own detail
+  const shown = list.slice(0, limit).map((r) => {
+    let tagFree = true;
+    const cells = cols.map((c, i) => {
+      const full = c.fmt ? c.fmt(r) : esc(r[c.k]);
+      const g = glance(full, tagFree, i === nameCol);
+      if (g.tags) tagFree = false;
+      return { c, full, ...g };
+    });
+    const item = (cells[0].html.match(/data-item="([^"]*)"(?: data-house="([^"]*)")?/) || []);
+    const drill = !opts.rowClick && (opts.expand || cells.some((x) => x.tips.length) || (phone && cols.some((c) => c.minor)));
+    return { r, cells, drill, item };
+  });
+  const chev = shown.some((x) => x.drill);
   const head = (chev ? '<th class="chev"></th>' : '') + cols.map((c) => `<th data-sort="${c.k}" class="${cls(c)} ${sort?.k === c.k ? 'sorted' + (sort.asc ? ' asc' : '') : ''}"${c.title ? ` title="${esc(c.title)}"` : ''}>${c.label}${c.info ? ' ' + infoButton(c.infoTitle || c.label, c.info) : ''}</th>`).join('');
-  const body = list.slice(0, limit).map((r) => {
+  const body = shown.map(({ r, cells, drill, item }) => {
     const id = opts.rowId ? opts.rowId(r) : r.key;
-    const open = chev && state.expanded.has(`${name}:${id}`);
-    const cells = cols.map((c) => `<td class="${cls(c)}">${c.fmt ? c.fmt(r) : esc(r[c.k])}</td>`).join('');
-    const expandRow = open ? `<tr class="expand"><td colspan="${cols.length + 1}">${opts.expand(r)}</td></tr>` : '';
-    const rowCls = [chev || opts.rowClick ? 'clickable' : '', opts.dim && opts.dim(r) ? 'dim' : ''].filter(Boolean).join(' ');
-    return `<tr data-row="${esc(id)}"${rowCls ? ` class="${rowCls}"` : ''}>${chev ? `<td class="chev">${icon('expand', open ? 'turn' : '')}</td>` : ''}${cells}</tr>${expandRow}`;
+    const open = drill && state.expanded.has(`${name}:${id}`);
+    const tds = cells.map((x) => `<td class="${cls(x.c)}"${x.tips.length ? ` title="${x.tips.join(' · ').replace(/"/g, '&quot;')}"` : ''}>${x.html}</td>`).join('');
+    const chart = item[1] ? `<p><button type="button" class="btn small" data-item="${item[1]}" data-house="${item[2] || 'home'}">${icon('chart')}Chart and details</button></p>` : '';
+    const expandRow = open ? `<tr class="expand"><td colspan="${cols.length + 1}">${drillFacts(cells)}${opts.expand ? opts.expand(r) : chart}</td></tr>` : '';
+    // a row with nothing more to show opens its item (or the view's own page) instead
+    const click = drill || opts.rowClick || item[1];
+    const rowCls = [click ? 'clickable' : '', opts.dim && opts.dim(r) ? 'dim' : ''].filter(Boolean).join(' ');
+    return `<tr data-row="${esc(id)}"${rowCls ? ` class="${rowCls}"` : ''}${!drill && !opts.rowClick && item[1] ? ` data-open-item="${item[1]}" data-open-house="${item[2] || 'home'}"` : ''}>${chev ? `<td class="chev">${drill ? icon('expand', open ? 'turn' : '') : ''}</td>` : ''}${tds}</tr>${expandRow}`;
   }).join('');
   const more = list.length > limit ? `<div class="more"><button class="btn" data-more="${name}">Show more (${list.length - limit} hidden)</button></div>` : '';
   el.innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>${more}`;
@@ -329,7 +424,8 @@ function table(name, rows, cols, opts = {}) {
     const tr = e.target.closest('tr[data-row]');
     if (!tr) return;
     if (opts.rowClick) { opts.rowClick(list.find((r) => String(opts.rowId ? opts.rowId(r) : r.key) === tr.dataset.row)); return; }
-    if (chev) {
+    if (tr.dataset.openItem) { openItem(tr.dataset.openItem, tr.dataset.openHouse || 'home'); return; }
+    if (chev && tr.querySelector('td.chev svg')) {
       const id = `${name}:${tr.dataset.row}`;
       state.expanded.has(id) ? state.expanded.delete(id) : state.expanded.add(id);
       table(name, rows, cols, opts);
@@ -534,7 +630,7 @@ const PRICE_SOURCE = {
   listings: ['asking prices', 'What people are asking right now: no confirmed sales yet, may never sell'],
 };
 function sellCell(price, r) {
-  if (r.verified) return `${money(price)}${badge('proven', `${icon('done')}sales`, 'What buyers actually paid, from auctions that sold between snapshots')}`;
+  if (r.verified) return `${money(price)}<span class="proven-mark" title="Proven: what buyers actually paid, from auctions that sold between snapshots">${icon('done')}</span>`;
   return `${money(price)}${badge('unproven', 'unproven', "No confirmed sales at this price yet: it's only what people are asking. Nobody may buy at it.")}`;
 }
 function sourceCell(r) {
@@ -555,7 +651,7 @@ function provenOnly(name, rows, searchText) {
   if (unproven) {
     note = state.showUnproven
       ? `Showing <b>${unproven}</b> unproven: nobody may buy at their price.`
-      : `<b>${unproven}</b> more hidden (no sales at that price yet) <button type="button" class="btn ghost small" data-unproven>Show</button>`;
+      : `<span title="No sales at their price yet"><b>${unproven}</b> unproven hidden</span> <button type="button" class="btn ghost small" data-unproven>Show</button>`;
   }
   return { rows: state.showUnproven ? rows : rows.filter((r) => r.verified), note, hidden: state.showUnproven ? 0 : unproven };
 }
@@ -694,19 +790,19 @@ async function loadPlan(force) {
   const expInfo = infoButton('Expected profit', `<p>What is likely to sell within 2 days, after the auction house cut and the deposits you can expect to lose. "If it all sells" is the profit when every item sells.</p>${questRecord(d.quest_stats)}${paperText(d.paper)}`);
   $('#plan-summary').hidden = !d.tasks.length;
   $('#plan-summary').innerHTML = d.tasks.length ? `
-    <div class="stat"><span>${icon('buy')}Spend</span><b>${money(t.cost)}</b><small>${t.deposits ? `+ ${money(t.deposits)} deposits (back when it sells) · ` : ''}of ${money(d.budget)}</small></div>
+    <div class="stat"><span>${icon('buy')}Spend</span><b>${money(t.cost)}</b><small>${t.deposits ? `<span title="Deposits come back when it sells">+ ${money(t.deposits)} deposits</span> · ` : ''}of ${money(d.budget)}</small></div>
     <div class="stat"><span>${icon('gold')}Expected profit${live ? '' : ` <span class="muted">(prices from ${fmtDay(dr.to || dr.newest)})</span>`} ${expInfo}</span><b class="up">+${money(t.expected)}</b><small>${[t.profit > t.expected ? `+${money(t.profit)} if it all sells` : '', t.profit_24h ? `${money(t.profit_24h)} within a day` : ''].filter(Boolean).join(' · ')}</small></div>
     <div class="stat"><span>${icon('time')}Play time</span><b>${minutesText(t.play_minutes)}</b><small>${t.expected && t.play_minutes ? `${money(t.expected / t.play_minutes * 60)} per hour` : ''}</small></div>
     <div class="stat"><span>${icon('time')}All sold within</span><b>${hoursText(t.slowest_hours)}</b><small>${t.idle_gold > 0 ? `${money(t.idle_gold)} left over` : 'all your gold at work'}</small></div>` : '';
   $('#plan-foot').hidden = !d.tasks.length;
-  $('#plan-foot').innerHTML = `${num(d.available.verified)} of ${num(d.available.tasks)} possible tasks are backed by real sales.`;
+  $('#plan-foot').innerHTML = `<span title="Tasks whose prices come from what buyers actually paid">${num(d.available.verified)} of ${num(d.available.tasks)} possible tasks proven</span>`;
   $('#plan-meta').textContent = d.tasks.length ? `${d.tasks.length} ${d.tasks.length === 1 ? 'task' : 'tasks'}, in the order to do them` : '';
   const empty = state.showUnproven
     ? stateBlock('empty', 'Nothing fits your gold and minimums right now', 'Lower your minimums, or check back after the next snapshot.', { act: 'advanced', label: 'Open My Character → Assumptions' })
     : stateBlock('empty', 'No proven tasks fit right now', `${num(d.available.tasks - d.available.verified)} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true });
   table('plan', d.tasks, [
     { k: 'n', label: 'Order', minor: true, num: true, title: 'The order to do them in (click a heading to sort by it)', fmt: (r) => d.tasks.indexOf(r) + 1, sortVal: (r) => d.tasks.indexOf(r) },
-    { k: 'title', label: 'Task', sortVal: (r) => r.title, fmt: (r) => `${badge('kind', KIND[r.kind]?.[0] || esc(r.kind))} ${taskTitle(r)}${r.partial ? badge('warn', 'partial', 'Scaled down to fit your gold') : ''}${r.verified ? '' : badge('unproven', 'unproven')}<span class="sub">${esc(r.detail.replace(/(\d+)c/g, (m0, c) => moneyText(Number(c))))}</span>` },
+    { k: 'title', label: 'Task', sortVal: (r) => r.title, fmt: (r) => `<span class="kind-icon" title="${esc(KIND[r.kind]?.[0] || r.kind)}">${icon(KIND[r.kind]?.[1] || 'gold')}</span>${taskTitle(r)}${r.partial ? badge('warn', 'partial', 'Scaled down to fit your gold') : ''}${r.verified ? '' : badge('unproven', 'unproven')}<span class="sub">${esc(r.detail.replace(/(\d+)c/g, (m0, c) => moneyText(Number(c))))}</span>` },
     ...(solo ? [] : [{ k: 'who', label: 'Who', fmt: (r) => (r.who || []).map((w) => `${esc(w.member)}${w.profession ? ` <span class="muted small">${esc(w.profession)}</span>` : ''}`).join('<br>') }]),
     { k: 'cost', label: 'Cost', num: true, fmt: (r) => (r.cost ? money(r.cost) : '<span class="muted">free</span>') },
     { k: 'expected', label: 'Profit', num: true, info: '<p>Expected profit: what is likely to sell within 2 days, after the cut and deposits. Below it: the profit if it all sells. A % is the chance the cheap listings are still there; ×number means your past quests of this kind adjusted it.</p>', fmt: (r) => `<b>${money(r.expected)}</b>${r.fill < 0.95 ? ` <span class="muted small" title="Chance the cheap listings are still there">${Math.round(r.fill * 100)}%</span>` : ''}${r.calibration ? ` <span class="muted small" title="Adjusted by how your past quests of this kind went">×${r.calibration}</span>` : ''}${r.profit > r.expected + 0.5 ? `<span class="sub">+${money(r.profit)} if it all sells</span>` : ''}` },
@@ -755,7 +851,7 @@ async function loadGathering(force) {
   const d = await cached(`gathering:${party}`, `gathering?party=${party}`, force);
   const gatherers = d.members.some((m) => ['Mining', 'Herbalism', 'Skinning', 'Fishing'].some((p) => p in m.skills));
   let meta = `${party === '1' ? 'Party' : 'You'}: ${membersText(d.members)}`;
-  if (d.location) meta += ` · ${icon('pin')} ${esc(d.location.zone || '')} <span class="muted">(from the addon, ${ago(d.location.ts)})</span>`;
+  if (d.location) meta += ` · <span title="Where you are, from the addon ${ago(d.location.ts)}">${icon('pin')} ${esc(d.location.zone || '')}</span>`;
   $('#gathering-meta').innerHTML = meta;
   const notes = [];
   if (!gatherers) notes.push(stateBlock('setup', 'No gathering professions', 'Add Mining, Herbalism, Skinning or Fishing in My Character to see gathering.', { act: 'tab', arg: 'character', label: 'Open My Character' }, { inline: true }));
@@ -786,7 +882,7 @@ async function loadGathering(force) {
   });
   $('#gather-more').hidden = false;
   $('#leveling').innerHTML = Object.entries(d.leveling).map(([prof, rows]) => `<h4>${esc(prof)}</h4>${rows.length ? `<ol class="small">${rows.slice(0, 5).map((x) => `<li><b>${esc(x.zone)}</b>: ~${num(x.skillups_h)} skill-ups an hour, ${money(x.gold_h)}/h</li>`).join('')}</ol>` : '<p class="muted small">Nothing gives skill-ups at your level here.</p>'}`).join('') || '<p class="muted small">No gathering professions.</p>';
-  $('#unlocks').innerHTML = d.unlocks.length ? `<ul class="small">${d.unlocks.map((u) => `<li><b>${esc(u.profession)} ${u.skill}</b> <span class="muted">(+${u.points_away})</span>: ${esc(u.node)}, about ${money(u.value_node)} per node${u.best_zone ? `, most in ${esc(u.best_zone)}` : ''}</li>`).join('')}</ul>` : '<p class="muted small">Nothing new to unlock.</p>';
+  $('#unlocks').innerHTML = d.unlocks.length ? `<ul class="small">${d.unlocks.map((u) => `<li title="${u.points_away} points away${u.best_zone ? `; most in ${esc(u.best_zone)}` : ''}"><b>${esc(u.profession)} ${u.skill}</b>: ${esc(u.node)}, ${money(u.value_node)} a node</li>`).join('')}</ul>` : '<p class="muted small">Nothing new to unlock.</p>';
   const train = trainList(d, true);
   $('#gather-train').hidden = !train;
   $('#trainers').innerHTML = train;
@@ -808,8 +904,9 @@ async function loadGathering(force) {
   const pools = d.pools || [];
   $('#pools-head').hidden = !pools.length;
   if (pools.length) $('#fish-card').hidden = false;
+  else $('#pools-table').innerHTML = ''; // no pool loops: no empty table under Fishing
   $('#pools-note').textContent = `Estimates: about ${a.pool_catches} catches a pool, ${Math.round((a.pool_active_share || 0) * 100)}% of the pool spots up at a time. Pool spots: forever-db.`;
-  table('pools', pools, [
+  if (pools.length) table('pools', pools, [
     { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? badge('active', `${icon('pin')}you are here`) : ''}<span class="sub">skill ${r.skill} · ${esc(r.pools.join(', '))}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimate: pools found per hour × catches per pool × what they sell for (after the cut, capped by demand)', fmt: (r) => `<b>~${money(r.gold_h)}</b>` },
     { k: 'pools_h', label: 'Pools / hour', num: true, minor: true, fmt: (r) => `${num(r.pools_h)}<span class="sub">${num(r.catches_h)} catches</span>` },
@@ -920,10 +1017,13 @@ function xpStateText(xs) {
   const bits = [`Level ${xs.level}`];
   if (xs.xp_max) bits.push(`${num(xs.xp)} / ${num(xs.xp_max)} XP`);
   if (xs.rested) bits.push(`<span class="xp">${num(xs.rested)} rested XP</span>`);
-  if (xs.ts) bits.push(`<span class="muted">from the addon ${ago(xs.ts)}</span>`);
-  else if (addonHeard()) bits.push('<span class="muted">The addon hasn\'t sent your XP yet (needs addon 1.10 or newer and a /reload)</span>');
-  else bits.push('<span class="muted">XP and rested come from the addon (log in with it once)</span>');
+  if (xs.ts) bits.push(`<span class="muted">${ago(xs.ts)}</span>`);
+  else if (addonHeard()) bits.push('<span class="muted" title="The addon hasn\'t sent your XP yet (needs addon 1.10 or newer and a /reload)">no XP from the addon yet</span>');
+  else bits.push('<span class="muted" title="XP and rested come from the addon (log in with it once)">no XP from the addon yet</span>');
   return bits.join(' · ');
+}
+function creatureButton(id, name) {
+  return `<button type="button" class="btn small" data-creature="${id}" data-creature-name="${esc(name)}">${icon('farm')}Drops, spawns and more</button>`;
 }
 function trackButton(id, name, label = 'Track in game') {
   return `<button type="button" class="btn small" data-track="${id}" data-track-name="${esc(name)}" title="The addon shows the way to the nearest spawn after its next sync (/reload)">${icon('track')}${esc(label)}</button>`;
@@ -963,7 +1063,7 @@ function questDetail(r) {
   if ((r.rewards || []).length) {
     parts.push(`<p class="small"><b>Reward items</b> <span class="muted">(estimated value: vendor price, or what buyers pay on the auction house for ones you can sell there)</span>: ${r.rewards.map((it) => `${esc(it.name)} ${money(it.value)}${it.choice ? ` <span class="muted small">${it.best ? 'choice, the best' : 'choice'}</span>` : ''}${it.proven === false ? badge('unproven', 'unproven') : ''}`).join(' · ')}</p>`);
   }
-  return parts.join('') || '<p class="muted small">Nothing more known about this quest.</p>';
+  return parts.join(''); // the row's facts above it say the rest
 }
 
 function dropsText(r, n = 3) {
@@ -972,7 +1072,7 @@ function dropsText(r, n = 3) {
     const ch = x.chance ?? x.rate;
     const pct = typeof ch === 'number' ? ` <span class="muted small">${(ch * 100).toFixed(ch < 0.01 ? 1 : 0)}%</span>` : '';
     return `<span class="q-${esc(x.quality || 'COMMON')}">${esc(x.name)}</span>${pct}`;
-  }).join(', ');
+  }).join('<br>');
 }
 // "Getting there" from where you are (the addon's last location), only when the app knows it
 function tripCols(rows) {
@@ -1028,8 +1128,7 @@ async function loadFarming(force) {
       { k: 'xp_h', label: 'XP / hour', minor: true, num: true, hideEmpty: true, fmt: (r) => r.xp_h ? `${r.est ? '~' : ''}${num(r.xp_h)}` : '—' },
       { k: 'gold_h', label: 'Gold / hour', minor: true, num: true, hideEmpty: true, title: 'Gold (money and reward items, estimated) over the time the quest takes', fmt: (r) => r.gold_h ? money(r.gold_h) : '—' },
       ...tripCols(d.rows),
-      { k: 'track', label: '', minor: true, fmt: (r) => r.giver ? trackButton(r.giver.npc, r.giver.name, 'Show giver in game') : '' },
-    ], { defaultSort: { k: qsort === 'gold' ? 'gold' : 'xp', asc: false }, rowId: (r) => r.id, expand: questDetail, empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
+    ], { defaultSort: { k: qsort === 'gold' ? 'gold' : 'xp', asc: false }, rowId: (r) => r.id, expand: (r) => questDetail(r) + (r.giver ? `<p class="drill-actions">${trackButton(r.giver.npc, r.giver.name, 'Show giver in game')}</p>` : ''), empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
     return;
   }
   $('#farming-meta-info').innerHTML = infoButton(mode === 'xp' ? 'XP and kill speed' : 'Kill speed', xpInfo(xs, d.combat)) + zones;
@@ -1044,11 +1143,10 @@ async function loadFarming(force) {
       ...(d.to_level ? [{ k: 'to_level', label: 'To level', minor: true, num: true, sortVal: (r) => (r.xp_h ? d.to_level / r.xp_h : null), fmt: (r) => (r.xp_h ? hoursText(d.to_level / r.xp_h) : '—') }] : []),
       { k: 'gold_h', label: 'Gold / hour too', num: true, minor: true, fmt: (r) => money(r.gold_h) },
       ...tripCols(d.rows),
-      { k: 'track', label: '', minor: true, fmt: (r) => trackButton(r.npc_id, r.name) },
-    ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
+    ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d), expand: (r) => `<p class="drill-actions">${creatureButton(r.npc_id, r.name)}${trackButton(r.npc_id, r.name)}</p>` });
     return;
   }
-  $('#farming-meta').innerHTML = `Level ${d.level} · ${d.combat && d.combat.kills ? `kill speed measured over ${num(d.combat.kills)} kills` : 'kill speed: level model until the addon has measured 10 of your fights'} ${ahead}`;
+  $('#farming-meta').innerHTML = `Level ${d.level} · ${d.combat && d.combat.kills ? `<span title="Measured by the addon over your last ${num(d.combat.kills)} fights">kill speed measured</span>` : '<span title="A level model until the addon has measured 10 of your fights">kill speed estimated</span>'} ${ahead}`;
   table('farming', d.rows, [
     { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b><span class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${num(r.spawns)} spawns · ${num(r.kills_recorded)} kills recorded${r.mailbox ? ` · ${mailText(r.mailbox)}` : ''}</span>` },
     { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
@@ -1057,8 +1155,7 @@ async function loadFarming(force) {
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'drops', label: 'Best drops', minor: true, fmt: (r) => dropsText(r) },
     ...tripCols(d.rows),
-    { k: 'track', label: '', minor: true, fmt: (r) => trackButton(r.npc_id, r.name) },
-  ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
+  ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d), expand: (r) => `<p class="drill-actions">${creatureButton(r.npc_id, r.name)}${trackButton(r.npc_id, r.name)}</p>` });
 }
 
 /* ---------- encyclopedia ---------- */
@@ -1125,8 +1222,8 @@ async function loadForever(kind, force) {
     table('crates', d.crates, [
       { k: 'name', label: 'Crate', fmt: (r) => `${itemCell({ ...r, name: r.name.replace('Waylaid Crate: ', '') })}<span class="sub">${esc(r.tier)} · ${r.kind === 'crafted' ? 'crafted goods (double Favor)' : 'gathered goods'}</span>` },
       { k: 'favor', label: 'Favor', minor: true, num: true, fmt: (r) => num(r.favor) },
-      { k: 'crate_price', label: 'Crate', minor: true, num: true, fmt: (r) => (r.crate_price ? `${money(r.crate_price)} <span class="muted small">(${num(r.crate_listed)})</span>` : '<span class="muted">not listed</span>') },
-      { k: 'best', label: 'Cheapest bundle', fmt: (r) => `${r.best.qty} × ${itemCell({ key: String(r.best.item_id), name: r.best.name, quality: r.best.quality })} ${src(r.best)}`, sortVal: (r) => r.best.cost },
+      { k: 'crate_price', label: 'Crate', minor: true, num: true, fmt: (r) => (r.crate_price ? `${money(r.crate_price)}<span class="sub">${num(r.crate_listed)} listed</span>` : '<span class="muted">not listed</span>') },
+      { k: 'best', label: 'Cheapest bundle', fmt: (r) => `${r.best.qty} × ${itemCell({ key: String(r.best.item_id), name: r.best.name, quality: r.best.quality })}<span class="sub">from ${esc(r.best.source)}</span>`, sortVal: (r) => r.best.cost },
       { k: 'bundle_cost', label: 'Bundle cost', num: true, minor: true, fmt: (r) => money(r.best.cost), sortVal: (r) => r.best.cost },
       { k: 'silver', label: 'Silver back', num: true, minor: true, fmt: (r) => (r.silver ? money(r.silver) : '<span class="muted">—</span>') },
       { k: 'per_favor', label: 'Per Favor', num: true, title: 'Crate + bundle − silver back, per Favor', fmt: (r) => `<b>${money(r.per_favor)}</b>` },
@@ -1163,7 +1260,7 @@ async function loadForever(kind, force) {
   table('writs', d.writs, [
     { k: 'name', label: 'Writ', fmt: (r) => itemCell(r) },
     { k: 'target', label: 'Asks for', fmt: (r) => (r.sealed_tier ? `<span class="muted">a random ${esc(r.sealed_tier)} order</span>` : r.target ? itemCell({ key: String(r.target.item_id), name: r.target.name, quality: 'COMMON' }) : '<span class="muted">unknown item</span>'), sortVal: (r) => r.target?.name || '' },
-    { k: 'writ_price', label: 'Writ price', minor: true, num: true, fmt: (r) => `${money(r.writ_price)} <span class="muted small">(${num(r.listed)})</span>` },
+    { k: 'writ_price', label: 'Writ price', minor: true, num: true, fmt: (r) => `${money(r.writ_price)}<span class="sub">${num(r.listed)} listed</span>` },
     { k: 'item_cost', label: 'Item cost', minor: true, num: true, fmt: (r) => (r.item_cost ? `${money(r.item_cost)} ${src({ source: r.item_source })}` : '<span class="muted">—</span>') },
     { k: 'total', label: 'Total cost', num: true, fmt: (r) => `<b>${money(r.total)}</b>` },
   ], { rowId: (r) => r.key, defaultSort: { k: 'total', asc: true }, empty: "No Craftsman's Writs are listed right now." });
@@ -1185,7 +1282,7 @@ async function loadContainers(force) {
     { k: 'verdict', label: 'Do', fmt: (r) => r.verdict === 'open' ? '<b>open it</b>' : '<b>sell it</b>' },
     { k: 'inside', label: 'Inside (estimate)', num: true, fmt: (r) => `${money(r.inside)}${r.unknown ? `<span class="sub" title="Items whose odds aren't known count as nothing">${r.unknown} item${r.unknown === 1 ? '' : 's'} with unknown odds</span>` : ''}` },
     { k: 'sell', label: 'Sells for', num: true, fmt: (r) => `${money(r.sell)}${r.sell_proven ? '' : '<span class="sub">vendor or unproven</span>'}` },
-    { k: 'contents', label: 'Best finds', minor: true, fmt: (r) => (r.contents || []).slice(0, 3).map((c) => `${esc(c.name)} <span class="muted small">${(c.chance * 100).toFixed(c.chance < 0.01 ? 1 : 0)}%</span>`).join(', '), sortVal: (r) => (r.contents || []).length },
+    { k: 'contents', label: 'Best finds', minor: true, fmt: (r) => (r.contents || []).slice(0, 3).map((c) => `${esc(c.name)} <span class="muted small">${(c.chance * 100).toFixed(c.chance < 0.01 ? 1 : 0)}%</span>`).join('<br>'), sortVal: (r) => (r.contents || []).length },
     { k: 'src', label: 'Odds from', minor: true, fmt: (r) => r.src === 'rec' ? `Forever records <span class="muted small">${num(r.opens)} opened</span>` : '1.12 loot tables' },
   ], { rowId: (r) => r.item_id, defaultSort: { k: 'inside', asc: false }, empty: 'No container prices yet.' });
 }
@@ -1217,7 +1314,7 @@ function hourProfile(el, profile, caption) {
     : '<span class="muted">No meaningful time-of-day pattern yet: the differences are within normal noise.</span>';
   const n = profile.items;
   el.innerHTML = `${head}
-    <div class="small">${summary} ${n ? `<span class="muted">Based on ${n} ${n === 1 ? 'item that sells' : 'items that sell'} regularly.</span>` : ''}</div>
+    <div class="small"${n ? ` title="Based on ${n} ${n === 1 ? 'item that sells' : 'items that sell'} regularly"` : ''}>${summary}</div>
     <div class="hours" style="position:relative"><div class="hours-mid"></div>${bars}</div><div class="hours-axis">${axis}</div>`;
 }
 
@@ -1228,7 +1325,9 @@ function signalOpportunity(r) {
     if (s.type === 'dip' && s.units) out.push(`Buy ${num(s.units)} for ${money(s.cost)}, relist ≈ ${money(s.target)} → <b>+${money(s.profit)}</b>${proof}`);
     if (s.type === 'range') out.push(s.units ? `Buy ${num(s.units)} for ${money(s.cost)}, sell ≈ ${money(s.sell_near)} → <b>+${money(s.profit)}</b>${proof}` : `Buy ≤ ${money(s.buy_below)}, sell ≈ ${money(s.sell_near)}`);
   }
-  return out.join('<br>') || '<span class="muted">—</span>';
+  if (!out.length) return '<span class="muted">—</span>';
+  const best = Math.max(...r.signals.map((s) => s.profit || 0));
+  return best > 0 ? `<b class="up">+${money(best)}</b><span class="sub">${out.join('<br>')}</span>` : out.join('<br>');
 }
 
 async function loadTrends(force) {
@@ -1298,6 +1397,7 @@ async function loadMarket(force) {
     { k: 'signals', label: 'Patterns', minor: true, fmt: (r) => r.signals.map(sigBadge).join(''), sortVal: (r) => r.strength },
   ], {
     serverFiltered: true, // search and chip filters run on the server
+    rowClick: (r) => r && openItem(r.key, house), // its drill-down is the item's chart and numbers
     // a search that hides every starred item isn't an empty watchlist
     empty: q ? stateBlock('filtered', `No items match "${esc(q)}"`, 'Clear the search box to see them all.', { act: 'clear-filter', arg: 'market', label: 'Clear search' })
       : chip === 'watch' ? 'Your watchlist is empty. Click the star next to an item to watch it.' : 'No items match.',
@@ -2040,6 +2140,8 @@ function wire() {
     if (del) { removeAlert(del.dataset.alertId); return; }
     const tr = e.target.closest('[data-track]');
     if (tr) { trackCreature(tr.dataset.track, tr.dataset.trackName, tr); return; }
+    const cr = e.target.closest('[data-creature]');
+    if (cr) { openCreature(Number(cr.dataset.creature), cr.dataset.creatureName); return; }
     const star = e.target.closest('[data-star]');
     if (star) { toggleStar(star.dataset.star); return; }
     const it = e.target.closest('[data-item]');
@@ -2252,23 +2354,24 @@ function bannerFor(st, dr) {
     if (!st.has_credentials) return { kind: 'setup', title: 'Add your Blizzard API key', body: `These prices come with the app and stop at ${fmtWhen(dr.newest)}: the app needs a key to download newer snapshots (about 2 minutes to set up).${remote ? ' Add it in Setup on your PC.' : ''}`, action: setup };
     return state.liveAgain ? { kind: 'live', title: 'Live again', body: `Prices are current: newest snapshot ${ago(dr.newest)}.`, close: 'live-ok' } : null;
   }
-  const span = dr.from ? `Everything here describes ${fmtDay(dr.from)} to ${fmtDay(dr.to)}, not today.` : 'Your date range has no snapshots in it, so there is nothing to show.';
+  // the dates are in the data bar above: the banner says why, in a few words
+  const span = dr.from ? '' : 'Your date range has no snapshots in it.';
   if (!st.has_credentials) {
     return { kind: 'setup', title: 'Prices from the snapshot that came with the app', body: `${dr.from ? `From ${fmtDay(dr.from)} to ${fmtDay(dr.to)}, not today.` : 'Your date range has no snapshots in it.'} ${remote ? 'Add your API key in Setup on your PC for current prices.' : 'Add your API key for current prices.'}`, action: setup };
   }
   const title = `Not live: newest snapshot ${fmtWhen(dr.newest)} (${ago(dr.newest)})`;
   const at = st.next_check_at ? fmtTime(st.next_check_at) : null;
   const errs = st.download_errors || [];
-  if (st.job && st.job.running) return { kind: 'loading', title, body: `${span} Catching up now: ${esc(st.job.message || 'downloading')}.` };
+  if (st.job && st.job.running) return { kind: 'loading', title, body: `${span} Catching up now: ${esc(st.job.message || 'downloading')}.`.trim() };
   if (errs.length || (st.job && st.job.error)) {
     const list = errs.map((e) => `<li><b>${esc(e.house)}</b>${e.feed && e.feed !== 'auctions' ? ` (${esc(e.feed)})` : ''}: ${esc(e.error)}${e.at ? ` <span class="muted">${ago(e.at)}</span>` : ''}</li>`).join('');
-    return { kind: 'stale', title, body: `${span} Downloads from Blizzard are failing.`, details: `<ul>${list}${st.job && st.job.error ? `<li>${esc(st.job.error)}</li>` : ''}</ul>` };
+    return { kind: 'stale', title, body: `${span} Downloads from Blizzard are failing.`.trim(), details: `<ul>${list}${st.job && st.job.error ? `<li>${esc(st.job.error)}</li>` : ''}</ul>` };
   }
   const checkedSince = st.last_refresh && st.last_refresh > dr.newest + 600;
   if (!checkedSince && st.background && st.background.supported && !st.background.enabled) {
-    return { kind: 'stale', title, body: `${span} Snapshots are only collected while the app runs${at ? `; it checks again at ${at}` : ''}. Leave it open, or turn on background collection in Setup.`, action: setup };
+    return { kind: 'stale', title, body: `${span} Prices are only collected while the app runs: leave it open, or turn on background collection.`.trim(), action: setup };
   }
-  return { kind: 'stale', title, body: `${span} Blizzard hasn't published a newer snapshot. Nothing to do: the app checks again${at ? ` at ${at}` : ' soon'}.` };
+  return { kind: 'stale', title, body: `${span} Blizzard hasn't published a newer snapshot; the app checks again${at ? ` at ${at}` : ' soon'}.`.trim() };
 }
 
 function renderBanners() {
@@ -2460,9 +2563,11 @@ function trainList(d, gathering) {
     let when = '';
     if (t && t.can) when = badge('pos', `${icon('learn')}Train now`, `You can learn ${t.rank} (skill up to ${t.cap}) today.`);
     else if (t && t.due) when = badge('later', `${icon('time')}at level ${t.level}`, `${t.rank} needs level ${t.level}; your skill is ready.`);
-    else if (t) when = `<span class="muted small">${esc(t.rank)} from skill ${t.skill}${t.level ? ` and level ${t.level}` : ''}</span>`;
-    const where = tr.slice(0, 3).map((w) => `${esc(w.name)} <span class="muted">${esc(w.zone)} (${(w.x / 10).toFixed(0)}, ${(w.y / 10).toFixed(0)})</span>`).join(' · ');
-    return `<div class="row-item train-row">${icon('learn', 'row-icon')}<div class="row-main"><span class="row-title"><b>${esc(names[x.id] || '#' + x.id)}</b> ${x.skill} ${when}</span><span class="row-sub">${where || 'No trainer known yet.'}</span></div></div>`;
+    else if (t) when = `<span class="muted" title="${esc(t.rank)} from skill ${t.skill}${t.level ? ` and level ${t.level}` : ''}">${esc(t.rank)} at ${t.skill}</span>`;
+    // the nearest trainer at a glance, the others on hover
+    const at = (w) => `${w.name}, ${w.zone} (${(w.x / 10).toFixed(0)}, ${(w.y / 10).toFixed(0)})`;
+    const where = tr.length ? `<span title="${esc(tr.slice(0, 3).map(at).join(' · '))}">${esc(at(tr[0]))}${tr.length > 1 ? ` <span class="more-n">+${Math.min(tr.length, 3) - 1}</span>` : ''}</span>` : '<span class="muted">no trainer known yet</span>';
+    return `<div class="row-item train-row">${icon('learn', 'row-icon')}<div class="row-main"><span class="row-title"><b>${esc(names[x.id] || '#' + x.id)}</b> ${x.skill} ${when} · ${where}</span></div></div>`;
   }).join('');
 }
 

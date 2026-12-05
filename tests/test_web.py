@@ -52,12 +52,27 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 """
 
 
+def table_rows(html):
+    """The rows of a table() as [(row attributes, [(cell class, hover text, cell html)])], the
+    drill-down rows left out."""
+    rows = []
+    for attrs, body in re.findall(r'<tr data-row="[^"]*"([^>]*)>(.*?)</tr>', html, re.S):
+        cells = re.findall(r'<td class="([^"]*)"(?: title="([^"]*)")?>(.*?)</td>', body, re.S)
+        rows.append((attrs, cells))
+    return rows
+
+
+def visible_text(html):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", "", html)).strip()
+
+
 # the kit (icons, badges, info popups, state panels) and the number formats most views use
 KIT = ("icon", "function iconButton", "function badge", "infoSeq", "function infoButton", "STATE_ICON",
        "function stateBlock", "function facts")
 FORMAT = ("function money", "function moneyText", "function pct", "function num", "function perDay", "function days",
           "function ago", "fmtWhen", "fmtDay", "fmtTime", "function houseName", "function houseSwatch")
-TABLE = ("function matchesFilter", "function table")
+TABLE = ("function matchesFilter", "GLANCE_LONG", "function plainText", "function closeTag", "function topLines", "function glance",
+         "function drillFacts", "isPhone", "function table")
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -140,7 +155,7 @@ class WebHelpers(unittest.TestCase):
         self.assertNotIn("No proven flips", out["filtered"])
         self.assertIn("No proven flips right now.", out["empty"])
         self.assertIn("No items match.", out["server"])
-        self.assertIn("<b>1</b> more hidden", out["oreNote"])  # Iron Ore, not Silk Cloth
+        self.assertIn("<b>1</b> unproven hidden", out["oreNote"])  # Iron Ore, not Silk Cloth
         self.assertEqual(out["oreHidden"], 1)
         self.assertEqual(out["noneNote"], "")
 
@@ -556,7 +571,7 @@ class WebHelpers(unittest.TestCase):
         quests = {"level": 37, "has_data": True, "to_level": 5000, "xp_state": {"level": 37, "ts": 1},
                   "rows": [{"id": 9, "name": "Kill boars", "level": 37, "min_level": 30, "xp": 2000, "xp_full": 2000,
                             "giver": {"npc": 5, "name": "Grunt", "zone": "Z", "x": 100, "y": 200}}]}
-        names = KIT + FORMAT + TABLE + ("function addonHeard", "function xpStateText", "function xpInfo", "function trackButton",
+        names = KIT + FORMAT + TABLE + ("function addonHeard", "function xpStateText", "function xpInfo", "function creatureButton", "function trackButton",
                                         "function farmEmpty", "function dropsText", "function hoursText", "function tripCols", "function zoneFlag", "function mailText", "mapPos", "function questStopsText", "function questDetail", "function loadFarming")
         out = self.js(names,
                       "out.never = xpStateText({ level: 37 });"
@@ -565,15 +580,149 @@ class WebHelpers(unittest.TestCase):
                       "\nstate.opts.farmMode = 'quests'; await loadFarming(); out.quests = $('#farming-table').innerHTML;",
                       pre=f"const DATA = {{ xp: {json.dumps(xp)}, quests: {json.dumps(quests)} }};\n"
                           "const cached = async (k, path) => DATA[path.split('?')[0]];\n"
-                          "const state = { opts: {}, filters: {}, sort: {}, limit: {}, expanded: new Set(), status: { profile: {} } };")
+                          "const state = { opts: {}, filters: {}, sort: {}, limit: {}, expanded: { has: () => true }, status: { profile: {} } };")
         self.assertIn("log in with it once", out["never"])
         self.assertIn("hasn't sent your XP yet", out["heard"])
         self.assertNotIn("To level", out["xp"])
         self.assertIn("XP / hour", out["xp"])
         self.assertNotIn(">Money<", out["quests"])
         self.assertNotIn("Took players", out["quests"])
-        self.assertIn("Show giver in game", out["quests"])
+        self.assertIn("Show giver in game", out["quests"])   # in the quest's drill-down
         self.assertNotIn("Track in game", out["quests"])
+        self.assertIn("Track in game", out["xp"])
+
+    def assert_glance(self, html, where):
+        """Glance, hover, click: no grey second lines or small grey notes in a row, at most one
+        tag, no cell over GLANCE_LONG characters unless it's cut short (the name, the first
+        column that isn't a number, may be longer), and every row opens something when clicked."""
+        rows = table_rows(html)
+        self.assertTrue(rows, where)
+        for attrs, cells in rows:
+            self.assertIn("clickable", attrs, where)
+            self.assertLessEqual(sum(c[2].count('class="badge') + c[2].count('class="sig') for c in cells), 1, (where, cells))
+            data = [c for c in cells if "chev" not in c[0]]
+            name = next(i for i, c in enumerate(data) if "num" not in c[0].split())
+            for i, (cls, title, inner) in enumerate(data):
+                self.assertNotIn('class="sub"', inner, where)
+                self.assertNotIn('muted small', inner, where)
+                if i != name and not inner.startswith('<span class="clip">'):
+                    self.assertLessEqual(len(visible_text(inner)), 48, (where, inner))
+
+    def test_table_cells_glance_hover_and_click(self):
+        """The user's layering: a cell shows its value; its grey lines, small notes, extra tags,
+        the rest of a list and over-long text go to its hover text; the row's drill-down shows
+        all of it, and the columns a phone hides; a row with nothing more opens its item."""
+        rows = [{"key": "1", "name": "Copper Ore",
+                 "note": "<b>5g</b> <span class=\"muted small\" title=\"Chance it's still listed\">62%</span><span class=\"sub\">+9g if it all sells</span>",
+                 "tags": "<b>Ore</b><span class=\"badge warn\" title=\"Scaled to your gold\">partial</span><span class=\"badge unproven\">unproven</span>",
+                 "list": "Copper Vein<br>Tin Vein<br>Silver Vein", "why": "x" * 80, "small": "3"},
+                {"key": "2", "name": "Tin Ore", "note": "<b>1g</b>", "tags": "<b>Ore</b>", "list": "Tin Vein", "why": "short", "small": "4"}]
+        cols = ("[{ k: 'name', label: 'Item', fmt: (r) => `<span class=\"item\" data-item=\"${r.key}\" data-house=\"home\">${r.name}</span>` },"
+                " { k: 'note', label: 'Profit', fmt: (r) => r.note }, { k: 'tags', label: 'Kind', fmt: (r) => r.tags },"
+                " { k: 'list', label: 'Nodes', fmt: (r) => r.list }, { k: 'why', label: 'Why' }, { k: 'small', label: 'Small', minor: true }]")
+        out = self.js(KIT + TABLE,
+                      f"const rows = {json.dumps(rows)}; const cols = {cols};"
+                      "\ntable('t', rows, cols); out.glance = $('#t-table').innerHTML;"
+                      "\nstate.expanded.add('t:1'); table('t', rows, cols); out.open = $('#t-table').innerHTML;"
+                      "\nphone = true; table('t', rows, cols); out.phone = $('#t-table').innerHTML;",
+                      pre="const state = { filters: {}, sort: {}, limit: {}, expanded: new Set() };\n"
+                          "let phone = false; globalThis.matchMedia = () => ({ matches: phone });")
+        (a1, c1), (a2, c2) = table_rows(out["glance"])
+        # cells: the drill-down's chevron, Item, Profit, Kind, Nodes, Why, Small
+        self.assertEqual(visible_text(c1[2][2]), "5g")
+        self.assertIn("62% (Chance it", c1[2][1])
+        self.assertIn("+9g if it all sells", c1[2][1])
+        self.assertIn("partial", c1[3][2])
+        self.assertIn("unproven", c1[3][1])                       # the second tag: on hover, "+1" in the cell
+        self.assertIn('<span class="more-n">+1</span>', c1[3][2])
+        self.assertIn("Copper Vein · Tin Vein · Silver Vein", c1[4][1])  # the whole list on hover
+        self.assertIn('<span class="more-n">+2</span>', c1[4][2])
+        self.assertTrue(c1[5][2].startswith('<span class="clip">') and "x" * 80 in c1[5][1])
+        self.assert_glance(out["glance"], "table")
+        self.assertIn('class="chev"', out["glance"])
+        # a row that hides nothing opens its item's chart instead of an empty drill-down
+        self.assertIn('data-open-item="2"', a2)
+        self.assertNotIn("<svg", c2[0][2])
+        # the drill-down: everything in full
+        drill = out["open"].split('<tr class="expand">')[1]
+        for text in ("+9g if it all sells", "unproven", "Silver Vein", "x" * 80, "Chart and details"):
+            self.assertIn(text, drill)
+        self.assertIn('class="minor-fact"', drill)  # the phone's hidden columns, shown there only
+        # on a phone the hidden columns make every row a drill-down
+        self.assertNotIn("data-open-item", out["phone"])
+        # a line break inside a hint isn't a list
+        two = self.js(KIT + TABLE, "out.g = glance('<b>+5g</b><span class=\"sub\">Buy 3<br>Sell 4</span>');")["g"]
+        self.assertEqual((two["html"], two["tips"]), ("<b>+5g</b>", ["Buy 3, Sell 4"]))
+
+    def test_every_view_glances(self):
+        """The rule on real views: Flips, Plan, Crafting (now and coming up), Farming (gold, XP,
+        quests), with every row's drill-down drawn."""
+        plan = {"mode": "gold", "budget": 5_000_000, "members": [{"name": "Me", "skills": {}}, {"name": "Gerni", "skills": {}}],
+                "totals": {"cost": 100000, "expected": 50000, "profit": 80000, "play_minutes": 30, "slowest_hours": 5, "idle_gold": 0, "deposits": 0},
+                "available": {"tasks": 10, "verified": 7},
+                "tasks": [{"id": "a", "kind": "flip", "title": "Flip Copper Ore", "name": "Copper Ore", "key": "2770", "quality": "COMMON",
+                           "detail": "Buy 20 at 12c, relist at 30c", "expected": 1000, "profit": 4000, "fill": 0.6, "calibration": 0.9,
+                           "verified": False, "partial": True, "hours_to_sell": 30, "sell_through": 0.7, "steps": [],
+                           "who": [{"member": "Me", "profession": "Mining"}, {"member": "Gerni"}]}],
+                "shopping": [{"key": "2770", "item_id": 2770, "house": "home", "qty": 20, "max_price": 12}],
+                "skipped": [{"id": "x", "title": "Flip Silk Cloth", "why": "needs more gold than is left after the tasks above it in the plan"}],
+                "quest_stats": {}, "paper": None}
+        craft = {"rows": [{"recipe_id": 1, "key": "3385", "name": "Lesser Mana Potion", "recipe": "Lesser Mana Potion", "profession": "Alchemy",
+                           "category": "Potion", "required_skill": 120, "away": 20, "have": 100, "cost": 100, "sell_price": 300, "profit": 150,
+                           "total_profit": 1500, "crafts": 10, "verified": True, "reagents": [], "out_qty": 2, "limited_by": "demand",
+                           "cooldown_h": 48, "variant": True, "days_to_sell": 2}],
+                 "meta": {"lookahead": 50, "has_thresholds": True, "professions_pending": [], "craftable": 3, "skipped": {}},
+                 "trainers": {}, "training": {}}
+        trip = {"min": 7, "via": "flight from Orgrimmar", "steps": ["Fly to Crossroads", "Walk"]}
+        mob = {"npc_id": 2, "name": "Plainstrider", "sub": "Beast", "zone": "The Barrens", "zone_flag": "contested", "spawns": 40,
+               "kills_recorded": 30, "mailbox": {"zone": "The Barrens", "x": 520, "y": 300, "yards": 400}, "min_level": 12, "max_level": 14,
+               "value_kill": 500, "money": 200, "money_estimated": True, "kills_h": 40, "kill_s": 90, "measured": True,
+               "limited_by": "kill speed", "gold_h": 20000, "xp": 150, "xp_h": 6000, "xp_h_rested": 12000,
+               "drops": [{"name": "Plainstrider Meat", "rate": 0.5}, {"name": "Feather", "rate": 0.3}], "trip": trip}
+        quests = {"level": 37, "has_data": True, "to_level": 5000, "xp_state": {"level": 37, "ts": 1},
+                  "rows": [{"id": 9, "name": "Kill boars", "level": 37, "min_level": 30, "later": True, "xp": 1500, "xp_full": 2000,
+                            "gold": 5000, "money": 2000, "items_value": 3000, "minutes": 12, "est": True, "travel_min": 4,
+                            "xp_h": 9000, "gold_h": 25000, "trip": trip,
+                            "stops": [{"do": "kill", "n": 10, "what": "Boar", "zone": "Durotar", "x": 400, "y": 500}],
+                            "giver": {"npc": 5, "name": "Grunt", "zone": "Durotar", "x": 100, "y": 200, "flag": "contested"},
+                            "ender": {"npc": 6, "name": "Thrall", "zone": "Orgrimmar", "x": 300, "y": 400}}]}
+        flip = {"key": "5", "name": "Iron Ore", "quality": "COMMON", "units": 20, "listings": 3, "buy_up_to": 100, "sell_price": 200,
+                "profit": 1500, "days_to_sell": 1, "verified": True, "market_share": 0.4, "gone_rate": 3.0, "cost": 2000, "roi": 0.5,
+                "price_source": "sales", "sales_seen": 4}
+        data = {"flips": {"rows": [flip]}, "plan": plan, "crafting": craft, "farming": {"level": 13, "rows": [mob], "combat": {"kills": 0}},
+                "xp": {"level": 13, "rows": [mob], "to_level": 4000, "xp_state": {"level": 13}, "combat": {"kills": 0}}, "quests": quests}
+        st = {"profile": {"professions": [{"id": 171, "skill": 100}], "faction": "horde", "own_value": "market"},
+              "professions": [{"id": 171, "name": "Alchemy"}], "houses": {"home": {"last_ts": 1}}}
+        names = KIT + FORMAT + TABLE + (
+            "KIND", "function taskTitle", "function questRecord", "function paperText", "function itemCell", "function minutesText",
+            "function hoursText", "function membersText", "function stepText", "function routeSvg", "function loadPlan",
+            "function provenOnly", "function sellCell", "function depositCell", "GATHER_IDS", "function trainList", "function craftReagents",
+            "function craftExpand", "function craftEmpty", "function hideSubCards", "SUB_CARDS", "SUB_TEXT", "function loadCrafting",
+            "function addonHeard", "function xpStateText", "function xpInfo", "function creatureButton", "function trackButton", "function farmEmpty",
+            "function dropsText", "function tripCols", "function zoneFlag", "function mailText", "mapPos", "function questStopsText",
+            "function questDetail", "function loadFarming", "function stillListed", "function goneTag", "likelyGone", "PRICE_SOURCE",
+            "function sourceCell", "function dealExpand", "function loadFlips")
+        body = ("await loadFlips(); out.flips = $('#flips-table').innerHTML;"
+                "\nawait loadPlan(); out.plan = $('#plan-table').innerHTML; out.shopping = $('#shopping-table').innerHTML; out.leftout = $('#leftout-table').innerHTML;"
+                "\nawait loadCrafting(); out.craftNow = $('#crafting-table').innerHTML;"
+                "\nstate.opts.craftView = 'soon'; await loadCrafting(); out.craftSoon = $('#crafting-table').innerHTML;"
+                "\nfor (const m of ['gold', 'xp', 'quests']) { state.opts.farmMode = m; await loadFarming(); out['farm_' + m] = $('#farming-table').innerHTML; }")
+        pre = (f"const DATA = {json.dumps(data)};\n"
+               "const cached = async (k, path) => DATA[path.split('?')[0]];\n"
+               "const state = { opts: { planMode: 'gold', party: '1', craftView: 'now' }, house: { deals: 'home' }, showUnproven: true, filters: {}, sort: {}, limit: {},"
+               " expanded: { has: () => true, add() {}, delete() {} }, dataRange: { live: true },"
+               f" status: {json.dumps(st)} }};")
+        out = self.js(names, body, pre=pre)
+        for where, html in out.items():
+            self.assert_glance(html, where)
+            if where not in ("shopping",):  # every row's drill-down drawn (shopping rows open the item)
+                self.assertEqual(html.count('<tr class="expand">'), len(table_rows(html)), where)
+        self.assertIn("Grunt · Durotar", out["farm_quests"])       # the giver: on hover and in the drill-down
+        self.assertIn("Drops, spawns and more", out["farm_gold"])    # the creature's page, from its drill-down
+        self.assertIn("Track in game", out["farm_xp"])
+        self.assertIn("needs more gold than is left", out["leftout"])
+        self.assertIn("likely gone", out["flips"])
+        self.assertIn("big share", out["flips"])                    # the second tag, on hover
 
     def test_time_of_day_plural(self):
         """L2: "Based on 1 item that sells regularly", not "1 items"."""

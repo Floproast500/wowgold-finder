@@ -267,6 +267,16 @@ td.actions-cell { width: 1%; text-align: right; }
 .q-POOR { color: var(--q-poor); } .q-COMMON { color: var(--q-common); } .q-UNCOMMON { color: var(--q-uncommon); }
 .q-RARE { color: var(--q-rare); } .q-EPIC { color: var(--q-epic); } .q-LEGENDARY, .q-ARTIFACT { color: var(--q-legendary); }
 .sub { display: block; color: var(--muted); font-size: var(--fs-sm); font-weight: 400; white-space: normal; }
+/* glance, hover, click: a cell's hidden detail is in its hover text and the row's drill-down */
+td[title] { text-decoration: underline dotted color-mix(in srgb, var(--muted) 45%, transparent); text-underline-offset: 3px; }
+.more-n { color: var(--muted); font-size: var(--fs-xs); font-weight: 400; white-space: nowrap; }
+.clip { display: inline-block; max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.proven-mark { color: var(--up); margin-left: 3px; }
+.kind-icon { color: var(--muted); margin-right: 6px; }
+.facts.drill { margin-bottom: 12px; }
+.facts.drill dd .sub { margin-top: 2px; }
+.facts .minor-fact { display: none; }
+.drill-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
 .money { white-space: nowrap; }
 .money i { font-style: normal; font-size: .85em; margin: 0 2px 0 1px; }
 .money i.g { color: var(--gold); } .money i.s { color: var(--silver); } .money i.c { color: var(--copper); }
@@ -411,6 +421,8 @@ body.remote [data-app], body.remote #btn-resync { display: none !important; }
   .toolbar-group { flex-wrap: wrap; }
   .seg { flex-wrap: wrap; }
   th.minor, td.minor { display: none; }
+  .facts .minor-fact { display: flex; }
+  .clip { max-width: 20ch; }
   td:not(.num) { white-space: normal; overflow-wrap: anywhere; }
   th, td { padding: 6px 7px; }
   .plan-summary { grid-template-columns: 1fr 1fr; }
