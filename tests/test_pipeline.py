@@ -478,6 +478,62 @@ class Pipeline(unittest.TestCase):
             self.app.db.x("DELETE FROM profiles WHERE user=?", (user,))
             self.app.__dict__.pop("request_update", None)
 
+    def test_raid_roster_import(self):
+        """A raid's roster reaches the app: up to config.PARTY_MAX names (not 4), only names the app
+        doesn't know yet, and a name that wasn't found isn't looked up again for a while."""
+        from wowgold import addon, config
+        wow = Path(tempfile.mkdtemp(prefix="wowgold-wow-")) / "_forever_"
+        (wow / "Interface" / "AddOns" / "WoWGoldFinder").mkdir(parents=True)
+        sv = wow / "WTF" / "Account" / "1#1" / "SavedVariables"
+        sv.mkdir(parents=True)
+        old = os.environ.get("WOWGOLD_WOW_DIR")
+        os.environ["WOWGOLD_WOW_DIR"] = str(wow)
+        user = "raid"
+        looked_up = []
+
+        def fetch(region, name, surname, regions=None):
+            looked_up.append(name)
+            if name.startswith("Ghost"):
+                raise LookupError("not found")
+            return region, {"name": name, "surname": surname, "level": 20}, [{"id": 186, "skill": 100}], []
+
+        keep_fetch = self.app.fetch_character
+        self.app.fetch_character = fetch
+        try:
+            base = self.app.profile("local")
+            self.app.db.kv_set("party_roster_tried", None)
+            self.app.save_profile(user, dict(base, party=[], character={"name": "Brumboldt", "surname": "Doomlet", "imported_at": 1}))
+            names = [f"Ally{i}" for i in range(1, 38)] + ["Ghostone", "Ghosttwo", "Extraone", "Extratwo"]
+            roster = ", ".join('{name = "%s", surname = "Stone"}' % n for n in names)
+            (sv / "WoWGoldFinder.lua").write_text(
+                'WoWGoldFinderDB = {chars = {["Brumboldt-Doomlet"] = {name = "Brumboldt", seen = %d, party = {%s}}}}'
+                % (int(time.time()), roster))
+            addon.import_saved(self.app, user, force=True)
+            self.assertEqual(config.PARTY_MAX, 39)
+            self.assertEqual(len(looked_up), 39)  # the whole raid up to the cap, not the first 4
+            party = self.app.profile(user)["party"]
+            self.assertEqual(len(party), 37)
+            self.assertEqual({m["name"] for m in party}, set(names[:37]))
+            self.assertEqual(sorted(self.app.db.kv_get("party_roster_tried")), ["ghostone stone", "ghosttwo stone"])
+            # the next import looks nobody up: the rest are known, the two missing ones were just tried
+            looked_up.clear()
+            addon.import_saved(self.app, user, force=True)
+            self.assertEqual(looked_up, [])
+            # ...until a while later
+            self.app.db.kv_set("party_roster_tried", {k: int(time.time()) - addon.ROSTER_RETRY - 1
+                                                      for k in self.app.db.kv_get("party_roster_tried")})
+            addon.import_saved(self.app, user, force=True)
+            self.assertEqual(sorted(looked_up), ["Ghostone", "Ghosttwo"])
+        finally:
+            self.app.fetch_character = keep_fetch
+            if old is None:
+                os.environ.pop("WOWGOLD_WOW_DIR", None)
+            else:
+                os.environ["WOWGOLD_WOW_DIR"] = old
+            self.app.db.kv_set("addon", None)
+            self.app.db.kv_set("party_roster_tried", None)
+            self.app.db.x("DELETE FROM profiles WHERE user=?", (user,))
+
     def test_blank_snapshot_keeps_gold_and_materials(self):
         """A snapshot the game left blank (no professions, no bags, no money: a reload on a lift)
         must not set your gold to 0 or empty your materials; a real one updates them."""

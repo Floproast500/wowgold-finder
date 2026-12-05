@@ -55,6 +55,9 @@ HOUSES = {
     15: {"alliance": 123, "horde": 124, "blackwater": 125},  # Roleplay PvP
 }
 
+# party members remembered: everyone in a raid but you (a raid counts as your party in game)
+PARTY_MAX = 39
+
 PROFILE_DEFAULTS = {
     "region": "us",
     "ruleset": 2,
@@ -92,7 +95,8 @@ PROFILE_DEFAULTS = {
     # (the real cost of using them), "free" = nothing
     "own_materials": {},
     "own_value": "market",
-    # party members (imported by name through Blizzard's profile API, or seen by the addon):
+    # party members (imported by name through Blizzard's profile API, or seen by the addon, up to
+    # PARTY_MAX):
     # [{"name","surname","level","professions":[{"id","skill"}],"imported_at","source"}]
     "party": [],
     # where your character is (from the in-game addon): {"map_id","x","y","zone","ts"}
@@ -244,7 +248,7 @@ def validate_profile(p):
     num("node_competition", 0, 0.95)
     num("kill_rate", 1, 400)
     party = []
-    for m in (s.get("party") or [])[:4]:
+    for m in (s.get("party") or [])[:PARTY_MAX]:
         if not isinstance(m, dict) or not str(m.get("name") or "").strip():
             continue
         profs = []
