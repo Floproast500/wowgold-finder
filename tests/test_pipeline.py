@@ -436,10 +436,12 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(data["gather"]["fishing"])   # Fishing 1 still lands most fish in starter zones
             self.assertIn("Mining", data["gather"]["leveling"])
             self.assertTrue(data["crafting_meta"]["craftable"])
-            # forever-db extras: quests at your level, where to train, the holiday calendar
-            self.assertEqual(data["quests"][0][1], "The Defias Brotherhood")
-            # ...with who can take each one, for the addon to check your race, class and done quests
+            # forever-db extras: every quest (the addon picks the ones for your live level), where to
+            # train, the holiday calendar
             q = {r[1]: r for r in data["quests"]}
+            self.assertIn("The Defias Brotherhood", q)
+            self.assertIn("Wild Fires", q)  # a level-60 quest: there when you get there
+            # ...with who can take each one, for the addon to check your race, class and done quests
             self.assertEqual((q["After the Defias"][16], q["After the Defias"][18]), ([3000], [3001]))
             self.assertEqual((q["Call of Fire"][15], q["Night Elf Errand"][14], q["Breadcrumb to the Defias"][19]), (64, 8, 3000))
             self.assertNotIn("Salve via Hunting", q)  # a Horde quest
@@ -514,7 +516,7 @@ class Pipeline(unittest.TestCase):
             self.assertEqual((xs["level"], xs["rested"]), (10, 0))
             self.assertEqual(self.app.db.kv_get("xp_calibration")["kills"], 1)
             self.assertEqual(tuple(self.app.db.one("SELECT spell, n FROM mob_spells WHERE npc_id=2000")), ("Fireball", 1))
-            self.assertIn("424242", self.app.db.kv_get("chart_wanted"))
+            self.assertEqual(self.app.db.scalar("SELECT rank FROM creature_facts WHERE npc_id=2000"), 0)  # seen in game
             self.assertIn(2770, self.app.db.kv_get("bag_items")["items"])
             # your own auction house buys reached the app (they're taken out of the sales: not demand)
             self.assertEqual(sorted(r[0] for r in self.app.db.q("SELECT item_id FROM own_buys")), [2589, 15215])

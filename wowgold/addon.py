@@ -8,14 +8,17 @@ TradeSkillMaster's desktop app does:
                 you log out or /reload: your skills, zone, gold, bag and bank materials, party,
                 names of items the app doesn't know, and how your quests went.
 """
+import collections
 import json
+import math
 import os
 import shutil
 import sys
 import time
+from collections import defaultdict
 from pathlib import Path
 
-from . import (analysis, auctions, config, farming, gathering, luaparse, papertrade, planner, questtime,
+from . import (analysis, auctions, config, farming, foreverdb, gathering, luaparse, papertrade, planner, questtime,
                staticdata, travel, trends, updater)
 
 NAME = "WoWGoldFinder"
@@ -23,26 +26,16 @@ SOURCE = config.ROOT / "addon" / NAME
 DATA_FILE = "Data.lua"
 NAV_FILE = "Nav.lua"
 BESTIARY_FILE = "Bestiary.lua"
-MAX_CHARTS = 300      # items with a price chart in game (your bags first)
 CHART_STEP = 3 * 3600  # one candle per 3 hours
 CHART_DAYS = 7
 DAILY_DAYS = 90       # daily candles for the "30 days" / "All" ranges (your faction's house)
-DAILY_CHARTS = 150    # items that get them (the first ones: your bags, asked-for, watchlist)
 BOOK_LEVELS = 12      # listings shown per auction house
-MAX_MOB_DROPS = 30
-MAX_MOB_SPOTS = 10
-MAX_XP_ROUTES = 40  # XP loops sent for the best XP creatures at your level
 SAVED_FILE = f"{NAME}.lua"
 DATA_VERSION = 1
-MAX_PRICES = 25000
-MAX_TASKS = 120
 CRAFT_LOOKAHEAD = 50  # recipes up to this many points above your skill show as "coming up"
-MAX_CRAFTS = 160      # crafting rows sent to the addon
-MAX_DEALS = 60        # rows per Deals view
-MAX_TREND_ROWS = 400  # rows for the in-game Market tab
-MAX_NAMES = 6000      # item names sent along (so search works for items your game hasn't cached)
-MAX_GOLD_QUESTS = 40  # quests worth the most gold sent along with the ones worth the most XP
-OBJECTIVE_CHARS = 150  # quest objectives are cut to this in game (memory)
+# GetItemInfo's quality and bind type numbers
+ADDON_QUALITY = {0: "POOR", 1: "COMMON", 2: "UNCOMMON", 3: "RARE", 4: "EPIC", 5: "LEGENDARY", 6: "ARTIFACT"}
+ADDON_BINDING = {1: "ON_ACQUIRE", 2: "ON_EQUIP", 3: "ON_USE", 4: "QUEST"}
 # app settings the in-game Settings tab can change (applied at the next /reload)
 ADDON_SETTINGS = ("min_profit_gold", "min_roi", "max_crafts", "own_value", "use_known_recipes", "node_competition",
                   # the Advanced page
@@ -331,7 +324,6 @@ def crafting_tab(app, p):
     if not p["professions"]:
         return []
     rows, _meta = app.run_crafting(lookahead(p))
-    rows = rows[:MAX_CRAFTS]
     markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
     tasks = {t["id"]: t for t in planner.tasks_from({"crafting": rows}, markets, time.time())}
     planner.calibrate(list(tasks.values()), planner.calibration(quest_stats(app.db)))
@@ -433,15 +425,15 @@ def deals_tab(app, p, names):
         return out
 
     out = {}
-    flips = {h: app.run_flips(p, h)[:MAX_DEALS] for h in ("home", "blackwater")}
+    flips = {h: app.run_flips(p, h) for h in ("home", "blackwater")}
     out["flips"] = convert({"flips": flips}, [("flip", h, r) for h in flips for r in flips[h]])
-    vendor = {h: app.run_vendor(p, h)[:MAX_DEALS] for h in ("home", "blackwater")}
+    vendor = {h: app.run_vendor(p, h) for h in ("home", "blackwater")}
     out["vendor"] = convert({"vendor": vendor}, [("vendor", h, r) for h in vendor for r in vendor[h]])
-    cross = app.run_arbitrage(p)[:MAX_DEALS]
+    cross = app.run_arbitrage(p)
     out["cross"] = convert({"arbitrage": cross},
                            [("cross", "blackwater" if r["direction"] == "blackwater_to_home" else "home", r) for r in cross])
     forever = app.run_forever(p)
-    de = forever["disenchant"][:MAX_DEALS]
+    de = forever["disenchant"]
     out["disenchant"] = convert({"disenchant": de}, [("disenchant", "home", r) for r in de])
     out["enchanter"] = bool(forever["has_enchanting"])
     crates = []
@@ -462,7 +454,7 @@ def deals_tab(app, p, names):
     out["crates"] = crates
     out["favor_buys"] = [{"what": f["what"], "favor": str(f["favor"])} for f in forever["favor_buys"]]
     writs = []
-    for r in forever["writs"][:MAX_DEALS]:
+    for r in forever["writs"]:
         names[r["item_id"]] = r["name"]
         tgt = r.get("target") or {}
         if tgt.get("item_id"):
@@ -475,7 +467,7 @@ def deals_tab(app, p, names):
     # buy from an NPC vendor, sell on the auction house (proven sales, everyday goods)
     vb = []
     for h in ("home", "blackwater"):
-        for r in app.run_vendor_buy(p, h)[:MAX_DEALS // 2]:
+        for r in app.run_vendor_buy(p, h):
             names[r["item_id"]] = r.get("name")
             vb.append({"item": r["item_id"], "name": r.get("name"), "house": h, "units": r["units"],
                        "vendor": r["vendor_price"], "sell": r["sell_price"], "cost": r["cost"], "profit": r["profit"],
@@ -493,27 +485,39 @@ def _tz():
     return -int(time.localtime().tm_gmtoff // 60)
 
 
-def _market_rows(d, p, names, limit, thin=0):
-    """Rows for the in-game Market tab from the app's Trends data: watchlist, signals, movers,
-    best sellers and the most listed (plus `thin` items that don't trade regularly, flagged)."""
-    rows = [r for r in d["rows"] if r.get("liquid") or r["key"] in set(p["watchlist"])]
+MARKET_SHOWN = 60  # rows a Market list shows (Market.lua MAX_ROWS): each ranked list's best this many are sent
+
+
+def _market_rows(d, p, names, thin=False):
+    """Rows for the in-game Market tab from the app's Trends data: every row any of its lists can
+    show. The ranked lists (gainers, losers, best sellers, most listed, signals of any or each kind)
+    show their best MARKET_SHOWN, with or without the items that don't trade regularly; and your
+    whole watchlist. thin: the items that don't trade regularly but moved
+    or have a signal come too, flagged. (Every item also has its prices, name and chart.)"""
+    watch = set(p["watchlist"])
+    liquid = [r for r in d["rows"] if r.get("liquid") or r["key"] in watch]
+    extra = [dict(r, thin=True) for r in d["rows"] if thin and not r.get("liquid") and r["key"] not in watch
+             and (r.get("signals") or r.get("change_24h"))]
     pick = {}
 
-    def take(rs, n):
+    def take(rs, n=None):
         for r in rs[:n]:
             pick.setdefault(r["key"], r)
-    take(sorted((r for r in rows if r["key"] in set(p["watchlist"])), key=lambda r: r["name"]), 100)
-    take(sorted((r for r in rows if r.get("signals")), key=lambda r: -(r.get("strength") or 0)), 120)
-    take(sorted((r for r in rows if (r.get("change_24h") or 0) > 0 and r.get("sold_24h")),
-                key=lambda r: -(r.get("change_24h") or 0)), 80)
-    take(sorted((r for r in rows if (r.get("change_24h") or 0) < 0), key=lambda r: r.get("change_24h") or 0), 80)
-    take(sorted((r for r in rows if r.get("sold_per_day")), key=lambda r: -(r.get("sold_per_day") or 0)), 80)
-    take(sorted(rows, key=lambda r: -(r.get("qty") or 0)), 80)
-    picked = list(pick.values())[:limit]
-    if thin:
-        others = sorted((r for r in d["rows"] if not r.get("liquid") and r["key"] not in pick
-                         and (r.get("signals") or r.get("change_24h"))), key=lambda r: -(r.get("qty") or 0))
-        picked += [dict(r, thin=True) for r in others[:thin]]
+    for pool in (liquid, liquid + extra):
+        take(sorted((r for r in pool if r["key"] in watch), key=lambda r: r["name"]))
+        # (the signal list: by its first signal's strength, all kinds or one kind at a time)
+        signalled = sorted((r for r in pool if r.get("signals")), key=lambda r: -(r["signals"][0].get("strength") or 0))
+        take(signalled, MARKET_SHOWN)
+        for kind in sorted({sg.get("type") or "" for r in signalled for sg in r["signals"]}):
+            take([r for r in signalled if any((sg.get("type") or "") == kind for sg in r["signals"])], MARKET_SHOWN)
+        take(sorted((r for r in pool if (r.get("change_24h") or 0) > 0 and r.get("sold_24h")),
+                    key=lambda r: -(r.get("change_24h") or 0)), MARKET_SHOWN)
+        take(sorted((r for r in pool if (r.get("change_24h") or 0) < 0), key=lambda r: r.get("change_24h") or 0),
+             MARKET_SHOWN)
+        take(sorted((r for r in pool if r.get("sold_per_day")), key=lambda r: -(r.get("sold_per_day") or 0)),
+             MARKET_SHOWN)
+        take(sorted((r for r in pool if r.get("qty")), key=lambda r: -(r.get("qty") or 0)), MARKET_SHOWN)
+    picked = list(pick.values())
     out = []
     for r in picked:
         names[r["item_id"]] = r["name"]
@@ -530,7 +534,7 @@ def _market_rows(d, p, names, limit, thin=0):
         if r.get("spark"):
             row["spark"] = [int(x) for x in r["spark"] if x is not None]
         sigs = []
-        for sg in (r.get("signals") or [])[:3]:
+        for sg in r.get("signals") or []:
             x = {"tone": sg.get("tone"), "text": sg.get("text"), "strength": sg.get("strength") or 0, "type": sg.get("type")}
             # the opportunity: buy N for X, relist at Y -> +profit (dips and ranges)
             for k_in, k_out in (("units", "units"), ("cost", "cost"), ("target", "target"), ("sell_near", "sell_near"),
@@ -551,13 +555,13 @@ def market_tab(app, p, names, user="local"):
     trigger) and the alerts that went off."""
     tz = _tz()
     d = app.run_trends(p, "home", tz)
-    out = _market_rows(d, p, names, MAX_TREND_ROWS, thin=100)
+    out = _market_rows(d, p, names, thin=True)
     bw = app.run_trends(p, "blackwater", tz)
-    bw_rows = _market_rows(bw, p, names, MAX_TREND_ROWS // 3)
+    bw_rows = _market_rows(bw, p, names)
     prof = d.get("profile")
     events = [{"id": r["id"], "ts": r["ts"], "key": r["item_key"], "text": r["text"], "seen": r["seen"]}
               for r in app.db.q("SELECT id, ts, item_key, text, seen FROM alert_events WHERE user=? "
-                                "ORDER BY id DESC LIMIT 30", (user,))]
+                                "ORDER BY id DESC", (user,))]
     return {"rows": out, "bw_rows": bw_rows, "watch": list(p["watchlist"]),
             "profile": {"hours": [None if x is None else round(x * 1000) for x in prof["hours"]],
                         "meaningful": bool(prof["meaningful"]), "items": prof.get("items")} if prof else None,
@@ -578,7 +582,7 @@ def farming_tab(app, p, names):
     out = app.run_farming(p, level, below=farming.EXPORT_BELOW, above=farming.EXPORT_ABOVE, top=160)
     rows = []
     for r in out["rows"]:
-        for x in r["drops"][:8]:
+        for x in r["drops"]:
             names[x["item_id"]] = x["name"]
         rows.append({
             "npc": r["npc_id"], "name": r["name"], "min": r["min_level"], "max": r["max_level"],
@@ -586,13 +590,13 @@ def farming_tab(app, p, names):
             "money_est": r["money_estimated"], "items": r["item_value"], "skin": r["skin_value"],
             "kills": r["kills_recorded"], "proven": r["proven_share"], "walk": r["walk_s"], "handling": r["handling_s"],
             "cap": r["kills_h_spawns"], "spawns": r["spawns"], "world": round(r["world_value"]),
-            "drops": [[x["item_id"], x["rate"], round(x["value"])] for x in r["drops"][:8]],
+            "drops": [[x["item_id"], x["rate"], round(x["value"])] for x in r["drops"]],
             "waypoints": r["waypoints"], "spots": r["spots"], "mail": _mail(r.get("mailbox")),
         })
     # the app's XP loops (spawn spots grouped and put in walking order) for the creatures giving
     # the most XP at your level, so an XP quest's line follows the same route as in the app
     xp_routes = {}
-    for r in app.run_xp(p, level)["rows"][:MAX_XP_ROUTES]:
+    for r in app.run_xp(p, level)["rows"]:
         if r.get("waypoints"):
             xp_routes[r["npc_id"]] = {"map": r["map_id"], "waypoints": [list(w) for w in r["waypoints"]]}
     return {"rows": rows, "level": level, "xp_routes": xp_routes,
@@ -621,10 +625,36 @@ def b36(n):
             return out
 
 
+def pack_bars(t0, step, bars):
+    """Candles as a compact string (Chart.lua's ns.DecodeCandles): "~t0;step;bar,bar,..." in base 36.
+    A bar is "gap.close.cheapest.listed.sold.paid": gap = candles since the previous one (empty: 1),
+    close = change from the previous close, or "change:open-close:high-close:close-low" when the
+    bar moved; cheapest = low minus the cheapest listing (empty: the low), listed = average units
+    listed, sold = units sold, paid = average price buyers paid (empty: 0, and empty fields at the
+    end are left out). An empty bar repeats the one before, a candle later. Lossless; about half the
+    size of the plain form, so every item's chart fits. bars: [(index, o, h, l, c, v, m, p, q)]."""
+    out, prev, pi, pc = [], None, -1, 0
+    for i, o, h, lo, c, v, m, pd, q in bars:
+        o, h, lo, c, v, m, pd, q = (int(round(x or 0)) for x in (o, h, lo, c, v, m, pd, q))
+        gap, pi = i - pi, i
+        key = (o, h, lo, c, v, m, pd, q)
+        if key == prev and gap == 1:
+            out.append("")
+            continue
+        prev = key
+        price = b36(c - pc) if o == h == lo == c else f"{b36(c - pc)}:{b36(o - c)}:{b36(h - c)}:{b36(c - lo)}"
+        pc = c
+        f = ["" if gap == 1 else b36(gap), price, "" if m == lo else b36(lo - m), b36(q) if q else "",
+             b36(v) if v else "", b36(pd) if pd else ""]
+        while f[-1] == "":
+            f.pop()
+        out.append(".".join(f))
+    return f"~{b36(t0)};{b36(step)};" + ",".join(out)
+
+
 def candles(points, sales, step=CHART_STEP):
-    """Price history as a compact string for the in-game chart: "t0;step;i.o.h.l.c.v.m.p.q,..." in
-    base 36 (i = candle number from t0, open/high/low/close market value, v = units sold, m =
-    cheapest, p = average price buyers paid in the bar (0: no sales), q = average units listed)."""
+    """Price history for the in-game chart (pack_bars): open/high/low/close market value, units sold,
+    the cheapest listing, the average price buyers paid in the bar and the average units listed."""
     bars, qty = {}, {}
     for ts, mn, mv, q in points:
         if mv is None:
@@ -651,23 +681,20 @@ def candles(points, sales, step=CHART_STEP):
     for b, (u, v) in paid.items():
         bars[b][6] = v / u if u else 0
     first = min(bars)
-    body = ",".join(".".join([b36(k - first)] + [b36(v) for v in bars[k]] + [b36(sum(qty[k]) / len(qty[k]))])
-                    for k in sorted(bars))
-    return f"{b36(first * step)};{b36(step)};{body}"
+    return pack_bars(first * step, step, [(k - first, *bars[k], sum(qty[k]) / len(qty[k])) for k in sorted(bars)])
 
 
 def daily_candles(days):
-    """Daily candles from price_daily (kept for a year): same format as candles(), one a day
-    (UTC days), v = units sold that day, q = average units listed."""
+    """Daily candles from price_daily (kept for a year), one a day (UTC days): v = units sold that
+    day, q = average units listed (pack_bars)."""
     rows = [d for d in days if d.get("close")]
     if not rows:
         return None
     first = rows[0]["day"] // 86400
-    body = ",".join(".".join([b36(d["day"] // 86400 - first)] + [b36(d[k] or 0) for k in ("open", "high", "low", "close", "sold")]
-                             + [b36(d.get("min_low") or d["low"]), "0",
-                                b36((d.get("qty_sum") or 0) / d["points"] if d.get("points") else 0)])
-                    for d in rows)
-    return f"{b36(first * 86400)};{b36(86400)};{body}"
+    return pack_bars(first * 86400, 86400, [
+        (d["day"] // 86400 - first, d["open"] or 0, d["high"] or 0, d["low"] or 0, d["close"] or 0, d["sold"] or 0,
+         d.get("min_low") or d["low"] or 0, 0, (d.get("qty_sum") or 0) / d["points"] if d.get("points") else 0)
+        for d in rows])
 
 
 def _house_stats(pts):
@@ -680,43 +707,73 @@ def _house_stats(pts):
             for k in ("median", "high", "low", "trend_per_day", "rsi", "volatility", "change_24h", "change_7d")]
 
 
+def chart_keys(series, ladders, daily, first=()):
+    """The chart key of every item with price history or listings: its plain key ("2589") when it has
+    one, else its gear variant with the most history; plus the exact keys the addon lists (your bags,
+    materials, watchlist and the Market tab's rows). series / ladders / daily: {house: {key: ...}}."""
+    weight = defaultdict(int)
+    for by in (series, ladders, daily):
+        for h, keys in by.items():
+            for k, v in keys.items():
+                weight[k] += len(v) or 1
+    best = {}
+    for k, n in weight.items():
+        iid = k.split(":")[0]
+        if not iid.isdigit():
+            continue
+        cur = best.get(iid)
+        if cur is None or (k == iid) or (cur != iid and n > weight[cur]):
+            best[iid] = k
+    out = list(dict.fromkeys(str(k) for k in first if str(k) in weight))
+    seen = set(out)
+    out += [k for _iid, k in sorted(best.items(), key=lambda kv: int(kv[0])) if k not in seen]
+    return out
+
+
 def charts_tab(app, p, names, keys_first=()):
-    """Price charts for the in-game chart window (Alt+click an item): candles for your faction's
-    house, the other faction's and Blackwater, current listings with quantities (newest
-    snapshot), and the "where to sell" verdict. Your bags first, then items you asked for in
-    game, your watchlist, deals and market movers."""
+    """Price charts for the in-game chart window (Alt+click an item): every item with price history or
+    listings, with candles for your faction's house, the other faction's and Blackwater, daily candles
+    (your faction's house), current listings with quantities (newest snapshot), the app's numbers and
+    the "where to sell" verdict. History is read in bulk (one query per house)."""
     houses = config.houses_for(p, other=True)
     markets = {h: app.market(p, h) for h in houses}
     home = markets["home"]
-    asked = app.db.kv_get("chart_wanted") or {}
-    want = []
     bag = (app.db.kv_get("bag_items") or {}).get("items") or []
-    for k in (list(p["own_materials"]) + [str(i) for i in bag] + [k for k, _ts in sorted(asked.items(), key=lambda kv: -kv[1])]
-              + list(p["watchlist"]) + list(keys_first)):
-        if str(k) not in want:
-            want.append(str(k))
+    first = list(p["own_materials"]) + [str(i) for i in bag] + list(p["watchlist"]) + list(keys_first)
     items = app.items()
-    out = {}
     names_h = app.house_names(p)
-    hids = {h: houses[h] for h in houses}
     tz = _tz()
     sigs = {r["key"]: r.get("signals") or [] for r in app.run_trends(p, "home", tz)["rows"]}
-    for key in want:
-        if len(out) >= MAX_CHARTS:
-            break
-        key = str(key)
-        if not any(key in m.ladders or key in m.sold or key in m.hist for m in markets.values()):
-            continue
+    series, sales, lows = {}, {}, {}
+    for h, m in markets.items():
+        lo = (m.ts or time.time()) - CHART_DAYS * 86400
+        if m.filtered:
+            lo = max(lo, m.since)
+        lows[h] = lo
+        series[h] = trends.load_series(app.db, p["region"], houses[h], lo, until=m.until)
+        by = defaultdict(list)
+        for k, ts, units, value in app.db.rows(
+                "SELECT item_key, ts, units, value FROM sales WHERE region=? AND house_id=? AND ts>=? AND ts<=? "
+                "ORDER BY ts", (p["region"], houses[h], lo, int(m.until) if m.until else 2 ** 40)):
+            by[k].append((ts, units, value))
+        sales[h] = by
+    daily = defaultdict(list)
+    since = (home.ts or time.time()) - DAILY_DAYS * 86400
+    for r in app.db.q("SELECT item_key, day, open, high, low, close, min_low, qty_sum, points, sold FROM price_daily "
+                      "WHERE region=? AND house_id=? AND day>=? AND day<=? ORDER BY day",
+                      (p["region"], houses["home"], int(since) - int(since) % 86400,
+                       int(home.until) if home.until else 2 ** 40)):
+        daily[r["item_key"]].append(dict(r))
+    keys = chart_keys(series, {h: m.ladders for h, m in markets.items()}, {"home": daily}, first)
+    out = {}
+    for key in keys:
         entry = {}
         for h, m in markets.items():
-            lo = (m.ts or time.time()) - CHART_DAYS * 86400
-            if m.filtered:
-                lo = max(lo, m.since)
-            pts = trends.load_series(app.db, p["region"], hids[h], lo, key, until=m.until).get(key, [])
-            sales = trends.load_sales(app.db, p["region"], hids[h], key, lo, until=m.until)
+            pts = series[h].get(key) or []
             book = m.ladders.get(key, [])
-            c = candles(pts, sales)
-            if not c and not book:
+            c = candles(pts, sales[h].get(key) or ())
+            dl = daily_candles(daily.get(key) or []) if h == "home" else None
+            if not c and not book and not dl:
                 continue
             entry[h] = {"c": c, "b": ",".join(f"{b36(pr)}.{b36(q)}" for pr, q in book[:BOOK_LEVELS]),
                         "n": len(book), "u": sum(q for _p, q in book),
@@ -725,12 +782,9 @@ def charts_tab(app, p, names, keys_first=()):
             stats = _house_stats(pts)
             if stats:
                 entry[h]["st"] = stats
+            if dl:
+                entry[h]["d"] = dl
             if h == "home":
-                if len(out) < DAILY_CHARTS:
-                    dl = daily_candles(trends.load_daily(app.db, p["region"], hids[h], key,
-                                                         (m.ts or time.time()) - DAILY_DAYS * 86400, until=m.until))
-                    if dl:
-                        entry[h]["d"] = dl
                 prof = trends.hour_profile({key: pts}, tz)
                 if prof and sum(1 for x in prof["hours"] if x is not None) >= 12:
                     entry[h]["hp"] = [None if x is None else round(x * 1000) for x in prof["hours"]]
@@ -747,7 +801,7 @@ def charts_tab(app, p, names, keys_first=()):
                       "h": [w.get("home", {}).get(k) for k in wk],
                       "b": [w.get("blackwater", {}).get(k) for k in wk],
                       "o": (w.get("other") or {}).get("price")}
-        sg = [{"tone": x.get("tone"), "text": x.get("text")} for x in sigs.get(key, [])[:3]]
+        sg = [{"tone": x.get("tone"), "text": x.get("text")} for x in sigs.get(key, [])]
         if sg:
             entry["sig"] = sg
         out[key] = entry
@@ -800,18 +854,18 @@ def build_data(app, p, user="local"):
                 variants[base] = (m.quantity(key), [m.mv.get(key) or 0, 0, 0, 0, lad[0][0], m.quantity(key)])
         rows += [(q, base, v) for base, (q, v) in variants.items()]
         rows.sort(key=lambda r: -r[0])
-        return {int(k) if k.isdigit() else k: v for _q, k, v in rows[:limit]}
+        return {int(k) if k.isdigit() else k: v for _q, k, v in rows[:limit]}  # (limit None: all)
 
     tasks, members = app.plan_pool(p)
     pick = {}
     for key in ("return_per_day", "gold_per_hour", "profit_24h"):
         ranked = sorted((t for t in tasks if t.get(key) is not None), key=lambda t: t[key] or 0, reverse=True)
-        for t in ranked[:MAX_TASKS // 3]:
+        for t in ranked:
             pick[t["id"]] = t
     solo_plan = app.run_plan(p, "gold")
     crafting_rows, _meta = app.run_crafting(p)
     crafts = {}
-    for r in crafting_rows[:400]:
+    for r in crafting_rows:
         crafts.setdefault(r["item_id"], {"cost": r["cost"], "profit": r["profit"], "recipe": r["recipe"]})
 
     g = app.run_gathering(p, party=True)
@@ -864,24 +918,27 @@ def build_data(app, p, user="local"):
     for m in p["party"]:
         party[m["name"]] = {"surname": m["surname"], "level": m.get("level"), "at": m.get("imported_at"),
                             "profs": {names.get(x["id"], str(x["id"])): x["skill"] for x in m["professions"]}}
-    unknown = [r[0] for r in app.db.q("SELECT id FROM items WHERE source='missing' LIMIT 500")]
     char = p.get("character") or {}
     # names for the items the addon lists and searches (your game only knows names it has seen)
     names = {}
     deals = deals_tab(app, p, names)
     farm = farming_tab(app, p, names)
     market = market_tab(app, p, names, user)
-    prices = price_table(home, MAX_PRICES)
-    for iid in prices:
-        if len(names) >= MAX_NAMES:
-            break
-        if isinstance(iid, int) and iid not in names:
-            it = items.get(iid) or {}
-            if it.get("name") and it.get("source") != "missing":
-                names[iid] = it["name"]
-    charts = charts_tab(app, p, names, [r["key"] for r in market.get("rows", [])[:60]])
+    prices = price_table(home, None)
+    shown = staticdata.referenced_item_ids(app.db) | {i for i in prices if isinstance(i, int)}
+    charts = charts_tab(app, p, names, [r["key"] for r in market.get("rows", []) + market.get("bw_rows", [])])
     for k, v in gather_names.items():
         names.setdefault(k, v)
+    # every item the app shows anywhere (drops, rewards, vendors, containers, recipes, the auction
+    # house): its name, so nothing reads "Item #123" and search finds it
+    for iid in sorted(shown):
+        it = items.get(iid) or {}
+        if iid not in names and it.get("name") and it.get("source") != "missing":
+            names[iid] = it["name"]
+    # ...and the ones the app has no vendor price or quality for: the addon reads them in game
+    named_by_recipe = {i for i, it in items.items() if it.get("source") == "recipe"}
+    unknown = sorted(i for i in shown | named_by_recipe
+                     if (items.get(i) or {}).get("source") in (None, "missing", "forever-db", "recipe"))
     quests, quest_more = quests_export(app, p, names)
     containers = containers_export(app, p, names)
     names = {k: v for k, v in names.items() if isinstance(k, int) and k > 0 and v}
@@ -898,7 +955,7 @@ def build_data(app, p, user="local"):
         "home": index.get(houses["home"]) or "your faction's auction house",
         "character": char.get("name"), "budget": int(p["gold"] * analysis.COPPER_PER_GOLD),
         "cut": p["faction_cut"], "bw_cut": p["blackwater_cut"],
-        "prices": prices, "bw": price_table(bw, 6000),
+        "prices": prices, "bw": price_table(bw, None),
         "tasks": [_compact_task(t) for t in pick.values()],
         "paper": papertrade.summary(app.db, user),
         "shopping": [{"item": s["item_id"], "house": s["house"], "qty": s["qty"], "max": s["max_price"]}
@@ -931,7 +988,7 @@ def travel_export(app, p):
 
 
 def quests_export(app, p, names=None):
-    """Quests worth XP around your level, for your faction (and the ones worth the most gold): [id,
+    """Every quest your faction can take, at every level: [id,
     name, level, min level, full XP, money, measured minutes, runs, giver npc, giver name, map, x, y,
     zone, races, classes, {any-of earlier quests}, {all-of earlier quests}, {quests that shut it
     out}, breadcrumb for, estimated minutes (when no one has timed it), {objective areas: [map, x,
@@ -940,7 +997,7 @@ def quests_export(app, p, names=None):
     ones you can't take. -> (rows, {quest: more}) with more = {g = reward items' value, r = {{item,
     value, choice}}, e = {npc, name, map, x, y, zone} who you hand it in to, o = objective}."""
     out, more, done = [], {}, set()
-    rows = app.run_quests(p, raw_text=True)["rows"] + app.run_quests(p, sort="gold", raw_text=True)["rows"][:MAX_GOLD_QUESTS]
+    rows = app.run_quests(p, raw_text=True, every=True)["rows"]  # every level: the addon picks by your live level
     for r in rows:
         if r["id"] in done:
             continue
@@ -962,13 +1019,13 @@ def quests_export(app, p, names=None):
 
 
 def _quest_more(r, names=None):
-    """A quest's reward items, turn-in and objective for the addon (short: it all sits in memory)."""
+    """A quest's reward items, turn-in and objective for the addon."""
     out = {}
     if r.get("items_value"):
         out["g"] = r["items_value"]
-        out["r"] = [[it["item_id"], it["value"], 1 if it["choice"] else 0] for it in r["rewards"][:4]]
+        out["r"] = [[it["item_id"], it["value"], 1 if it["choice"] else 0] for it in r["rewards"]]
         if names is not None:
-            for it in r["rewards"][:4]:
+            for it in r["rewards"]:
                 if it.get("name") and not it["name"].startswith("Item #"):
                     names.setdefault(it["item_id"], it["name"])
     e = r.get("ender") or {}
@@ -976,7 +1033,7 @@ def _quest_more(r, names=None):
         out["e"] = [e["npc"], e["name"], e["map"], e["x"], e["y"], e["zone"]]
     text = r.get("objective")
     if text:
-        out["o"] = text if len(text) <= OBJECTIVE_CHARS else text[:OBJECTIVE_CHARS].rsplit(" ", 1)[0] + "..."
+        out["o"] = text
     return out
 
 
@@ -989,9 +1046,9 @@ def containers_export(app, p, names=None):
             continue
         out[r["item_id"]] = {"inside": r["inside"], "sell": r["sell"], "v": r["verdict"], "lock": 1 if r["locked"] else 0,
                              "unk": r["unknown"], "src": r["src"], "n": r["opens"],
-                             "top": [[c["item_id"], int(round(c["chance"] * 10000))] for c in r["contents"][:4]]}
+                             "top": [[c["item_id"], int(round(c["chance"] * 10000))] for c in r["contents"]]}
         if names is not None:
-            for c in r["contents"][:4]:
+            for c in r["contents"]:
                 if c.get("name") and not c["name"].startswith("Item #"):
                     names.setdefault(c["item_id"], c["name"])
     return out
@@ -1053,7 +1110,7 @@ def gather_extras(g, geo, prices, p):
     fish = gathering.fishing(geo, 300, prices, limit=None)  # every zone: the addon keeps the ones your skill can fish
     pools = gathering.fishing_pools(geo, 300, prices, p.get("node_competition", 0.5), level)
     return {
-        "leveling": {prof: [[x["zone"], x["map_id"], x["skillups_h"], x["gold_h"]] for x in rows[:5]]
+        "leveling": {prof: [[x["zone"], x["map_id"], x["skillups_h"], x["gold_h"]] for x in rows]
                      for prof, rows in (g.get("leveling") or {}).items()},
         "skinning": [{"map": r["map_id"], "zone": r["zone"], "gold_h": r["gold_h"], "per": r["value_skin"],
                       "kills_h": r["kills_h"],
@@ -1065,7 +1122,7 @@ def gather_extras(g, geo, prices, p):
         # and gold (v); the addon works out gold an hour for your live skill
         "pools": [{"map": r["map_id"], "zone": r["zone"], "skill": r["skill"], "t": r["loop_travel_s"],
                    "f": r["loop_fish_s"], "v": r["gold_loop"], "per": r["value_catch"], "pools_h": r["pools_h"],
-                   "names": r["pools"], "waypoints": r["waypoints"], "spots": r["spots"][:120],
+                   "names": r["pools"], "waypoints": r["waypoints"], "spots": r["spots"],
                    "items": [i["item_id"] for i in r["items"]]} for r in pools],
         "casts_h": a.get("casts_per_hour"),
         "assume": {"taken": a.get("node_competition"), "speed": a.get("speed_yards_per_sec"),
@@ -1156,16 +1213,77 @@ def write_terrain(db, force=False):
     return write_nav(db, force)
 
 
+CHART_CHUNK = 1000  # price charts per Lua function in Data.lua (Lua 5.1: 262143 constants a function)
+CHART_HOUSES = ("home", "other", "blackwater")
+
+
+def _n(v):
+    """A number for a packed string ("" for none)."""
+    if v is None or isinstance(v, bool) and not v:
+        return ""
+    if v is True:
+        return "1"
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            return ""
+        return str(int(v)) if v.is_integer() else repr(round(v, 4))
+    return str(v)
+
+
+def _clean(text):
+    return str(text or "").replace("\t", " ").replace("\n", " ")
+
+
+def pack_chart(e, texts=None):
+    """One item's chart as one string (Chart.lua's ns.ChartEntry decodes it when the chart opens, so
+    thousands of charts cost little memory): tab-separated, the three houses (your faction's, the
+    other faction's, Blackwater: candles!daily candles!listings!levels listed!units listed!numbers!
+    stats!hour profile!profile meaningful), where to sell (tone!units!hours!your house!Blackwater!
+    the other faction's price), its verdict, and the signals (tone:text, one a line). texts: {verdict:
+    number} - verdicts many items share are sent once (charts.vt) and the number stands in."""
+    parts = []
+    for h in CHART_HOUSES:
+        x = e.get(h)
+        parts.append("!".join([x.get("c") or "", x.get("d") or "", x.get("b") or "", _n(x.get("n")), _n(x.get("u")),
+                               ",".join(_n(v) for v in x.get("s") or ()), ",".join(_n(v) for v in x.get("st") or ()),
+                               ",".join(_n(v) for v in x.get("hp") or ()), "1" if x.get("hpm") else ""]) if x else "")
+    w = e.get("w") or {}
+    parts.append("!".join([w.get("tone") or "", _n(w.get("units")), _n(w.get("hours")),
+                           ",".join(_n(v) for v in w.get("h") or ()), ",".join(_n(v) for v in w.get("b") or ()),
+                           _n(w.get("o"))]) if w else "")
+    t = _clean(w.get("t"))
+    parts.append(f"#{texts[t]}" if texts and t in texts else t)
+    parts.append("\n".join(f"{_clean(x.get('tone'))}:{_clean(x.get('text'))}" for x in e.get("sig") or ()))
+    return "\t".join(parts).rstrip("\t")
+
+
+def data_lua(data):
+    """Data.lua's text: the data table, then every price chart (one packed string each: pack_chart),
+    a thousand to a function (each function has its own constants, so there's no limit on how many
+    items have a chart)."""
+    charts = data.get("charts") or {}
+    items = charts.get("items") or {}
+    shared = collections.Counter(_clean((e.get("w") or {}).get("t")) for e in items.values())
+    vt = [t for t, n in shared.most_common() if n > 1 and t]
+    texts = {t: i + 1 for i, t in enumerate(vt)}
+    parts = ["-- Written by the WoW Gold Finder app. Don't edit: it's replaced after every new auction snapshot.\n"
+             "-- WoW reads it when you log in or type /reload.\n"
+             "WoWGoldFinderData = ", luaparse.dumps(dict(data, charts=dict(charts, items={}, vt=vt)), compact_depth=2), "\n"]
+    keys = list(items)
+    for i in range(0, len(keys), CHART_CHUNK):
+        parts.append("do local function charts(I)\n")
+        parts += [f"I[{luaparse.dumps(k)}]={luaparse.dumps(pack_chart(items[k], texts))}\n" for k in keys[i:i + CHART_CHUNK]]
+        parts.append("end charts(WoWGoldFinderData.charts.items) end\n")
+    return "".join(parts)
+
+
 def write_data(app, user="local"):
     """Write Data.lua into the installed addon (atomically). Returns bytes written or None."""
     root = wow_dir(app.db)
     if not root or not addon_dir(root).is_dir():
         return None
     p = app.profile(user)
-    data = build_data(app, p, user)
-    text = ("-- Written by the WoW Gold Finder app. Don't edit: it's replaced after every new auction snapshot.\n"
-            "-- WoW reads it when you log in or type /reload.\n"
-            "WoWGoldFinderData = " + luaparse.dumps(data, compact_depth=2) + "\n")
+    text = data_lua(build_data(app, p, user))
     dest = addon_dir(root) / DATA_FILE
     tmp = dest.with_suffix(".tmp")
     tmp.write_text(text, encoding="utf-8")
@@ -1190,9 +1308,9 @@ def bestiary_lua(app, p):
     one packed string per creature (decoded only when shown, so it costs little memory):
     name|sub|min|max|rank|type|map|spawns|money(est flag)|item value|walk s|kills/h cap|drops|spots|moves|dungeon|
     reaction ("" hostile, n neutral, A / H the faction it fights for)|family|respawn s|coin min.max|note|
-    kills recorded|world-drop value a kill|zones
-    drops: item.chance(per 10000).value each.src.seen.of.grey;...   spots: map:x.y.x.y...   moves: name~count;...
-    zones: map~spawns;..."""
+    kills recorded|world-drop value a kill|zones|spots on its other maps
+    drops: item.chance(per 10000).value each.src.seen.of.grey;...   spots: map:x.y.x.y... (every spawn point)
+    moves: name~count;...   zones: map~spawns;...   other spots: map:x.y.x.y;map:x.y..."""
     from . import bestiary
     xs = app.xp_state(p)
     level = xs["level"]
@@ -1212,20 +1330,21 @@ def bestiary_lua(app, p):
         if mid:
             zones[mid] = e["zone"] or zones.get(mid)
         pts = (data["spawns"].get(c["id"]) or {}).get(mid, []) if mid else []
-        step = max(1, len(pts) // MAX_MOB_SPOTS)
-        spots = f"{mid}:" + ".".join(f"{x}.{y}" for x, y in pts[::step][:MAX_MOB_SPOTS]) if pts else ""
+        spots = f"{mid}:" + ".".join(f"{x}.{y}" for x, y in pts) if pts else ""
+        elsewhere = ";".join(f"{m}:" + ".".join(f"{x}.{y}" for x, y in xy)
+                             for m, xy in sorted((data["spawns"].get(c["id"]) or {}).items()) if m != mid and xy)
         respawn = c["respawn"] or (bestiary.RARE_RESPAWN_SECONDS if c["rank"] in bestiary.RARE else bestiary.RESPAWN_SECONDS)
         cap = round(len(pts) * 3600 / respawn * (1 - comp), 1) if pts else 0
         walk = round(bestiary._spacing((geo.get("zones") or {}).get(mid), len(pts), pts) / farming.RUN_YARDS_S, 1)
         drops = ";".join(f"{x['item_id']}.{int(round(x['chance'] * 10000))}.{int(x['unit'])}.{x['src']}"
                          f".{int(x.get('seen') or 0)}.{int(x.get('of') or 0)}.{1 if x.get('grey') else 0}"
-                         for x in loot[:MAX_MOB_DROPS])
-        for x in loot[:MAX_MOB_DROPS]:
+                         for x in loot)
+        for x in loot:
             if not x["name"].startswith("Item #"):
                 names[x["item_id"]] = x["name"]
         moves = ";".join(f"{s.replace('|', '').replace(';', '').replace('~', '')}~{n}"
-                         for s, n in data["spells"].get(c["id"], [])[:12])
-        all_zones = sorted(((m, len(xy)) for m, xy in (data["spawns"].get(c["id"]) or {}).items()), key=lambda z: -z[1])[:8]
+                         for s, n in data["spells"].get(c["id"], []))
+        all_zones = sorted(((m, len(xy)) for m, xy in (data["spawns"].get(c["id"]) or {}).items()), key=lambda z: -z[1])
         for m, _n in all_zones:
             zn = (geo.get("zones") or {}).get(m, {}).get("name") or data.get("zone_names", {}).get(m)
             if zn:
@@ -1236,7 +1355,8 @@ def bestiary_lua(app, p):
                   walk, cap, drops, spots, moves, e["dungeon"] or "",
                   {"neutral": "n", "Alliance": "A", "Horde": "H"}.get(e["reaction"], ""),
                   c.get("family") or "", c.get("respawn") or "", coin, (c.get("note") or "").replace("\n", " "),
-                  c.get("kills") or 0, round(e.get("world_value") or 0), ";".join(f"{m}~{n}" for m, n in all_zones)]
+                  c.get("kills") or 0, round(e.get("world_value") or 0), ";".join(f"{m}~{n}" for m, n in all_zones),
+                  elsewhere]
         mobs[c["id"]] = "|".join(str(f).replace("|", "/") for f in fields)
     return {"made": int(time.time()), "level": level, "mobs": mobs, "zones": zones, "names": names,
             "model": {"elite_hp": bestiary.ELITE_HP, "loot_s": farming.LOOT_SECONDS, "rest": farming.REST_SHARE,
@@ -1408,6 +1528,28 @@ def import_saved(app, user="local", force=False):
             if isinstance(iid, int) and isinstance(name, str) and name:
                 app.db.x("UPDATE items SET name=?, source='addon' WHERE id=? AND source='missing'", (name[:120], iid))
                 named += 1
+    # what the game says about items Blizzard's API and the client tables lack: quality, vendor
+    # price and binding (GetItemInfo), so their vendor value is real, not a guess
+    facts = saved.get("facts") or {}
+    if isinstance(facts, dict) and isinstance(names, dict):
+        rows = []
+        for iid, f in facts.items():
+            name = names.get(iid)
+            if not (isinstance(iid, int) and isinstance(name, str) and name and isinstance(f, list) and len(f) >= 3
+                    and all(isinstance(v, (int, float)) for v in f[:3])):
+                continue
+            rows.append((iid, name[:120], ADDON_QUALITY.get(int(f[0]), "COMMON"), max(0, int(f[1])),
+                         ADDON_BINDING.get(int(f[2])), int(mtime)))
+        with app.db.tx():
+            for iid, name, quality, sell, binding, ts in rows:
+                if app.db.scalar("SELECT 1 FROM items WHERE id=? AND source NOT IN ('missing', 'forever-db')", (iid,)):
+                    continue  # the API's answer stays
+                f = app.db.one("SELECT item_level, req_level, class_id FROM fdb_items WHERE id=?", (iid,))
+                app.db.x("INSERT OR REPLACE INTO items (id, name, quality, level, required_level, item_class, "
+                         "sell_price, binding, source, fetched_at) VALUES (?,?,?,?,?,?,?,?,'addon',?)",
+                         (iid, name, quality, f[0] if f else None, f[1] if f else None,
+                          foreverdb.ITEM_CLASS.get(f[2]) if f else None, sell, binding, ts))
+        named += len(rows)
     summary["names"] = named
     # settings changed in game (newer than the last ones applied: the web app's changes stay)
     sets = saved.get("appSettings")
@@ -1489,14 +1631,20 @@ def import_saved(app, user="local", force=False):
             app.db.many("INSERT INTO mob_spells VALUES (?,?,?,?) ON CONFLICT(npc_id, spell) DO UPDATE SET "
                         "n=MAX(n, excluded.n), ts=excluded.ts", rows)
             summary["moves"] = len(rows)
-    cw = saved.get("chartWanted")  # items you Alt+clicked that had no chart yet
-    if isinstance(cw, dict) and cw:
-        have = app.db.kv_get("chart_wanted") or {}
-        for k, ts in cw.items():
-            if isinstance(ts, (int, float)) and (isinstance(k, (int, str))) and len(str(k)) <= 40:
-                have[str(k)] = max(int(ts), have.get(str(k), 0))
-        app.db.kv_set("chart_wanted", dict(sorted(have.items(), key=lambda kv: -kv[1])[:200]))
-        summary["charts"] = len(cw)
+    facts = saved.get("mobFacts")  # {npc: "rank.lowest.highest level"} seen in game
+    if isinstance(facts, dict):
+        rows = []
+        for npc, s in list(facts.items())[:5000]:
+            parts = s.split(".") if isinstance(npc, int) and isinstance(s, str) else []
+            if len(parts) == 3 and all(x.isdigit() and len(x) <= 3 for x in parts) and int(parts[0]) <= 4:
+                rank, lo, hi = (int(x) for x in parts)
+                if 1 <= lo <= hi <= 255:
+                    rows.append((npc, rank, lo, hi, mtime))
+        if rows:
+            app.db.many("INSERT INTO creature_facts VALUES (?,?,?,?,?) ON CONFLICT(npc_id) DO UPDATE SET "
+                        "rank=excluded.rank, min_lv=MIN(min_lv, excluded.min_lv), max_lv=MAX(max_lv, excluded.max_lv), "
+                        "ts=excluded.ts", rows)
+            summary["creatures"] = len(rows)
     ops = saved.get("watchOps")
     if isinstance(ops, list):
         last = st.get("watch_ts", 0)

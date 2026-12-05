@@ -115,8 +115,113 @@ def sync_items(client, db, ids, progress=None):
     return saved
 
 
+QUEST_API_RETRY_DAYS = 7  # ask again about quests the API didn't know (Blizzard keeps adding Forever data)
+
+
+def parse_quest_rewards(qid, d):
+    """(quest, found, xp, money, items JSON) from the API's quest answer."""
+    r = d.get("rewards") or {}
+    money = (r.get("money") or {}).get("value")
+    items = []
+    for key, choice in (("items", 0), ("choice_of", 1)):
+        for x in (r.get("items") or {}).get(key) or ():
+            iid = (x.get("item") or {}).get("id")
+            if isinstance(iid, int):
+                items.append([iid, choice])
+    xp = r.get("experience")
+    return (qid, 1, xp if isinstance(xp, int) else 0, money if isinstance(money, int) else None,
+            json.dumps(items) if items else None, int(time.time()))
+
+
+def sync_quest_rewards(client, db, progress=None):
+    """XP, money and reward items from Blizzard's API for the quests forever-db has no XP for
+    (forever-db lacks a reward row for many of WoW: Forever's own quests and some 1.12 ones). Each
+    quest is asked once; the ones the API doesn't know again after a week. -> quests saved."""
+    retry = time.time() - QUEST_API_RETRY_DAYS * 86400
+    todo = [r[0] for r in db.q(
+        "SELECT q.id FROM quests q LEFT JOIN quest_api a ON a.quest_id = q.id "
+        "WHERE COALESCE(q.xp, 0) = 0 AND (a.quest_id IS NULL OR (a.found = 0 AND a.fetched_at < ?))", (retry,))]
+    if not todo:
+        return 0
+
+    def fetch(qid):
+        try:
+            return parse_quest_rewards(qid, client.get_json(f"/data/wow/quest/{qid}", "static"))
+        except ApiError as e:
+            if e.status != 404:
+                raise
+        return (qid, 0, None, None, None, int(time.time()))
+
+    saved, first_error = 0, None
+    for start in range(0, len(todo), 500):
+        batch = todo[start:start + 500]
+
+        def batch_progress(done, _total, base=start):
+            if progress:
+                progress(base + done, len(todo))
+
+        results = client.get_many(batch, fetch, workers=8, progress=batch_progress)
+        rows = [r for r in results.values() if not isinstance(r, Exception)]
+        first_error = first_error or next((r for r in results.values() if isinstance(r, Exception)), None)
+        with db.tx():
+            db.many("INSERT OR REPLACE INTO quest_api (quest_id, found, xp, money, items, fetched_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)", rows)
+        saved += len(rows)
+    if first_error and not saved:
+        raise first_error
+    db.kv_set("quest_api_at", int(time.time()))
+    return saved
+
+
+def referenced_item_ids(db):
+    """Every item the app shows outside the auction house: what recipes teach with, quest rewards and
+    the items quests start from, loot, container contents, vendor goods and gathering yields (their
+    names, vendor prices and binding come from the API like auction items)."""
+    ids = set()
+    for sql in ("SELECT teach_item FROM recipe_meta WHERE recipe_id IN (SELECT id FROM recipes)",
+                "SELECT item_id FROM quest_rewards", "SELECT item_id FROM quest_starters",
+                "SELECT item_id FROM creature_drops", "SELECT item_id FROM mob_drops",
+                "SELECT container_id FROM container_loot", "SELECT item_id FROM container_loot",
+                "SELECT item_id FROM vendor_items", "SELECT item_id FROM node_loot",
+                "SELECT item_id FROM pool_loot", "SELECT item_id FROM skin_sources"):
+        try:
+            ids |= {r[0] for r in db.rows(sql) if isinstance(r[0], int) and r[0] > 0}
+        except Exception:  # noqa: BLE001 - a table an older download didn't fill
+            continue
+    for (items,) in db.rows("SELECT items FROM quest_api WHERE items IS NOT NULL"):  # rewards the API named
+        ids |= {x[0] for x in json.loads(items) if x and isinstance(x[0], int) and x[0] > 0}
+    return ids
+
+
 def load_items(db):
+    """Every item the game has: what Blizzard's API said, then the game client's item table (name,
+    quality, vendor price, binding: as good as the API's), then forever-db's (name, quality, class and
+    levels; no vendor price: the addon reads that in game) for the ones neither knows."""
     items = {r["id"]: dict(r) for r in db.q("SELECT * FROM items")}
+
+    def unknown(it):
+        return it is None or not it.get("name") or it.get("source") == "missing"
+
+    for iid, name, quality, sell, binding, _locked in db.rows(
+            "SELECT id, name, quality, sell_price, binding, locked FROM client_items WHERE name IS NOT NULL"):
+        it = items.get(iid)
+        if unknown(it):
+            items[iid] = {**(it or {}), "id": iid, "name": name, "quality": quality or "COMMON",
+                          "sell_price": sell or 0, "binding": binding, "source": "client"}
+    from .foreverdb import ITEM_CLASS, QUALITY
+    for iid, name, q, req, ilvl, cls in db.rows(
+            "SELECT id, name, quality, req_level, item_level, class_id FROM fdb_items WHERE name IS NOT NULL"):
+        it = items.get(iid)
+        if unknown(it):
+            items[iid] = {**(it or {}), "id": iid, "name": name, "quality": QUALITY.get(q, "COMMON"),
+                          "level": ilvl, "required_level": req, "item_class": ITEM_CLASS.get(cls),
+                          "source": "forever-db"}
+    # still no name: an item a recipe makes is named like the recipe (WoW: Forever's newest crafts);
+    # the addon reads the rest in game
+    for iid, name in db.rows("SELECT crafted_item, name FROM recipes WHERE crafted_item IS NOT NULL AND name IS NOT NULL"):
+        it = items.get(iid)
+        if unknown(it):
+            items[iid] = {**(it or {}), "id": iid, "name": name, "source": "recipe"}
     # the API lists a sell price for some items vendors won't take (e.g. Blinding Powder)
     for iid, in db.q("SELECT item_id FROM no_vendor"):
         it = items.get(iid)
@@ -133,7 +238,7 @@ def load_item_facts(db, items=None):
                   "locked": bool(r[5])}
            for r in db.rows("SELECT id, name, quality, sell_price, binding, locked FROM client_items")}
     for iid, it in (items or {}).items():
-        if it.get("source") in ("missing", "forever-db"):  # Blizzard didn't know it: no price or binding
+        if it.get("source") in ("missing", "forever-db", "recipe"):  # Blizzard didn't know it: no price or binding
             continue
         f = out.setdefault(iid, {"id": iid, "locked": False})
         for k in ("name", "quality", "sell_price", "binding"):

@@ -1415,7 +1415,10 @@ step("price chart", function()
   end
   local book = ns.DecodeBook("5e.rc,5f.fm")
   if #book ~= 2 or book[1][1] ~= 194 or book[1][2] ~= 984 then error("listings decoded wrong") end
-  local key, c = next(C.items)
+  local key = next(C.items)
+  if type(C.items[key]) ~= "string" then error("charts should come packed, one string an item") end
+  local c = ns.ChartEntry(key)
+  if not c or not (c.home or c.other or c.blackwater) then error("packed chart didn't decode") end
   ns.OpenChart(key)
   local cf = _G.WoWGoldFinderChart
   if not cf or not cf.shown then error("chart window not shown") end
@@ -1439,12 +1442,12 @@ step("price chart", function()
   for _, b in ipairs(cf.lineButtons) do b.scripts.OnClick(b) end
   for _, b in ipairs(cf.vol.buttons) do b.scripts.OnClick(b) end
   local withStats
-  for k, x in pairs(C.items) do if x.home and x.home.st then withStats = k end end
+  for k in pairs(C.items) do local x = ns.ChartEntry(k) if x.home and x.home.st then withStats = k end end
   if not withStats then error("no chart has the app's stats (median, RSI...)") end
   ns.OpenChart(withStats)
   if not table.concat(ns.ChartMoreLines(), "\n"):find("median") then error("the indicators (median...) are missing from More numbers") end
   local withDaily
-  for k, x in pairs(C.items) do if x.home and x.home.d then withDaily = k end end
+  for k in pairs(C.items) do local x = ns.ChartEntry(k) if x.home and x.home.d then withDaily = k end end
   if not withDaily then error("no daily candles from the app") end
   ns.OpenChart(withDaily)
   ns.db.settings.chartRange = 30 * 86400
@@ -1469,9 +1472,22 @@ step("price chart", function()
   cf.canvas.GetEffectiveScale = function() return 1 end
   cf.canvas.GetLeft = function() return 0 end
   cf.canvas.scripts.OnUpdate(cf.canvas)
-  -- an item with no chart: asked for at the next sync
+  -- an item with no price history: says so (every item with history has a chart; nothing to ask for)
   ns.OpenChart("424242")
-  if not ns.db.chartWanted or not ns.db.chartWanted["424242"] then error("missing chart not requested") end
+  if not (cf.empty.text or ""):find("No price history") then error("an item without history should say so") end
+  if ns.db.chartWanted then error("charts are never requested any more") end
+  -- the packed candles (pack_bars): changes from the previous close, moved bars, gaps, repeats
+  local pb, pst = ns.DecodeCandles("~0;8c0;.5k.3.4.1,.1:-1:2:3..2,,2.-2,.0.1.2.3.4")  -- (made by pack_bars)
+  if pst ~= 10800 or #pb ~= 5 then error("packed candles: wrong count " .. #pb) end
+  if pb[1].c ~= 200 or pb[1].o ~= 200 or pb[1].m ~= 197 or pb[1].q ~= 4 or pb[1].v ~= 1 then error("packed bar 1 wrong") end
+  if pb[2].c ~= 201 or pb[2].o ~= 200 or pb[2].h ~= 203 or pb[2].l ~= 198 or pb[2].m ~= 198 or pb[2].q ~= 2 then error("packed bar 2 wrong") end
+  if pb[3].t ~= 2 * 10800 or pb[3].c ~= 201 or pb[3].q ~= 2 then error("repeated bar wrong") end
+  if pb[4].t ~= 4 * 10800 or pb[4].c ~= 199 then error("gap / falling close wrong") end
+  if pb[5].t ~= 5 * 10800 or pb[5].c ~= 199 or pb[5].m ~= 198 or pb[5].q ~= 2 or pb[5].v ~= 3 or pb[5].p ~= 4 then error("packed bar 5 wrong") end
+  -- a gear variant with no chart of its own opens its item's chart
+  local base = key:match("^(%d+)")
+  ns.OpenChart(base .. ":b999999")
+  if not cf.chart then error("a variant without its own chart should open its item's chart") end
   -- Alt-click on an item opens its chart; a plain shift-click doesn't
   if not hooks.HandleModifiedItemClick then error("modified clicks not hooked") end
   cf:Hide()
@@ -1603,7 +1619,10 @@ step("quests, trainers, holidays (forever-db)", function()
   C_QuestLog = api
   ns.db.settings.farmLevel = nil
   ns.RefreshOpen()
-  if shownRows(fp.list) ~= 0 then error("level 34 should have no quests from a level-10 export") end
+  -- the app sends every level: at 34 the level-30 quest shows, the level-10 ones and the level-60 one don't
+  if shownRows(fp.list) ~= 1 or not (fp.list.rows[1].left.text or ""):find("Much Later") then
+    error("level 34 should list only the level-30 quest")
+  end
   ns.db.settings.farmGoal = "gold"
   ns.RefreshOpen()
   if not fp.band.shown then error("band hidden after Quests") end
@@ -2471,8 +2490,7 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
     for _, b in ipairs(cf.editor.kind.buttons) do b.scripts.OnClick(b) checkChart("(alert editor: " .. plainText(b.text) .. ")") end
     cf.editor.cancel.scripts.OnClick(cf.editor.cancel)
     ns.OpenChart("424243")
-    checkChart("(no chart yet)")
-    ns.db.chartWanted["424243"] = nil
+    checkChart("(no price history)")
     ns.OpenChart(key)
     cf:Hide()
   end
@@ -3365,6 +3383,17 @@ step("every switch in Settings turns its feature off and on again", function()
       local recorded = ((ns.db.mobSpells[2000] or {}).Fireball or 0) > before
       -- leave the record as it was (the app checks it later)
       if ns.db.mobSpells[2000] then ns.db.mobSpells[2000].Fireball = before > 0 and before or nil end
+      return recorded
+    end,
+    recordCreatures = function()
+      ns.db.mobFacts = ns.db.mobFacts or {}
+      local keep = ns.db.mobFacts[2000]
+      ns.db.mobFacts[2000] = nil
+      TARGET_GUID, TARGET_LEVEL = "Creature-0-1-2-3-2000-0003", 12
+      fire("PLAYER_TARGET_CHANGED")
+      TARGET_GUID, TARGET_LEVEL = nil, nil
+      local recorded = ns.db.mobFacts[2000] == "0.12.12"
+      ns.db.mobFacts[2000] = keep  -- leave the record as it was
       return recorded
     end,
     recordNodes = function()

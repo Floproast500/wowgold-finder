@@ -181,6 +181,10 @@ CREATE TABLE IF NOT EXISTS trainers (npc_id INTEGER PRIMARY KEY, skill_line INTE
 -- the game's holiday calendar: hours = durations, dates = packed calendar times (year 31 = every year)
 CREATE TABLE IF NOT EXISTS holidays (id INTEGER PRIMARY KEY, name TEXT, hours TEXT, dates TEXT);
 -- moves the addon saw creatures cast (spellcast events; the combat log is off limits to addons)
+-- enemies' elite / rare mark (0 normal, 1 elite, 2 rare elite, 3 boss, 4 rare) and levels the addon saw in
+-- game: forever-db has neither for many of WoW: Forever's own creatures
+CREATE TABLE IF NOT EXISTS creature_facts (npc_id INTEGER PRIMARY KEY, rank INTEGER, min_lv INTEGER, max_lv INTEGER,
+    ts INTEGER);
 CREATE TABLE IF NOT EXISTS mob_spells (npc_id INTEGER, spell TEXT, n INTEGER, ts INTEGER, PRIMARY KEY (npc_id, spell));
 -- what a quest asks for (quest time estimates): enders and objectives ([kind c/o/i, id, count]) as
 -- JSON, objective spots {map: [[x, y]]}, the item the giver hands you (not an objective)
@@ -189,6 +193,12 @@ CREATE TABLE IF NOT EXISTS quest_objectives (quest_id INTEGER PRIMARY KEY, ender
 -- where quest objective items come from: kind 'c' creature / 'o' object, chance 0 = rate unknown
 CREATE TABLE IF NOT EXISTS quest_items (item_id INTEGER, kind TEXT, source_id INTEGER, chance REAL);
 CREATE INDEX IF NOT EXISTS quest_items_item ON quest_items(item_id);
+-- quests an item starts (looted or handed to you): where that item drops is where the quest begins
+CREATE TABLE IF NOT EXISTS quest_starters (item_id INTEGER, quest_id INTEGER);
+-- what Blizzard's API says a quest gives, for quests forever-db has no XP for (found 0 = the API
+-- doesn't know it): XP, money and reward items as JSON [[item, choice 0/1]]
+CREATE TABLE IF NOT EXISTS quest_api (quest_id INTEGER PRIMARY KEY, found INTEGER, xp INTEGER, money INTEGER,
+    items TEXT, fetched_at INTEGER);
 -- objects quests use (givers, enders, objectives, item sources) and fishing pools, with spawn points
 CREATE TABLE IF NOT EXISTS objects (id INTEGER PRIMARY KEY, name TEXT);
 CREATE TABLE IF NOT EXISTS object_spawns (object_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);

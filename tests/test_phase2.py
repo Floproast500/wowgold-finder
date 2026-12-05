@@ -135,7 +135,7 @@ class GatheringMathTest(unittest.TestCase):
         self.assertEqual({r["zone"] for r in out["fishing"]}, every)
         self.assertIn("Durotar", every)
         skin = {r["zone"]: r for r in out["skinning"]}
-        self.assertEqual(len(skin), 16)  # the best 15 at each skill step (here the same 15), and the starter zone
+        self.assertEqual(len(skin), 21)  # every zone with skinnable creatures, the starter zone too
         self.assertEqual([m[5] for m in skin["Starter"]["mobs"]], [1])  # skill needed: 1
 
     def test_finder_routes_unlocks_skinning(self):

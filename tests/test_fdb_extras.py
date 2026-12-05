@@ -51,11 +51,10 @@ class Extract(unittest.TestCase):
         # only the objectives are kept in memory while decoding
         self.assertEqual(self.t["qtext"], {"3000": "Kill 15 Defias Thugs for $N the $C.$B$BThen   come back."})
 
-    def test_objective_is_cut(self):
+    def test_objective_is_kept_whole(self):
         text = "word " * 200
         out = foreverdb.quest_objective(text)
-        self.assertLessEqual(len(out), foreverdb.OBJECTIVE_CHARS + 3)
-        self.assertTrue(out.endswith("..."))
+        self.assertEqual(out, text.strip())  # every word, nothing cut
         self.assertIsNone(foreverdb.quest_objective("   "))
 
     def test_container_loot(self):

@@ -1128,7 +1128,7 @@ async function loadFarming(force) {
       { k: 'xp_h', label: 'XP / hour', minor: true, num: true, hideEmpty: true, fmt: (r) => r.xp_h ? `${r.est ? '~' : ''}${num(r.xp_h)}` : '—' },
       { k: 'gold_h', label: 'Gold / hour', minor: true, num: true, hideEmpty: true, title: 'Gold (money and reward items, estimated) over the time the quest takes', fmt: (r) => r.gold_h ? money(r.gold_h) : '—' },
       ...tripCols(d.rows),
-    ], { defaultSort: { k: qsort === 'gold' ? 'gold' : 'xp', asc: false }, rowId: (r) => r.id, expand: (r) => questDetail(r) + (r.giver ? `<p class="drill-actions">${trackButton(r.giver.npc, r.giver.name, 'Show giver in game')}</p>` : ''), empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
+    ], { defaultSort: { k: qsort === 'gold' ? 'gold' : 'xp', asc: false }, rowId: (r) => r.id, expand: (r) => questDetail(r) + (r.giver && r.giver.npc ? `<p class="drill-actions">${trackButton(r.giver.npc, r.giver.name, 'Show giver in game')}</p>` : ''), empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
     return;
   }
   $('#farming-meta-info').innerHTML = infoButton(mode === 'xp' ? 'XP and kill speed' : 'Kill speed', xpInfo(xs, d.combat)) + zones;

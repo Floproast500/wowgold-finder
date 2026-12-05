@@ -192,7 +192,7 @@ def tasks_from(results, markets, now, members=None):
                        "max_price": r["buy_up_to"]}, {"do": "disenchant", "item_id": r["item_id"], "qty": r["units"]}],
         })
     g = results.get("gathering") or {}
-    for r in (g.get("routes") or [])[:6]:
+    for r in g.get("routes") or []:
         trip = _trip(r)
         out.append({
             "id": f"route:{r['map_id']}:{'+'.join(r['professions'])}", "kind": "gather", "house": None,
@@ -202,12 +202,12 @@ def tasks_from(results, markets, now, members=None):
             "units": 1, "cost": 0, "profit": r["gold_h"], "play_minutes": GATHER_SESSION + trip, "trip_minutes": trip,
             "hours_to_sell": 24 * (1 - r.get("proven_share", 0)) + 6, "fill": 1.0,
             "verified": r.get("proven_share", 0) >= 0.5, "zone": r["zone"], "map_id": r["map_id"],
-            "buy": [], "sell": [("home", str(i["item_id"])) for i in r["items"][:4]], "scalable": False,
+            "buy": [], "sell": [("home", str(i["item_id"])) for i in r["items"]], "scalable": False,
             "waypoints": r["waypoints"], "spots": r.get("spots"), "professions": r["professions"],
             "steps": [{"do": "gather", "map_id": r["map_id"], "zone": r["zone"], "minutes": GATHER_SESSION,
-                       "items": [i["item_id"] for i in r["items"][:6]]}],
+                       "items": [i["item_id"] for i in r["items"]]}],
         })
-    for r in (g.get("skinning") or [])[:2]:
+    for r in g.get("skinning") or []:
         out.append({
             "id": f"skin:{r['map_id']}", "kind": "gather", "house": None, "item_id": None, "key": None,
             "name": r["zone"], "title": f"Skinning in {r['zone']}",
@@ -414,7 +414,7 @@ def plan(tasks, budget, mode="gold", include_unproven=False, min_profit=0, max_t
         "idle_gold": max(0, left), "profit_24h": round(sum(t["profit_24h"] for t in chosen)),
         "slowest_hours": max((t["hours_to_sell_est"] for t in chosen), default=0),
     }
-    return {"mode": mode, "budget": budget, "tasks": chosen, "skipped": skipped[:15], "totals": totals,
+    return {"mode": mode, "budget": budget, "tasks": chosen, "skipped": skipped, "totals": totals,
             "shopping": shopping_list(chosen)}
 
 

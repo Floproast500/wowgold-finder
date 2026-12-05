@@ -27,11 +27,48 @@ local function charts() return (ns.Data() or {}).charts or {} end
 -- the app's packed strings (base 36): plain Lua, tested outside the game
 -------------------------------------------------------------------------------
 local function b36(s) return tonumber(s, 36) end
+-- signed (tonumber reads "-a" wrongly in base 36)
+local function sb36(s)
+  if not s or s == "" then return 0 end
+  if s:sub(1, 1) == "-" then return -(tonumber(s:sub(2), 36) or 0) end
+  return tonumber(s, 36) or 0
+end
 
--- "t0;step;i.o.h.l.c.v.m.p.q,..." -> {{t, o, h, l, c, v, m, p (avg paid), q (avg listed)}}, step
+-- the app's candles -> {{t, o, h, l, c, v, m, p (avg paid), q (avg listed)}}, step. Packed form
+-- "~t0;step;gap.close.cheapest.listed.sold.paid,..." (wowgold/addon.py pack_bars: close is the change
+-- from the previous close, or "change:open-close:high-close:close-low"; cheapest = low minus the
+-- cheapest listing; empty fields 0, an empty gap 1, an empty bar repeats the one before); the
+-- older plain form "t0;step;i.o.h.l.c.v.m.p.q,..." still reads.
 function ns.DecodeCandles(s)
   local out = {}
   if type(s) ~= "string" or s == "" then return out end
+  if s:sub(1, 1) == "~" then
+    local t0s, steps, body = s:match("^~([^;]*);([^;]*);(.*)$")
+    local t0, step = b36(t0s or ""), b36(steps or "")
+    if not t0 or not step then return out end
+    local i, c, prev = -1, 0, nil
+    for _, bar in ipairs(ns.Split(body, ",")) do
+      if bar == "" then
+        if prev then
+          i = i + 1
+          local b = {}
+          for k, v in pairs(prev) do b[k] = v end
+          b.t = t0 + i * step
+          out[#out + 1] = b
+        end
+      else
+        local f = ns.Split(bar, ".")
+        i = i + ((f[1] or "") == "" and 1 or sb36(f[1]))
+        local pr = ns.Split(f[2] or "", ":")
+        c = c + sb36(pr[1])
+        local o, h, l = c, c, c
+        if pr[4] then o, h, l = c + sb36(pr[2]), c + sb36(pr[3]), c - sb36(pr[4]) end
+        prev = { t = t0 + i * step, o = o, h = h, l = l, c = c, m = l - sb36(f[3]), q = sb36(f[4]), v = sb36(f[5]), p = sb36(f[6]) }
+        out[#out + 1] = prev
+      end
+    end
+    return out, step
+  end
   local t0s, steps, body = s:match("^([^;]*);([^;]*);(.*)$")
   local t0, step = b36(t0s or ""), b36(steps or "")
   if not t0 or not step then return out end
@@ -81,6 +118,51 @@ function ns.HourExtremes(hp)
   end
   if not lo then return nil end
   return lo - 1, hi - 1, hp[lo], hp[hi]
+end
+
+-- an item's chart from the app: {home/other/blackwater = {c, d, b, n, u, s, st, hp, hpm}, w = {t,
+-- tone, units, hours, h, b, o}, sig = {{tone, text}}}, decoded from its packed string (wowgold/addon.py
+-- pack_chart) the first time it's shown; nil if the app sent none
+local HOUSE_ORDER = { "home", "other", "blackwater" }
+local decoded = setmetatable({}, { __mode = "v" })
+local function nums(s)
+  if not s or s == "" then return nil end
+  local out = {}
+  for i, v in ipairs(ns.Split(s, ",")) do out[i] = tonumber(v) end
+  return out
+end
+function ns.ChartEntry(key)
+  local raw = (charts().items or {})[key]
+  if type(raw) ~= "string" then return raw end
+  local e = decoded[key]
+  if e and e.raw == raw then return e end
+  local f = ns.Split(raw, "\t")
+  e = { raw = raw }
+  for i, h in ipairs(HOUSE_ORDER) do
+    if (f[i] or "") ~= "" then
+      local x = ns.Split(f[i], "!")
+      e[h] = { c = (x[1] or "") ~= "" and x[1] or nil, d = (x[2] or "") ~= "" and x[2] or nil, b = x[3] or "",
+               n = tonumber(x[4] or "") or 0, u = tonumber(x[5] or "") or 0, s = nums(x[6]) or {}, st = nums(x[7]),
+               hp = nums(x[8]), hpm = x[9] == "1" }
+    end
+  end
+  if (f[4] or "") ~= "" then
+    local x = ns.Split(f[4], "!")
+    local t = f[5] or ""
+    local shared = tonumber(t:match("^#(%d+)$") or "")  -- a verdict many items share: sent once (charts.vt)
+    if shared then t = (charts().vt or {})[shared] or "" end
+    e.w = { tone = x[1], units = tonumber(x[2] or ""), hours = tonumber(x[3] or ""), h = nums(x[4]) or {},
+            b = nums(x[5]) or {}, o = tonumber(x[6] or ""), t = t }
+  end
+  if (f[6] or "") ~= "" then
+    e.sig = {}
+    for _, line in ipairs(ns.Split(f[6], "\n")) do
+      local tone, text = line:match("^([^:]*):(.*)$")
+      if tone then e.sig[#e.sig + 1] = { tone = tone ~= "" and tone or nil, text = text } end
+    end
+  end
+  decoded[key] = e
+  return e
 end
 
 -- the chart key the app uses for an item id (gear variants have their own keys)
@@ -631,13 +713,12 @@ function ns.OpenChart(key, name, opts)
   f.name = name or ns.ItemName(id)
   f.house = opts.house == "blackwater" and "blackwater" or "home"
   f.row = opts.row or (ns.MarketRow and (ns.MarketRow(key, f.house) or ns.MarketRow(key, "home"))) or nil
-  f.chart = (charts().items or {})[key]
+  local items = charts().items or {}
+  if not items[key] and id then key = ns.ChartKey(id) f.key = key end  -- another variant of the same item
+  f.chart = ns.ChartEntry(key)
   f.title:SetText(f.name)
   if not f.chart then
-    ns.db.chartWanted = ns.db.chartWanted or {}
-    ns.db.chartWanted[key] = time()
-    f.empty:SetText("No chart for this item in the app's data yet. It's now on the app's list: the app adds it "
-      .. "after your next /reload, and it shows here after the reload after that (a minute or two later).")
+    f.empty:SetText("No price history for this item.")
   end
   f.editor:Hide()
   showBottom(true)

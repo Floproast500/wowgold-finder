@@ -224,7 +224,6 @@ def order_loop(points, zone, start=None):
 
 
 MAX_ROUTE_SPOTS = 240  # spawn points shown on the in-game map per route
-MAX_ZONE_SPOTS = 500   # spots per zone the addon chooses from (the most valuable)
 
 
 def plan_route(zone, points, value_of, cell=60, max_cells=14, start=None, name_of=None):
@@ -481,9 +480,9 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
             # every spot worth checking in the zone, for the addon to lead you to the nearest one
             # worth the walk: [x, y, value for you (copper per visit), what's likely there]
             "spots": [[x, y, round(ev), label(k)] for k, (x, y, _s, ev)
-                      in sorted(enumerate(spots), key=lambda e: -e[1][3])[:MAX_ZONE_SPOTS]],
+                      in sorted(enumerate(spots), key=lambda e: -e[1][3])],
             "mix": sorted(merged.values(), key=lambda x: -x["spawns"]),
-            "items": item_rows[:12], "proven_share": round(proven_h / gold_h, 2) if gold_h else 0,
+            "items": item_rows, "proven_share": round(proven_h / gold_h, 2) if gold_h else 0,
             "here": mid == current_map,
         })
     routes.sort(key=lambda r: -r["gold_h"])
@@ -494,10 +493,10 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
             rows = [r for r in routes if r["skillups_h"].get(prof)]
             rows.sort(key=lambda r: -r["skillups_h"][prof])
             leveling[prof] = [{"zone": r["zone"], "map_id": r["map_id"], "skillups_h": r["skillups_h"][prof],
-                               "gold_h": r["gold_h"]} for r in rows[:8]]
+                               "gold_h": r["gold_h"]} for r in rows]
 
     return {
-        "members": members, "routes": routes[:40], "leveling": leveling,
+        "members": members, "routes": routes, "leveling": leveling,
         "unlocks": unlocks(geo, best_skill, prices),
         "skinning": skinning(geo, members, best_skill.get("Skinning"), count_with.get("Skinning", 0), prices,
                              profile.get("kill_rate", 40), level),
@@ -582,13 +581,13 @@ def skinning(geo, members, skill, skinners, prices, kill_rate, level):
         avg = value / total
         mobs.sort(key=lambda x: -x["spawns"] * x["value_skin"])
         rows.append({"map_id": mid, "zone": geo["zones"][mid]["name"], "value_skin": round(avg),
-                     "kills_h": round(kills_h), "gold_h": round(avg * kills_h), "mobs": mobs[:6],
+                     "kills_h": round(kills_h), "gold_h": round(avg * kills_h), "mobs": mobs,
                      "skinners": skinners})
     rows.sort(key=lambda r: -r["gold_h"])
-    return rows[:15]
+    return rows
 
 
-def fishing(geo, skill, prices, limit=15):
+def fishing(geo, skill, prices, limit=None):
     if skill is None:
         return []
     casts = data()["assumptions"]["fishing_casts_per_hour"]
@@ -688,7 +687,7 @@ def fishing_pools(geo, skill, prices, competition=0.5, level=None, current_map=N
                      "loop_travel_s": round(travel_s), "loop_fish_s": round(per_loop * catches * cast_s),
                      "gold_loop": round(gold_h * loop_s / 3600),
                      "pools": sorted({pool_name(geo["pools"][o]["name"]) for o in covered}),
-                     "waypoints": r["waypoints"], "spots": r["spots"], "items": items[:8],
+                     "waypoints": r["waypoints"], "spots": r["spots"], "items": items,
                      "here": mid == current_map})
     rows.sort(key=lambda r: -r["gold_h"])
     return rows  # every zone with pools (14 on real data)
