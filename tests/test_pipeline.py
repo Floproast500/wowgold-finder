@@ -469,6 +469,13 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(data["charts"]["items"])
             first = next(iter(data["charts"]["items"].values()))
             self.assertTrue({"home", "w"} <= set(first))
+            self.assertEqual(data["charts"]["fmt"], addon.CHART_FORMAT)
+            self.assertTrue(data["charts"]["since"] and "seen" not in data["charts"])
+            # G3: where every item comes from (Linen Cloth: in two containers, a quest reward)
+            linen = data["iteminfo"][2589].split("|")
+            self.assertIn("The Defias Brotherhood", linen[5])
+            self.assertTrue(linen[4].startswith("900030,"))
+            self.assertTrue(any(v.split("|")[2:3] and v.split("|")[2] for v in data["iteminfo"].values()))  # crafting costs
             bestiary_file = data_file.with_name("Bestiary.lua")
             self.assertTrue(bestiary_file.exists())
             r = subprocess.run([shutil.which("luac5.1") or "luac", "-p", str(bestiary_file)], capture_output=True, text=True)
