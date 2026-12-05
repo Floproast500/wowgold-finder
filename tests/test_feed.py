@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import fake_blizzard  # noqa: E402
 import fake_github  # noqa: E402
-from wowgold import auctions, config, feed, updater  # noqa: E402
+from wowgold import auctions, config, feed, staticdata, updater  # noqa: E402
 from wowgold.blizzard import BlizzardClient  # noqa: E402
 from wowgold.db import DB  # noqa: E402
 import collect_feed as cf  # noqa: E402
@@ -301,6 +301,32 @@ class Collector(unittest.TestCase):
         with mock.patch.dict(os.environ, {"BLIZZARD_CLIENT_ID": "", "BLIZZARD_CLIENT_SECRET": ""}):
             with self.assertRaises(SystemExit):
                 cf.make_client("us")
+
+    def test_an_older_snapshot_is_brought_to_todays_schema_first(self):
+        # the repository's snapshot/ can predate a column the code reads (the first real run met
+        # recipe_meta without teach_items): the collector reads it as a first start would, migrated
+        tmp = Path(tempfile.mkdtemp(dir=S["tmp"]))
+        db = DB(tmp / "old.db")
+        with db.tx():
+            db.x("INSERT INTO quests (id, name, level, min_level, xp) VALUES (7001, 'Bring the wool', 10, 5, 0)")
+        db.conn.execute("ALTER TABLE recipe_meta DROP COLUMN teach_items")
+        db.conn.commit()
+        db.conn.close()
+        from wowgold import snapshot
+        snapshot.make(tmp / "old.db", tmp / "snapshot", version="old", log=lambda m: None, preset=0)
+        work = tmp / "work"
+        work.mkdir()
+        raw = tmp / "raw.db"  # as it ships: reading it unmigrated is what failed
+        snapshot.restore_if_missing(raw, str(tmp / "snapshot"), log=lambda m: None)
+        with self.assertRaises(sqlite3.OperationalError):
+            staticdata.referenced_item_ids(cf._Rows(raw))
+        snap = cf._snapshot_db(str(tmp / "snapshot"), work)
+        self.assertIsNotNone(snap)
+        self.assertIsInstance(staticdata.referenced_item_ids(cf._Rows(snap)), set)
+        target = DB(tmp / "target.db")
+        self.assertTrue(cf._seed_from_snapshot(target, str(tmp / "snapshot"), work, ("quests",)))
+        self.assertEqual(target.scalar("SELECT COUNT(*) FROM quests"), 1)
+        target.conn.close()
 
     def test_workflow(self):
         text = (ROOT / ".github" / "workflows" / "feed.yml").read_text()

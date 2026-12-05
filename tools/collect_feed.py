@@ -228,12 +228,22 @@ def prune(store, assets, now):
 
 # ---- once a day: the base -------------------------------------------------------------------
 
-def _seed_from_snapshot(db, snapshot_dir, work, tables):
-    """Copy game data tables from the snapshot that ships in the repository (snapshot/)."""
+def _snapshot_db(snapshot_dir, work):
+    """The snapshot that ships in the repository (snapshot/), unpacked into the work folder and brought
+    to today's schema (as a first start does: the snapshot can be older than the code). -> path or None"""
     snap = work / "snapshot.db"
     if not snap.exists():
         if not snapshot.restore_if_missing(snap, snapshot_dir, log=lambda m: None):
-            return False
+            return None
+        DB(snap).conn.close()
+    return snap
+
+
+def _seed_from_snapshot(db, snapshot_dir, work, tables):
+    """Copy game data tables from the snapshot that ships in the repository (snapshot/)."""
+    snap = _snapshot_db(snapshot_dir, work)
+    if snap is None:
+        return False
     con = db.conn
     with db.lock:
         con.execute("ATTACH DATABASE ? AS snap", (str(snap),))
@@ -288,8 +298,9 @@ def sync_static(db, client, work, snapshot_dir, deadline, houses, region, now):
     for r in staticdata.load_recipes(db, [p["id"] for p in staticdata.professions(db)]):
         ids.update(x for x in (r["crafted_item"], r["alliance_item"], r["horde_item"]) if x)
         ids.update(rid for rid, _q in r["reagents"])
-    if (work / "snapshot.db").exists():
-        ids |= staticdata.referenced_item_ids(_Rows(work / "snapshot.db"))
+    snap = _snapshot_db(snapshot_dir, work)
+    if snap is not None:
+        ids |= staticdata.referenced_item_ids(_Rows(snap))
     ids |= staticdata.referenced_item_ids(db)
     if time.time() < deadline:
         try:  # at most ITEMS_PER_RUN a day, so a run always ends in time (the rest come the next day)
