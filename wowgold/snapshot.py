@@ -27,6 +27,7 @@ CACHE_TABLES = ("terrain_tiles",)    # rebuilt or shipped separately: not worth 
 # code for new keys): kept in the snapshot (the market and the game data it goes with), a cache
 # (rebuilt, or an error worth retrying), or yours.
 MARKET_KV = ("rulesets:%", "house_index:%", "last_refresh", "last_refresh:%", "feed:%", "vanished:%",
+             "listings_ts:%",
              "daily_sold_recounted", "signal_scoring_version", "thresholds_meta", "no_vendor_checked", "quest_api_at",
              "foreverdb_meta", "nav")
 # (learned_pack: which pack of in-game facts was merged; a fresh install merges the shipped one again)

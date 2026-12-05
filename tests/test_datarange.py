@@ -263,12 +263,32 @@ class KvKeysClassified(unittest.TestCase):
                         got = pattern(n.value, scope)
                         if got:
                             return got
+                for n in module[0].body:  # or a constant of the module, e.g. feed.K_STATE
+                    if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == node.id for t in n.targets):
+                        got = pattern(n.value, scope)
+                        if got:
+                            return got
+            if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+                # a helper that makes the key, e.g. auctions.listings_key(): what it returns
+                name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+                for fn in helpers.get(name, ()):
+                    for r in ast.walk(fn):
+                        if isinstance(r, ast.Return) and r.value is not None:
+                            got = pattern(r.value, fn)
+                            if got:
+                                return got
             return None
 
         out = {}
         root = Path(snapshot.__file__).resolve().parent
+        helpers = {}
         for path in sorted(root.glob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(n, ast.FunctionDef) and n.name.endswith("_key"):
+                    helpers.setdefault(n.name, []).append(n)
+        module = [None]
+        for path in sorted(root.glob("*.py")):
+            tree = module[0] = ast.parse(path.read_text(encoding="utf-8"))
             for scope in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
                 for n in ast.walk(scope):
                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "kv_set" and n.args:
@@ -285,7 +305,8 @@ class KvKeysClassified(unittest.TestCase):
 
     def test_every_kv_key_is_market_cache_or_personal(self):
         keys = self.written_keys()
-        for k in ("update_check", "alert_state:%:%", "daily_sold_recounted", "feed:%:%:%"):
+        for k in ("update_check", "alert_state:%:%", "daily_sold_recounted", "feed:%:%:%", "listings_ts:%:%:%",
+                  "shared:state"):
             self.assertIn(k, keys)  # the scan finds them: plain, f-string, raw SQL and through a variable
         classes = {"market": snapshot.MARKET_KV, "cache": snapshot.CACHE_KV, "personal": snapshot.PERSONAL_KV}
         for key, where in sorted(keys.items()):
