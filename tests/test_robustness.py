@@ -19,6 +19,26 @@ import fake_blizzard  # noqa: E402
 from wowgold import blizzard, config  # noqa: E402
 
 
+class TestTempFolders(unittest.TestCase):
+    def test_a_test_run_leaves_no_temp_folders_behind(self):
+        """Every test run used to leave its databases in /tmp: 10,559 folders and 17 GB of RAM
+        disk by 5 Dec. A run's temp folders now sit inside one folder that goes when it ends."""
+        import subprocess
+        env = {k: v for k, v in os.environ.items() if k != "WOWGOLD_TESTING"}
+        outer = tempfile.mkdtemp(prefix="outer-")
+        env["TMPDIR"] = outer
+        code = ("import sys, tempfile; sys.path.insert(0, %r); import _isolate; "
+                "d = tempfile.mkdtemp(); open(d + '/t.db', 'w').write('x'); print(d)"
+                % str(Path(__file__).resolve().parent))
+        out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
+                             text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        made = Path(out.stdout.strip())
+        self.assertIn("wowgold-tests-", str(made))  # nested in the run's own folder
+        self.assertFalse(made.exists())
+        self.assertEqual(os.listdir(outer), [])  # and that folder is gone too
+
+
 class SharedCache(unittest.TestCase):
     def test_a_small_keep_never_throws_out_other_results(self):
         """App.cached is shared: run_quests keeps 4, the map and bestiary 16. A call asking for 4
