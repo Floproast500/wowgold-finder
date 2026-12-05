@@ -54,8 +54,9 @@ The installer:
 
 - installs the app for your user (Windows: `%LOCALAPPDATA%\Programs\WoW Gold Finder`; Linux: `~/.local/share/wowgold-finder`). No admin rights are needed, and Python comes included.
 - adds shortcuts: the Start menu and the desktop on Windows; the app menu and a `wowgold-finder` command on Linux.
-- **installs the in-game addon**: it looks for WoW: Forever by itself (the Battle.net install location, the usual folders, and Wine/Proton/Lutris/Bottles prefixes on Linux). If it can't find it, or you say no, it asks for the folder: type or paste it, or pick it in a window. Choose the `_forever_` folder inside your World of Warcraft folder; the World of Warcraft folder itself works too. Leave it empty to skip the addon. Options for scripts: `--wow-dir DIR`, `--no-addon`, `--yes`.
+- **installs the in-game addon**: it looks for WoW: Forever by itself (Battle.net's own install records, the usual folders, and Wine/Proton/Lutris/Bottles prefixes on Linux) and asks nothing when it finds it. If it can't find it, it asks for the folder: type or paste it, or pick it in a window. Choose the `_forever_` folder inside your World of Warcraft folder; the World of Warcraft folder itself works too. Leave it empty to skip the addon. Options for scripts: `--wow-dir DIR`, `--no-addon`, `--yes`.
 - adds an uninstaller: Windows Settings → Apps → WoW Gold Finder; on Linux `wowgold-finder-uninstall`.
+- on a new install, switches on **Collect prices in the background** (an update keeps your choice), then opens the app.
 
 Prefer not to install? The Windows zip also runs straight from its folder (double-click **`WoWGold.bat`**), and so does the Linux `…-linux-x64.tar.gz` (run **`./WoWGold.sh`**). Keep the folder somewhere you can write to (not *Program Files*).
 
@@ -90,7 +91,7 @@ See [The in-game addon](#the-in-game-addon) and [Phone access](#phone-access).
 
 ### 5. Optional: collect prices in the background
 
-The app gets smarter the longer it watches the market (price history, trends, which items really sell). In **Setup**, turn on **Collect prices in the background**: it then starts silently, with no window, whenever you log in to your PC, and saves every new hourly snapshot even when the page is closed. Open the app any time with `WoWGold.bat` / `WoWGold.sh`; it connects to the background copy instantly.
+The app gets smarter the longer it watches the market (price history, trends, which items really sell). The installer turns this on for a new install; otherwise, in **Setup**, turn on **Collect prices in the background**: it then starts silently, with no window, whenever you log in to your PC, and saves every new hourly snapshot even when the page is closed. Open the app any time with `WoWGold.bat` / `WoWGold.sh`; it connects to the background copy instantly.
 
 - **Windows:** adds a "WoW Gold Finder" entry to your startup apps (no admin rights needed; you can see it in Task Manager → Startup apps).
 - **Linux:** installs a systemd *user* service (`systemctl --user status wowgold-finder`), or an autostart entry on systems without systemd.
