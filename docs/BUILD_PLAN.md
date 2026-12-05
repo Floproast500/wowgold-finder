@@ -323,6 +323,16 @@ the big tables.
   - Switches for XP calibration and node recording.
   - A web layout sweep.
 
+- F8 Pagination (your ask, 5 Dec): every list that shows only part of its rows gets pages: ◀ 81–160 of 6,011 ▶.
+  - The pager sits under the list. It goes back to page 1 when a filter, sort or search changes, and keeps the page
+    across tab switches.
+  - Addon lists: Enemies (80 a page), Market and its search (60), Farming's three lists (40).
+  - Web lists: the Enemies and Market tables, and any other table the server cuts (`offset`/`limit` on the API, with
+    the total).
+  - Any export cap that hides rows from the addon is lifted where the size allows; otherwise the pager says how many
+    the app has.
+  - The overlap sweep covers the pager at every size.
+
 **G. Charts and the item view: never empty**
 - G1 Every item's recent chart ships in Data.lua. With the smaller scope it fits: about 20 MB and 33 MiB at full
   history, a fixed size, with no extra addon folders and no WoW restart.
@@ -398,6 +408,17 @@ the big tables.
 - I7 The addon records creature loot as it already does for nodes. Your own data fills the 943 creatures with no
   loot over time.
 
+- I8 First-start setup in the app (your ask, 5 Dec):
+  - It asks only two things: ruleset (PvP first; Forever has no regions to pick) and faction (Horde or Alliance).
+  - Then a short API key guide:
+    1. develop.battle.net → API Access → Create Client.
+    2. Any name. **Redirect URL and Service URL stay empty: not needed.**
+    3. Copy the Client ID and Client Secret into the app.
+    It says what the key gives (your own hourly prices), that it can be skipped (shared prices fill in), and that it
+    stays on this PC.
+  - Ruleset and faction are prefilled from the addon when it has seen the character. Settings keeps the same guide.
+  - Shared prices cover PvP (all current users). Other rulesets are told plainly that they need their own key.
+
 **J. Bug batch**
 - J1 One "prices are old" rule (2 h) for the tooltip, Mobs and Core.
 - J2 "Shift-click: post to party" hints only when posting to party is on.
@@ -421,8 +442,13 @@ the big tables.
   - Away from the AH: each hourly snapshot checks your auction IDs and raises a desktop/phone alert.
   - A switch, on by default.
 
+- I9 `AGENTS.md` (your ask, 5 Dec) tells a user's AI agent how to install the app and the addon unattended, gives a
+  setup checklist (with the API key guide and the rule never to take the secret in chat) and a knowledge base.
+  `CLAUDE.md` points Claude Code at it, and a test keeps its routes, options and commands in step with the code.
+
 **Releases:**
-- **1.12:** E validated on GitHub, F, G, H, I1–I3 and J, merged and tested.
+- **1.12:** E validated on GitHub, F, G, H, I1–I3 and J, merged and tested. AGENTS.md rechecked
+  against what shipped (Settings name, first-start setup, the feed).
   1. Bump the version.
   2. Restart the service so a full static sync runs.
   3. Build the packages and publish the release.
