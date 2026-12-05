@@ -245,7 +245,10 @@ below was taken. Blocks E–H run in parallel and each ends merged, tested and c
 Deep views stay in the web app only, with no link or copy in the addon: a year of daily history, every auction, and
 the big tables.
 
-**E. Shared price feed (GitHub Actions, read-only for clients)**
+**E. Shared price feed (GitHub Actions, read-only for clients)** ☑ merged and live 6 Dec 04:20. The first run built
+the base. Hour 18 UTC matched your own checks: 6 of 6 snapshots had the same auction counts and price history. A
+fresh install got the week in 4 s (8.6 MB). Added: each scheduled run switches its schedule on again, because GitHub
+pauses schedules after 60 days without commits.
 - E1 A workflow in this repo runs `9,29,49 * * * *` plus manual runs, with `concurrency: feed` (no cancel),
   `contents: write`, a 10-minute timeout and no PR triggers.
   - It uses the BLIZZARD_CLIENT_ID/SECRET repo secrets and masks the OAuth token (`::add-mask::`).
@@ -287,7 +290,8 @@ the big tables.
   - A keyless install fills itself.
   - Old files are deleted on time.
 
-**F. Filters on their tab, glance/hover/click everywhere** (addon and web app the same)
+**F. Filters on their tab, glance/hover/click everywhere** (addon and web app the same) ☑ merged 6 Dec 04:28 (with J);
+K's views moved onto the shared kit afterwards
 - F1 Each tab gets its own value: Min profit and Min return for Crafting, Deals and Plan, and Competition for
   Gathering, Farming and Enemies.
   - The defaults stay 1g, 15% and 50%.
@@ -355,7 +359,7 @@ the big tables.
   One shared detail helper serves Deals, Crafting, Plan, Market, the AH panel, Gathering, Farming and Enemies. The
   item view (G) uses the same header and portrait. The web app's drawers follow the same order.
 
-**G. Charts and the item view: never empty**
+**G. Charts and the item view: never empty** ☑ merged 6 Dec 04:12 (with J5 and the F10 item view)
 - G1 Every item's recent chart ships in Data.lua. With the smaller scope it fits: about 20 MB and 33 MiB at full
   history, a fixed size, with no extra addon folders and no WoW restart.
   - Your faction's house gets full candles. The other two get close-price lines, which is what the window draws.
@@ -423,7 +427,7 @@ the big tables.
   - The UnitFullName realm, GetRealmName and the CHAT_MSG_ADDON sender format.
   - COMMODITY_PURCHASED and ITEM_PURCHASED fire on buys.
 
-**I. New users: keyless, nothing to set up** (roadmap research)
+**I. New users: keyless, nothing to set up** (roadmap research) ☑ merged 6 Dec 04:11 (I1–I8)
 - I1 Snapshot hygiene:
   - Strip `update_check`, `update_result`, `flights`, `prof_caps` and `party_roster_tried` (other players' names)
     from any shipped copy.
@@ -488,7 +492,7 @@ model ID; Forever's own creatures load through the game and are learned as you m
 - J7 Crates names wrap at word breaks on phones.
 - J8 The addon's kill time uses the app's formula, with each creature's own walk.
 
-**K. 1.13: your sales and session (C4), after F6 and H**
+**K. 1.13: your sales and session (C4), after F6 and H** ☑ merged 6 Dec 04:25 (into 1.12)
 - K1 Session tracker:
   - One line in game: "Session +12g · 8g/h", with the split by source (loot, quests, vendor, AH sales, buys,
     training, flights) in its hover.
