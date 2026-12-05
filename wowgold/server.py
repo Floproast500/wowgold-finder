@@ -79,9 +79,22 @@ def _sorted(rows, qs, sorts):
     return sorted(have, key=val, reverse=qs.get("asc") != "1") + [r for r in rows if val(r) is None]
 
 
-def _pattern_profit(r):
-    """The best profit among an item's patterns (0 when none says)."""
-    return max([s.get("profit") or 0 for s in r.get("signals") or []] or [0])
+def _pattern_profit(r, want="all"):
+    """The best profit among an item's patterns of the type `want` ("all": any; 0 when none says)."""
+    return max([s.get("profit") or 0 for s in r.get("signals") or [] if want == "all" or s.get("type") == want] or [0])
+
+
+def _patterns(rows, want="all"):
+    """The Market's Patterns: the items showing a pattern of the type `want` ("all": any), best
+    profit first, then the strongest; with the pattern picker's counts (items showing each type)
+    and how many show any."""
+    rows = [r for r in rows if r.get("signals")]
+    counts = {}
+    for r in rows:
+        for t in {s.get("type") for s in r["signals"]} - {None}:
+            counts[t] = counts.get(t, 0) + 1
+    shown = rows if want == "all" else [r for r in rows if any(s.get("type") == want for s in r["signals"])]
+    return sorted(shown, key=lambda r: (-_pattern_profit(r, want), -(r.get("strength") or 0))), counts, len(rows)
 
 
 def _sanitize(v):
@@ -468,9 +481,8 @@ class Handler(BaseHTTPRequestHandler):
                 chip = qs.get("chip", "all")
                 out = dict(app.run_market(p, self._house(qs), tz, "all" if chip == "patterns" else chip,
                                           qs.get("q", "")[:60], qs.get("thin") == "1", limit=None))
-                if chip == "patterns":  # items showing a pattern: best profit first, then the strongest
-                    out["rows"] = sorted((r for r in out["rows"] if r.get("signals")),
-                                         key=lambda r: (-_pattern_profit(r), -(r.get("strength") or 0)))
+                if chip == "patterns":  # items showing a pattern (of the type picked): best profit first
+                    out["rows"], out["sig_counts"], out["sig_all"] = _patterns(out["rows"], qs.get("sig", "all")[:20] or "all")
                     out["total"] = len(out["rows"])
                 out.update(_page(out["rows"], qs, "market", out.get("total")))
                 out["holidays"] = app.run_holidays()

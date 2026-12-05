@@ -320,6 +320,7 @@
     <div class="toolbar">
       <div class="toolbar-group"><span class="seg-label">Auction house</span><div class="seg" data-house="market"><button data-v="home" data-hl="home" class="on">Horde AH</button><button data-v="blackwater">Blackwater</button></div></div>
       <input class="filter" data-filter="market" placeholder="Search items…">
+      <span class="toolbar-group" id="mkt-pattern" hidden></span>
       <div class="toolbar-group"><button type="button" class="btn toggle" id="mkt-thin" aria-pressed="false">Thin items</button><button class="info" popovertarget="pop-thin" aria-label="About: Thin items"></button></div>
       <span id="market-holidays"></span>
     </div>
@@ -398,24 +399,6 @@
         </div>
         <div id="party-msg" class="small"></div>
       </section>
-
-      <details class="card fold" id="adv">
-        <summary class="section-head" title="Auction house cuts, deposits, auction length and price memory"><svg class="i turn-open" aria-hidden="true"><use href="#i-expand"/></svg><h3>Assumptions</h3></summary>
-        <div class="grid3">
-          <label><span>Faction AH cut % <button type="button" class="info" popovertarget="pop-cuts" aria-label="About: cuts"></button></span><input type="number" step="0.5" min="0" max="90" id="f-faction-cut"></label>
-          <label>Blackwater AH cut %<input type="number" step="0.5" min="0" max="90" id="f-bw-cut"></label>
-          <label><span>Price memory (days) <button type="button" class="info" popovertarget="pop-memory" aria-label="About: Price memory"></button></span><input type="number" step="1" min="1" max="14" id="f-hist-days"></label>
-          <label>Auction length you post
-            <select id="f-post-hours"><option value="2">2 hours</option><option value="8">8 hours</option><option value="24">24 hours</option></select>
-          </label>
-          <label><span>Faction deposit % (24h) <button type="button" class="info" popovertarget="pop-deposits" aria-label="About: deposits"></button></span><input type="number" step="1" min="0" id="f-dep-faction"></label>
-          <label>Blackwater deposit % (24h)<input type="number" step="1" min="0" id="f-dep-bw"></label>
-        </div>
-        <label class="check"><input type="checkbox" id="f-other"> Also collect the other faction's auction house (better Blackwater prices: Blackwater buyers are mostly the other faction)</label>
-        <div popover id="pop-cuts" class="info-pop"><h4>Auction house cuts</h4><p>The share of the sale price the auction house keeps. Profits are always after the cut.</p></div>
-        <div popover id="pop-memory" class="info-pop"><h4>Price memory</h4><p>How many days of snapshots the reference price (the median) looks back over. The Date range in the bar at the top picks which snapshots exist for every view; price memory works inside it.</p></div>
-        <div popover id="pop-deposits" class="info-pop"><h4>Deposits</h4><p>A share of the item's vendor price, refunded when it sells and lost when it expires or you cancel. Forever's measured rates for a 24h auction: 60% at faction houses, 300% at Blackwater (shorter auctions cost proportionally less). Profits already subtract the deposits you can expect to lose.</p></div>
-      </details>
 
       <div class="save-bar" id="save-bar" hidden><span id="save-msg">Unsaved changes</span><button type="submit" class="btn primary" id="btn-save">Save</button></div>
     </form>
@@ -545,6 +528,27 @@
       </div>
     </section>
 
+    <!-- the addon's Settings -> Advanced: the same names, in its order; each saves as soon as it changes -->
+    <h3 class="group-title">Advanced</h3>
+    <section class="card" id="costs-card">
+      <div class="section-head" title="What every tab's profits subtract"><h3>Auction house costs</h3><button class="info" popovertarget="pop-costs" aria-label="About: auction house costs"></button><span class="section-meta small" id="costs-msg"></span></div>
+      <div popover id="pop-costs" class="info-pop"><h4>Auction house costs</h4><p><b>Cuts</b>: the share of the sale price the auction house keeps. Profits are always after the cut.</p><p><b>Deposits</b>: a share of the item's vendor price, refunded when it sells and lost when it expires or you cancel. Forever's measured rates for a 24h auction: 60% at faction houses, 300% at Blackwater (shorter auctions cost proportionally less). Profits already subtract the deposits you can expect to lose.</p></div>
+      <div class="grid2">
+        <label title="What your faction's auction house keeps of each sale (Forever: 5%).">Your faction's AH cut (%)<input type="number" step="0.5" min="0" max="90" id="f-faction-cut" data-global="faction_cut" data-scale="100"></label>
+        <label title="What Blackwater keeps of each sale (Forever: 15%).">Blackwater cut (%)<input type="number" step="0.5" min="0" max="90" id="f-bw-cut" data-global="blackwater_cut" data-scale="100"></label>
+        <label title="The deposit for a 24-hour posting as a share of what a vendor pays (Forever: 60%). Lost when it doesn't sell.">Deposit, your faction (% of vendor price)<input type="number" step="1" min="0" id="f-dep-faction" data-global="deposit_faction" data-scale="100"></label>
+        <label title="Blackwater's 24-hour deposit (Forever: 300% of the vendor price).">Deposit, Blackwater (%)<input type="number" step="1" min="0" id="f-dep-bw" data-global="deposit_blackwater" data-scale="100"></label>
+        <label>Auction length you post<select id="f-post-hours" data-global="post_hours"><option value="2">2 hours</option><option value="8">8 hours</option><option value="24">24 hours</option></select></label>
+      </div>
+    </section>
+    <section class="card" id="estimates-card">
+      <div class="section-head"><h3>Estimates</h3><button class="info" popovertarget="pop-memory" aria-label="About: Price memory"></button><span class="section-meta small" id="estimates-msg"></span></div>
+      <div popover id="pop-memory" class="info-pop"><h4>Price memory</h4><p>How many days of snapshots the reference price (the median) looks back over. The Date range in the bar at the top picks which snapshots exist for every view; price memory works inside it.</p></div>
+      <div class="grid2">
+        <label title="How many days of history count as an item's usual price (for flips and trend targets).">Price memory (days)<input type="number" step="1" min="1" max="14" id="f-hist-days" data-global="history_days"></label>
+        <div class="end"><label class="check" title="The app also reads the other faction's auction house: better Blackwater prices, as Blackwater buyers are mostly the other faction."><input type="checkbox" id="f-other" data-global="track_other_faction"> Collect the other faction's AH</label></div>
+      </div>
+    </section>
     <details class="card fold" id="region-card">
       <summary class="section-head" title="Most players never change this"><svg class="i turn-open" aria-hidden="true"><use href="#i-expand"/></svg><h3>Battle.net account region</h3></summary>
       <p class="muted small">Blizzard keeps a separate copy of the game data for each Battle.net account region. Importing a character picks it automatically.</p>
