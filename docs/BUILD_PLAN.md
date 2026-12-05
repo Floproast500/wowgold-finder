@@ -525,7 +525,11 @@ model ID; Forever's own creatures load through the game and are learned as you m
   1. Bump the version.
   2. Restart the service so a full static sync runs.
   3. Build the packages and publish the release.
-- **1.12.1 (follow-ups the F builder proposed, approved 6 Dec):**
+- ☑ **1.12.1 (follow-ups the E, F and I builders proposed; best practice, so taken 6 Dec):**
+  - The XP list keeps the best 160 creatures and pages them by 40, in the app and the addon (your pagination ask).
+  - A recipe you know is always Craft now; "Not on Forever" recipes you don't know are left out of suggestions.
+  - A recipe item's required skill is the recipe's exact skill when nothing better says.
+  - The sales anchor counts its last day back from the snapshot's time, so replays agree.
   - The web's Assumptions move to Settings → Advanced, as the addon's: **Auction house costs** (the cuts, the
     deposits, the auction length you post) and **Estimates** (price memory, the other faction's AH), with the addon's
     names in its order, each saved as soon as it changes.
