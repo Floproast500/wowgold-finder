@@ -224,7 +224,8 @@ Addons have no internet, so they exchange files:
   - Other commands: `/wgf ah` (the auction house panel), `/wgf full` (fullscreen), `/wgf mail` (pin the nearest
     mailbox), `/wgf chart <item>`, `/wgf sync`, `/wgf help`.
 - **Alt-click** any item to open its item view.
-- **Auction house panel:** sits beside the AH window, with views Buy, Sell and Deals.
+- **Auction house panel:** sits beside the AH window, with views Buy, Sell, Deals and Yours (your auctions: who lists
+  cheaper, keep or repost, Cancel).
   - Buy and Post buttons make **one purchase or post per click**, never above the plan's price limit.
   - Blizzard requires a real click for each.
 - **Party mode:** only the leader needs the app. Party members' professions come from Blizzard's API by name.

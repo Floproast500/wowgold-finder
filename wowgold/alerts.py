@@ -17,7 +17,7 @@ import time
 from bisect import bisect_right
 from collections import defaultdict
 
-from . import config, trends
+from . import config, tracker, trends
 
 SCORE_AFTER = trends.DAY        # judge a pattern this long after it appeared
 SCORE_WINDOW = 3 * 3600         # use the price snapshot closest to that, within 3 hours
@@ -189,5 +189,9 @@ def after_refresh(app):
                 check_alerts(app, user, p)
             log_signals(app, p)
         except Exception as e:  # noqa: BLE001 - never break a refresh over this
+            app.db.kv_set("alerts_error", str(e))
+        try:  # your auctions in the new listings: undercut or gone (build plan K2)
+            tracker.check_auctions(app.db, user)
+        except Exception as e:  # noqa: BLE001
             app.db.kv_set("alerts_error", str(e))
     score_signals(app)

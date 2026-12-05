@@ -36,15 +36,16 @@ CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_
             "learned_pack",
             "shared:%")  # this copy's shared-prices state (switch, downloads, checks)
 # yours, not the market's: your profile (character, gold, where you are, party), alerts, quest
-# results, kill speed, XP, bags, the spots you gathered and your Plan's paper trades, the app's own
-# update checks, the flight paths you know, your skill caps and the names of players in your party
-# or raid. A fresh install starts without them. What your addon recorded at trainers, merchants and
-# corpses (with when) is yours too: the shipped pack (learned.json.gz) carries the same facts, timeless.
+# results, kill speed, XP, bags, the spots you gathered, your Plan's paper trades, your play sessions
+# and your auctions, the app's own update checks, the flight paths you know, your skill caps and the
+# names of players in your party or raid. A fresh install starts without them. What your addon
+# recorded at trainers, merchants and corpses (with when) is yours too: the shipped pack
+# (learned.json.gz) carries the same facts, timeless.
 PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan_log", "own_buys",
-                   "loot_seen", "trainer_services", "vendor_seen")
+                   "loot_seen", "trainer_services", "vendor_seen", "sessions", "my_auctions")
 PERSONAL_KV = ("addon", "alert_state:%", "alerts_stamp", "alerts_error", "quest_results", "combat_stats", "xp_state",
                "xp_calibration", "bag_items", "chart_wanted", "update_check", "update_result", "flights", "prof_caps",
-               "party_roster_tried")
+               "party_roster_tried", "my_auctions_ids:%")
 
 
 def _summary(conn):

@@ -784,6 +784,14 @@ function paperText(pp) {
   const vs = pp.vs_expected != null ? ` (${Math.round(pp.vs_expected * 100)}% of the ${money(pp.expected / plans)} it expected)` : '';
   return `<p><b>Track record, last ${pp.days} days:</b> a plan spending ${money(pp.cost / plans)} made <b class="${made >= 0 ? 'up' : 'down'}">${made >= 0 ? '+' : ''}${money(made)}</b> a day later${vs}; ${num(pp.in_profit)} of ${num(pp.trades)} trades made money and ${Math.round((pp.sold_share || 0) * 100)}% of the goods sold within the day. Each hour the app writes this plan down as if you had followed it and a day later checks it against what buyers actually paid.</p>`;
 }
+// your play sessions in game (the addon's session tracker): the last week's gold and XP an hour,
+// against the Plan's own estimate
+function sessionText(s, planRate) {
+  if (!s || !s.n) return '';
+  const xp = s.xp_h ? ` and ${num(s.xp_h)} XP an hour` : '';
+  const vs = planRate ? ` (the Plan: about ${money(planRate)} an hour)` : '';
+  return `<p><b>Your sessions, last ${s.days} days:</b> ${num(s.n)}, ${minutesText(s.minutes)} of play, <b class="${s.gold_h >= 0 ? 'up' : 'down'}">${money(s.gold_h)}</b> an hour${xp}${vs}.</p>`;
+}
 async function loadPlan(force) {
   const mode = state.opts.planMode, party = state.opts.party;
   const d = await cached(`plan:${mode}:${party}:${state.showUnproven ? 1 : 0}`, `plan?mode=${mode}&party=${party}&unproven=${state.showUnproven ? 1 : 0}`, force);
@@ -791,7 +799,7 @@ async function loadPlan(force) {
   const live = !dr || dr.live;
   const solo = party !== '1';
   $('#plan-context').innerHTML = solo ? '' : `Party: ${membersText(d.members)}${d.members.length < 2 ? ' ' + badge('warn', 'no party members yet', 'Add them in My Character → Party') : ''}`;
-  const expInfo = infoButton('Expected profit', `<p>What is likely to sell within 2 days, after the auction house cut and the deposits you can expect to lose. "If it all sells" is the profit when every item sells.</p>${questRecord(d.quest_stats)}${paperText(d.paper)}`);
+  const expInfo = infoButton('Expected profit', `<p>What is likely to sell within 2 days, after the auction house cut and the deposits you can expect to lose. "If it all sells" is the profit when every item sells.</p>${questRecord(d.quest_stats)}${paperText(d.paper)}${sessionText(d.sessions, t.expected && t.play_minutes ? t.expected / t.play_minutes * 60 : 0)}`);
   $('#plan-summary').hidden = !d.tasks.length;
   $('#plan-summary').innerHTML = d.tasks.length ? `
     <div class="stat"><span>${icon('buy')}Spend</span><b>${money(t.cost)}</b><small>${t.deposits ? `<span title="Deposits come back when it sells">+ ${money(t.deposits)} deposits</span> · ` : ''}of ${money(d.budget)}</small></div>

@@ -629,6 +629,7 @@ local TAG_HELP = {
   ["new"] = "new since the app's last data",
   ["waiting"] = "the app looks them up at your next sync",
   ["not looked up"] = "their professions aren't known yet: Sync with app",
+  ["undercut"] = "others list it cheaper than your auction",
 }
 local function colored(s) return type(s) == "string" and s:find("|c%x%x%x%x%x%x%x%x") ~= nil end
 local function plain(s) return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|A.-|a", "")) end

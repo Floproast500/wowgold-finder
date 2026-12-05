@@ -199,6 +199,8 @@ local INGAME_SWITCHES = {
     feature("ahDeals", "Highlight deals", "Listings under your price limit show under Deals as you search.", panel),
     feature("ahTrade", "Buy and post buttons", "Buy and Post buttons in a row's details, at the auction house.",
       function() panel() if ns.RepaintTrades then ns.RepaintTrades() end end),
+    feature("undercut", "Undercut watch", "Your auctions: undercut tags, Keep or Repost, Cancel; alerts in the app.",
+      function(v) if ns.UndercutSwitch then ns.UndercutSwitch(v) end panel() end),
   } },
   { "Quests and the map", {
     feature("tracker", "Quest tracker", "Your Gold Finder quests and their steps on screen.", function() ns.UpdateTracker() end),
@@ -218,6 +220,8 @@ local INGAME_SWITCHES = {
   } },
   { "Other", {
     feature("alerts", "Price alerts", "Says in chat when one of your price alerts goes off."),
+    feature("session", "Session tracker", "This session's gold and gold an hour in the title bar.",
+      function(v) if ns.SessionSwitch then ns.SessionSwitch(v) end end),
     { "hideMinimap", "Minimap button", "The Gold Finder button on your minimap (/wgf opens the window too).",
       function() return not ns.db.settings.hideMinimap end,
       function(v) ns.db.settings.hideMinimap = not v if ns.minimap then ns.minimap:SetShown(v) end end },

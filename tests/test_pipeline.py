@@ -34,7 +34,7 @@ os.environ["WOWGOLD_API_BASE"] = BASE
 os.environ["WOWGOLD_OAUTH_URL"] = BASE + "/token"
 os.environ["WOWGOLD_WAGO_BASE"] = BASE
 
-from wowgold import analysis, auctions, config, luaparse, trends  # noqa: E402
+from wowgold import analysis, auctions, config, luaparse, tracker, trends  # noqa: E402
 from wowgold.app import App  # noqa: E402
 
 # Other test modules may have imported wowgold.config first (with the real Blizzard URLs and
@@ -585,6 +585,16 @@ class Pipeline(unittest.TestCase):
             self.assertIn(2770, self.app.db.kv_get("bag_items")["items"])
             # your own auction house buys reached the app (they're taken out of the sales: not demand)
             self.assertEqual(sorted(r[0] for r in self.app.db.q("SELECT item_id FROM own_buys")), [2589, 15215])
+            # your play sessions (K1): the one going on and the ones before it, for the Plan's track record
+            self.assertGreaterEqual(summary["sessions"], 2)
+            self.assertEqual(self.app.db.scalar("SELECT COUNT(*) FROM sessions WHERE open=1"), 1)
+            self.assertIsNotNone(tracker.recent(self.app.db, user))
+            # your auctions (K2): the post log, with what the game said about each, at the poster's house
+            mine = dict(self.app.db.q("SELECT auction_id, status FROM my_auctions"))
+            self.assertEqual((mine[5001], mine[5002], mine[5003], mine[6001], mine[99]), ("cancelled", "sold", "sold", "new", "new"))
+            self.assertNotIn(6003, mine)
+            self.assertEqual(self.app.db.scalar("SELECT house_id FROM my_auctions WHERE auction_id=6001"),
+                             config.houses_for(dict(self.app.profile(user), faction="horde"))["home"])
             # an alert set in game reached the app; the inbox was marked read
             mine = [a for a in p["alerts"] if a["kind"] == "above" and a["value"] == 25000]
             self.assertEqual(len(mine), 1)

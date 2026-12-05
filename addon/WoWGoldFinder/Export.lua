@@ -355,3 +355,457 @@ ns.On("MERCHANT_SHOW", function()
     ns.db.vendors[npc] = { ts = time(), i = out }
   end
 end)
+
+-------------------------------------------------------------------------------
+-- Session tracker (build plan K1): this session's gold by where it came from, what your bags
+-- gained at the app's prices, and XP an hour.
+--   A session starts when you log in. A /reload, or logging in again within 10 minutes, carries
+--   on the same one; logging out ends it. Time AFK doesn't count.
+--   Each change of your gold goes to the window open when it happens (loot, a quest, a vendor,
+--   the mailbox, the auction house, a trainer, a flight master), else to "other". Money from the
+--   mailbox is an auction sale when the mail's invoice says so; any other mail (and a trade) is
+--   gold moved between characters, kept out of the session's gold.
+--   The last 30 sessions are kept per character; the app reads them (Plan -> Track record).
+-------------------------------------------------------------------------------
+local SESSION_GAP = 10 * 60   -- logging in again within this carries on the same session
+local SESSION_KEEP = 30       -- sessions kept per character
+local GRACE = 2               -- seconds a window that just closed still gets the gold it caused
+local RATE_AFTER = 5 * 60     -- play time before the line says gold an hour
+local RECORD_DAYS = 7         -- the Plan's track record: sessions of the last week
+
+-- where gold comes from, in the order the hover lists them ("transfer" isn't counted)
+ns.SESSION_SOURCES = {
+  { "loot", "Loot" }, { "quest", "Quests" }, { "vendor", "Vendors" }, { "sales", "Auction sales" },
+  { "ah", "Auction buys and deposits" }, { "train", "Training" }, { "flight", "Flights" }, { "other", "Other" },
+}
+-- the windows that move gold: open and close events, and the newer interaction kinds
+local WINDOWS = {
+  { "MERCHANT_SHOW", "MERCHANT_CLOSED", "vendor" }, { "MAIL_SHOW", "MAIL_CLOSED", "mail" },
+  { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "ah" }, { "TRAINER_SHOW", "TRAINER_CLOSED", "train" },
+  { "TAXIMAP_OPENED", "TAXIMAP_CLOSED", "flight" }, { "TRADE_SHOW", "TRADE_CLOSED", "trade" },
+  { "GUILDBANKFRAME_OPENED", "GUILDBANKFRAME_CLOSED", "trade" }, { "LOOT_OPENED", "LOOT_CLOSED", "loot" },
+  { "QUEST_COMPLETE", "QUEST_FINISHED", "quest" },
+}
+local KINDS = { Merchant = "vendor", MailInfo = "mail", Auctioneer = "ah", Trainer = "train", TaxiNode = "flight",
+                TradePartner = "trade", GuildBanker = "trade", QuestGiver = "quest" }
+-- when more than one is open, the first of these gets the gold
+local FIRST = { "mail", "ah", "vendor", "train", "flight", "trade", "loot", "quest" }
+
+local me                       -- this character's saved data (ns.Char())
+local seg                      -- when the current stretch of play began (nil while AFK or logged out)
+local afkSince                 -- when you went AFK
+local lastMoney, lastXP        -- your gold and XP when last seen
+local open, shut, hint = {}, {}, {}   -- windows open now, when each closed, quest and loot money just now
+local takes = {}               -- mail money you took, waiting for the gold: {kind, at}
+
+local function current()
+  if not ns.db or not ns.FeatureOn("session") then return nil end
+  me = me or ns.Char()
+  return me and me.session
+end
+
+local function readXP()
+  local lv, xp, mx = ns.Plain(UnitLevel("player")), ns.Plain(UnitXP and UnitXP("player")), ns.Plain(UnitXPMax and UnitXPMax("player"))
+  if type(lv) ~= "number" or type(xp) ~= "number" or type(mx) ~= "number" then return nil end
+  return { lv = lv, xp = xp, mx = mx }
+end
+
+local function afkNow()
+  return UnitIsAFK and ns.Plain(UnitIsAFK("player")) and true or false
+end
+
+-- what's in your bags: {[item id] = how many}
+local function bagCounts()
+  local out = {}
+  if not C_Container then return out end
+  for bag = 0, 5 do
+    for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
+      local info = C_Container.GetContainerItemInfo(bag, slot)
+      local id = info and ns.Plain(info.itemID)
+      if type(id) == "number" then out[id] = (out[id] or 0) + (info.stackCount or 1) end
+    end
+  end
+  return out
+end
+
+-- one unit at the app's prices: what the auction house nets, or a vendor's price when that's more
+local function unitValue(id)
+  return math.max(ns.VendorPrice and ns.VendorPrice(id) or 0, ns.NetSale(id) or 0)
+end
+
+-- what your bags gained (or lost) since the session began
+local function bagChange(s)
+  if not s.bag0 then return 0 end
+  local now, v = bagCounts(), 0
+  for id, n in pairs(now) do v = v + (n - (s.bag0[id] or 0)) * unitValue(id) end
+  for id, n in pairs(s.bag0) do if not now[id] then v = v - n * unitValue(id) end end
+  return math.floor(v + 0.5)
+end
+
+-- seconds played in a session (AFK left out)
+local function played(s, now)
+  return (s.active or 0) + ((seg and me and s == me.session) and math.max(0, (now or time()) - seg) or 0)
+end
+
+local function stopStretch(s, now)
+  if seg then s.active = (s.active or 0) + math.max(0, now - seg) end
+  seg = nil
+end
+
+-- a finished session joins the last 30 (one with nothing in it is dropped)
+local function archive(c, s)
+  s.bag0, s.stop, s.ended = nil, s.ended or s.last or s.start, nil
+  if (s.active or 0) < 60 and (s.gold or 0) == 0 and (s.xp or 0) == 0 then return end
+  c.sessions = c.sessions or {}
+  table.insert(c.sessions, s)
+  while #c.sessions > SESSION_KEEP do table.remove(c.sessions, 1) end
+end
+
+-- logging in, a /reload or a new zone: carry on the session or start a new one
+local function begin(initial, reloading)
+  if not ns.db then return end
+  me = ns.Char()
+  local m = ns.Plain(GetMoney())
+  if type(m) == "number" then lastMoney = m end
+  lastXP = readXP()
+  if not me or not ns.FeatureOn("session") then return end
+  local now = time()
+  local s = me.session
+  -- logged out (or a login after the game closed without saying so) more than 10 minutes ago
+  if s and not reloading and (s.ended or initial) and now - (s.ended or s.last or s.start or now) > SESSION_GAP then
+    archive(me, s)
+    s = nil
+  end
+  if not s then
+    local lv = ns.Plain(UnitLevel("player"))
+    s = { start = now, active = 0, afk = 0, gold = 0, xp = 0, bags = 0, by = {}, level0 = lv, level = lv }
+    me.session = s
+  end
+  s.ended, s.last = nil, now
+  if not s.bag0 then
+    local b = bagCounts()
+    if next(b) then s.bag0 = b end
+  end
+  afkSince = afkNow() and now or nil
+  seg = (not afkSince) and now or nil
+  if ns.UpdateSessionLine then ns.UpdateSessionLine() end
+end
+
+-- the switch (Settings): off stops the clock; on again carries on
+function ns.SessionSwitch(on)
+  if on then
+    begin(false, false)
+  elseif me and me.session then
+    stopStretch(me.session, time())
+  end
+  if ns.UpdateSessionLine then ns.UpdateSessionLine() end
+end
+
+-- where gold that changed just now came from
+local function mailSource(d)
+  if d < 0 then return "transfer" end  -- postage, gold you sent, cash on delivery
+  local now = GetTime()
+  while takes[1] and now - takes[1].at > 30 do table.remove(takes, 1) end
+  local t = table.remove(takes, 1)
+  return t and t.kind or "transfer"
+end
+local function sourceNow(d)
+  local now = GetTime()
+  if d > 0 and hint.quest and now - hint.quest <= GRACE then hint.quest = nil return "quest" end
+  if d > 0 and hint.loot and now - hint.loot <= GRACE then hint.loot = nil return "loot" end
+  local w
+  for _, k in ipairs(FIRST) do if open[k] then w = k break end end
+  if not w then
+    local at
+    for k, t in pairs(shut) do if now - t <= GRACE and (not at or t > at) then w, at = k, t end end
+  end
+  if w == "mail" then return mailSource(d) end
+  if w == "trade" then return "transfer" end
+  return w or "other"
+end
+
+local function credit(s, src, d)
+  s.by = s.by or {}
+  s.by[src] = (s.by[src] or 0) + d
+  if src ~= "transfer" then s.gold = (s.gold or 0) + d end
+  s.last = time()
+end
+
+ns.On("PLAYER_ENTERING_WORLD", function(initial, reloading) begin(initial, reloading) end)
+ns.On("PLAYER_LOGOUT", function()
+  local s = current()
+  if not s then return end
+  local now = time()
+  stopStretch(s, now)
+  s.ended, s.last = now, now
+end)
+ns.On("PLAYER_MONEY", function()
+  local m = ns.Plain(GetMoney())
+  if type(m) ~= "number" then return end  -- (hidden right now: the next change counts it)
+  local s = current()
+  if s and lastMoney and m ~= lastMoney then credit(s, sourceNow(m - lastMoney), m - lastMoney) end
+  lastMoney = m
+  if s and ns.UpdateSessionLine then ns.UpdateSessionLine() end
+end)
+ns.On("PLAYER_XP_UPDATE", function(unit)
+  if unit and unit ~= "player" then return end
+  local x = readXP()
+  if not x then return end
+  local s = current()
+  if s and lastXP then
+    local gained
+    if x.lv == lastXP.lv then gained = x.xp - lastXP.xp
+    elseif x.lv == lastXP.lv + 1 then gained = (lastXP.mx - lastXP.xp) + x.xp end
+    if gained and gained > 0 then s.xp = (s.xp or 0) + gained end
+    s.level = x.lv
+  end
+  lastXP = x
+end)
+ns.On("PLAYER_FLAGS_CHANGED", function(unit)
+  if unit and unit ~= "player" then return end
+  local s, now = current(), time()
+  if afkNow() then
+    afkSince = afkSince or now
+    if s then stopStretch(s, now) end
+    seg = nil
+  else
+    if s and afkSince then s.afk = (s.afk or 0) + math.max(0, now - afkSince) end
+    afkSince = nil
+    if s and not seg then seg = now end
+  end
+  if ns.UpdateSessionLine then ns.UpdateSessionLine() end
+end)
+ns.On("WGF_BAGS", function()
+  local s = current()
+  if not s then return end
+  if not s.bag0 then
+    local b = bagCounts()
+    if next(b) then s.bag0 = b end
+  end
+  s.bags = bagChange(s)
+end)
+for _, w in ipairs(WINDOWS) do
+  ns.On(w[1], function() open[w[3]] = true end)
+  ns.On(w[2], function() open[w[3]], shut[w[3]] = nil, GetTime() end)
+end
+local function windowOf(kind)
+  local t = Enum and Enum.PlayerInteractionType
+  if not t or kind == nil then return nil end
+  for name, w in pairs(KINDS) do if t[name] ~= nil and t[name] == kind then return w end end
+end
+ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
+  local w = windowOf(kind)
+  if w then open[w] = true end
+end)
+ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
+  local w = windowOf(kind)
+  if w then open[w], shut[w] = nil, GetTime() end
+end)
+ns.On("QUEST_TURNED_IN", function(_, _, money) if (ns.Plain(money) or 0) > 0 then hint.quest = GetTime() end end)
+ns.On("CHAT_MSG_MONEY", function() hint.loot = GetTime() end)
+-- mail money you take: an auction sale when its invoice says so, a refund or a purchase when
+-- it's another auction house invoice (or an outbid), else gold from someone
+local function took(i)
+  if not GetInboxHeaderInfo then return end
+  local h = { pcall(GetInboxHeaderInfo, i) }
+  if not h[1] then return end
+  local sender, money = ns.Plain(h[4]), ns.Plain(h[6])
+  if type(money) ~= "number" or money <= 0 then return end
+  local ok, invoice = false, nil
+  if GetInboxInvoiceInfo then ok, invoice = pcall(GetInboxInvoiceInfo, i) end
+  invoice = ok and ns.Plain(invoice) or nil
+  local kind = "transfer"
+  if invoice == "seller" then
+    kind = "sales"
+  elseif invoice or (type(sender) == "string" and sender:find("Auction House", 1, true)) then
+    kind = "ah"
+  end
+  takes[#takes + 1] = { kind = kind, at = GetTime() }
+end
+if hooksecurefunc then
+  pcall(hooksecurefunc, "TakeInboxMoney", took)
+  pcall(hooksecurefunc, "AutoLootMailItem", took)
+end
+-- the clock: the line's gold an hour moves on, and the session's last moment is kept
+ns.On("WGF_READY", function()
+  if not (C_Timer and C_Timer.NewTicker) then return end
+  C_Timer.NewTicker(30, function()
+    local s = current()
+    if not s then return end
+    s.last = time()
+    if ns.UpdateSessionLine then ns.UpdateSessionLine() end
+  end)
+end)
+
+-------------------------------------------------------------------------------
+-- the session in words: the one line, its hover and the details
+-------------------------------------------------------------------------------
+-- "+12g", "+45s", "-3c": whole units, for the one line
+local function short(c)
+  local a, sign = math.abs(c or 0), (c or 0) < 0 and "-" or "+"
+  if a >= 10000 then return sign .. math.floor(a / 10000) .. "|cffffd700g|r" end
+  if a >= 100 then return sign .. math.floor(a / 100) .. "|cffc7c7cfs|r" end
+  return sign .. math.floor(a) .. "|cffeda55fc|r"
+end
+local function signed(c) return ((c or 0) >= 0 and "+" or "") .. ns.Money(c or 0) end
+local function perHour(v, secs) return secs >= RATE_AFTER and v * 3600 / secs or nil end
+
+-- the forms of the one line, longest first
+function ns.SessionTexts(now)
+  local s = current()
+  if not s then return {} end
+  local g = short(s.gold or 0)
+  local rate = perHour(s.gold or 0, played(s, now))
+  if not rate then return { "Session " .. g, g } end
+  local r = short(rate):gsub("^%+", "") .. "/h"
+  return { string.format("Session %s · %s", g, r), string.format("%s · %s", g, r), g }
+end
+
+-- what a session made, line by line (the hover and the details)
+local function sessionFacts(s, now)
+  local secs = played(s, now)
+  local out = {}
+  local rate = perHour(s.gold or 0, secs)
+  out[#out + 1] = string.format("Gold: %s in %s of play%s.", signed(s.gold), ns.Minutes(secs / 60),
+    rate and string.format(" (%s an hour)", ns.Money(rate)) or "")
+  for _, src in ipairs(ns.SESSION_SOURCES) do
+    local v = (s.by or {})[src[1]]
+    if v and v ~= 0 then out[#out + 1] = string.format("  %s: %s", src[2], signed(v)) end
+  end
+  local moved = (s.by or {}).transfer
+  if moved and moved ~= 0 then out[#out + 1] = string.format("Mail and trades: %s (not counted).", signed(moved)) end
+  out[#out + 1] = string.format("Bags: %s at the app's prices.", signed(s.bags or 0))
+  if (s.xp or 0) > 0 then
+    local xr = perHour(s.xp, secs)
+    out[#out + 1] = string.format("XP: %d%s.", s.xp, xr and string.format(" (%d an hour)", math.floor(xr + 0.5)) or "")
+  end
+  if (s.afk or 0) >= 60 then out[#out + 1] = string.format("AFK: %s, not counted.", ns.Minutes(s.afk / 60)) end
+  return out
+end
+
+-- the Plan's estimate: gold an hour of its picks (the totals of ns.Plan), or nil
+local function planRate(totals)
+  if not totals or (totals.play or 0) <= 0 or (totals.profit or 0) <= 0 then return nil end
+  return totals.profit / totals.play * 60
+end
+
+-- your sessions of the last week (this one too): how many, play time, gold and XP an hour
+function ns.SessionRecord(now)
+  now = now or time()
+  if not current() then return nil end
+  local n, secs, gold, xp = 0, 0, 0, 0
+  local list = {}
+  for _, s in ipairs(me.sessions or {}) do list[#list + 1] = s end
+  list[#list + 1] = me.session
+  for _, s in ipairs(list) do
+    if (s.stop or s.last or s.start or 0) >= now - RECORD_DAYS * 86400 then
+      n, secs, gold, xp = n + 1, secs + played(s, now), gold + (s.gold or 0), xp + (s.xp or 0)
+    end
+  end
+  if secs < RATE_AFTER then return nil end
+  return { n = n, secs = secs, gold = gold, xp = xp, gold_h = gold * 3600 / secs, xp_h = xp * 3600 / secs }
+end
+
+-- one line for the Plan's track record: your sessions against the Plan's estimate
+function ns.SessionRecordText(totals, now)
+  local r = ns.SessionRecord(now)
+  if not r then return nil end
+  local est = planRate(totals)
+  return string.format("Your sessions, last %d days: %d, %s of play, %s an hour%s%s.", RECORD_DAYS, r.n, ns.Minutes(r.secs / 60),
+    ns.Money(r.gold_h), r.xp > 0 and string.format(" and %d XP an hour", math.floor(r.xp_h + 0.5)) or "",
+    est and string.format(" (the Plan: about %s an hour)", ns.Money(est)) or "")
+end
+
+-- the hover of the one line
+function ns.SessionLines(now)
+  local s = current()
+  if not s then return nil end
+  local out = { "This session" }
+  for _, l in ipairs(sessionFacts(s, now)) do out[#out + 1] = l end
+  out[#out + 1] = "|cffaaaaaaClick: your sessions and the Plan's estimate|r"
+  return out
+end
+
+-- the details (a click on the line): this session, the recent ones, the Plan's estimate
+function ns.SessionDetails(now)
+  now = now or time()
+  local s = current()
+  if not s then return nil end
+  local lines = { "Your sessions", "This session, since " .. date("%d %b %H:%M", s.start) .. ":" }
+  for _, l in ipairs(sessionFacts(s, now)) do lines[#lines + 1] = l end
+  local page = ns.main and ns.main.pages and ns.main.pages.quests
+  local rec = ns.SessionRecordText(page and page.totals, now)
+  if rec then
+    lines[#lines + 1] = " "
+    lines[#lines + 1] = rec
+  end
+  local done = me.sessions or {}
+  if #done > 0 then
+    lines[#lines + 1] = " "
+    lines[#lines + 1] = "Before this one:"
+    for k = #done, math.max(1, #done - 7), -1 do
+      local x = done[k]
+      local secs = played(x, now)
+      local rate = perHour(x.gold or 0, secs)
+      lines[#lines + 1] = string.format("  %s: %s, %s%s%s", date("%d %b %H:%M", x.start or 0), ns.Minutes(secs / 60), signed(x.gold),
+        rate and string.format(" (%s an hour)", ns.Money(rate)) or "", (x.xp or 0) > 0 and string.format(", %d XP", x.xp) or "")
+    end
+  end
+  return lines
+end
+
+-- the details open on the Plan tab (Back goes to its list)
+function ns.OpenSession()
+  local lines = ns.SessionDetails()
+  if not lines then return end
+  ns.ShowTab("quests")
+  ns.OpenDetails(ns.main.pages.quests.list, { left = lines[1], tip = lines })
+end
+
+-- the one line sits in the window's title bar, between the title and the prices' age, in the
+-- longest form that fits there (none when nothing fits)
+local HEAD_GAP = 16
+local function headerLine(f)
+  if f.session then return f.session end
+  local fs = ns.OneLine(ns.Text(f, "GameFontHighlightSmall"))
+  fs:SetJustifyH("LEFT")
+  fs.hover = ns.HoverTip(fs, function() return ns.SessionLines() end)
+  fs.hover:SetScript("OnMouseUp", function() ns.OpenSession() end)
+  f.session = fs
+  return fs
+end
+function ns.UpdateSessionLine()
+  local f = ns.main
+  if not f or not f.title or not f.age or not f.refresh or not f.full then return end
+  local fs = headerLine(f)
+  -- the room left between the title and the prices' age (UI.lua's title bar, right to left:
+  -- close, Reload prices, fullscreen, the age)
+  local width = ns.StringWidth
+  local age = (f.age:GetText() or "") ~= "" and (width(f.age) + HEAD_GAP) or 0
+  local right = f:GetWidth() - 34 - f.refresh:GetWidth() - 6 - f.full:GetWidth() - 8 - age - HEAD_GAP
+  local room = math.floor(right - (12 + width(f.title) + HEAD_GAP))
+  local pick, w
+  fs:ClearAllPoints()
+  fs:SetPoint("LEFT", f.title, "RIGHT", HEAD_GAP, 0)
+  for _, t in ipairs(ns.SessionTexts()) do
+    fs:SetText(t)
+    w = width(fs)
+    if w <= room then pick = t break end
+  end
+  fs:SetText(pick or "")
+  fs:SetShown(pick ~= nil)
+  fs.hover:SetShown(pick ~= nil)
+  if pick then fs:SetWidth(math.ceil(w) + 1) end
+end
+-- the window (UI.lua) lays out its title bar again when it's built, resized or a tab opens
+if hooksecurefunc then
+  hooksecurefunc(ns, "Main", function()
+    local f = ns.main
+    if f and not f.sessionHooked then
+      f.sessionHooked = true
+      hooksecurefunc(f, "Layout", function() ns.UpdateSessionLine() end)
+      ns.UpdateSessionLine()
+    end
+  end)
+  hooksecurefunc(ns, "ShowTab", function() ns.UpdateSessionLine() end)
+end

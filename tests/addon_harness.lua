@@ -3624,6 +3624,387 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
   for _, v in ipairs(panel.views.buttons) do if v.value == "buy" then v.scripts.OnClick(v) end end
 end)
 
+-- K1 the session tracker: each change of your gold goes to the window open at the time; mail from
+-- an alt and postage don't count; a /reload or a quick relog carries on; AFK time isn't play; the
+-- one line in the title bar (hover: the split; click: the details) at every size
+step("session tracker: gold by source, reload and relog, AFK paused, the one line", function()
+  local c = ns.Char()
+  if not c.session then error("no session after logging in") end
+  local keepMoney = MONEY
+  -- (windows earlier steps opened and never closed)
+  for _, e in ipairs({ "LOOT_CLOSED", "TAXIMAP_CLOSED", "MERCHANT_CLOSED", "MAIL_CLOSED", "TRAINER_CLOSED", "TRADE_CLOSED",
+                       "QUEST_FINISHED", "GUILDBANKFRAME_CLOSED" }) do fire(e) end
+  NOW = NOW + 5
+  local function by(k) return (c.session.by or {})[k] or 0 end
+  local KINDS = { "loot", "quest", "vendor", "sales", "ah", "train", "other", "transfer" }
+  local b0 = {}
+  for _, k in ipairs(KINDS) do b0[k] = by(k) end
+  local g0 = c.session.gold
+  local function money(d) MONEY = MONEY + d fire("PLAYER_MONEY") end
+  -- loot (the game says "You loot ..."), a quest's reward
+  fire("CHAT_MSG_MONEY", "You loot 1 Silver, 20 Copper")
+  money(120)
+  fire("QUEST_TURNED_IN", 123, 50, 300)
+  money(300)
+  -- a vendor: what you sell and buy while it's open, and gold that lands just after it closes
+  fire("MERCHANT_SHOW")
+  money(500)
+  money(-200)
+  fire("MERCHANT_CLOSED")
+  money(10)
+  NOW = NOW + 5
+  money(-50)  -- nothing open: other
+  -- the mailbox: an auction sale (its invoice says so), gold from an alt, an auction house refund, postage
+  local MAIL = { { "Auction House", 1000, "seller" }, { "Alt", 5000, nil }, { "Auction House", 400, "buyer" } }
+  GetInboxHeaderInfo = function(i) local m = MAIL[i] return nil, nil, m[1], "Subject", m[2] end
+  GetInboxInvoiceInfo = function(i) return MAIL[i][3] end
+  fire("MAIL_SHOW")
+  hooks.TakeInboxMoney(1)
+  money(1000)
+  hooks.TakeInboxMoney(2)
+  money(5000)
+  hooks.AutoLootMailItem(3)
+  money(400)
+  money(-30)
+  fire("MAIL_CLOSED")
+  GetInboxHeaderInfo, GetInboxInvoiceInfo = nil, nil
+  fire("TRAINER_SHOW")
+  money(-100)
+  fire("TRAINER_CLOSED")
+  NOW = NOW + 5
+  local want = { loot = 120, quest = 300, vendor = 310, other = -50, sales = 1000, ah = 400, train = -100, transfer = 4970 }
+  for _, k in ipairs(KINDS) do
+    if by(k) - b0[k] ~= (want[k] or 0) then error(string.format("session %s: %d, not %d", k, by(k) - b0[k], want[k] or 0)) end
+  end
+  if c.session.gold - g0 ~= 120 + 300 + 310 - 50 + 1000 + 400 - 100 then
+    error("the session's gold should leave out mail from an alt and postage: " .. (c.session.gold - g0))
+  end
+  MONEY = keepMoney
+  fire("PLAYER_MONEY")
+  -- AFK: the clock stops, and starts again when you're back
+  NOW = NOW + 600
+  local r0 = ns.SessionRecord()
+  if not r0 then error("no session record after 10 minutes") end
+  local afk0 = c.session.afk or 0
+  AFK = true
+  UnitIsAFK = function() return AFK end
+  fire("PLAYER_FLAGS_CHANGED", "player")
+  NOW = NOW + 1200
+  if ns.SessionRecord().secs ~= r0.secs then error("time AFK counted as play") end
+  AFK = false
+  fire("PLAYER_FLAGS_CHANGED", "player")
+  NOW = NOW + 60
+  if ns.SessionRecord().secs ~= r0.secs + 60 then error("play after AFK should count again") end
+  if (c.session.afk or 0) - afk0 ~= 1200 then error("the session should say 20 minutes AFK") end
+  UnitIsAFK, AFK = nil, nil
+  -- a /reload (however long) and a login within 10 minutes carry on; the time away isn't play
+  local keepXP = ns.db.xp  -- (a login saves your XP for the app; the app checks the earlier one)
+  local start = c.session.start
+  fire("PLAYER_LOGOUT")
+  NOW = NOW + 3600
+  fire("PLAYER_ENTERING_WORLD", false, true)
+  if c.session.start ~= start then error("a /reload should carry on the session") end
+  if ns.SessionRecord().secs ~= r0.secs + 60 then error("the time a /reload took counted as play") end
+  fire("PLAYER_LOGOUT")
+  NOW = NOW + 300
+  fire("PLAYER_ENTERING_WORLD", true, false)
+  if c.session.start ~= start then error("logging in again within 10 minutes should carry on the session") end
+  -- after 10 minutes: a new session, the old one kept (without its bag snapshot)
+  local n0 = #(c.sessions or {})
+  fire("PLAYER_LOGOUT")
+  NOW = NOW + 900
+  fire("PLAYER_ENTERING_WORLD", true, false)
+  if c.session.start == start or #(c.sessions or {}) ~= n0 + 1 then error("a login after 10 minutes should start a new session") end
+  local old = c.sessions[#c.sessions]
+  if old.start ~= start or old.bag0 or not old.stop then error("the finished session should be kept, with its end and without its bag snapshot") end
+  ns.db.xp = keepXP
+  -- the one line: gold and gold an hour; hover: the split; click: the details
+  fire("CHAT_MSG_MONEY", "You loot 2 Gold, 50 Silver")
+  money(25000)
+  NOW = NOW + 600
+  local f = ns.Main()
+  f:Show()
+  ns.ShowTab("quests")
+  local texts = ns.SessionTexts()
+  if texts[1] ~= "Session +2|cffffd700g|r · 15|cffffd700g|r/h" then error("the session line: " .. tostring(texts[1])) end
+  for _, sz in ipairs(SIZES) do
+    sizeMain(sz)
+    checkMain(string.format("session line at %dx%d", sz[1], sz[2]))
+    local fs = f.session
+    if not fs then error("no session line in the title bar") end
+    local text = fs.shown ~= false and plainText(fs.text) or ""
+    if sz[1] >= 1000 and text ~= "Session +2g · 15g/h" then error(string.format("the session line at %dx%d: '%s'", sz[1], sz[2], text)) end
+    if fs.shown ~= false and fs.hover.shown == false then error("the line's hover should show with it") end
+  end
+  local lines = table.concat(f.session.hover.getLines(), "\n")
+  for _, want2 in ipairs({ "^This session", "Gold: %+2g 50s", "  Loot: %+2g 50s", "Bags: ", "Click: your sessions" }) do
+    if not plainText(lines):find(want2) then error("the session hover should have '" .. want2 .. "': " .. plainText(lines)) end
+  end
+  f.session.hover.scripts.OnMouseUp(f.session.hover)
+  local d = rawget(f.pages.quests, "details")
+  if not d or d.shown == false then error("a click on the session line should open its details") end
+  local body = plainText(d.text.text)
+  if not body:find("Before this one:", 1, true) or not body:find("Your sessions, last 7 days:", 1, true) then
+    error("the session details: " .. body)
+  end
+  for _, sz in ipairs(SIZES) do
+    sizeMain(sz)
+    checkMain(string.format("session details at %dx%d", sz[1], sz[2]))
+  end
+  d.back.scripts.OnClick(d.back)
+  -- the Plan's track record: your sessions against its gold an hour
+  local rec = ns.SessionRecordText({ profit = 60000, play = 60 })
+  if not rec or not plainText(rec):find("%(the Plan: about 6g 0s an hour%)%.$") then error("the track record line: " .. tostring(rec)) end
+  -- the switch off: no line, no record; on again: carries on
+  ns.SetFeature("session", false)
+  ns.SessionSwitch(false)
+  if #ns.SessionTexts() > 0 or (f.session.shown ~= false and plainText(f.session.text) ~= "") then error("the session line shows with its switch off") end
+  if ns.SessionRecordText({}) then error("the track record shows with the session switch off") end
+  ns.SetFeature("session", true)
+  ns.SessionSwitch(true)
+  if #ns.SessionTexts() == 0 then error("the session line didn't come back") end
+  MONEY = keepMoney
+  fire("PLAYER_MONEY")
+  sizeMain(SIZES[2])
+  ns.SetFullscreen(false)
+  f:Hide()
+end)
+
+-- K2 the undercut watch: your auctions (asked for once a visit), one search a second when the
+-- auction house is ready, who lists cheaper, keep or repost, one cancel per click, the post log
+step("undercut watch: your auctions, undercut, keep or repost, one cancel per click, the post log", function()
+  local ah, panel = C_AuctionHouse, _G.WoWGoldFinderAH
+  local keep = {}
+  local NAMES = { "QueryOwnedAuctions", "GetNumOwnedAuctions", "GetOwnedAuctionInfo", "CancelAuction", "SendSearchQuery",
+                  "GetNumItemSearchResults", "GetItemSearchResultInfo", "GetItemKeyInfo", "PostCommodity", "PostItem",
+                  "ConfirmPostItem", "IsThrottledMessageSystemReady" }
+  for _, n in ipairs(NAMES) do keep[n] = ah[n] end
+  local keepCommodity, keepShown = COMMODITY, AuctionHouseFrame.shown
+  local calls, pressing = {}, nil
+  local function count(n) local k = 0 for _, x in ipairs(calls) do if x[1] == n then k = k + 1 end end return k end
+  local function logged(id) for _, e in ipairs(WoWGoldFinderDB.posts or {}) do if e.id == id then return e end end end
+  local function press(b)
+    pressing = b
+    b.scripts.OnClick(b, "LeftButton")
+    pressing = nil
+  end
+  local OWNED = {
+    { auctionID = 5001, itemKey = { itemID = 2770 }, status = 0, quantity = 20, timeLeftSeconds = 20 * 3600, buyoutAmount = 500 },
+    { auctionID = 5002, itemKey = { itemID = 990010 }, status = 0, quantity = 1, timeLeftSeconds = 3600, buyoutAmount = 25000 },
+    { auctionID = 5003, itemKey = { itemID = 2589 }, status = 1, quantity = 5, timeLeftSeconds = 0, buyoutAmount = 100 },
+    { auctionID = 5004, itemKey = { itemID = 990012 }, status = 0, quantity = 1, timeLeftSeconds = 3600, bidAmount = 100 },
+  }
+  local READY = true
+  ah.QueryOwnedAuctions = function() calls[#calls + 1] = { "QueryOwnedAuctions" } end
+  ah.GetNumOwnedAuctions = function() return #OWNED end
+  ah.GetOwnedAuctionInfo = function(i) return OWNED[i] end
+  ah.GetItemKeyInfo = function(key) return { isCommodity = key.itemID ~= 990010 } end
+  ah.SendSearchQuery = function(key) calls[#calls + 1] = { "SendSearchQuery", key.itemID } end
+  ah.IsThrottledMessageSystemReady = function() return READY end
+  ah.CancelAuction = function(id)
+    if pressing and pressing.enabled == false then error("CancelAuction called from a disabled button") end
+    calls[#calls + 1] = { "CancelAuction", id }
+  end
+  -- the post log already has one of them (sold since)
+  ns.LogPost(5003, { item = 2589, qty = 5, price = 100, k = "commodity", hours = 24 })
+
+  -- your auctions: asked for once a visit
+  fire("AUCTION_HOUSE_CLOSED")
+  AuctionHouseFrame.shown = true
+  ns.db.settings.ahPanel = true
+  fire("AUCTION_HOUSE_SHOW")
+  fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 21)
+  if count("QueryOwnedAuctions") ~= 1 then error("your auctions should be asked for once a visit, not " .. count("QueryOwnedAuctions") .. " times") end
+  local yb
+  for _, b in ipairs(panel.views.buttons) do if b.value == "yours" then yb = b end end
+  yb.scripts.OnClick(yb)
+  if not plainText(panel.list.rows[1].left.text):find("^Looking up your auctions") then error("Yours before the answer: " .. plainText(panel.list.rows[1].left.text)) end
+  fire("OWNED_AUCTIONS_UPDATED")
+  if plainText(yb.text) ~= "Yours (2)" then error("Yours should count your 2 auctions for sale: " .. plainText(yb.text)) end
+  if not (logged(5003) or {}).sold then error("a sold auction should be marked sold in the post log") end
+  local e1 = logged(5001)
+  if not e1 or e1.item ~= 2770 or e1.qty ~= 20 or e1.price ~= 500 or e1.k ~= "commodity" or e1.char ~= "Brumboldt-Doomlet" or e1.house ~= "home"
+    or e1.faction ~= "Horde" or e1.ends ~= NOW + 20 * 3600 then
+    error("an auction you posted before should join the post log")
+  end
+  if logged(5004) then error("a bid-only auction joined the post log") end
+
+  -- one search a second, only when the auction house is ready
+  local s0 = count("SendSearchQuery")
+  READY = false
+  runTickers(1)
+  if count("SendSearchQuery") ~= s0 then error("searched while the auction house was busy") end
+  READY = true
+  runTickers(1)
+  if count("SendSearchQuery") ~= s0 + 1 then error("one search a second, not " .. (count("SendSearchQuery") - s0)) end
+  runTickers(1)
+  if count("SendSearchQuery") ~= s0 + 2 then error("the second item wasn't searched") end
+  -- the listings: others' units cheaper than yours (yours and your alts' left out)
+  COMMODITY = { { unitPrice = 400, quantity = 30 }, { unitPrice = 500, quantity = 25, numOwnerItems = 20 }, { unitPrice = 600, quantity = 10 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2770)
+  local ITEMS = { { auctionID = 9, buyoutAmount = 20000, quantity = 1, owners = { "Someone" } },
+                  { auctionID = 5002, buyoutAmount = 25000, quantity = 1, owners = { "player" } },
+                  { auctionID = 10, buyoutAmount = 19000, quantity = 1, containsAccountItem = true },
+                  { auctionID = 11, buyoutAmount = 18000, quantity = 1, containsOwnerItem = true },
+                  { auctionID = 12, buyoutAmount = 30000, quantity = 1 } }
+  ah.GetNumItemSearchResults = function() return #ITEMS end
+  ah.GetItemSearchResultInfo = function(_, i) return ITEMS[i] end
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 990010 })
+  runTickers(2)
+  if count("SendSearchQuery") ~= s0 + 2 then error("searched again with every item checked") end
+  -- the rows: name, your price, the tag; hover: how many cheaper and the lowest
+  local function rowFor(id)
+    for _, r in ipairs(panel.list.rows) do if r.shown ~= false and r.data and r.data.item == id then return r end end
+    error("no Yours row for " .. id)
+  end
+  local function hover(r)
+    GameTooltip.lines, GameTooltip.text = {}, nil
+    r.scripts.OnEnter(r)
+    return plainText(tostring(GameTooltip.text) .. "\n" .. table.concat(GameTooltip.lines or {}, "\n"))
+  end
+  for _, x in ipairs({ { 2770, "Item2770 x20", 500, "30 cheaper, lowest 4s 0c" }, { 990010, "Item990010", 25000, "1 cheaper, lowest 2g 0s" } }) do
+    local r = rowFor(x[1])
+    if plainText(r.left.text) ~= x[2] or plainText(r.right.text) ~= plainText(ns.Money(x[3])) or plainText(r.badge.text) ~= "undercut" then
+      error(string.format("the Yours row for %d: %s | %s | %s", x[1], plainText(r.left.text), plainText(r.right.text), plainText(r.badge.text)))
+    end
+    if not hover(r):find(x[4], 1, true) then error("the undercut row's hover should say '" .. x[4] .. "': " .. hover(r)) end
+  end
+  if plainText(panel.caption.text) ~= "2 of your 2 auctions undercut. Click one: keep or repost." then error("Yours caption: " .. plainText(panel.caption.text)) end
+  layoutCheck("AH panel [Yours] (undercut)", panel, panel:GetWidth(), panel:GetHeight())
+  glanceCheck("AH panel [Yours] (undercut)", panel.body)
+
+  -- keep or repost: a copper under the cheapest (gear in whole silver), never above market value,
+  -- and only when it pays after the lost deposit
+  local near = function(a, b) return math.abs(a - b) <= 1e-3 * math.max(1, b) end
+  for _, x in ipairs({ { 20, 30, 10, 3.0, 24, 0.011169312542910537 }, { 1, 0, 0.5, 3.0, 24, 0.24016431434840746 },
+                       { 5, 0, 3, 1.0, 8, 0.9993110772605646 }, { 30, 5, 12, 3.0, 24, 7.139461501202393 },
+                       { 100, 1900, 2000, 3.0, 24, 72.69270981053984 }, { 60, 2000, 2000, 3.0, 24, 21.166559581239586 } }) do
+    local got = ns.ExpectedSold(x[1], x[2], x[3], x[4], x[5])
+    if not near(got, x[6]) then error(string.format("ExpectedSold(%s, %s, %s, %s, %s) = %f, the planner says %f", x[1], x[2], x[3], x[4], x[5], got, x[6])) end
+  end
+  local prices = WoWGoldFinderData.prices
+  prices[990010] = { 30000, 0, 0.5, 1, 20000, 1 }
+  local gear = { item = 990010, k = "item", qty = 1, unit = 25000, ahead = 1, lowest = 20067, checked = NOW, ends = NOW + 3600, dep = 100 }
+  local kind, line, price = ns.UndercutVerdict(gear)
+  if kind ~= "repost" or price ~= 20000 or not plainText(line):find("^Repost at 2g 0s: %+.* after the lost deposit%.$") then
+    error("gear undercut by 2g 0s 67c should repost at 2g 0s (whole silver): " .. tostring(kind) .. " " .. plainText(tostring(line)))
+  end
+  prices[990010][1] = 15000
+  kind, line, price = ns.UndercutVerdict(gear)
+  if kind ~= "repost" or price ~= 15000 then error("a repost should never be above market value: " .. tostring(price)) end
+  prices[990011] = { 1000, 0, 3, 1, 400, 100 }
+  local ore = { item = 990011, k = "commodity", qty = 5, unit = 600, ahead = 10, lowest = 401, checked = NOW, ends = NOW + 3600, dep = 10 }
+  kind, line, price = ns.UndercutVerdict(ore)
+  if kind ~= "repost" or price ~= 400 then error("a commodity should repost a copper under the cheapest: " .. tostring(price) .. " " .. plainText(tostring(line))) end
+  prices[990011][3] = 5000
+  ore.ends = NOW + 20 * 3600
+  kind, line = ns.UndercutVerdict(ore)
+  if kind ~= "keep" or line ~= "Keep: sells in <1h." then error("an auction that sells anyway should be kept: " .. tostring(line)) end
+  prices[990011][3] = 0
+  kind, line = ns.UndercutVerdict(ore)
+  if kind ~= "keep" or not line:find("^Keep: too few sales") then error("with no sales to go on, keep: " .. tostring(line)) end
+  ore.ahead = 0
+  kind, line = ns.UndercutVerdict(ore)
+  if kind ~= "keep" or line ~= "Keep: yours is the cheapest." then error("not undercut: " .. tostring(line)) end
+  prices[990010], prices[990011] = nil, nil
+
+  -- Cancel (in the details): one cancel per click; the auction leaves Yours and the log says so
+  local r = rowFor(2770)
+  r.scripts.OnClick(r, "LeftButton")
+  local d = rawget(panel.body, "details")
+  if not d or d.shown == false then error("a click on a Yours row should open its details") end
+  if not plainText(d.text.text):find("Keep:", 1, true) and not plainText(d.text.text):find("Repost at", 1, true) then
+    error("the details should say keep or repost: " .. plainText(d.text.text))
+  end
+  local b
+  for _, x in ipairs(d.actions) do if x.shown ~= false and x.trade then b = x end end
+  if not b or plainText(b.text) ~= "Cancel" or b.enabled == false then error("the details should have Cancel") end
+  layoutCheck("AH panel (details: Cancel)", panel, panel:GetWidth(), panel:GetHeight())
+  press(b)
+  press(b)
+  if count("CancelAuction") ~= 1 or calls[#calls][2] ~= 5001 then error("Cancel should cancel auction 5001 once, not " .. count("CancelAuction") .. " times") end
+  if plainText(b.text) ~= "Cancelling..." or b.enabled ~= false then error("while cancelling: " .. plainText(b.text)) end
+  local n = #printed
+  fire("AUCTION_CANCELED", 5001)
+  if not table.concat(printed, "\n", n + 1):find("Cancelled Item2770: it comes back by mail.", 1, true) then error("no message after cancelling") end
+  if not logged(5001).cancelled then error("the post log should say 5001 was cancelled") end
+  if b.enabled ~= false then error("Cancel for an auction no longer listed should be off") end
+  press(b)
+  if count("CancelAuction") ~= 1 then error("cancelled an auction no longer listed") end
+  d.back.scripts.OnClick(d.back)
+  if plainText(yb.text) ~= "Yours (1)" then error("a cancelled auction should leave Yours: " .. plainText(yb.text)) end
+  -- away from the auction house: Cancel is off
+  local t = { left = "Probe", item = 990010, trade = { kind = "cancel", auction = 5002, item = 990010, qty = 1 } }
+  AuctionHouseFrame.shown = false
+  d = ns.OpenDetails(panel.list, t)
+  for _, x in ipairs(d.actions) do if x.shown ~= false and x.trade then b = x end end
+  if b.enabled ~= false then error("Cancel should be off away from the auction house") end
+  press(b)
+  if count("CancelAuction") ~= 1 then error("cancelled away from the auction house") end
+  AuctionHouseFrame.shown = true
+  d.back.scripts.OnClick(d.back)
+
+  -- the post log: our Post button's posts came back with their auction IDs (the test above)
+  local p99 = logged(99)
+  if not p99 or p99.item ~= 2770 or p99.qty ~= 40 or not p99.price then error("our Post button's post should be in the post log with its auction ID") end
+  -- Blizzard's Sell tab: its posts go through the same calls, hooked when the auction house opens
+  C_Item.GetItemID = function(loc) return loc.item end
+  ah.PostCommodity = function() return false end
+  ah.PostItem = function() return true end
+  ah.ConfirmPostItem = function() end
+  fire("AUCTION_HOUSE_CLOSED")
+  fire("AUCTION_HOUSE_SHOW")
+  ah.PostCommodity({ item = 2770 }, 3, 10, 777)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 6001)
+  local e = logged(6001)
+  if not e or e.item ~= 2770 or e.qty ~= 10 or e.price ~= 777 or e.k ~= "commodity" or e.ends ~= NOW + 24 * 3600 then
+    error("a post from Blizzard's window should be in the post log")
+  end
+  -- a post to confirm: the confirmation is the same post, logged once
+  ah.PostItem({ item = 990010 }, 3, 1, nil, 26000)
+  fire("AUCTION_HOUSE_POST_WARNING")
+  ah.ConfirmPostItem({ item = 990010 }, 3, 1, nil, 26000)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 6002)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 6003)
+  if not logged(6002) or logged(6002).item ~= 990010 or logged(6002).price ~= 26000 then error("a confirmed post should be logged") end
+  if logged(6003) then error("an auction ID with no post waiting was logged") end
+  -- a post never confirmed is dropped when the next one starts
+  ah.PostItem({ item = 990012 }, 3, 1, nil, 5000)
+  fire("AUCTION_HOUSE_POST_WARNING")
+  ah.PostCommodity({ item = 2589 }, 3, 4, 90)
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 6004)
+  if not logged(6004) or logged(6004).item ~= 2589 then error("a post never confirmed took the next post's auction ID") end
+  -- the game says one sold
+  ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."
+  fire("CHAT_MSG_SYSTEM", "A buyer has been found for your auction of Item990010.")
+  ERR_AUCTION_SOLD_S = nil
+  if not logged(5002).sold or logged(6002).sold then error("the sold message should mark the oldest auction of that item sold") end
+
+  -- the switch off: no watch, no post log, no Cancel
+  ns.SetFeature("undercut", false)
+  ns.UndercutSwitch(false)
+  yb.scripts.OnClick(yb)
+  if not plainText(panel.list.rows[1].left.text):find("is off") then error("Yours with the switch off: " .. plainText(panel.list.rows[1].left.text)) end
+  if ns.LogPost(7001, { item = 2770, qty = 1, price = 5 }) then error("a post was logged with the switch off") end
+  d = ns.OpenDetails(panel.list, t)
+  for _, x in ipairs(d.actions) do if x.shown ~= false and x.trade then error("Cancel shows with its switch off") end end
+  d.back.scripts.OnClick(d.back)
+  local q0 = count("QueryOwnedAuctions")
+  fire("AUCTION_HOUSE_CLOSED")
+  fire("AUCTION_HOUSE_SHOW")
+  if count("QueryOwnedAuctions") ~= q0 then error("your auctions were asked for with the switch off") end
+  ns.SetFeature("undercut", true)
+  ns.UndercutSwitch(true)
+  if count("QueryOwnedAuctions") ~= q0 + 1 then error("switched on again at the auction house, your auctions should be asked for") end
+
+  -- leave the game as it was
+  fire("AUCTION_HOUSE_CLOSED")
+  for _, nm in ipairs(NAMES) do ah[nm] = keep[nm] end
+  C_Item.GetItemID = nil
+  COMMODITY, AuctionHouseFrame.shown = keepCommodity, keepShown
+  for _, v in ipairs(panel.views.buttons) do if v.value == "buy" then v.scripts.OnClick(v) end end
+end)
+
 step("fullscreen: fills the screen, remembered, no resize grip, back to the window", function()
   local f = ns.Main()
   f:SetSize(760, 560)
@@ -4490,6 +4871,21 @@ step("every switch in Settings turns its feature off and on again", function()
       local recorded = ns.db.vendors ~= nil
       ns.db.vendors, NPC_GUID = keep, nil
       return recorded
+    end,
+    session = function()
+      local c = ns.Char()
+      local before = c.session and c.session.gold or 0
+      MONEY = MONEY + 100
+      fire("PLAYER_MONEY")
+      local after = c.session and c.session.gold or 0
+      MONEY = MONEY - 100
+      fire("PLAYER_MONEY")
+      return #ns.SessionTexts() > 0 and after == before + 100
+    end,
+    undercut = function()
+      local e = ns.LogPost(990998, { item = 2770, qty = 1, price = 5 })
+      if e then table.remove(ns.db.posts) end  -- (the probe's entry, last in the log)
+      return e ~= nil and not view("yours"):find("is off")
     end,
     recordNodes = function()
       local n = #(ns.db.mined or {})
