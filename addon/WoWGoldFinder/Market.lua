@@ -172,6 +172,15 @@ local function searchRows(q)
   return out
 end
 
+-- the best profit among an item's patterns (of the kind picked under Patterns), 0 when none says
+function ns.PatternProfit(r)
+  local want, best = ns.db.settings.signalType or "all", 0
+  for _, sg in ipairs(r.signals or {}) do
+    if (want == "all" or sg.type == want) and (sg.profit or 0) > best then best = sg.profit end
+  end
+  return best
+end
+
 local function chipRows(chip)
   local rows = {}
   for _, r in ipairs(marketRows()) do rows[#rows + 1] = r end
@@ -194,7 +203,12 @@ local function chipRows(chip)
       for _, sg in ipairs(r.signals) do if sg.type == want then return true end end
       return false
     end
-    order = function(a, b) return (a.signals[1].strength or 0) > (b.signals[1].strength or 0) end
+    -- best profit first (the row's number), then the strongest pattern
+    order = function(a, b)
+      local pa, pb = ns.PatternProfit(a), ns.PatternProfit(b)
+      if pa ~= pb then return pa > pb end
+      return (a.signals[1].strength or 0) > (b.signals[1].strength or 0)
+    end
   end
   local out = {}
   for _, r in ipairs(rows) do if keep(r) then out[#out + 1] = r end end
@@ -587,7 +601,8 @@ local function refresh(page)
       -- the row's number is the one its section is sorted by; the price goes under it then
       local sorted = #q < 2 and ((chip == "gainers" or chip == "losers") and r.c24 and pct(r.c24)
         or (chip == "sellers" and now.spd and now.spd > 0 and string.format("%g/day", now.spd))
-        or (chip == "listed" and r.qty and string.format("%d listed", r.qty))) or nil
+        or (chip == "listed" and r.qty and string.format("%d listed", r.qty))
+        or (chip == "signals" and ns.PatternProfit(r) > 0 and ("|cff40ff40+" .. ns.Money(ns.PatternProfit(r)) .. "|r"))) or nil
       if sorted and now.min then sub[#sub + 1] = "cheapest " .. ns.Money(now.min) end
       if r.c24 and not (chip == "gainers" or chip == "losers") then sub[#sub + 1] = "24h " .. pct(r.c24) end
       if chip == "listed" and r.qty and not sorted then sub[#sub + 1] = string.format("%d listed", r.qty) end
