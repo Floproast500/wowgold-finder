@@ -523,11 +523,19 @@ model ID; Forever's own creatures load through the game and are learned as you m
     - Tried: the workflow is active on main, GitHub shows Actions operational, it was switched off for 65 s and on
       again, the file was touched and pushed, and it was run once by hand.
     - Many 2026 GitHub Community threads report the same, often with no fix.
-    - Stopgap: this session triggers a run each hour at about :17.
-  - `tools/feed_kick.py` does the same from a systemd user timer (`tools/systemd/`). It is ready to enable on your PC;
-    installing it needs your OK.
-    - Durable options for you: an outside cron (e.g. cron-job.org) calling the API with a fine-grained token limited
-      to this repo (Actions: read and write), or a timer on your PC running `gh workflow run feed.yml`.
+  - ☑ **Fixed 6 Dec (your choice: chain on GitHub):** each run starts the next one. Its `next` job waits in the
+    `feed-wait` environment (a 19-minute wait timer, no runner, no deployment), then `tools/feed_next.py` starts the
+    next run, so a run starts about every 20 minutes and each hour is tried 2 or 3 times.
+    - Checked: run 47572371114's wait ended at 21:58 UTC and started the next run; that run collected and is
+      chaining on; hour 22 was published by the chain alone (22:18 UTC) and matched your own checks 6 of 6;
+      no deployments. The session's hourly fallback was removed.
+    - The `feed` concurrency group keeps it to one chain: an extra run (by hand, or GitHub's schedule if it ever
+      fires) waits, and the newer waiting run replaces the older one.
+    - Guard: a run less than 15 minutes old starts nothing (the wait timer missing stops the chain, never speeds it).
+    - Stop it with the repository variable `FEED_CHAIN=off`, or by switching the workflow off; restart it with one
+      manual run.
+  - `tools/feed_kick.py` and its systemd timer (`tools/systemd/`) stay as a maintainer fallback; not installed, not
+    needed while the chain runs.
   Planned as: **1.12 (one release, 6 Dec overnight; you approved all best-practice calls):** E validated on GitHub, F, G, H,
   H5, I, J, K and L, merged and tested; `tools/release.py` bumps, checks, builds and publishes. AGENTS.md rechecked
   against what shipped (Settings name, first-start setup, the feed).
