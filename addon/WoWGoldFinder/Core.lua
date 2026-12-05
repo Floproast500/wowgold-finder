@@ -567,6 +567,8 @@ function ns.DecodeQuest(msg)
            verified = true, profit = 0, cost = 0 }
 end
 
+ns.MAX_PARTS = 40  -- the most chunks one message may take (more aren't put back together)
+
 -- split a message into addon-message chunks ("i/n|payload"), at most size bytes each
 function ns.Chunk(msg, size)
   size = size or 240
@@ -581,7 +583,7 @@ function ns.Unchunk(buffer, chunk)
   local i, n, payload = chunk:match("^(%d+)/(%d+)|(.*)$")
   if not i then return nil end
   i, n = tonumber(i), tonumber(n)
-  if n < 1 or n > 40 or i < 1 or i > n then return nil end
+  if n < 1 or n > ns.MAX_PARTS or i < 1 or i > n then return nil end
   buffer.n = n
   buffer[i] = payload
   for k = 1, n do if not buffer[k] then return nil end end

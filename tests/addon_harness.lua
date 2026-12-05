@@ -3130,6 +3130,111 @@ step("party chat: 2-3 lines with the steps (M16); raid chat and raid messages in
   ns.main:Hide()
 end)
 
+step("party messages (H3): 10 at once, then 1 a second; held back, sent again; refused or blocked, said once; your own name exactly", function()
+  local keepGroup, keepAfter, keepSend = IN_GROUP, C_Timer.After, C_ChatInfo.SendAddonMessage
+  IN_GROUP = true
+  local timers = {}
+  C_Timer.After = function(delay, fn) timers[#timers + 1] = { delay, fn } end
+  local function tick()
+    local t = table.remove(timers, 1)
+    if t[1] < 1 then error("parts after the 10th should wait a second, not " .. t[1]) end
+    NOW = NOW + t[1]
+    t[2]()
+  end
+  local function lines(n, pattern)
+    local c = 0
+    for i = n + 1, #printed do if printed[i]:find(pattern) then c = c + 1 end end
+    return c
+  end
+  local wps = {}
+  for i = 1, 400 do wps[i] = { 100 + i, 200 + i } end
+  local long = { id = "route:long", title = "Long loop", map = 1436, waypoints = wps }
+  local parts = #ns.Chunk(ns.EncodeQuest(long), 240)
+  if parts <= 12 or parts > 40 then error("the probe route should take 13-40 parts: " .. parts) end
+
+  -- a long quest: 10 parts at once, then 1 a second; a part the game holds back goes again
+  NOW = NOW + 60
+  local a0 = #addonMessages
+  ns.ShareQuest(long)
+  if #addonMessages - a0 ~= 10 then error("the first burst should be 10 parts, sent " .. (#addonMessages - a0) .. " of " .. parts) end
+  tick()
+  if #addonMessages - a0 ~= 11 then error("a second later one more part should go: " .. (#addonMessages - a0)) end
+  local held = false
+  C_ChatInfo.SendAddonMessage = function(...)
+    if not held then held = true return 3 end  -- Enum.SendAddonMessageResult.AddonMessageThrottle
+    return keepSend(...)
+  end
+  tick()
+  if not held or #addonMessages - a0 ~= 11 then error("a part the game held back counted as sent") end
+  while #timers > 0 do tick() end
+  if #addonMessages - a0 ~= parts then error("every part should go in the end: " .. (#addonMessages - a0) .. " of " .. parts) end
+  ns.incoming[long.id] = nil
+  for i = a0 + 1, #addonMessages do local m = addonMessages[i]; fire("CHAT_MSG_ADDON", m[1], m[2], "PARTY", "Tessa-Ironbrook") end
+  local got = ns.incoming[long.id]
+  if not got or #got.waypoints ~= 400 then error("the long route didn't arrive whole") end
+  ns.incoming[long.id] = nil
+
+  -- the game refuses a part (addon chat locked down): the rest is dropped, said in one line
+  local n = #printed
+  C_ChatInfo.SendAddonMessage = function() return 11 end  -- Enum.SendAddonMessageResult.AddOnMessageLockdown
+  NOW = NOW + 60
+  ns.ShareQuest(long)
+  if lines(n, "Couldn't send Long loop to your party's addons%.") ~= 1 or #timers > 0 then error("a refused quest should be said once and dropped") end
+  -- held back every time: tried again a few times, then said in one line
+  n = #printed
+  C_ChatInfo.SendAddonMessage = function() return 3 end
+  ns.ShareQuest(long)
+  local ticks = 0
+  while #timers > 0 and ticks < 50 do tick() ticks = ticks + 1 end
+  if #timers > 0 or ticks < 2 or lines(n, "Couldn't send Long loop") ~= 1 then error("a quest held back for good should be said once (" .. ticks .. " tries)") end
+  C_ChatInfo.SendAddonMessage = keepSend
+
+  -- chat locked down (C_ChatInfo.InChatMessagingLockdown): nothing is sent, said in one line
+  n = #printed
+  local c0, a1 = #chat, #addonMessages
+  C_ChatInfo.InChatMessagingLockdown = function() return true end
+  ns.ShareQuest(long)
+  if #chat ~= c0 or #addonMessages ~= a1 or lines(n, "Party chat is blocked here: Long loop wasn't shared%.") ~= 1 then
+    error("a quest shared while chat is locked down should send nothing and say so once")
+  end
+  -- locked down halfway: the rest is dropped, said once
+  C_ChatInfo.InChatMessagingLockdown = nil
+  NOW = NOW + 60
+  ns.ShareQuest(long)
+  C_ChatInfo.InChatMessagingLockdown = function() return true end
+  n = #printed
+  tick()
+  if #timers > 0 or lines(n, "Couldn't send Long loop") ~= 1 then error("parts locked down halfway should be dropped and said once") end
+  C_ChatInfo.InChatMessagingLockdown = nil
+
+  -- party chat lines go through C_ChatInfo.SendChatMessage (the global one is going away)
+  local viaC = {}
+  C_ChatInfo.SendChatMessage = function(msg, channel) viaC[#viaC + 1] = channel .. ": " .. msg end
+  c0 = #chat
+  local small = { id = "route:me", title = "Short loop", map = 1436, waypoints = { { 100, 200 } } }
+  a1 = #addonMessages
+  ns.ShareQuest(small)
+  C_ChatInfo.SendChatMessage = nil
+  if #viaC == 0 or #chat ~= c0 or not viaC[1]:find("^PARTY: %[Gold Finder%] Short loop") then error("party chat should use C_ChatInfo.SendChatMessage") end
+
+  -- your own messages are skipped by your exact name (with or without the realm): Bob isn't Bobby
+  local mine = {}
+  for i = a1 + 1, #addonMessages do mine[#mine + 1] = addonMessages[i] end
+  local function from(sender)
+    ns.incoming[small.id] = nil
+    for _, m in ipairs(mine) do fire("CHAT_MSG_ADDON", m[1], m[2], "PARTY", sender) end
+    local ok = ns.incoming[small.id] ~= nil
+    ns.incoming[small.id] = nil
+    return ok
+  end
+  if from("Brumboldt-Doomlet") or from("Brumboldt") then error("your own quest came back as shared with you") end
+  if not from("Brumboldtson-Doomlet") then error("a player whose name starts with yours was ignored") end
+  if not from("Brumboldt-Otherrealm") then error("a player with your name on another realm was ignored") end
+
+  if #timers > 0 then error("parts left waiting") end
+  C_Timer.After, IN_GROUP = keepAfter, keepGroup
+end)
+
 step("party sync: the button says it reloads; step 2 of 2 counts down (UX 5.2)", function()
   ns.ShowTab("party")
   local page = ns.main.pages.party
