@@ -191,6 +191,7 @@ end
 
 -- you came by a stop: did it have a node? (mining near it soon after says yes)
 function ns.GatheredAt(map, x, y)
+  if not ns.FeatureOn("recordNodes") then return end  -- (Settings: Record nodes you gather)
   for i = #pendingVisits, 1, -1 do
     local v = pendingVisits[i]
     if v.map == map and yards(map, v.x, v.y, x, y) < NEAR_YARDS then
@@ -202,6 +203,7 @@ function ns.GatheredAt(map, x, y)
 end
 
 local function settleVisits()
+  if not ns.FeatureOn("recordNodes") then return end
   for i = #pendingVisits, 1, -1 do
     local v = pendingVisits[i]
     if time() - v.at >= VISIT_SECONDS then
@@ -768,21 +770,33 @@ local function build(page)
   page.show = ns.ToggleButton(page, "Include unproven", function() return ns.db.settings.unproven end,
     function(v) ns.db.settings.unproven = v and true or false ns.RefreshOpen() end,
     "Also tasks priced from what sellers ask. Riskier: nobody may buy at that price.")
-  -- the list's sort (row 1, right); under the toolbar the summary (hover: the totals and the choices
-  -- behind them) and the status line, each taking a second line when it doesn't fit
-  page.sort = ns.Cycle(page, "Sort:", {
-    { value = "profit", label = "Profit" },
-    { value = "hour", label = "Per hour" },
-    { value = "cost", label = "Cheapest" },
-    { value = "soon", label = "Sells soonest" },
-  }, function() return ns.db.settings.sort or "profit" end,
-     function(v) ns.db.settings.sort = v ns.RefreshOpen() end)
+  -- what the plan may spend (row 1, right): all your gold, all but a quarter, or a set amount
+  page.spend = ns.Cycle(page, "Spend:", {
+    { value = "all", label = "All my gold" },
+    { value = "keep", label = "Keep 25%" },
+    { value = "fixed", label = "Set amount" },
+  }, function() return ns.db.settings.budget or "all" end,
+     function(v) ns.db.settings.budget = v ns.RefreshOpen() end)
+  page.spend.tipTitle = "What the plan may spend"
+  page.spend.tipLines = function() return { "All my gold: everything in your bags. Keep 25%: a quarter stays. Set amount: up to the gold you type." } end
+  page.gold = ns.SearchBox(page, "Gold:", 50, function(text)
+    local v = tonumber(text)
+    if v and v >= 0 then ns.db.settings.budgetGold = v ns.RefreshOpen() end
+  end)
+  -- the Plan's own minimums: tasks under them drop out at once (the app sends those too)
+  page.minProfit = ns.TabSetting(page, "plan_min_profit")
+  page.minRoi = ns.TabSetting(page, "plan_min_roi")
+  -- under the toolbar the summary (hover: the totals and the choices behind them) and the status
+  -- line, each taking a second line when it doesn't fit
   page.toolbar = ns.Toolbar(page, 0)
   page.toolbar:Add(page.section)
-  page.toolbar:Add(page.sort, { right = true })
+  page.toolbar:Add(page.gold, { right = true })
+  page.toolbar:Add(page.spend, { right = true })
   page.toolbar:Add(page.rank, { newLine = true })
   page.toolbar:Add(page.who)
   page.toolbar:Add(page.show)
+  page.toolbar:Add(page.minProfit)
+  page.toolbar:Add(page.minRoi)
   page.summary = ns.Wrap(ns.Text(page, "GameFontHighlight"))
   page.summaryHover = ns.HoverTip(page.summary, function() return summaryLines(page) end)
   -- the status line: only the live check (or that the prices are old)
@@ -857,13 +871,19 @@ local function refresh(page)
   page.rank:Update()
   page.who:Update()
   page.show:Update()
-  page.sort:Update()
+  page.spend:Update()
+  page.minProfit:Update()
+  page.minRoi:Update()
+  local fixed = (ns.db.settings.budget or "all") == "fixed"
+  page.gold:SetShown(fixed)
+  page.gold.label:SetShown(fixed)
+  if fixed and not page.gold:HasFocus() then page.gold:SetText(tostring(ns.db.settings.budgetGold or 0)) end
   page.section:Update()
   page:Layout(ns.PageWidth(page))
   if not ns.HasData() then
-    page.summary:SetText("No data from the WoW Gold Finder app yet.")
-    page.status:SetText("In the app: Setup -> In-game addon -> Install addon, then type /reload here.")
-    page.list:Set({}, "Once the app has sent its data, the best gold-making tasks for you appear here.")
+    page.summary:SetText("")
+    page.status:SetText("")
+    page.list:Set({}, { title = "No data from the app.", body = "The best gold-making tasks for you show here." })
     return
   end
   local mode = ns.PlanMode()
@@ -874,9 +894,12 @@ local function refresh(page)
   -- the game has the final word on what vendors buy: drop vendor tasks it says can't be sold
   -- ...and live prices (checked at an auction house) beat the app's hourly data
   local house = ns.House and ns.House() or "home"
-  local tasks, gone, livecount = {}, {}, 0
+  local tasks, gone, livecount, under = {}, {}, 0, 0
   for _, t in ipairs(ns.Data().tasks or {}) do
-    if not (t.kind == "vendor" and ns.VendorPrice(t.item) == 0) then
+    -- under the Plan's Min profit or Min return: left out at once (counted for the empty list)
+    local low = ns.UnderMinimums("plan", t.profit, t.cost)
+    if low and (t.verified or ns.db.settings.unproven) then under = under + 1 end
+    if not low and not (t.kind == "vendor" and ns.VendorPrice(t.item) == 0) then
       local now, why = t, nil
       if ns.ApplyLive then now, why = ns.ApplyLive(t, house) end
       if now then
@@ -906,7 +929,7 @@ local function refresh(page)
     mode = mode,
     who = party and string.format("your party (%d)", #members) or "just you",
     unproven = ns.db.settings.unproven and "Including unproven tasks" or "Proven tasks only",
-    spend = budget < GetMoney() and string.format("Spending up to %s of your %s (Settings)", ns.Money(budget), ns.Money(GetMoney()))
+    spend = budget < GetMoney() and string.format("Spending up to %s of your %s (Spend, above)", ns.Money(budget), ns.Money(GetMoney()))
       or ("Gold in your bags: " .. ns.Money(GetMoney())),
   }
   local skipped = totals.skipped or {}
@@ -930,7 +953,7 @@ local function refresh(page)
         color = { 0.75, 0.75, 0.75 },
         tip = taskTip(t, {}, ns.db.quests[t.id]), share = t,
         onClick = function()
-          if IsShiftKeyDown() then ns.ShareQuest(t) elseif not ns.db.quests[t.id] then ns.Accept(t) end
+          if IsShiftKeyDown() and ns.FeatureOn("shareSend") then ns.ShareQuest(t) elseif not ns.db.quests[t.id] then ns.Accept(t) end
         end,
       }
     end
@@ -956,11 +979,8 @@ local function refresh(page)
       body = (ns.AtAH and ns.AtAH()) and "Scan checks the plan's listings live." or "At an auction house, Scan checks whether the plan's cheap listings are still there." })
     return
   end
-  -- the plan, in the list order you picked (which tasks were picked doesn't change)
-  local order = {}
-  for i, t in ipairs(chosen) do order[i] = t end
-  table.sort(order, ns.TaskSorter(ns.db.settings.sort or "profit"))
-  for _, t in ipairs(order) do
+  -- the plan in its own order (best first for how you rank it), each with its expected profit
+  for _, t in ipairs(chosen) do
     local active = ns.db.quests[t.id]
     local by = {}
     for _, prof in ipairs(t.needs or {}) do if who[prof] then by[#by + 1] = who[prof] .. " (" .. prof .. ")" end end
@@ -972,19 +992,43 @@ local function refresh(page)
     rows[#rows + 1] = {
       icon = "quest",
       left = t.title or "?",
-      right = ns.TaskNumber(t, ns.db.settings.sort or "profit"),
+      right = ns.TaskNumber(t, "profit"),
       badge = active and ns.Badge("active") or (not t.verified and ns.Badge("unproven") or nil),
       sub = table.concat(sub, "  -  "),
       color = active and { 0.6, 0.9, 0.6 } or nil,
       tip = taskTip(t, by, active), share = t,
       onClick = function()
-        if IsShiftKeyDown() then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
+        if IsShiftKeyDown() and ns.FeatureOn("shareSend") then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
       end,
     }
   end
-  page.list:Set(rows, ns.db.settings.unproven
-    and { title = "Nothing fits right now.", body = "Try another ranking, or check back after the next auction snapshot." }
-    or { title = "No proven tasks fit right now.", body = "Try another ranking, \"Include unproven\", or check back after the next auction snapshot." })
+  -- empty: what left everything out, in a few words, and the one click that shows them
+  local empty
+  local hidden = 0
+  if not ns.db.settings.unproven then
+    for _, t in ipairs(tasks) do if not t.verified then hidden = hidden + 1 end end
+  end
+  if under > 0 then
+    local m = ns.Minimums("plan")
+    local mins = {}
+    if m.gold > 0 then mins[#mins + 1] = ns.Money(m.gold) end
+    if m.roi > 0 then mins[#mins + 1] = ns.PctText(m.roi) end
+    empty = { tone = "caution", title = string.format("%d task%s under your %s minimum%s.", under, under == 1 and "" or "s",
+                table.concat(mins, " / "), #mins > 1 and "s" or ""),
+              fix = { "Minimums: none", function() ns.SetAppSetting("plan_min_profit", 0) ns.SetAppSetting("plan_min_roi", 0) end } }
+  elseif hidden > 0 then
+    empty = { tone = "neutral", title = string.format("%d unproven task%s hidden.", hidden, hidden == 1 and "" or "s"),
+              fix = { "Include unproven", function() ns.db.settings.unproven = true end } }
+  elseif (ns.db.settings.budget or "all") ~= "all" and #skipped > 0 then
+    empty = { tone = "neutral", title = "Nothing fits what you let it spend.",
+              fix = { "Spend: All my gold", function() ns.db.settings.budget = "all" end } }
+  elseif #skipped > 0 then
+    empty = { tone = "neutral", title = "Nothing fits your gold.",
+              fix = { "See left out", function() ns.db.settings.planView = "left" end } }
+  else
+    empty = { tone = "neutral", title = "No tasks in this snapshot." }
+  end
+  page.list:Set(rows, empty)
 end
 
 ns.AddTab("quests", "Plan", build, refresh, 1)

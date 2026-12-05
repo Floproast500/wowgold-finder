@@ -264,6 +264,7 @@ function ns.RankZones(skills)
       for p in pairs(profs) do keys[#keys + 1] = p end
       table.sort(keys)
       local route = z.routes and z.routes[table.concat(keys, "+")]
+      if route and ns.RouteAt then route = ns.RouteAt(route) end  -- (at your Competition)
       out[#out + 1] = { map = mapID, name = z.name, total = total, count = count, avg = total / count,
                         nodes = nodes, route = route, profs = keys }
     end

@@ -216,6 +216,7 @@ local function build(page)
   page.detail = ns.Wrap(ns.Text(lv, "GameFontHighlightSmall"))
   page.list = ns.List(lv, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
+  page.pager = ns.Pager(lv, page.list, "enemies", MAX_ROWS)
   function page:Layout(w)
     ns.Stack(self.listView, self.toolbar:Layout(w), { self.detail }, self.list)
   end
@@ -316,18 +317,23 @@ local function refresh(page)
   page.listView:Show()
   page.hint:SetHint("Click a creature for details. Shift-click: track it.", { "Tracking puts a map pin and a line to its nearest spawn." })
   if not ns.Bestiary() then
-    page.detail:SetText("No creature data from the app yet: in the app, Setup -> In-game addon -> Update, then type /reload.")
-    page.list:Set({}, "Once the app has sent its encyclopedia (a new file: restart WoW once after updating the addon), every enemy appears here.")
+    page.detail:SetText("")
+    page.pager:Slice(0)
+    page.list:Set({}, { title = "No creature data from the app.", body = "Every enemy shows here." })
     return
   end
   local level = levelNow()
-  local rows = sortRows(ns.MobRows(level, filterNow(level)))
-  page.detail:SetText(string.format("%d creature%s%s at level %d%s.", #rows, #rows == 1 and "" or "s",
-    #rows > MAX_ROWS and string.format(" (first %d)", MAX_ROWS) or "", level,
+  local f = filterNow(level)
+  local rows = sortRows(ns.MobRows(level, f))
+  local s = settings()
+  page.detail:SetText(string.format("%s creature%s at level %d%s.", ns.Thousands(#rows), #rows == 1 and "" or "s", level,
     ns.Rested() > 0 and string.format(", %d rested XP", ns.Rested()) or ""))
-  local by = settings().mobSort or "ease"
+  local by = s.mobSort or "ease"
+  -- back to page 1 when what's listed changes (filters, sort, search, level)
+  local first, last = page.pager:Slice(#rows, table.concat({ s.mobShow or "near", s.mobQuery or "", s.mobRank or "all",
+    s.mobType or "", tostring(s.mobDrops), s.mobLo or "", s.mobHi or "", by, level, tostring(f.map) }, "|"))
   local out = {}
-  for i = 1, math.min(MAX_ROWS, #rows) do
+  for i = first, last do
     local r = rows[i]
     local m = r.m
     local col = ns.ConColor and ns.ConColor(m.max or m.min, level) or { 1, 1, 1 }
@@ -335,13 +341,14 @@ local function refresh(page)
     local drops = ns.MobDrops(m)
     for k = 1, math.min(2, #drops) do tops[#tops + 1] = string.format("%s %.0f%%", ns.ItemName(drops[k].item), drops[k].chance * 100) end
     local xpFirst = by == "xp" or by == "easexp"
+    -- the name in its level colour (the level is in the hover); one tag: how easy, elite folded in
+    local tag = m.rank ~= 0 and string.format("%s, %s", ns.RANK_NAME[m.rank] or "", r.easeLabel) or r.easeLabel
     out[#out + 1] = {
-      left = string.format("|cff%02x%02x%02x[%s]|r %s%s", col[1] * 255, col[2] * 255, col[3] * 255, ns.MobLevelText(m), m.name,
-        m.rank ~= 0 and (" |cffffd700(" .. (ns.RANK_NAME[m.rank] or "") .. ")|r") or ""),
+      left = string.format("|cff%02x%02x%02x%s|r", col[1] * 255, col[2] * 255, col[3] * 255, m.name),
       right = xpFirst and string.format("|cff9fd0ff%d XP/h|r", r.xpRested) or ("|cff40ff40" .. ns.Money(r.gold) .. "/h|r"),
       icon = "farm",
-      badge = string.format("|cff%s%s|r", ns.EASE_COLOR[r.easeLabel] or "ffffff", r.easeLabel),
-      sub = string.format("%s  -  %.0f kills/h  -  %s a kill  -  %s%s", m.zone or "?", r.kills, ns.Money(m.value),
+      badge = string.format("|cff%s%s|r", ns.EASE_COLOR[r.easeLabel] or "ffffff", tag),
+      sub = string.format("level %s  -  %s  -  %.0f kills/h  -  %s a kill  -  %s%s", ns.MobLevelText(m), m.zone or "?", r.kills, ns.Money(m.value),
         r.xp > 0 and (r.xp .. " XP") or "no XP", #tops > 0 and ("  -  " .. table.concat(tops, ", ")) or ""),
       tip = mobTip(r, level), opens = true,
       onClick = function()
@@ -349,8 +356,27 @@ local function refresh(page)
       end,
     }
   end
-  page.list:Set(out, (settings().mobShow or "near") == "zone" and "No hostile creatures known in this zone."
-    or "No creatures match. Try \"All\" or another search.")
+  -- empty: the filters that left everything out, and one click to clear them
+  local named = {}
+  if s.mobQuery and s.mobQuery ~= "" then named[#named + 1] = "\"" .. s.mobQuery .. "\"" end
+  if (s.mobRank or "all") ~= "all" then named[#named + 1] = (s.mobRank:gsub("^%l", string.upper)) end
+  if s.mobType then named[#named + 1] = s.mobType end
+  if s.mobDrops then named[#named + 1] = "has drops" end
+  if s.mobLo or s.mobHi then named[#named + 1] = string.format("levels %s-%s", s.mobLo or "1", s.mobHi or "80") end
+  local empty
+  if #named > 0 then
+    empty = { tone = "neutral", title = "None match: " .. table.concat(named, ", ") .. ".",
+              fix = { "Clear filters", function()
+                s.mobQuery, s.mobRank, s.mobType, s.mobDrops, s.mobLo, s.mobHi = "", "all", nil, nil, nil, nil
+              end } }
+  elseif (s.mobShow or "near") == "zone" then
+    empty = { tone = "neutral", title = "No hostile creatures known in this zone.",
+              fix = { "Show all", function() s.mobShow = "all" end } }
+  else
+    empty = { tone = "neutral", title = "No creatures near your level.",
+              fix = { "Show all", function() s.mobShow = "all" end } }
+  end
+  page.list:Set(out, empty)
 end
 
 -- open the encyclopedia on one creature (from the app's Track button, a tooltip, /wgf enemies <name>)

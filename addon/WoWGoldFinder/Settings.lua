@@ -181,7 +181,7 @@ end
 function ns.UpdateText()
   local u, asked = ns.UpdateInfo()
   if asked then
-    return "|cffffd700Update asked for: the app updates itself and this addon within a minute or two. Then /reload.|r"
+    return "|cffffd700Update asked for: the app updates itself and this addon within a minute or two.|r"
   end
   if u.latest then
     if u.can == false then
@@ -193,7 +193,7 @@ function ns.UpdateText()
   end
   if u.done and u.done.to then
     if u.done.addon == "restart" then
-      return string.format("|cffffd700Updated to %s. Restart WoW once to load the addon's new files (a /reload isn't enough).|r", u.done.to)
+      return string.format("|cffffd700Updated to %s. Restart WoW once to load the addon's new files.|r", u.done.to)
     end
     return string.format("Updated to %s.", u.done.to)
   end
@@ -209,10 +209,53 @@ function ns.SayUpdates()
     ns.Say("chatUpdates", ns.UpdateText())
   elseif u.latest and db.updateSaid ~= "out " .. u.latest then
     db.updateSaid = "out " .. u.latest
-    ns.Say("chatUpdates", string.format("version %s is out. Settings -> \"Update app + addon\" updates both.", u.latest))
+    ns.Say("chatUpdates", string.format("version %s is out: \"Update app + addon\" in Settings updates both.", u.latest))
   end
 end
 ns.On("WGF_READY", function() ns.SayUpdates() end)
+
+-------------------------------------------------------------------------------
+-- reloading by itself (Settings: Reload by itself when away). The app reads what you change in
+-- game, and its newer prices load, only across a reload: when you're away (AFK), out of combat,
+-- outside instances and not typing, the addon reloads once to send your changes or load newer
+-- prices. Party sync's second step uses the same safe reload, without waiting for you to be away.
+-------------------------------------------------------------------------------
+local AUTO_GAP = 30 * 60  -- at most once in this long
+
+-- is it safe to reload now? (away: only when you're away from the keyboard too)
+function ns.CanReload(away)
+  if InCombatLockdown and InCombatLockdown() then return false end
+  if IsInInstance and IsInInstance() then return false end
+  if GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus() then return false end
+  if away and not (UnitIsAFK and UnitIsAFK("player")) then return false end
+  return true
+end
+
+function ns.SafeReload()
+  local ok = pcall(ReloadUI)
+  return ok
+end
+
+-- why a reload would help now: "send" (changes the app hasn't seen), "prices" (the app's are
+-- old: it has likely written newer ones), or nil
+function ns.ReloadReason()
+  if not ns.HasData() then return nil end
+  if pending() or next(ns.PartyPending and ns.PartyPending() or {}) then return "send" end
+  if ns.PricesOld and ns.PricesOld() then return "prices" end
+  return nil
+end
+
+function ns.AutoReloadCheck()
+  if not ns.db or not ns.FeatureOn("autoReload") then return false end
+  if time() - (ns.db.autoReloadAt or 0) < AUTO_GAP then return false end
+  if not ns.ReloadReason() or not ns.CanReload(true) then return false end
+  ns.db.autoReloadAt = time()
+  return ns.SafeReload()
+end
+ns.On("PLAYER_FLAGS_CHANGED", function() ns.AutoReloadCheck() end)
+ns.On("WGF_READY", function()
+  if C_Timer and C_Timer.NewTicker then C_Timer.NewTicker(60, function() ns.AutoReloadCheck() end) end
+end)
 
 local function numberBox(page, label, x, y, width, get, set, tip)
   local fs = ns.Text(page, "GameFontHighlight")
@@ -337,7 +380,7 @@ local ADVANCED_SWITCHES = {
     feature("tipCraft", "Crafting profit", "What crafting it costs and makes, when you can craft it."),
     feature("tipPlan", "Your plan's buy limit", "Your plan: buy so many at or under a price."),
     feature("tipBox", "What's inside", "Clams, trunks and lockboxes: what's inside, and open or sell."),
-    feature("tipAge", "How old the prices are", "Says when the app's prices are over 3 hours old."),
+    feature("tipAge", "How old the prices are", "Says when the app's prices are over 2 hours old."),
     feature("tipChart", "Price chart key", "The line saying which click opens the price chart."),
     feature("tipReward", "Quest reward value", "XP quests: what the money and the reward items are worth."),
   } },
@@ -355,13 +398,15 @@ local ADVANCED_SWITCHES = {
     feature("chatScan", "Scan messages", "What an auction house scan found."),
     feature("chatParty", "Party messages", "Party sync steps and quests shared with you."),
     feature("chatUpdates", "Update notices", "Says when a new version is out or was installed."),
+    feature("autoReload", "Reload by itself when away", "When you're away and it's safe, reloads to send your changes and load newer prices."),
     own("share", "Party addons can accept", "Posting a quest also sends it to party members' addons, so they can accept it."),
   } },
   { "What the addon records", {
     feature("killTiming", "Time your fights", "Measures your kill speed for the farming estimates."),
     own("recordMoves", "Record enemy moves", "Remembers the moves enemies use (for their tooltips).", true),
     feature("recordCreatures", "Record enemy levels", "Remembers each enemy's level and elite or rare mark, for the ones the app has no data on."),
-    feature("recordNodes", "Record nodes you gather", "Remembers where you gathered, so routes skip empty spots."),
+    feature("recordNodes", "Record nodes you gather", "Remembers where you gathered and the stops you found empty, so routes skip empty spots."),
+    feature("recordXP", "Measure XP a kill", "Compares the XP your kills give with the formula, for the XP estimates."),
   } },
 }
 -- every switch, for the harness and /wgf: {key, label, hover, get, set, page}
@@ -493,7 +538,7 @@ local function buildAdvanced(page, add)
   a.note = ns.Text(a, "GameFontDisableSmall")
   a.note:SetPoint("TOPLEFT", 14, -274)
   a.note:SetPoint("TOPRIGHT", -2, -274)
-  a.note:SetText("The app picks these up by itself at your next login or /reload.")
+  a.note:SetText("Sent to the app by itself: the addon reloads to send them when you're away.")
   box.from, box.to, box.useDates, box.note = a.from, a.to, a.useDates, a.note
   -- the rest of the in-game switches (the common ones are on the In game page)
   a.switchHead = heading(a, "More switches (saved right away)", -NOTE_END)
@@ -552,14 +597,14 @@ local function build(page)
     for _, l in ipairs(status.more) do out[#out + 1] = l end
     return out
   end)
-  page.reload = ns.Button(page, "Send to the app (reloads)", nil, function() ReloadUI() end, { kind = "primary", tip = {
-    "Send to the app (reloads)", "The app picks your changes up by itself at your next login or /reload. This does it now: it "
+  page.reload = ns.Button(page, "Send to the app now", nil, function() ReloadUI() end, { kind = "primary", tip = {
+    "Send to the app now", "Reloads your interface so the app reads your changes at once (when you're away, the addon does this by itself): it "
     .. "reloads your interface, and the app's new lists come about a minute later." } })
 
   page.updateBtn = ns.Button(page, "Update app + addon (reloads)", nil, function() ns.RequestUpdate() end, { tip = {
     "Update the app and this addon", "Reloads your interface so the app sees the request. Within a minute or two it downloads the "
     .. "new version, checks it, installs it (your settings and price history stay), installs the new addon and restarts.",
-    "Then /reload (or restart WoW if it says so)." } })
+    "When it's done, the addon reloads by itself when you're away." } })
   page.updateBtn:SetPoint("LEFT", page.reload, "RIGHT", 10, 0)
 
   -- the In game page: the price chart key, then a switch for every common feature (saved right
@@ -616,10 +661,10 @@ local function refresh(page)
   page:Layout(ns.PageWidth(page))
   page.status.more = nil
   if not ns.HasData() then
-    page.status:SetText(ns.Tone("caution", "No data from the app yet: your settings reach it once it's connected."))
+    page.status:SetText(ns.Tone("caution", "No data from the app: your settings reach it once it's connected."))
   elseif pending() then
-    page.status:SetText(ns.Tone("accent", "Changed here: the app picks it up by itself."))
-    page.status.more = { "At your next login or /reload. \"Send to the app\" does it now." }
+    page.status:SetText(ns.Tone("accent", "Changed here: sent to the app by itself."))
+    page.status.more = { "When you're away, the addon reloads to send it. \"Send to the app now\" does it at once." }
   else
     page.status:SetText(ns.Tone("neutral", "These match the app."))
   end

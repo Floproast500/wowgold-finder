@@ -601,7 +601,7 @@ local function ewma(old, new, w) if not old then return new end return old * (1 
 -- XP gained just now from the creature you have targeted (dead): compare with the formula.
 -- Not in a group (XP is shared there).
 function ns.CalibrateXP(gained, mobLevel, rank, level, restedBefore)
-  if not gained or gained <= 0 or not mobLevel or mobLevel <= 0 then return end
+  if not ns.FeatureOn("recordXP") or not gained or gained <= 0 or not mobLevel or mobLevel <= 0 then return end
   local expect = ns.KillXP(mobLevel, level, rank)
   if expect <= 0 then return end
   if (restedBefore or 0) > 0 then expect = expect + math.min(restedBefore, expect) end

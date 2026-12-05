@@ -981,6 +981,75 @@ function ns.List(parent, rowHeight)
   return scroll
 end
 
+-- "6,011" (a count with thousands separators)
+function ns.Thousands(n)
+  local s = tostring(math.floor(n or 0))
+  local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+  return (out:gsub("^,", ""))
+end
+
+-- Pages for a list longer than one page: "< 81–160 of 6,011 >" under it, shown only when there's
+-- more than one page; hovering the numbers gives the page (and o.more(): what else to say). The
+-- page is kept per list (key) while you switch tabs, and goes back to 1 when the list's filters
+-- change (the sig passed to Slice). list: the ns.List it pages; at: {x, y} of the list's bottom
+-- right corner without the pager (it moves up while the pager shows).
+function ns.Pager(parent, list, key, size, at, o)
+  o = o or {}
+  local p = CreateFrame("Frame", nil, parent)
+  p:SetHeight(20)
+  local x, y = at and at[1] or -24, at and at[2] or 18
+  p:SetPoint("BOTTOMLEFT", 2, y)
+  p:SetPoint("BOTTOMRIGHT", x, y)
+  p.size = size
+  local function state()
+    local s = ns.db.settings
+    s.pages = s.pages or {}
+    s.pages[key] = s.pages[key] or { page = 1 }
+    return s.pages[key]
+  end
+  local function go(d)
+    local st = state()
+    st.page = math.max(1, math.min(p.pages or 1, st.page + d))
+    ns.RefreshOpen()
+  end
+  p.prev = ns.Button(p, "<", 26, function() go(-1) end, { tip = { "Previous page" } })
+  p.prev:SetPoint("LEFT", 0, 0)
+  p.text = oneLine(p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"))
+  p.text:SetPoint("LEFT", p.prev, "RIGHT", 8, 0)
+  p.next = ns.Button(p, ">", 26, function() go(1) end, { tip = { "Next page" } })
+  p.next:SetPoint("LEFT", p.text, "RIGHT", 8, 0)
+  p.hover = ns.HoverTip(p.text, function()
+    local out = { string.format("Page %d of %d", state().page, p.pages or 1),
+                  string.format("%d a page. The arrows step through them.", size) }
+    if o.more then
+      local m = o.more()
+      if m then out[#out + 1] = m end
+    end
+    return out
+  end)
+  p:Hide()
+  -- n rows in all; sig: the filters, sort, search and level they were picked with. -> the first
+  -- and last row to show on this page
+  function p:Slice(n, sig)
+    local st = state()
+    sig = tostring(sig or "")
+    if st.sig ~= sig then st.sig, st.page = sig, 1 end
+    self.pages = math.max(1, math.ceil(n / size))
+    st.page = math.max(1, math.min(st.page, self.pages))
+    local first, last = (st.page - 1) * size + 1, math.min(n, st.page * size)
+    local many = self.pages > 1
+    self:SetShown(many)
+    if many then
+      self.text:SetText(string.format("%s–%s of %s", ns.Thousands(first), ns.Thousands(last), ns.Thousands(n)))
+      self.prev:SetEnabled(st.page > 1)
+      self.next:SetEnabled(st.page < self.pages)
+    end
+    list:SetPoint("BOTTOMRIGHT", x, many and (y + 26) or y)
+    return first, last
+  end
+  return p
+end
+
 -- A labelled choice: "Rank by: [A|B|C]", drawn as one segmented control. The picked option has white
 -- text and a gold underline; the others are grey. Every option stays clickable ("grey" never means
 -- "unavailable"). options: {{value =, label =, tip =}}; get() returns the current value; set(v) changes
@@ -1675,7 +1744,7 @@ function ns.ShowTab(key)
     f.buttons[tab.key]:SetSelected(on)
     if on and tab.refresh then tab.refresh(f.pages[tab.key]) end
   end
-  if key == "quests" and ns.AutoLiveCheck then ns.AutoLiveCheck() end
+  if key == "quests" and ns.AutoLiveCheck and ns.FeatureOn("autoScan") then ns.AutoLiveCheck() end
   if not ns.HasData() then
     f.age:SetText("|cffff6060No data from the app yet|r")
   else

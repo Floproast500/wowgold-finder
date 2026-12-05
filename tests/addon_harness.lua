@@ -322,6 +322,12 @@ local COMMODITY = { { unitPrice = 1, quantity = 50 }, { unitPrice = 999999, quan
 local searched, reloads = {}, 0
 local REPL, replicated = {}, 0
 function ReloadUI() reloads = reloads + 1 end
+-- when the addon may reload by itself: away, in combat, in an instance, typing
+local AFK, INCOMBAT, INSTANCE, FOCUS = false, false, false, nil
+function UnitIsAFK() return AFK end
+function InCombatLockdown() return INCOMBAT end
+function IsInInstance() return INSTANCE, INSTANCE and "party" or "none" end
+function GetCurrentKeyBoardFocus() return FOCUS end
 C_AuctionHouse = {
   MakeItemKey = function(id) return { itemID = id } end,
   SendSearchQuery = function(key) searched[#searched + 1] = key.itemID end,
@@ -1035,17 +1041,6 @@ step("settings tab", function()
   if page.general:IsShown() or not page.advanced:IsShown() then error("Advanced didn't switch the settings page") end
   press("general")
   if not page.general:IsShown() or page.advanced:IsShown() then error("General didn't switch back") end
-  ns.db.settings.budget = "all"
-  if ns.Budget() ~= MONEY then error("budget all") end
-  ns.db.settings.budget = "keep"
-  if ns.Budget() ~= math.floor(MONEY * 0.75) then error("budget keep") end
-  ns.db.settings.budget, ns.db.settings.budgetGold = "fixed", 5
-  if ns.Budget() ~= 50000 then error("budget fixed") end
-  ns.RefreshOpen()
-  ns.ShowTab("quests")
-  ns.db.settings.budget = "all"
-  ns.ShowTab("settings")
-  -- the app's settings: typed here, sent at the next reload
   local function control(label)
     for _, c in ipairs(page.controls) do
       local t = (c.caption and c.caption.text) or (c.label and c.label.text)
@@ -1053,21 +1048,69 @@ step("settings tab", function()
     end
     error("no setting called " .. label)
   end
-  local minProfit, minRoi = control("Smallest profit worth it (gold):"), control("Smallest return (%):")
-  minProfit:SetText("3")
-  minProfit.scripts.OnEnterPressed(minProfit)
-  minRoi:SetText("25")
-  minRoi.scripts.OnEnterPressed(minRoi)
-  local own = control("Your own materials:")
-  own.buttons[2].scripts.OnClick(own.buttons[2])
+  -- what only one tab uses moved to that tab (F4): none of it is left in Settings
+  for _, gone in ipairs({ "Spend up to:", "Fixed amount (gold):", "Smallest profit worth it (gold):", "Smallest return (%):",
+                          "Most crafts of one recipe:", "Nodes others take first (%):", "Your own materials:", "Recipes:",
+                          "Kills an hour:" }) do
+    if pcall(control, gone) then error("Settings still has " .. gone .. " (it belongs on its tab)") end
+  end
+  -- a tab's cycle, clicked until it shows v
+  local function cycleTo(c, read, v)
+    for _ = 1, 15 do
+      if read() == v then return end
+      c.button.scripts.OnClick(c.button, "LeftButton")
+    end
+    error("couldn't set " .. tostring(c.key or (c.caption and c.caption.text)) .. " to " .. tostring(v))
+  end
+  -- what the plan may spend: Spend on the Plan tab (Set amount shows a Gold box)
+  ns.ShowTab("quests")
+  local q = ns.main.pages.quests
+  if not q.spend then error("no Spend on the Plan tab") end
+  local budget = function() return ns.db.settings.budget or "all" end
+  cycleTo(q.spend, budget, "all")
+  if ns.Budget() ~= MONEY then error("budget all") end
+  if q.gold:IsShown() then error("the Gold box shows without Set amount") end
+  cycleTo(q.spend, budget, "keep")
+  if ns.Budget() ~= math.floor(MONEY * 0.75) then error("budget keep") end
+  cycleTo(q.spend, budget, "fixed")
+  if not q.gold:IsShown() then error("Set amount didn't show the Gold box") end
+  q.gold:SetText("5")
+  q.gold.scripts.OnTextChanged(q.gold, true)
+  if ns.Budget() ~= 50000 then error("budget fixed: " .. tostring(ns.Budget())) end
+  cycleTo(q.spend, budget, "all")
+  -- each tab's own minimums and competition: set on the tab, kept for the app, the others untouched
+  local before = ns.AppSettings()
+  local function tabSet(tab, field, key, v)
+    ns.ShowTab(tab)
+    local c = ns.main.pages[tab][field]
+    if not c or c.key ~= key then error(tab .. " has no " .. key .. " control") end
+    if not c:IsShown() then error(tab .. ": " .. key .. " is hidden") end
+    cycleTo(c, function() return ns.AppSetting(key) end, v)
+  end
+  tabSet("crafting", "minProfit", "crafting_min_profit", 5)
+  tabSet("crafting", "minRoi", "crafting_min_roi", 0.25)
+  tabSet("crafting", "own", "own_value", "free")
+  tabSet("deals", "minRoi", "deals_min_roi", 0.5)
   local s = ns.AppSettings()
-  if s.min_profit_gold ~= 3 or math.abs(s.min_roi - 0.25) > 1e-9 or s.own_value ~= "free" then error("settings not changed") end
+  if s.crafting_min_profit ~= 5 or math.abs(s.crafting_min_roi - 0.25) > 1e-9 or s.own_value ~= "free" then error("crafting settings not changed") end
+  if s.deals_min_roi ~= 0.5 or s.deals_min_profit ~= before.deals_min_profit then error("deals settings") end
+  if s.plan_min_profit ~= before.plan_min_profit or s.plan_min_roi ~= before.plan_min_roi then error("the Plan's minimums changed with Crafting's") end
   if not ns.db.appSettings.ts then error("settings change has no time") end
+  -- back as they were (the later steps use them); Gathering's two stay changed for the app's check
+  tabSet("crafting", "minProfit", "crafting_min_profit", before.crafting_min_profit)
+  tabSet("crafting", "minRoi", "crafting_min_roi", before.crafting_min_roi)
+  tabSet("crafting", "own", "own_value", before.own_value or "market")
+  tabSet("deals", "minRoi", "deals_min_roi", before.deals_min_roi)
+  ns.db.settings.gatherView = "routes"
+  tabSet("gathering", "competition", "gathering_competition", 0.25)
+  ns.db.settings.gatherView = "skinning"
+  tabSet("gathering", "kills", "kill_rate", 60)
+  ns.db.settings.gatherView = "routes"
+  ns.ShowTab("settings")
   ns.RefreshOpen()
   for _, c in ipairs(page.controls) do
     if c.buttons then for _, b in ipairs(c.buttons) do b.scripts.OnClick(b) end end
   end
-  own.buttons[2].scripts.OnClick(own.buttons[2])
   ns.db.settings.tooltip, ns.db.settings.ahPanel, ns.db.settings.hideMinimap = true, true, nil
   ns.db.settings.chartKey, ns.db.settings.mobTooltip = nil, nil
   if ns.AppSettings().date_range ~= "7d" then error("date range choice not kept for the app") end
@@ -1111,7 +1154,7 @@ step("settings tab", function()
   pageButton("general").scripts.OnClick(pageButton("general"))
   local from = control("Prices from:")
   from.buttons[4].scripts.OnClick(from.buttons[4])  -- back to the last 7 days
-  if not (page.reload.text or ""):find("reloads") then error("Send to the app should say it reloads: " .. tostring(page.reload.text)) end
+  if (page.reload.text or "") ~= "Send to the app now" then error("Send to the app now: " .. tostring(page.reload.text)) end
   if ns.AppSettings().date_range ~= "7d" then error("date range not back to 7d") end
 end)
 
@@ -1321,7 +1364,7 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   page.hi:SetText("9") page.hi.scripts.OnTextChanged(page.hi, true)
   for i = 1, shownRows(page.list) do
     local lt = page.list.rows[i].left.text or ""
-    if not lt:find("%[9") then error("level range let through " .. lt) end
+    if not (page.list.rows[i].data.sub or ""):find("level 9") then error("level range let through " .. lt) end
   end
   page.lo.scripts.OnEscapePressed(page.lo)
   page.hi.scripts.OnEscapePressed(page.hi)
@@ -1536,10 +1579,17 @@ step("quest stops, fishing pools, flight paths (D2)", function()
   -- fishing pool loops at your live skill
   d.gather.pools = { { map = 1436, zone = "Westfall", skill = 75, t = 300, f = 600, v = 50000, per = 400, pools_h = 10,
                        names = { "Oily Blackmouth" }, waypoints = { { 100, 900, 2 }, { 300, 900, 2 } }, spots = { { 100, 900 } }, items = { 6358 } } }
+  local comp, was = ns.AppSetting("gathering_competition"), d.settings.gathering_competition or 0.5
+  ns.SetAppSetting("gathering_competition", was)
   local hi, lo = ns.PoolRows(300), ns.PoolRows(1)
   if #hi ~= 1 or math.abs(hi[1].gold_h - 200000) > 1 then error("pool loop gold an hour") end
   if #lo ~= 1 or lo[1].gold_h >= hi[1].gold_h then error("pool loops not by live skill") end
   if #ns.PoolRows(nil) ~= 0 then error("no Fishing: no pool loops") end
+  -- Competition on the Gathering tab, at once: less of it leaves more pools a loop (more fishing, more gold)
+  ns.SetAppSetting("gathering_competition", 0.25)
+  local k = 0.75 / (1 - was)
+  if math.abs(ns.PoolRows(300)[1].gold_h - 50000 * k * 3600 / (300 + 600 * k)) > 1 then error("pool gold an hour at your Competition") end
+  ns.SetAppSetting("gathering_competition", comp)
   ns.db.settings.gatherView = "fishing"
   ns.ShowTab("gathering")
   local gp = ns.main.pages.gathering
@@ -3017,14 +3067,27 @@ step("party sync: the button says it reloads; step 2 of 2 counts down (UX 5.2)",
   if not table.concat(printed, "\n", before + 1):find("step 2 of 2") then error("no step-2 note in chat") end
   ns.RefreshOpen()
   if not tostring(page.info.text):find("Step 2 of 2") or not tostring(page.info.text):find("30 seconds") then error("countdown line: " .. tostring(page.info.text)) end
-  if not tostring(page.sync.text):find("step 2") then error("the button during step 2: " .. tostring(page.sync.text)) end
+  if not tostring(page.sync.text):find("^Loading in %d+s$") then error("the button during step 2: " .. tostring(page.sync.text)) end
+  -- in combat when the wait ends: no reload (it waits for a safe moment)
   NOW = NOW + 31
+  INCOMBAT = true
   runTickers(1)
-  if page.sync.text ~= "Reload now (step 2)" or not tostring(page.info.text):find("Reload now") then
+  INCOMBAT = false
+  if reloads ~= r0 + 1 then error("step 2 reloaded in combat") end
+  if page.sync.text ~= "Load now" or not tostring(page.info.text):find("loading your party") then
     error("after the wait: " .. tostring(page.sync.text) .. " / " .. tostring(page.info.text))
   end
+  -- out of combat: step 2 by itself (the same safe reload as when you're away)
+  runTickers(1)
+  if reloads ~= r0 + 2 then error("step 2 didn't load by itself") end
+  -- Reload by itself off: it waits for the click
+  ns.SetFeature("autoReload", false)
+  ns.Fire("WGF_READY")
+  runTickers(1)
+  if reloads ~= r0 + 2 then error("step 2 loaded by itself with Reload by itself off") end
   page.sync.scripts.OnClick(page.sync)
-  if reloads ~= r0 + 2 then error("step 2 didn't reload") end
+  if reloads ~= r0 + 3 then error("Load now didn't reload") end
+  ns.SetFeature("autoReload", true)
   -- the app answered: done, said once
   WoWGoldFinderData.generated = NOW
   before = #printed
@@ -3402,6 +3465,32 @@ step("every switch in Settings turns its feature off and on again", function()
       local recorded = #(ns.db.mined or {}) > n
       while ns.db.mined and #ns.db.mined > n do table.remove(ns.db.mined) end
       return recorded
+    end,
+    recordXP = function()
+      local keep = ns.db.xpCal
+      ns.db.xpCal = nil
+      ns.CalibrateXP(100, 10, 0, 10, 0)
+      local recorded = ns.db.xpCal ~= nil
+      ns.db.xpCal = keep  -- leave the record as it was (the app checks it later)
+      return recorded
+    end,
+    -- away, with a change the app hasn't seen: one safe reload (never in combat)
+    autoReload = function()
+      local r0, keepAt, keepOps = reloads, ns.db.autoReloadAt, ns.db.appSettings
+      ns.db.autoReloadAt = nil
+      ns.db.appSettings = { ts = NOW + 1000, date_range = ns.AppSettings().date_range }
+      AFK, INCOMBAT = true, true
+      fire("PLAYER_FLAGS_CHANGED", "player")
+      if reloads ~= r0 then error("reloaded by itself in combat") end
+      INCOMBAT, FOCUS = false, {}
+      fire("PLAYER_FLAGS_CHANGED", "player")
+      if reloads ~= r0 then error("reloaded by itself while typing") end
+      FOCUS = nil
+      fire("PLAYER_FLAGS_CHANGED", "player")
+      local did = reloads > r0
+      AFK = false
+      ns.db.autoReloadAt, ns.db.appSettings = keepAt, keepOps
+      return did
     end,
   }
   -- every switch has a check, every check a switch

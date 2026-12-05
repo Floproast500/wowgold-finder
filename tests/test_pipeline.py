@@ -483,6 +483,11 @@ class Pipeline(unittest.TestCase):
                 return d
             self.assertEqual(same(bestiary_file.read_text()), same(ours))
             harness = Path(__file__).with_name("addon_harness.lua")
+            if os.environ.get("WGF_KEEP_HARNESS_INPUT"):  # for running the harness again by hand
+                keep = Path(os.environ["WGF_KEEP_HARNESS_INPUT"])
+                shutil.rmtree(keep, ignore_errors=True)
+                shutil.copytree(data_file.parent, keep / "addon")
+                shutil.copy(sv / "WoWGoldFinder.lua", keep / "saved.lua")
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -506,7 +511,8 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.app.db.kv_get("flights"), {"Sentinel Hill, Westfall": True, "Stormwind, Elwynn": False,
                                                              "Lakeshire, Redridge": True, "Darkshire, Duskwood": False})
             # settings and stars changed in game reach the app
-            self.assertEqual((p["min_profit_gold"], p["min_roi"], p["own_value"]), (3, 0.25, "free"))
+            self.assertEqual((p["gathering_competition"], p["kill_rate"]), (0.25, 60))  # set on the Gathering tab
+            self.assertEqual((p["crafting_min_profit"], p["deals_min_roi"], p["own_value"]), (0.1, 0.15, "market"))  # set back
             self.assertIn("2770", p["watchlist"])
             self.assertNotIn("2589", p["watchlist"])
             self.assertEqual(summary["settings"], sorted(addon.ADDON_SETTINGS + ("date_range",)))
@@ -532,9 +538,9 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(addon.build_data(self.app, p)["party_failed"], ["Nobody Here"])
             self.assertIsNone(addon.import_saved(self.app, user))  # nothing new
             # ...but never overwrite a later change made in the web app
-            self.app.save_profile(user, {"min_profit_gold": 7})
+            self.app.save_profile(user, {"gathering_competition": 0.9})
             addon.import_saved(self.app, user, force=True)
-            self.assertEqual(self.app.profile(user)["min_profit_gold"], 7)
+            self.assertEqual(self.app.profile(user)["gathering_competition"], 0.9)
             self.assertEqual(asked, [1])  # the same press never updates twice
             st = addon.status(self.app.db)
             self.assertEqual(self.app.db.kv_get("addon")["data_app_version"], addon.updater.VERSION)  # see follow_version
