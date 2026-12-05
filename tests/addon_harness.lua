@@ -3682,6 +3682,71 @@ step("one creature view: Enemies and Farming show the same sections and whole dr
   if not ok then error(err, 0) end
 end)
 
+-- a drop's details open over a creature (6 Dec: through a loading screen with the window open, the
+-- Enemies list came back under a drop's details). A zone change, a refresh or a resize keeps the
+-- drop's details alone on the page; another tab and back, or the arrow back, returns to the creature.
+step("creature view: a drop's details stay alone through a zone change, a refresh, a resize and a tab switch", function()
+  local f = ns.Main()
+  local keepS, W, H = deepCopy(ns.db.settings), f:GetWidth(), f:GetHeight()
+  local ok, err = pcall(function()
+    -- which of the page's three states shows: its list, the creature, a drop's details
+    local function only(where, page, want)
+      local view = page.detailFrame
+      local d = rawget(view, "details")
+      local states = { list = page.listView.shown ~= false, creature = view.shown ~= false, drop = d ~= nil and d.shown ~= false }
+      for k, on in pairs(states) do
+        if on ~= (k == want) then error(string.format("%s: the %s is %s (only the %s should show)", where, k, on and "shown" or "hidden", want)) end
+      end
+    end
+    local function openDrop(where, page)
+      local r = page.detailFrame.drops.rows[1]
+      if not (r and r.data and r.shown ~= false) then error(where .. ": no drop row to open") end
+      r.scripts.OnClick(r, "LeftButton")
+      only(where .. ", a drop open", page, "drop")
+    end
+    local function farmRow(goal)
+      return function()
+        ns.db.settings.farmGoal, ns.db.settings.farmLevel = goal, "10"
+        ns.ShowTab("farming")
+        local r = f.pages.farming.list.rows[1]
+        r.scripts.OnClick(r, "LeftButton")
+      end
+    end
+    for _, c in ipairs({ { "Enemies", "bestiary", function() ns.ShowCreature(2000) end },
+                         { "Farming (Gold)", "farming", farmRow("gold") }, { "Farming (XP)", "farming", farmRow("xp") } }) do
+      local where, page = c[1], f.pages[c[2]]
+      f:Show()
+      c[3]()
+      only(where, page, "creature")
+      openDrop(where, page)
+      fire("ZONE_CHANGED_NEW_AREA")  -- (every loading screen)
+      only(where .. ", after a zone change", page, "drop")
+      ns.RefreshOpen()
+      only(where .. ", after a refresh", page, "drop")
+      f:SetSize(800, 600)
+      f:Layout()
+      only(where .. ", after a resize", page, "drop")
+      checkMain(where .. ", a drop open")
+      f:SetSize(W, H)
+      f:Layout()
+      ns.ShowTab("deals")
+      ns.ShowTab(c[2])
+      only(where .. ", another tab and back", page, "creature")
+      openDrop(where .. " again", page)
+      local d = rawget(page.detailFrame, "details")
+      d.back.scripts.OnClick(d.back)
+      only(where .. ", the arrow back", page, "creature")
+      page.detailFrame.back.scripts.OnClick(page.detailFrame.back)
+      only(where .. ", the arrow back to the list", page, "list")
+    end
+  end)
+  ns.db.settings = keepS
+  f:SetSize(W, H)
+  f:Layout()
+  f:Hide()
+  if not ok then error(err, 0) end
+end)
+
 local SIZES = { { 620, 480 }, { 800, 600 }, { 1000, 700 }, { 1400, 1100 }, { 1920, 1080, full = true }, { 2560, 1440, full = true } }
 
 -- sets the main window to a size (or fullscreen on a screen that size) and lays it out

@@ -718,7 +718,8 @@ class Pipeline(unittest.TestCase):
                 keep = Path(os.environ["WGF_KEEP_HARNESS_INPUT"])
                 shutil.rmtree(keep, ignore_errors=True)
                 shutil.copytree(data_file.parent, keep / "addon")
-                shutil.copy(sv / "WoWGoldFinder.lua", keep / "saved.lua")
+                if (sv / "WoWGoldFinder.lua").exists():  # (the harness writes it: none before the first run)
+                    shutil.copy(sv / "WoWGoldFinder.lua", keep / "saved.lua")
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

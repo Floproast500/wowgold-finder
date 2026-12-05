@@ -217,6 +217,12 @@ function ns.CreatureView(page)
     self.dropsLabel:ClearAllPoints()
     self.dropsLabel:SetPoint("TOPLEFT", 4, top - 4 - math.max(MODEL_H, fh) - 10)
     self.dropsLabel:SetWidth(math.max(60, w - 8))
+    if self.details and self.details:IsShown() then self.details:Layout(w) end
+  end
+  -- open in either form: the creature itself, or one of its drops' details over it (ns.OpenDetails
+  -- puts a drop's details on this view, not on the page)
+  function f:IsOpen()
+    return self:IsShown() or (self.details ~= nil and self.details:IsShown())
   end
   -- o: {title, facts = {lines}, drops = {rows}, dropsNote = {lines}, empty}
   function f:Open(npc, o)
@@ -382,7 +388,11 @@ local function refresh(page)
     if not b[1]:HasFocus() then b[1]:SetText(settings()[b[2]] or "") end
   end
   if not page.search:HasFocus() then page.search:SetText(settings().mobQuery or "") end
-  if page.detailFrame:IsShown() and page.current then showDetail(page, page.current) return end
+  -- a creature open (or one of its drops' details over it): it stays open, the list stays hidden
+  if page.detailFrame:IsOpen() and page.current then
+    if page.detailFrame:IsShown() then showDetail(page, page.current) end
+    return
+  end
   page.listView:Show()
   page.hint:SetHint("Click a creature for details. Shift-click: track it.", { "Tracking puts a map pin and a line to its nearest spawn." })
   if not ns.Bestiary() then

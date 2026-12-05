@@ -839,8 +839,10 @@ local function refresh(page)
   page.competition:Update()
   if not page.atLevel:HasFocus() then page.atLevel:SetText(ns.db.settings.farmLevel or "") end
   local goal = ns.db.settings.farmGoal or "gold"
-  -- a creature open: it stays open, with the numbers as they are now
-  if page.detailFrame:IsShown() and page.current and reopen(page) then return end
+  -- a creature open: it stays open, with the numbers as they are now (one of its drops' details
+  -- over it: both stay as they are)
+  local view = page.detailFrame
+  if page.current and view:IsOpen() and (not view:IsShown() or reopen(page)) then return end
   page.listView:Show()
   page.hint:SetHint(HINTS[goal] or HINTS.gold, HINTS_MORE[goal] or HINTS_MORE.gold)
   if goal == "quests" then return questsRefresh(page) end

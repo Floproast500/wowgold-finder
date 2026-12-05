@@ -1068,13 +1068,23 @@ function ns.OpenDetails(list, it, row)
   return d
 end
 
--- the details of every page are closed when another tab opens
+-- the details of every page are closed when another tab opens. A view inside the page (a
+-- creature's) with details of its own open (a drop's) goes back to that view.
 function ns.CloseDetails(page)
-  if page and page.details and page.details:IsShown() then
+  if not page then return end
+  local closed
+  local view = page.detailFrame
+  if view and view.details and view.details:IsShown() then
+    view.details:Hide()
+    view:Show()
+    closed = true
+  end
+  if page.details and page.details:IsShown() then
     page.details:Hide()
     page:Show()
-    return true
+    closed = true
   end
+  return closed
 end
 
 function ns.List(parent, rowHeight)
