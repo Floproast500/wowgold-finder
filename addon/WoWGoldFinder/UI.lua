@@ -1139,6 +1139,8 @@ function ns.Cycle(parent, caption, options, get, set, width)
   f.button:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     GameTooltip:SetText((caption and caption ~= "") and caption:gsub(":$", "") or (f.tipTitle or "Choose"), 1, 0.82, 0)
+    -- what it does (f.tipLines: a function -> lines), then the values
+    for _, l in ipairs(f.tipLines and f.tipLines() or {}) do GameTooltip:AddLine(l, 1, 1, 1, true) end
     local cur = index()
     for i, o in ipairs(f.options) do
       if i == cur then GameTooltip:AddLine("> " .. o.label, 1, 1, 1) else GameTooltip:AddLine("   " .. o.label, 0.67, 0.67, 0.67) end

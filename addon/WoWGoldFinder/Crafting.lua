@@ -42,23 +42,47 @@ function ns.CraftMatches(r, q)
   return false
 end
 
+-- what your filters on the tab leave out: recipes you don't know (when "Known recipes only" is on)
+-- and crafts under your minimum profit or return. The app sends the crafts under your minimums
+-- too, each with its numbers, so changing a minimum here shows at once.
+local function filters()
+  local get = ns.AppSetting or function() return nil end
+  return { known = get("use_known_recipes") ~= false, gold = (get("min_profit_gold") or 0) * 10000, roi = get("min_roi") or 0 }
+end
+
+-- is a craft under your minimums? The app's rule: its return is under the minimum, or the whole
+-- batch makes less than the minimum profit
+function ns.CraftUnder(r, f)
+  f = f or filters()
+  local total = r.total or (r.each or 0) * (r.crafts or 1)
+  return (r.roi ~= nil and r.roi < f.roi) or (total < f.gold and (r.crafts or 1) > 0)
+end
+
 -- crafting rows for these skills. show: "now" (you can craft them) or "soon" (unlock within the
--- next points). Leaves out recipes you don't know when "Only recipes my character knows" is on,
--- and ones that don't match q. -> {{task, skill, away (points to go), color}}
+-- next points). Leaves out what your filters leave out, and ones that don't match q.
+-- -> {{task, skill, away (points to go), color}}, and what the filters left out:
+-- {known = recipes you don't know, under = crafts under your minimums, best = the best of those}
 function ns.CraftRows(show, byId, byName, unproven, q)
-  local out = {}
+  local out, left = {}, { known = 0, under = 0 }
   local d = ns.Data() or {}
-  local onlyKnown = ns.AppSettings and ns.AppSettings().use_known_recipes
+  local f = filters()
   for _, r in ipairs(d.crafting or {}) do
     local skill = ns.CraftSkill(r, byId, byName)
-    if skill and (unproven or r.verified) and not (onlyKnown and r.known == false) and ns.CraftMatches(r, q) then
+    if skill and (unproven or r.verified) and ns.CraftMatches(r, q) then
       local away = (r.skill or 1) - skill
       if (show == "now" and away <= 0) or (show == "soon" and away > 0) then
-        out[#out + 1] = { task = r, skill = skill, away = away, color = ns.RecipeColor(r, skill) }
+        if f.known and r.known == false then
+          left.known = left.known + 1
+        elseif ns.CraftUnder(r, f) then
+          left.under = left.under + 1
+          if not left.best or (r.total or 0) > (left.best.total or 0) then left.best = r end
+        else
+          out[#out + 1] = { task = r, skill = skill, away = away, color = ns.RecipeColor(r, skill) }
+        end
       end
     end
   end
-  return out
+  return out, left
 end
 
 function ns.CraftSorter(by)
@@ -81,22 +105,43 @@ local function colorize(text, color)
   return string.format("|cff%02x%02x%02x%s|r", c[1] * 255, c[2] * 255, c[3] * 255, text)
 end
 
--- "N recipes available, M profitable; K below your minimums (best: X)"
-local function metaText(shown)
+-- "N recipes available to you" (and whether the app is still downloading recipes)
+local function metaText()
   local m = (ns.Data() or {}).crafting_meta
   if not m then return "" end
   local parts = { string.format("%d recipes available to you", m.craftable or 0) }
-  local below = (m.skipped or {})["below your minimums"]
-  if below and below > 0 and m.best and m.best.recipe then
-    parts[#parts + 1] = string.format("%d more profitable but under your minimums (best: %s, %s): lower them in Settings",
-      below, m.best.recipe, ns.Money(m.best.total or 0))
-  end
   if (m.pending or 0) > 0 then parts[#parts + 1] = "the app is still downloading recipes" end
   return table.concat(parts, "; ") .. "."
 end
 
+-- "1g / 15% minimums" (the ones that are set)
+local function minimumsText()
+  local parts = {}
+  local g, r = ns.AppSetting("min_profit_gold") or 0, ns.AppSetting("min_roi") or 0
+  if g > 0 then parts[#parts + 1] = ns.GoldText(g) end
+  if r > 0 then parts[#parts + 1] = ns.PctText(r) end
+  return table.concat(parts, " / ") .. (#parts > 1 and " minimums" or " minimum")
+end
+
+-- what your filters left out, in a few words, under them: "8 crafts under your 1g / 15% minimums
+-- (best: Copper Dagger 22s 70c)"
+local function filterNote(left)
+  local parts = {}
+  if left.under > 0 then
+    local b = left.best
+    parts[#parts + 1] = string.format("%d craft%s under your %s%s", left.under, left.under == 1 and "" or "s", minimumsText(),
+      b and string.format(" (best: %s %s)", b.recipe or b.title or "?", ns.Money(b.total or 0)) or "")
+  end
+  if left.known > 0 then
+    parts[#parts + 1] = string.format("%d recipe%s you don't know", left.known, left.known == 1 and "" or "s")
+  end
+  return table.concat(parts, "; ")
+end
+
 local function build(page)
-  -- row 1: Craft now / Coming up (no caption), Find on the right; row 2: unproven and the sort
+  -- row 1: Craft now / Coming up (no caption), Find on the right; row 2: unproven and the sort,
+  -- then the filters (they wrap when narrow): your minimums, max crafts, known recipes only, your
+  -- own materials. Under them: what they leave out.
   page.what = ns.Choice(page, nil, {
     { value = "now", label = "Craft now", tip = "Recipes your skill is high enough for right now." },
     { value = "soon", label = "Coming up", tip = "Recipes that unlock in your next 50 skill points, and where to train." },
@@ -121,11 +166,41 @@ local function build(page)
   }, function() return ns.db.settings.craftSort or "profit" end,
      function(v) ns.db.settings.craftSort = v ns.RefreshOpen() end)
   page.sort.tipTitle = "Sort the crafts"
+  page.minProfit = ns.TabSetting(page, "min_profit_gold", { now = true })
+  page.minRoi = ns.TabSetting(page, "min_roi", { now = true })
+  page.maxCrafts = ns.TabSetting(page, "max_crafts")
+  page.known = ns.ToggleButton(page, "Known recipes only", function() return ns.AppSetting("use_known_recipes") ~= false end,
+    function(v) ns.SetAppSetting("use_known_recipes", v and true or false) end, function()
+      local n = page.left and page.left.known or 0
+      return "Leaves out recipes your character doesn't know yet." .. (n > 0 and string.format(" Now: %d left out.", n) or "")
+    end)
+  page.own = ns.TabSetting(page, "own_value")
   page.toolbar = ns.Toolbar(page, 0)
   page.toolbar:Add(page.what)
   page.toolbar:Add(page.search, { right = true })
   page.toolbar:Add(page.show, { newLine = true })
   page.toolbar:Add(page.sort)
+  for _, c in ipairs({ page.minProfit, page.minRoi, page.maxCrafts, page.known, page.own }) do page.toolbar:Add(c) end
+  page.note = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
+  page.noteHover = ns.HoverTip(page.note, function()
+    local left = page.left
+    if not left or (left.under == 0 and left.known == 0) then return nil end
+    local out = { "Left out by your filters" }
+    if left.under > 0 then
+      out[#out + 1] = string.format("%d craft%s make%s a profit, but under your %s.", left.under, left.under == 1 and "" or "s",
+        left.under == 1 and "s" or "", minimumsText())
+      local b = left.best
+      if b then
+        out[#out + 1] = string.format("Best: %s, +%s for %d craft%s%s.", b.recipe or b.title or "?", ns.Money(b.total or 0), b.crafts or 1,
+          (b.crafts or 1) == 1 and "" or "s", b.roi and string.format(", a %d%% return", math.floor(b.roi * 100 + 0.5)) or "")
+      end
+      out[#out + 1] = "Min profit and Min return show them."
+    end
+    if left.known > 0 then
+      out[#out + 1] = string.format("%d recipe%s you don't know yet: Known recipes only shows them.", left.known, left.known == 1 and "" or "s")
+    end
+    return out
+  end)
   page.skills = ns.Wrap(ns.Text(page, "GameFontHighlight"))
   page.detail = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
   page.detailHover = ns.HoverTip(page.detail, function()
@@ -135,7 +210,10 @@ local function build(page)
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   function page:Layout(w)
-    ns.Stack(self, self.toolbar:Layout(w), { self.skills, self.detail }, self.list)
+    local lines = { self.skills, self.detail }
+    if (self.note:GetText() or "") ~= "" then table.insert(lines, 1, self.note) end
+    self.note:SetShown(lines[1] == self.note)
+    ns.Stack(self, self.toolbar:Layout(w), lines, self.list)
   end
   page.hint = ns.Hint(page, "Click a craft for details. Colours: skill-up chance.",
     { "Start a craft as a quest from its details: buy the materials, craft, post.", "Shift-click: post it to party chat.",
@@ -236,6 +314,9 @@ local function refresh(page)
   page.what:Update()
   page.show:Update()
   page.sort:Update()
+  for _, c in ipairs({ page.minProfit, page.minRoi, page.maxCrafts, page.known, page.own }) do c:Update() end
+  page.note:SetText("")
+  page.left = nil
   page:Layout(ns.PageWidth(page))
   local d = ns.Data()
   if not ns.HasData() or not d.crafting then
@@ -263,7 +344,13 @@ local function refresh(page)
   local house = ns.House and ns.House() or "home"
   local entries, gone = {}, 0
   local q = ns.db.settings.craftQuery
-  for _, e in ipairs(ns.CraftRows(show, byId, byName, ns.db.settings.unproven, q)) do
+  local found, left = ns.CraftRows(show, byId, byName, ns.db.settings.unproven, q)
+  -- what your filters left out, under them (caution when they left out everything)
+  page.left = left
+  local note = filterNote(left)
+  page.note:SetText(note ~= "" and ns.Tone(#found == 0 and "caution" or "neutral", note .. ".") or "")
+  page:Layout(ns.PageWidth(page))
+  for _, e in ipairs(found) do
     local now = e.task
     if ns.ApplyLive and show == "now" then now = ns.ApplyLive(e.task, house) end
     if now then
@@ -331,6 +418,9 @@ local function refresh(page)
   local empty
   if q and q ~= "" and #entries == 0 then
     empty = string.format("No crafts match \"%s\".", q)
+  elseif #found == 0 and (left.under > 0 or left.known > 0) then
+    -- (the line under the filters says what they left out)
+    empty = { tone = "caution", title = "Your filters leave every craft out.", body = "Min profit, Min return and Known recipes only are above." }
   elseif hidden > 0 then
     empty = string.format("No proven crafts here, but %d unproven one%s: click \"Include unproven\" to see %s "
       .. "(priced from asking prices, so riskier).", hidden, hidden == 1 and "" or "s", hidden == 1 and "it" or "them")

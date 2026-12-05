@@ -324,14 +324,24 @@ def lookahead(p):
                 professions=[{"id": x["id"], "skill": x["skill"] + CRAFT_LOOKAHEAD} for x in p["professions"]])
 
 
+def under_minimums(r, p):
+    """A craft under your minimum return, or making less in all than your minimum profit: the
+    app's own rule (analysis.crafting), for the rows the addon gets."""
+    roi = r.get("roi")
+    return bool((roi is not None and roi < p["min_roi"])
+                or (r["total_profit"] < p["min_profit_gold"] * analysis.COPPER_PER_GOLD and r["crafts"] > 0))
+
+
 def crafting_tab(app, p):
     """Profitable crafts for the in-game Crafting tab: everything you can craft now and what
     unlocks in the next CRAFT_LOOKAHEAD points (the addon filters by your live skill), each as
-    a quest the addon can start, with the skill-up colours of the recipe."""
+    a quest the addon can start, with the skill-up colours of the recipe. The crafts under your
+    minimum profit and return come too, after the rest: the tab filters by your minimums itself,
+    so changing them in game shows at once."""
     if not p["professions"]:
         return []
-    rows, _meta = app.run_crafting(lookahead(p))
-    rows = rows[:MAX_CRAFTS]
+    rows, _meta = app.run_crafting(dict(lookahead(p), min_profit_gold=0, min_roi=0))
+    rows = sorted(rows, key=lambda r: under_minimums(r, p))[:MAX_CRAFTS]  # (a stable sort: best first in each)
     markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
     tasks = {t["id"]: t for t in planner.tasks_from({"crafting": rows}, markets, time.time())}
     planner.calibrate(list(tasks.values()), planner.calibration(quest_stats(app.db)))

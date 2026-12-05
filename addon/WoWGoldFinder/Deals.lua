@@ -87,12 +87,18 @@ local function build(page)
      function(v) ns.db.settings.dealSort = v ns.RefreshOpen() end)
   page.sort.tipTitle = "Sort the deals"
   page.search = ns.SearchBox(page, "Find:", 110, function(text) ns.db.settings.dealQuery = text ns.RefreshOpen() end)
+  -- your minimums (the same as Crafting's): a higher one hides deals here at once
+  local higher = "Higher: deals under it hide here at once."
+  page.minProfit = ns.TabSetting(page, "min_profit_gold", { tip = higher })
+  page.minRoi = ns.TabSetting(page, "min_roi", { tip = higher })
   page.toolbar = ns.Toolbar(page, 0)
   page.toolbar:Add(page.view)
   page.toolbar:Add(page.where, { newLine = true })
   page.toolbar:Add(page.show)
   page.toolbar:Add(page.sort)
   page.toolbar:Add(page.search, { right = true })
+  page.toolbar:Add(page.minProfit)
+  page.toolbar:Add(page.minRoi)
   page.detail = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
   page.detailHover = ns.HoverTip(page.detail, function()
     local t = page.detail:GetText()
@@ -130,14 +136,24 @@ local function dealSub(t, view)
   return table.concat(sub, "  -  ")
 end
 
+-- is a deal under your minimum profit or return? (the app sends the ones over the minimums it had;
+-- a higher minimum set here hides more at once)
+function ns.DealUnder(t)
+  local g, r = (ns.AppSetting("min_profit_gold") or 0) * 10000, ns.AppSetting("min_roi") or 0
+  return (t.profit or 0) < g or (t.roi ~= nil and t.roi < r)
+end
+
 local function taskRows(page, view)
   local where = ns.db.settings.dealWhere or "all"
   local house = ns.House and ns.House() or "home"
-  local list, gone, live = {}, 0, 0
+  local list, gone, live, under = {}, 0, 0, 0
   local q = (ns.db.settings.dealQuery or ""):lower()
   for _, t in ipairs(deals(view)) do
     local name = (t.name or (t.item and ns.ItemName(t.item)) or t.title or ""):lower()
-    if (ns.db.settings.unproven or t.verified) and (where == "all" or t.house == where) and (q == "" or name:find(q, 1, true)) then
+    local shown = (ns.db.settings.unproven or t.verified) and (where == "all" or t.house == where) and (q == "" or name:find(q, 1, true))
+    if shown and ns.DealUnder(t) then
+      under = under + 1
+    elseif shown then
       local now = t
       if ns.ApplyLive then now = ns.ApplyLive(t, house) end
       if now then
@@ -162,6 +178,7 @@ local function taskRows(page, view)
   local parts = {}
   parts[#parts + 1] = #list > 0 and string.format("%d deal%s, the top 5 make about |cff40ff40+%s|r", #list, #list == 1 and "" or "s", ns.Money(total))
     or "No deals here right now"
+  if under > 0 then parts[#parts + 1] = ns.Tone(#list == 0 and "caution" or "neutral", string.format("%d under your minimums", under)) end
   if live > 0 then parts[#parts + 1] = ns.Tone("pos", string.format("%d checked live", live)) end
   if gone > 0 then parts[#parts + 1] = ns.Tone("neg", string.format("%d gone (checked live)", gone)) end
   if view == "disenchant" and not (ns.Data().deals or {}).enchanter then parts[#parts + 1] = ns.Badge("warn", "needs Enchanting") end
@@ -198,6 +215,10 @@ local function taskRows(page, view)
   end
   local empty = ns.db.settings.unproven and { title = "Nothing here right now.", body = "Check back after the next auction snapshot." }
     or { title = "No proven deals here right now.", body = "Try \"Include unproven\", or check back after the next auction snapshot." }
+  if #list == 0 and under > 0 then
+    empty = { tone = "caution", title = string.format("%d deal%s under your minimums.", under, under == 1 and "" or "s"),
+              body = "Min profit and Min return are above." }
+  end
   return rows, empty
 end
 
@@ -335,6 +356,10 @@ local function refresh(page)
   page.where:SetShown(view == "flips" or view == "vendor" or view == "vendorbuy")
   page.show:SetShown(taskView)
   page.sort:SetShown(taskView)
+  page.minProfit:SetShown(taskView)
+  page.minRoi:SetShown(taskView)
+  page.minProfit:Update()
+  page.minRoi:Update()
   page.detailMore = nil
   page:Layout(ns.PageWidth(page))
   if (page.search:GetText() or "") ~= (ns.db.settings.dealQuery or "") then page.search:SetText(ns.db.settings.dealQuery or "") end
