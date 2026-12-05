@@ -850,10 +850,13 @@ def item_sources(app, p):
     """{item: [merchant (name,price), crafting (profession,skill,cost now), world drop (the lowest
     creature level), containers (id,chance per 10000;...), quest rewards (name;...), "p" when it binds
     when picked up]}: where every item comes from, worked out once a snapshot (the item index and the
-    web app's item drawer)."""
+    web app's item drawer). Crafting leaves out recipes no one can learn on WoW: Forever unless the
+    character knows them (as Crafting, crates and writs do)."""
     m = app.market(p, "home")
+    char = p.get("character") or {}
     key = ("item_sources", p["region"], p["faction"], m.ts, m.since, m.until, p["faction_cut"], app._fdb_key(),
-           app.db.scalar("SELECT COUNT(*) FROM recipes", default=0))
+           app.db.scalar("SELECT COUNT(*) FROM recipes", default=0), json.dumps(staticdata.learn_stamp(app.db), default=str),
+           tuple(sorted(char.get("known_recipes") or [])), tuple(sorted(char.get("professions") or [])))
     return app.cached(key, lambda: _item_sources(app, p, m), keep=4)
 
 
@@ -869,6 +872,7 @@ def _item_sources(app, p, m):
     profs = {pid: x.get("name") for pid, x in app.professions_by_id().items()}
     recipes = staticdata.load_recipes(app.db, [r[0] for r in app.db.rows("SELECT DISTINCT profession_id FROM recipes")])
     thresholds = staticdata.load_thresholds(app.db)
+    recipes = analysis.learnable_recipes(recipes, app.recipe_data()[1], p)
     cm = analysis.CostModel(m, items, recipes, p["faction"], cut=p["faction_cut"])
     for iid, prs in cm.producers.items():
         best = None
