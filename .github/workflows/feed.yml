@@ -6,6 +6,7 @@ name: Shared prices
 on:
   schedule:
     - cron: "9,29,49 * * * *"   # Blizzard publishes at about :04; a late hour is caught 20 minutes on
+                                # (GitHub may start scheduled runs late; each run catches up)
   workflow_dispatch:
 
 permissions:
