@@ -45,6 +45,19 @@ def _int(v, default, lo, hi):
         return default
 
 
+# rows a page of the Enemies and Market lists (the addon's pages are the same size)
+PAGE_LIMITS = {"bestiary": 80, "market": 60}
+
+
+def _page(rows, qs, kind, total=None):
+    """One page of a list: `offset` (the first row, from 0) and `limit` (rows a page) from the
+    query, with the list's `total`."""
+    limit = _int(qs.get("limit"), PAGE_LIMITS[kind], 1, 500)
+    total = len(rows) if total is None else total
+    offset = _int(qs.get("offset"), 0, 0, max(0, total - 1))
+    return {"rows": rows[offset:offset + limit], "total": total, "offset": offset, "limit": limit}
+
+
 def _sanitize(v):
     if isinstance(v, float):
         return v if math.isfinite(v) else None
@@ -377,7 +390,8 @@ class Handler(BaseHTTPRequestHandler):
                 return data({**d, "rows": [r for r in d["rows"] if r["signals"]]})
             if route == ("GET", "/api/market"):
                 out = dict(app.run_market(p, self._house(qs), tz, qs.get("chip", "all"),
-                                          qs.get("q", "")[:60], qs.get("thin") == "1"))
+                                          qs.get("q", "")[:60], qs.get("thin") == "1", limit=None))
+                out.update(_page(out["rows"], qs, "market", out.get("total")))
                 out["holidays"] = app.run_holidays()
                 return data(out)
             if route == ("GET", "/api/item"):
@@ -389,11 +403,13 @@ class Handler(BaseHTTPRequestHandler):
                 return data(app.run_farming(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None))
             if route == ("GET", "/api/bestiary"):
                 rank = qs.get("rank")
-                return data(app.run_bestiary(
+                out = dict(app.run_bestiary(
                     config.for_tab(p, "enemies"), qs.get("q", "")[:60], _int(qs.get("lo"), None, 0, 80), _int(qs.get("hi"), None, 0, 80),
                     int(rank) if rank and rank.isdigit() else None, _int(qs.get("zone"), None, 0, 100000),
                     qs.get("type", "")[:30] or None, qs.get("sort", "ease"), qs.get("then", "gold_h"),
                     _int(qs.get("level"), 0, 0, 80) or None, qs.get("drops") == "1"))
+                out.update(_page(out["rows"], qs, "bestiary", out.get("total")))
+                return data(out)
             if route == ("GET", "/api/creature"):
                 c = app.creature_detail(config.for_tab(p, "enemies"), _int(qs.get("id"), 0, 0, 10 ** 7), _int(qs.get("level"), 0, 0, 80) or None)
                 return data(c) if c else self._send(404, {"error": "unknown creature"})
