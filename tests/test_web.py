@@ -1162,6 +1162,55 @@ const other = el('f-other', 'track_other_faction', null, 'checkbox');
         self.assertIn('<span class="toolbar-group" id="trends-pattern" hidden></span>', toolbar)
         self.assertIn('<span class="toolbar-group" id="mkt-pattern" hidden></span>', html)
 
+    def test_patterns_tab_rows_show_the_picked_pattern(self):
+        """1.12.2: with a pattern picked, a Patterns tab row's tag and profit are that pattern's (as
+        the Market's since 1.12.1), and the list sorts by that profit. With All patterns, as before:
+        the first pattern's tag and the best profit of any, sorted by the best buy profit."""
+        dip = {"type": "dip", "tone": "buy", "text": "Dip", "units": 4, "cost": 4000, "target": 1500, "profit": 1800, "verified": True}
+        spike = {"type": "spike", "tone": "sell", "text": "Spike"}
+        rng = {"type": "range", "tone": "buy", "text": "Range", "units": 2, "cost": 100, "sell_near": 9000, "profit": 9000, "verified": True}
+        dip2 = dict(dip, profit=5000)
+
+        def row(key, name, sigs, rank):
+            return {"key": key, "name": name, "price": 1000, "change_24h": 0.1, "change_7d": 0.2, "change_72h": 0.1, "spark": [1, 2, 3],
+                    "qty": 10, "sold_per_day": 2, "signals": sigs, "strength": 50, "rank": rank}
+        d = {"rows": [row("2", "Copper Ore", [dip2], 5000), row("1", "Iron Ore", [spike, rng, dip], 9000)],
+             "snapshots": 50, "liquid": 2, "first_ts": None, "window_days": 7, "track_record": {},
+             "profile": {"hours": [0] * 24, "meaningful": False, "items": 0}}
+        names = KIT + FORMAT + TABLE + ("function itemCell", "function starCell", "function sparkline", "function hourProfile", "SIGNALS",
+                                        "function sigBadge", "function signalOpportunity", "function patternOptions",
+                                        "function patternPicker", "function loadTrends")
+        body = ("await loadTrends(); out.all = $('#trends-table').innerHTML;"
+                "\nstate.signalFilter = 'dip'; await loadTrends(); out.dip = $('#trends-table').innerHTML;"
+                "\nout.m = [money(9000), money(5000), money(1800)];")
+        pre = (f"const D = {json.dumps(d)};\n"
+               "const cached = async () => D;\n"
+               "const TZ = 0; const openItem = () => {};\n"
+               "const state = { house: { trends: 'home' }, signalFilter: 'all', filters: {}, sort: {}, limit: {},"
+               " page: {}, pageSig: {}, expanded: { has: () => true, add() {}, delete() {} }, dataRange: { live: true },"
+               " status: { profile: { watchlist: [], faction: 'horde' } } };")
+        out = self.js(names, body, pre=pre)
+        m9000, m5000, m1800 = out["m"]
+
+        def shown(html):
+            """[(name, its tag, its row html)] in the order the table lists them"""
+            res = []
+            for _attrs, cells in table_rows(html):
+                text = "".join(c[2] for c in cells)
+                name = re.search(r"(Iron|Copper) Ore", text).group(0)
+                res.append((name, re.search(r'class="sig sig-\w+"[^>]*>([^<]+)<', text).group(1), text))
+            return res
+        before = shown(out["all"])
+        self.assert_glance(out["all"], "patterns")
+        self.assertEqual([(n, t) for n, t, _ in before], [("Iron Ore", "Spike"), ("Copper Ore", "Dip")])  # as before
+        self.assertIn(m9000, before[0][2])                                     # the best profit of any pattern
+        picked = shown(out["dip"])
+        self.assert_glance(out["dip"], "patterns")
+        self.assertEqual([(n, t) for n, t, _ in picked], [("Copper Ore", "Dip"), ("Iron Ore", "Dip")])  # by the dip's profit
+        self.assertIn(m5000, picked[0][2])
+        self.assertIn(m1800, picked[1][2])                                     # the dip's profit,
+        self.assertNotIn(m9000, picked[1][2])                                  # not the range's
+
     def test_time_of_day_plural(self):
         """L2: "Based on 1 item that sells regularly", not "1 items"."""
         out = self.js(FORMAT + ("function hourProfile",),

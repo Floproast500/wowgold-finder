@@ -1571,14 +1571,16 @@ async function loadTrends(force) {
   }).join('') + '<dt></dt><dd class="muted small">"Worked", for a buy pattern: within a day someone actually paid 3%+ more than the price at the time, after the 5% cut. For a sell pattern: the market value fell 3%+ within a day. Patterns are logged automatically, so this fills in over the days the app runs.</dd>';
 
   const rows = d.rows.filter((r) => want === 'all' || r.signals.some((s) => s.type === want));
+  // a pattern picked: a row's tag and profit are that pattern's (as the Market's), and it sorts by them
+  const profitOf = (r) => (want === 'all' ? r.rank || 0 : Math.max(0, ...r.signals.filter((s) => s.type === want).map((s) => s.profit || 0)));
   table('trends', rows, [
     { k: 'name', label: 'Item', fmt: (r) => `${starCell(r)}${itemCell(r, house)}` },
-    { k: 'strength', label: 'Patterns', fmt: (r) => r.signals.map(sigBadge).join(''), title: 'Hover a badge for details. Sorts by pattern strength (0-100, comparable across types).' },
+    { k: 'strength', label: 'Patterns', fmt: (r) => [...r.signals].sort((a, b) => (b.type === want) - (a.type === want)).map(sigBadge).join(''), title: 'Hover a badge for details. Sorts by pattern strength (0-100, comparable across types).' },
     { k: 'price', label: 'Price', minor: true, num: true, fmt: (r) => money(r.price) },
     { k: 'change_24h', label: '24h', minor: true, num: true, fmt: (r) => pct(r.change_24h) },
     { k: 'spark', label: '3 days', minor: true, fmt: (r) => sparkline(r.spark), sortVal: (r) => r.change_72h },
     { k: 'sold_per_day', label: 'Sold / day', num: true, minor: true, fmt: (r) => perDay(r.sold_per_day) },
-    { k: 'opp', label: 'Opportunity', num: true, fmt: signalOpportunity, title: 'Expected profit of the buy patterns, for your gold', sortVal: (r) => (r.rank || 0) + r.strength / 1000 },
+    { k: 'opp', label: 'Opportunity', num: true, fmt: (r) => signalOpportunity(r, want), title: 'Expected profit of the buy patterns, for your gold', sortVal: (r) => profitOf(r) + r.strength / 1000 },
   ], {
     defaultSort: { k: 'opp', asc: false },
     expand: (r) => facts([['7 days', pct(r.change_7d)], [`vs ${d.window_days}-day median`, pct(r.vs_median)], ['RSI', num(r.rsi)], ['Listed', num(r.qty)], ['Sold per day', perDay(r.sold_per_day)]]),
