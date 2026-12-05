@@ -212,6 +212,21 @@ class Travel:
         """'fly Orgrimmar -> Gadgetzan' (the first ride of a trip), or '' when you just walk."""
         return summary(trip)
 
+    def trips_from(self, start):
+        """f(goal) -> {"min", "via", "steps"} or None, for many goals from one start (one search)."""
+        if not start:
+            return lambda goal: None
+        reach = self.reach(start)
+
+        def f(goal):
+            t = self.trip(start, goal, reach)
+            return t and {"min": round(t["s"] / 60, 1), "via": summary(t), "steps": steps_text(t)}
+        return f
+
+    def to_map(self, start, map_id, x, y):
+        """The trip from start to a map position as {"min", "via", "steps"}, or None."""
+        return self.trips_from(start)(self.point(map_id, x, y))
+
 
 def _merge(legs):
     """Chained flights are one flight; walks next to each other are one walk; tiny walks go."""
@@ -254,6 +269,23 @@ def steps_text(trip):
                        f"(about {max(1, round(leg['ride'] / 60))} min, plus up to "
                        f"{max(1, round(2 * (leg.get('wait') or 0) / 60))} min waiting)")
     return out
+
+
+def auction_houses(creatures, spawns, faction):
+    """Where the auctioneers stand (forever-db): Blackwater's (neutral) and your faction's, one
+    place per auctioneer and map -> ([(map, x, y)], [(map, x, y)])."""
+    mine = {"horde": "H", "alliance": "A"}.get(faction)
+    neutral, own = [], []
+    for c in creatures.values():
+        if not ((c.get("name") or "").startswith("Auctioneer ") or c.get("sub") == "Auctioneer"):
+            continue
+        into = neutral if c.get("fac") == "AH" else own if c.get("fac") == mine else None
+        if into is None:
+            continue
+        for mid, pts in (spawns.get(c["id"]) or {}).items():
+            if pts:
+                into.append((mid, pts[0][0], pts[0][1]))
+    return sorted(set(neutral)), sorted(set(own))
 
 
 def info(travel, here, goals):

@@ -700,6 +700,7 @@ async function loadGathering(force) {
     { k: 'skill', label: 'Skill-ups / hour', num: true, fmt: (r) => Object.entries(r.skillups_h).map(([k, v]) => `${num(v)} <span class="muted small">${esc(k)}</span>`).join('<br>') || '—', sortVal: (r) => Object.values(r.skillups_h).reduce((a, b) => a + b, 0) },
     { k: 'loop_minutes', label: 'Loop', num: true, fmt: (r) => `${r.loop_minutes} min <span class="muted small">${num(r.loop_yards)} yd</span>` },
     { k: 'proven_share', label: 'Proven prices', num: true, fmt: (r) => pct(r.proven_share, false) },
+    ...tripCols(d.routes),
   ], {
     rowId: (r) => r.map_id + r.professions.join(), defaultSort: { k: 'gold_h', asc: false },
     empty: 'No routes yet for your professions and skill.',
@@ -721,6 +722,7 @@ async function loadGathering(force) {
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'value_skin', label: 'Per skin', num: true, fmt: (r) => money(r.value_skin) },
     { k: 'mobs', label: 'Skin these', fmt: (r) => r.mobs.slice(0, 4).map((m) => `${colorDot(m.color)}${esc(m.name)} <span class="muted small">lvl ${m.level}</span>`).join('<br>'), sortVal: (r) => r.mobs.length },
+    ...tripCols(d.skinning),
   ], { rowId: (r) => r.map_id, defaultSort: { k: 'gold_h', asc: false } });
   $('#fish-card').hidden = !d.fishing.length;
   table('fishing', d.fishing, [
@@ -729,6 +731,24 @@ async function loadGathering(force) {
     { k: 'value_catch', label: 'Per catch', num: true, fmt: (r) => money(r.value_catch) },
     { k: 'catch_rate', label: 'Landed', num: true, title: 'Below the zone\'s skill some fish get away', fmt: (r) => pct(r.catch_rate, false) },
   ], { rowId: (r) => r.zone, defaultSort: { k: 'gold_h', asc: false } });
+  const pools = d.pools || [];
+  $('#pools-head').hidden = !pools.length;
+  if (pools.length) $('#fish-card').hidden = false;
+  table('pools', pools, [
+    { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? ' <span class="tag own">you are here</span>' : ''} <span class="muted small">skill ${r.skill}</span><span class="sub">${esc(r.pools.join(', '))}</span>` },
+    { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimate: pools found per hour × catches per pool × what they sell for (after the cut, capped by demand)', fmt: (r) => `<b>~${money(r.gold_h)}</b>` },
+    { k: 'pools_h', label: 'Pools / hour', num: true, fmt: (r) => `${num(r.pools_h)}<div class="sub">${num(r.catches_h)} catches</div>` },
+    { k: 'value_catch', label: 'Per catch', num: true, fmt: (r) => money(r.value_catch) },
+    { k: 'catch_rate', label: 'Landed', num: true, title: 'Below the zone\'s skill some fish get away', fmt: (r) => pct(r.catch_rate, false) },
+    { k: 'loop_minutes', label: 'Loop', num: true, fmt: (r) => `${r.loop_minutes} min <span class="muted small">${num(r.loop_yards)} yd</span>` },
+    ...tripCols(pools),
+  ], {
+    rowId: (r) => 'pool' + r.map_id, defaultSort: { k: 'gold_h', asc: false },
+    expand: (r) => `<div class="route-detail"><div>${routeSvg(r.waypoints)}</div><div>
+      <table class="reagents"><thead><tr><th>You get</th><th class="num">Per hour</th><th class="num">Each</th><th class="num">Gold / hour</th></tr></thead><tbody>
+      ${r.items.map((i) => `<tr><td>${itemCell({ key: String(i.item_id), name: i.name, quality: 'COMMON' })}${i.proven ? '' : ' <span class="tag warn">unproven</span>'}${i.demand_capped ? ' <span class="tag warn" title="More than the market buys in a few days: the extra is valued at vendor price">more than sells</span>' : ''}</td><td class="num">${num(i.units_h, 1)}</td><td class="num">${money(i.unit_value)}</td><td class="num">${money(i.value_h)}</td></tr>`).join('')}
+      </tbody></table><p class="small muted">Estimate: about ${d.assumptions.pool_catches} catches a pool, ${Math.round((d.assumptions.pool_active_share || 0) * 100)}% of the pool spots up at a time. Pool spots: forever-db.</p></div></div>`,
+  });
   const a = d.assumptions;
   $('#gathering-notes').innerHTML = `Estimates, best used to compare zones: ${Math.round(a.node_competition * 100)}% of nodes taken by other players, travelling at ${a.speed_yards_per_sec} yards/s, ${a.gather_seconds}s per node, ${a.kill_rate} kills an hour, ${a.casts_per_hour} casts an hour (change these in My Character → Advanced). Node locations and zones: forever-db community data (GPL-3.0); yields: Classic loot tables and community reports. ${colorDot('orange')}always / ${colorDot('yellow')}usually / ${colorDot('green')}sometimes gives a skill point.`;
   $('#gathering-notes').hidden = false;
@@ -867,6 +887,23 @@ function dropsText(r, n = 3) {
     return `<span class="q-${esc(x.quality || 'COMMON')}">${esc(x.name)}</span>${pct}`;
   }).join(', ');
 }
+// "Getting there" from where you are (the addon's last location), only when the app knows it
+function tripCols(rows) {
+  if (!(rows || []).some((r) => r.trip)) return [];
+  return [{
+    k: 'trip', label: 'Getting there', num: true, sortVal: (r) => (r.trip ? r.trip.min : 1e9),
+    title: 'From where you are (the addon\'s last location): walking, your flight paths, boats and zeppelins. An estimate.',
+    fmt: (r) => (r.trip ? `~${r.trip.min < 1 ? '&lt;1' : Math.round(r.trip.min)} min${r.trip.via ? `<div class="sub" title="${esc((r.trip.steps || []).join(' · '))}">${esc(r.trip.via)}</div>` : ''}` : '<span class="muted">no way known</span>'),
+  }];
+}
+// a quest's objective areas and who takes it back: "Kill 10 Defias Thug (Westfall 41, 40) · back to Pip"
+function questStopsText(r) {
+  const at = (s) => `${s.zone || '?'} ${(s.x / 10).toFixed(0)}, ${(s.y / 10).toFixed(0)}`;
+  const parts = (r.stops || []).map((s) => s.do === 'explore' ? `Find the place (${at(s)})`
+    : `${s.do[0].toUpperCase()}${s.do.slice(1)} ${s.guess && s.n > 1 ? 'about ' : ''}${s.n > 1 ? `${s.n} ` : ''}${s.what}${s.from && s.from !== s.what ? ` from ${s.from}` : ''} (${at(s)})`);
+  if (r.ender && (!r.giver || r.ender.name !== r.giver.name)) parts.push(`hand in to ${r.ender.name} (${at(r.ender)})`);
+  return parts.join(' · ');
+}
 // Gold and XP with no rows: no creature data at all, or just nothing around this level
 function farmEmpty(d) {
   if (d.has_data === false) return 'No creature data yet (forever-db downloads on the next refresh).';
@@ -879,14 +916,15 @@ async function loadFarming(force) {
   const d = await cached(`farming:${mode}:${lvl}`, (mode === 'xp' ? 'xp' : mode === 'quests' ? 'quests' : 'farming') + q, force);
   if (!$('#farm-level').value && d.level) $('#farm-level').placeholder = d.level;
   if (mode === 'quests') {
-    $('#farming-meta').innerHTML = `${xpStateText(d.xp_state)}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} · <span class="muted">Quests you can take, from forever-db: your faction's (your class's and race's once the character import or the addon has told the app), none whose earlier quests you can't have done yet; the addon also hides the ones you've done. XP at your level: full until you're 6 levels above a quest, then less.</span>`;
+    $('#farming-meta').innerHTML = `${xpStateText(d.xp_state)}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} · <span class="muted">Quests you can take, from forever-db: your faction's (your class's and race's once the character import or the addon has told the app), none whose earlier quests you can't have done yet; the addon also hides the ones you've done. XP at your level: full until you're 6 levels above a quest, then less. Time: what players took where measured, else an estimate (~) from what the quest asks for, your kill speed and the way from the giver to the objectives and back.</span>`;
     table('farming', d.rows, [
-      { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? ` <span class="tag warn">at level ${r.min_level}</span>` : ''}<div class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${(r.giver.x / 10).toFixed(0)}, ${(r.giver.y / 10).toFixed(0)})` : 'started from an object or item'}</div>` },
+      { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? ` <span class="tag warn">at level ${r.min_level}</span>` : ''}<div class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${(r.giver.x / 10).toFixed(0)}, ${(r.giver.y / 10).toFixed(0)})` : 'started from an object or item'}</div>${questStopsText(r) ? `<div class="sub">${esc(questStopsText(r))}</div>` : ''}` },
       { k: 'level', label: 'Level', num: true, fmt: (r) => `${r.level}<div class="sub">from ${r.min_level}</div>` },
       { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b>${num(r.xp)}</b>${r.xp < r.xp_full ? `<div class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</div>` : ''}` },
       { k: 'money', label: 'Money', num: true, fmt: (r) => r.money ? money(r.money) : '—' },
-      { k: 'minutes', label: 'Took players', num: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? `${r.minutes} min<div class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</div>` : '<span class="muted">not measured</span>' },
-      { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => r.xp_h ? num(r.xp_h) : '—' },
+      { k: 'minutes', label: 'Time', num: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? (r.est ? `~${r.minutes} min<div class="sub" title="${esc(questStopsText(r))}">estimate${r.travel_min >= 1 ? `, ${r.travel_min} min of it getting around` : ''}</div>` : `${r.minutes} min<div class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</div>`) : '<span class="muted">no estimate</span>' },
+      { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => r.xp_h ? `${r.est ? '~' : ''}${num(r.xp_h)}` : '—' },
+      ...tripCols(d.rows),
       { k: 'track', label: '', fmt: (r) => r.giver ? trackButton(r.giver.npc, r.giver.name) : '' },
     ], { defaultSort: { k: 'xp', asc: false }, rowId: (r) => r.id, empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
     return;
@@ -901,6 +939,7 @@ async function loadFarming(force) {
       { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => `<b>${num(r.xp_h)}</b>${r.xp_h_rested > r.xp_h ? `<div class="sub">${num(r.xp_h_rested)} with rest</div>` : ''}` },
       { k: 'to_level', label: 'To level', num: true, sortVal: (r) => d.to_level && r.xp_h ? d.to_level / r.xp_h : null, fmt: (r) => d.to_level && r.xp_h ? hoursText(d.to_level / r.xp_h) : '—' },
       { k: 'gold_h', label: 'Gold / h too', num: true, fmt: (r) => money(r.gold_h) },
+      ...tripCols(d.rows),
       { k: 'track', label: '', fmt: (r) => trackButton(r.npc_id, r.name) },
     ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
     return;
@@ -913,6 +952,7 @@ async function loadFarming(force) {
     { k: 'kills_h', label: 'Kills / h', num: true, fmt: (r) => `${num(r.kills_h)}<div class="sub">${r.limited_by}</div>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'drops', label: 'Best drops', fmt: (r) => dropsText(r) },
+    ...tripCols(d.rows),
     { k: 'track', label: '', fmt: (r) => trackButton(r.npc_id, r.name) },
   ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d) });
 }

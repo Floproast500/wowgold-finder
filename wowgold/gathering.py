@@ -107,8 +107,29 @@ def load_geo(db):
         if mid in zones:
             npc_spawns[mid][nid] += 1
     by_name = {z["name"]: mid for mid, z in zones.items()}
+    pools, pool_spawns = load_pools(db, zones)
     return {"zones": zones, "nodes": nodes, "spawns": spawns, "npcs": npcs, "skins": skins,
-            "npc_spawns": npc_spawns, "zone_by_name": by_name, "loot": node_loot(db, nodes, spawns)}
+            "npc_spawns": npc_spawns, "zone_by_name": by_name, "loot": node_loot(db, nodes, spawns),
+            "pools": pools, "pool_spawns": pool_spawns}
+
+
+def load_pools(db, zones):
+    """Fishing pools (forever-db): {pool: {name, loot: {item: chance}}}, {map: [(pool, x, y)]}."""
+    pools = {}
+    for oid, iid, ch in db.q("SELECT object_id, item_id, chance FROM pool_loot"):
+        pools.setdefault(oid, {"id": oid, "name": None, "loot": {}})["loot"][iid] = ch
+    for oid, name in db.q("SELECT id, name FROM objects WHERE id IN (SELECT object_id FROM pool_loot)"):
+        if oid in pools:
+            pools[oid]["name"] = name
+    names = {iid: name for iid, name in db.q("SELECT id, name FROM fdb_items WHERE id IN (SELECT item_id FROM pool_loot)")}
+    for p in pools.values():
+        p["names"] = {iid: names.get(iid) for iid in p["loot"]}
+    spawns = defaultdict(list)
+    for oid, mid, x, y in db.rows("SELECT object_id, map_id, x, y FROM object_spawns "
+                                  "WHERE object_id IN (SELECT object_id FROM pool_loot)"):
+        if mid in zones and oid in pools:
+            spawns[mid].append((oid, x, y))
+    return pools, dict(spawns)
 
 
 def node_loot(db, nodes, spawns):
@@ -480,9 +501,14 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
         "skinning": skinning(geo, members, best_skill.get("Skinning"), count_with.get("Skinning", 0), prices,
                              profile.get("kill_rate", 40), level),
         "fishing": fishing(geo, best_skill.get("Fishing"), prices),
+        "pools": fishing_pools(geo, best_skill.get("Fishing"), prices, competition, level, current_map, current_pos,
+                               {iid: (items.get(iid) or {}).get("name") for p in (geo.get("pools") or {}).values()
+                                for iid in p["loot"]}),
         "assumptions": {"node_competition": competition, "speed_yards_per_sec": speed,
                         "gather_seconds": a["gather_seconds"], "kill_rate": profile.get("kill_rate", 40),
-                        "casts_per_hour": a["fishing_casts_per_hour"]},
+                        "casts_per_hour": a["fishing_casts_per_hour"],
+                        "pool_catches": d["fishing"].get("pool_catches"),
+                        "pool_active_share": d["fishing"].get("pool_active_share")},
     }
 
 
@@ -576,5 +602,92 @@ def fishing(geo, skill, prices):
                          "catch_rate": round(land, 2), "value_catch": round(per_catch),
                          "gold_h": round(per_catch * casts * land),
                          "catches": [{"item_id": i, "share": s} for i, s in tier["catch"]]})
+    rows.sort(key=lambda r: -r["gold_h"])
+    return rows[:15]
+
+
+def pool_name(name):
+    """'Firefin Snapper School' -> 'Firefin Snapper'; 'Floating Wreckage' stays."""
+    for cut in (" School", " Swarm"):
+        name = (name or "").replace(cut, "")
+    return name
+
+
+def fishing_pools(geo, skill, prices, competition=0.5, level=None, current_map=None, current_pos=None, names=None):
+    """Loops through each zone's fishing pools (schools, floating wreckage): like a gathering
+    route, but each pool you find gives a few catches (pool_catches) of its own fish, at your
+    auction house's prices (demand-capped like gathering). Below the zone's fishing skill some
+    fish get away: the same catches take longer. Estimates: how many pools are up at a time
+    (pool_active_share) isn't published for Forever."""
+    if skill is None or not geo.get("pools"):
+        return []
+    d = data()
+    a, f = d["assumptions"], d["fishing"]
+    cast_s = 3600 / a["fishing_casts_per_hour"]
+    catches = f.get("pool_catches", 4)
+    share = f.get("pool_active_share", 0.25) * (1 - competition)
+    tier_of = {z: t["skill"] for t in f["tiers"] for z in t["zones"]}
+    speed = _speed(level, a)
+    names = {iid: n for p in geo["pools"].values() for iid, n in (p.get("names") or {}).items() if n} | {
+        k: v for k, v in (names or {}).items() if v}
+    rows = []
+    for mid, pts in (geo.get("pool_spawns") or {}).items():
+        zone = geo["zones"].get(mid)
+        zskill = tier_of.get((zone or {}).get("name"))
+        if not zone or zskill is None:
+            continue
+        land = min(1.0, max(0.0, (skill - zskill + 100) / 100))
+        if land <= 0.25:
+            continue
+        # what one catch from each kind of pool is worth (shares of its loot table)
+        per_catch, shares = {}, {}
+        for oid in {o for o, _x, _y in pts}:
+            loot = geo["pools"][oid]["loot"]
+            total = sum(loot.values())
+            norm = 1 / total if total > 1 else 1.0
+            shares[oid] = {iid: ch * norm for iid, ch in loot.items()}
+            per_catch[oid] = sum(s * prices.unit(iid)[0] for iid, s in shares[oid].items())
+        if not any(per_catch.values()):
+            continue
+
+        def label(k, pts=pts):
+            return pool_name(geo["pools"][pts[k][0]]["name"])
+        start = current_pos if current_map == mid else None
+        r = plan_route(zone, [(k, x, y) for k, (_o, x, y) in enumerate(pts)],
+                       lambda k, pts=pts, per_catch=per_catch: per_catch[pts[k][0]] * catches,
+                       cell=a["route_cell_permille"], max_cells=a["route_max_cells"], start=start, name_of=label)
+        if not r:
+            continue
+        covered = defaultdict(float)
+        for k, n in r["covered"].items():
+            covered[pts[k][0]] += n
+        travel_s = max(60.0, r["loop_yards"] / speed)
+        found = {oid: n * share * min(1.0, travel_s / RESPAWN_SECONDS) for oid, n in covered.items()}
+        per_loop = sum(found.values())
+        loop_s = travel_s + per_loop * catches * cast_s / land
+        loops_h = 3600 / loop_s
+        units_h = defaultdict(float)
+        for oid, n in found.items():
+            for iid, s in shares[oid].items():
+                units_h[iid] += n * loops_h * catches * s
+        items, gold_h = [], 0.0
+        for iid, u in units_h.items():
+            val, proven, capped = prices.capped(iid, u)
+            gold_h += u * val
+            items.append({"item_id": iid, "name": names.get(iid) or f"Item #{iid}", "units_h": round(u, 1),
+                          "value_h": round(u * val), "unit_value": round(val), "proven": proven, "demand_capped": capped})
+        items.sort(key=lambda x: -x["value_h"])
+        catches_h = sum(units_h.values())
+        rows.append({"map_id": mid, "zone": zone["name"], "skill": zskill, "catch_rate": round(land, 2),
+                     "gold_h": round(gold_h), "pools_h": round(per_loop * loops_h, 1), "catches_h": round(catches_h),
+                     "value_catch": round(gold_h / catches_h) if catches_h else 0,
+                     "loop_minutes": round(loop_s / 60, 1), "loop_yards": r["loop_yards"],
+                     # a loop: seconds on the way, seconds fishing (at full skill), gold (the addon redoes
+                     # the sums for your live skill)
+                     "loop_travel_s": round(travel_s), "loop_fish_s": round(per_loop * catches * cast_s),
+                     "gold_loop": round(gold_h * loop_s / 3600),
+                     "pools": sorted({pool_name(geo["pools"][o]["name"]) for o in covered}),
+                     "waypoints": r["waypoints"], "spots": r["spots"], "items": items[:8],
+                     "here": mid == current_map})
     rows.sort(key=lambda r: -r["gold_h"])
     return rows[:15]

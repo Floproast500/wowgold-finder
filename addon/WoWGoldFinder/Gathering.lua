@@ -70,6 +70,35 @@ function ns.FishingRows(skill)
   return out
 end
 
+-- loops through fishing pools for a live Fishing skill: below a zone's skill some fish get away,
+-- so the same catches take longer (a loop: t seconds on the way, f fishing at full skill, v gold)
+function ns.PoolRows(skill)
+  local g = (ns.Data() or {}).gather or {}
+  local out = {}
+  if not skill then return out end
+  for _, z in ipairs(g.pools or {}) do
+    local land = math.min(1, math.max(0, (skill - z.skill + 100) / 100))
+    if land > 0.25 then
+      local loop = (z.t or 0) + (z.f or 0) / land
+      out[#out + 1] = { zone = z.zone, map = z.map, skill = z.skill, land = land, per = z.per, names = z.names or {},
+                        gold_h = loop > 0 and (z.v or 0) * 3600 / loop or 0, pools_h = z.pools_h, pool = z }
+    end
+  end
+  table.sort(out, function(a, b) return a.gold_h > b.gold_h end)
+  return out
+end
+
+-- a fishing pool loop as a quest: walk the app's loop, fish each pool you find
+function ns.PoolQuest(z)
+  local p = z.pool or z
+  return {
+    id = "pools:" .. (p.map or 0), kind = "gather", title = "Fishing pools in " .. (p.zone or "?"),
+    map = p.map, zone = p.zone, waypoints = p.waypoints or {}, spots = p.spots, profs = { "Fishing" },
+    profit = math.floor(z.gold_h or 0), cost = 0, play = 60, verified = true,
+    steps = { { ["do"] = "gather", map = p.map, zone = p.zone, minutes = 60, items = p.items or {} } },
+  }
+end
+
 local VIEWS = {
   { value = "routes", label = "Routes", tip = "The best zones and loops for gold with the professions you have." },
   { value = "level", label = "Level up", tip = "Where each profession gets the most skill points an hour." },
@@ -265,6 +294,17 @@ local function otherViewRows(view, skills)
         sub = string.format("zone skill %d  -  about %s a catch", z.skill, ns.Money(z.per)),
         tip = { z.zone, string.format("Fishing skill %d zone: you land about %d%% of the fish at your skill.", z.skill, math.floor(z.land * 100 + 0.5)),
           string.format("About %s a catch.", ns.Money(z.per)) },
+      }
+    end
+    for _, z in ipairs(ns.PoolRows(skills.Fishing)) do
+      rows[#rows + 1] = {
+        left = "Pools: " .. z.zone, right = "|cff40ff40~" .. ns.Money(z.gold_h) .. "/h|r",
+        badge = string.format("~%.0f pools/h", z.pools_h or 0),
+        sub = table.concat(z.names, ", "),
+        tip = { "Fishing pools in " .. z.zone, string.format("A loop through %s: about %.0f pools an hour, about %s a catch.", table.concat(z.names, ", "), z.pools_h or 0, ns.Money(z.per or 0)),
+          string.format("Fishing skill %d zone: you land about %d%% at your skill.", z.skill, math.floor(z.land * 100 + 0.5)),
+          "|cffaaaaaaAn estimate (how many pools are up isn't published). Click: start the loop as a quest.|r" },
+        onClick = function() ns.Accept(ns.PoolQuest(z)) end,
       }
     end
     return rows, skills.Fishing and "No fishing zones for your skill." or "You don't have Fishing."

@@ -298,9 +298,9 @@ def extract_quest_detail(t):
             if (isinstance(o, list) and len(o) >= 3 and o[0] in ("c", "o", "i") and isinstance(o[1], int)
                     and isinstance(o[2], int) and o[2] > 0 and not (o[0] == "i" and o[1] == src)):
                 objectives.append([o[0], o[1], min(o[2], 250)])
-        if not objectives:  # no counts recorded: one of each
+        if not objectives:  # no counts recorded (0: how many isn't known)
             for kind, i in (("c", 8), ("o", 9), ("i", 10)):
-                objectives += [[kind, x, 1] for x in get(i) or () if isinstance(x, int) and not (kind == "i" and x == src)]
+                objectives += [[kind, x, 0] for x in get(i) or () if isinstance(x, int) and not (kind == "i" and x == src)]
         spots = {}
         for by_map in (get(16), get(22), qsp.get(k)):
             if isinstance(by_map, dict):
