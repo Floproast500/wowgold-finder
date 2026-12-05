@@ -402,7 +402,7 @@ local ADVANCED_SWITCHES = {
     feature("recordLoot", "Record what enemies drop", "Counts what enemies drop, for the ones the app has no loot data on."),
     feature("recordRecipes", "Read the recipes you know", "Reads them when a profession window opens, so Crafting lists only those."),
     feature("recordTrainers", "Record trainer lists", "Remembers what profession trainers teach, at what skill and cost."),
-    feature("recordVendors", "Record merchant lists", "Remembers what merchants sell and for how much."),
+    feature("recordVendors", "Record merchants and NPCs", "Remembers what merchants sell, for how much, and where the NPCs you talk to stand."),
   } },
 }
 -- every switch, for the harness and /wgf: {key, label, hover, get, set, page}

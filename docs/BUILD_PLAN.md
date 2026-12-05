@@ -573,6 +573,10 @@ on real data once your copy holds a few days of those records (`vendor_seen`, `l
   (1.12.3: the addon counts a corpse's copper; it replaces forever-db's in gold an hour from 10 kills.)
 - ☑ Creatures forever-db has few recordings for: blend your own loot counts into their drop rates.
   (1.12.3: under 50 forever-db kills, yours are pooled in; the drop's hover says how many are yours.)
+- ☑ Where an NPC stands (vendor, trainer, quest and auctioneer pins, trips, quest times): one of its own spots,
+  never a blend of two (Nixxrax Fillamug was pinned where "Shaky" Phillipe stands). Order: where you talked to it
+  (`npc_seen`, behind the merchant record switch), a spot the server's spawn table agrees with (`npc_homes`), the
+  place listed most, the busiest, the map with most spots (`wowgold/places.py`).
 - Decided (no build): classic look-alike models have no switch of their own. They are a last-resort picture inside
   the model box, which has no switch, and they record nothing.
 - Decided 6 Dec: your saved kill rate (36 an hour) was reset, so kill speed is measured from your fights.

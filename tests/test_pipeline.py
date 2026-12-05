@@ -750,6 +750,20 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(sorted(tuple(r) for r in self.app.db.q("SELECT item_id, price, limited FROM vendor_seen "
                                                                     "WHERE npc_id=2007")),
                              [(159, 25, 0), (2320, 10, 1)])
+            # where you talked to NPCs: the innkeeper (a quest giver) and the trainer are pinned there now,
+            # not at forever-db's spots (1436 550,550 and 1429 450,650)
+            self.assertEqual(summary["npcs_seen"], 2)
+            self.assertEqual([tuple(r) for r in self.app.db.q("SELECT npc_id, map_id, x, y FROM npc_seen ORDER BY npc_id")],
+                             [(2007, 1436, 610, 450), (2008, 1429, 470, 640)])
+            seen = addon.build_data(self.app, p)
+            self.assertEqual({r[1]: r for r in seen["quests"]}["The Defias Brotherhood"][10:13], [1436, 610, 450])
+            self.assertEqual(seen["gather"]["trainers"]["Mining"][0][1:5], ["Brant Ironhand", 1429, 470, 640])
+            was = self.app.db.kv_get("records_off")
+            self.app.db.kv_set("records_off", ["recordVendors"])  # the record switch off in game: forever-db's spots
+            off = addon.build_data(self.app, p)
+            self.assertEqual({r[1]: r for r in off["quests"]}["The Defias Brotherhood"][10:13], [1436, 550, 550])
+            self.assertEqual(off["gather"]["trainers"]["Mining"][0][1:5], ["Brant Ironhand", 1429, 450, 650])
+            self.app.db.kv_set("records_off", was)
             # I7: what Young Wolves dropped (forever-db has no loot for them): 2 cloth and 1 ore in 3 corpses
             self.assertEqual(sorted(tuple(r) for r in self.app.db.q("SELECT item_id, chance, src, n, kills FROM creature_drops "
                                                                     "WHERE npc_id=1000")),

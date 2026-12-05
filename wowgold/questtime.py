@@ -12,6 +12,7 @@ import math
 from collections import defaultdict
 
 from . import bestiary, farming
+from .places import Places
 
 TALK_SECONDS = 45        # picking the quest up, reading it, handing it in
 OBJECT_SECONDS = 5       # looting or using a quest object (a chest, a plant, a poster)
@@ -51,10 +52,12 @@ def load(db):
 
 
 class Estimator:
-    """Quest times for one character: level, faction (travel), measured kill speed."""
+    """Quest times for one character: level, faction (travel), measured kill speed. places: where
+    NPCs and objects stand (places.Places)."""
 
-    def __init__(self, qdata, bdata, geo, travel, level, combat=None, competition=0.5):
+    def __init__(self, qdata, bdata, geo, travel, level, combat=None, competition=0.5, places=None):
         self.q, self.b, self.zones, self.travel = qdata, bdata, (geo or {}).get("zones") or {}, travel
+        self.places = places or Places.of(bdata)
         self.level = level
         self.measured = combat if combat and (combat.get("kills") or 0) >= 10 else None
         self.ratio = (self.measured or {}).get("ratio") or 1.0
@@ -68,22 +71,21 @@ class Estimator:
         return (self.zones.get(mid) or {}).get("name") or (self.b.get("zone_names") or {}).get(mid)
 
     def place(self, ref):
-        """'c123' / 'o456' -> {name, map, x, y, zone} (the spawn with the most company), or None."""
+        """'c123' / 'o456' -> {name, map, x, y, zone} (places.Places: one of its own spots), or None."""
         kind, sid = (ref[:1], ref[1:]) if isinstance(ref, str) else (None, "")
         if not sid.isdigit():
             return None
         sid = int(sid)
         if kind == "c":
             c = self.b["creatures"].get(sid)
-            by_map, name = self.b["spawns"].get(sid) or {}, c and c["name"]
+            at, name = self.places.npc(sid), c and c["name"]
         elif kind == "o":
-            by_map, name = self.q["object_spawns"].get(sid) or {}, self.q["objects"].get(sid)
+            at, name = self.places.obj(self.q["object_spawns"].get(sid)), self.q["objects"].get(sid)
         else:
             return None
-        if not by_map or not name:
+        if not at or not name:
             return None
-        mid = max(by_map, key=lambda m: len(by_map[m]))
-        x, y = by_map[mid][0]
+        mid, x, y = at
         return {"name": name, "map": mid, "x": x, "y": y, "zone": self._zone_name(mid)}
 
     def _area(self, by_map, near, near_map):

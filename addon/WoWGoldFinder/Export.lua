@@ -1,7 +1,7 @@
 -- WoW Gold Finder: what the app reads back (WoW writes it on /reload or logout):
 -- professions and skill, level, zone and position, gold, materials in bags and bank,
--- who's in your party, names of items the app doesn't know yet, the recipes you know, and what
--- trainers teach and merchants sell.
+-- who's in your party, names of items the app doesn't know yet, the recipes you know, what
+-- trainers teach and merchants sell, and where the NPCs you talk to stand.
 local ADDON, ns = ...
 if not CreateFrame then return end
 
@@ -355,6 +355,24 @@ ns.On("MERCHANT_SHOW", function()
     ns.db.vendors[npc] = { ts = time(), i = out }
   end
 end)
+
+-- where an NPC stands: where you are when its window opens (you're within reach of it then), the
+-- zone's map and spot 0-1000. The app pins it there from then on, not at forever-db's spots. The
+-- merchant switch (recordVendors) covers it; nothing inside instances, nothing for objects.
+local function noteNpc()
+  if not ns.db or not ns.FeatureOn("recordVendors") then return end
+  local npc = ns.NpcOf(UnitGUID("npc"))
+  if not npc or (IsInInstance and ns.Plain(IsInInstance())) then return end
+  local map, _, x, y = ns.Where()
+  if not map or not x or not y or x < 0 or x > 1 or y < 0 or y > 1 then return end
+  ns.db.npcAt = ns.db.npcAt or {}
+  ns.db.npcAt[npc] = { map, math.floor(x * 1000 + 0.5), math.floor(y * 1000 + 0.5), time() }
+end
+for _, e in ipairs({ "MERCHANT_SHOW", "TRAINER_SHOW", "TAXIMAP_OPENED", "GOSSIP_SHOW", "QUEST_GREETING", "QUEST_DETAIL",
+                     "QUEST_PROGRESS", "QUEST_COMPLETE", "BANKFRAME_OPENED", "AUCTION_HOUSE_SHOW",
+                     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" }) do
+  ns.On(e, noteNpc)
+end
 
 -------------------------------------------------------------------------------
 -- Session tracker (build plan K1): this session's gold by where it came from, what your bags

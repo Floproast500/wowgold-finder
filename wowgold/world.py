@@ -11,6 +11,8 @@ import re
 import time
 from collections import defaultdict
 
+from .places import Places
+
 QUEST_BELOW = 9    # quests up to 9 levels below you still give some XP (10% at 10+ below)
 QUEST_ABOVE = 2    # quests you can pick up within 2 levels are listed as "at level N"
 QUEST_HARDER = 4   # ...and none more than 4 levels above you (level-60 holiday and war-effort quests
@@ -35,21 +37,19 @@ def quest_xp(xp, qlevel, level):
     return int(xp * mult)
 
 
-def _place(npc, data, zones):
-    """(map, x, y, zone) where an NPC stands: its zone with the most spawn points; one inside a
-    dungeon: the dungeon's entrance (zone: the dungeon's name)."""
-    best, pts = None, []
-    for mid, xy in (data["spawns"].get(npc) or {}).items():
-        if mid in zones and len(xy) > len(pts):
-            best, pts = mid, xy
-    if not best:
+def _place(npc, data, zones, places=None):
+    """(map, x, y, zone) where an NPC stands, in a zone the app knows: one of its own spots
+    (places.Places.npc: where you saw it, a spot the server agrees with, the one in a town...); one
+    inside a dungeon: the dungeon's entrance (zone: the dungeon's name)."""
+    at = (places or Places.of(data)).npc(npc, zones)
+    if not at:
         dungeon = (data["creatures"].get(npc) or {}).get("dungeon")
         at = (data.get("entrances") or {}).get(dungeon)
         if at and at[0] in zones:
             return at[0], at[1], at[2], (data.get("dungeons") or {}).get(dungeon) or zones[at[0]]
         return None
-    x, y = pts[0]
-    return best, x, y, zones[best]
+    mid, x, y = at
+    return mid, x, y, zones[mid]
 
 
 def load_quest_rewards(db):
@@ -105,26 +105,26 @@ def load_starter_sources(db):
     return out
 
 
-def starter_place(iid, sources, data, zone_names, name_of=None, objects=None, ender_of=None):
+def starter_place(iid, sources, data, zone_names, name_of=None, objects=None, ender_of=None, places=None):
     """Where a quest-starting item comes from: {item, name, npc, from, map, x, y, zone} at the source
     most likely to give it that has a place (sources: [(kind, id, chance)]), or None. A creature
     that drops it; an object that holds it (objects: f(id) -> (name, {map: [(x, y)]})); a quest that
     hands it out: whoever takes that quest back (ender_of: f(quest) -> {npc, name, map, x, y, zone})."""
     item = None
+    places = places or Places.of(data)
     for kind, sid, _ch in sorted(sources or (), key=lambda s: -(s[2] or 0)):
         at = None
         if kind == "c":
             c = data["creatures"].get(sid)
-            place = _place(sid, data, zone_names) if c else None
+            place = _place(sid, data, zone_names, places) if c else None
             if place:
                 at = {"npc": sid, "from": c["name"], "map": place[0], "x": place[1], "y": place[2], "zone": place[3]}
         elif kind == "o" and objects:
             name, spawns = objects(sid)
-            best = max(((m, pts) for m, pts in (spawns or {}).items() if m in zone_names and pts),
-                       key=lambda mp: len(mp[1]), default=None)
+            best = places.obj(spawns, zone_names)
             if name and best:
-                mid, pts = best
-                at = {"from": name, "map": mid, "x": pts[0][0], "y": pts[0][1], "zone": zone_names[mid]}
+                mid, x, y = best
+                at = {"from": name, "map": mid, "x": x, "y": y, "zone": zone_names[mid]}
         elif kind == "q" and ender_of:
             e = ender_of(sid)
             if e and e.get("map"):
@@ -280,7 +280,7 @@ def prereq_check(by_id, reqs, faction, cls=None, race=None):
     return pre
 
 
-def _npc_at(ref, data, zone_names, faction):
+def _npc_at(ref, data, zone_names, faction, places=None):
     """{npc, name, map, x, y, zone} for a quest giver or ender ("c123") friendly to you with a known
     place; {"object": id} for an object ("o45"); None otherwise."""
     kind, gid = ref[:1], ref[1:]
@@ -291,14 +291,15 @@ def _npc_at(ref, data, zone_names, faction):
     c = data["creatures"].get(int(gid))
     if c is None or not friendly(c.get("fac"), faction):
         return None
-    place = _place(int(gid), data, zone_names)
+    place = _place(int(gid), data, zone_names, places)
     if not place:
         return None
     mid, x, y, zone = place
     return {"npc": int(gid), "name": c["name"], "map": mid, "x": x, "y": y, "zone": zone}
 
 
-def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None, more=None, sort="xp", every=False):
+def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None, more=None, sort="xp", every=False,
+           places=None):
     """Quests at your level by XP (sort="gold": by money plus reward items, with the repeatable ones that
     pay money and no XP): what each gives you now,
     its money and items, who gives it and where, who you hand it in to, what it asks, and how long
@@ -306,8 +307,9 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None,
     another faction's, race's or class's (race and class when known), and those whose earlier
     quests you can't have done yet (reqs: load_quest_reqs). more: {"rewards": load_quest_rewards,
     "info": load_quest_info, "value": f(item) -> (copper, proven), "text": f(text) -> text}. every: quests
-    of every level, not just the ones around yours."""
+    of every level, not just the ones around yours. places: where NPCs stand (places.Places)."""
     reqs, more = reqs or {}, more or {}
+    places = places or Places.of(data)
     rewards, info, value_of = more.get("rewards") or {}, more.get("info") or {}, more.get("value")
     starters, start_at = more.get("starters") or {}, more.get("starter_place")
     text_of = more.get("text") or quest_text
@@ -340,7 +342,7 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None,
             if c is None or not friendly(c.get("fac"), faction):
                 continue
             usable = True
-            place = _place(int(gid), data, zone_names)
+            place = _place(int(gid), data, zone_names, places)
             if place and not giver:
                 mid, x, y, zone = place
                 giver = {"npc": int(gid), "name": c["name"], "map": mid, "x": x, "y": y, "zone": zone}
@@ -357,7 +359,7 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None,
         qi = info.get(q["id"]) or {}
         ender = None
         for ref in qi.get("enders") or ():
-            ender = _npc_at(ref, data, zone_names, faction) if isinstance(ref, str) else None
+            ender = _npc_at(ref, data, zone_names, faction, places) if isinstance(ref, str) else None
             if ender:
                 break
         rows.append({"id": q["id"], "name": q["name"], "level": q["level"], "min_level": need,
@@ -460,10 +462,11 @@ def load_trainers(db):
     return {r[0]: r[1] for r in db.q("SELECT npc_id, skill_line FROM trainers")}
 
 
-def trainers(trainer_ids, data, zone_names, faction, skill_lines, here=None, parents=None):
+def trainers(trainer_ids, data, zone_names, faction, skill_lines, here=None, parents=None, places=None):
     """{skill line: [trainer...]} for your professions: trainers friendly to you, the ones in
     your zone first, then the ones on your continent, then the rest."""
     parents = parents or {}
+    places = places or Places.of(data)
     out = defaultdict(list)
     for npc, sl in trainer_ids.items():
         if sl not in skill_lines:
@@ -471,7 +474,7 @@ def trainers(trainer_ids, data, zone_names, faction, skill_lines, here=None, par
         c = data["creatures"].get(npc)
         if c is None or not friendly(c.get("fac"), faction):
             continue
-        place = _place(npc, data, zone_names)
+        place = _place(npc, data, zone_names, places)
         if not place:
             continue
         mid, x, y, zone = place

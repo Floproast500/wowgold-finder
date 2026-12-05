@@ -40,9 +40,10 @@ CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_
 # and your auctions, the app's own update checks, the flight paths you know, your skill caps and the
 # names of players in your party or raid. A fresh install starts without them. What your addon
 # recorded at trainers, merchants and corpses (with when) is yours too: the shipped pack
-# (learned.json.gz) carries the same facts, timeless.
+# (learned.json.gz) carries the same facts, timeless. So is where you saw each NPC (npc_seen):
+# the places you've been, never shipped.
 PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan_log", "own_buys",
-                   "loot_seen", "trainer_services", "vendor_seen", "sessions", "my_auctions")
+                   "loot_seen", "trainer_services", "vendor_seen", "sessions", "my_auctions", "npc_seen")
 PERSONAL_KV = ("addon", "alert_state:%", "alerts_stamp", "alerts_error", "quest_results", "combat_stats", "xp_state",
                "xp_calibration", "bag_items", "chart_wanted", "update_check", "update_result", "flights", "prof_caps",
                "party_roster_tried", "my_auctions_ids:%", "records_off")
