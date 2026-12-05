@@ -79,8 +79,8 @@ EXCEPTIONS = {
     "quests: no reward recorded":
         "neither forever-db nor Blizzard's API lists a reward: quests that give only reputation or a follow-up",
     "quests: gives no XP (Blizzard's API agrees)":
-        "turn-ins, festivals, crafting writs, reputation and level-60 quests: the quest list ranks by XP, "
-        "so quests that give none aren't in it",
+        "turn-ins, festivals, crafting writs, reputation and level-60 quests with no money either: the quest "
+        "list ranks by XP or gold, so quests that give neither aren't in it",
     "quests: no XP in forever-db, and Blizzard's API doesn't know the quest":
         "neither source has the quest's rewards (removed or never-implemented quests)",
     "quests: for another race or class than this character":
@@ -467,7 +467,7 @@ def audit_quests(conn, zones, exports=None, faction=None):
                 break
         if not xp and not money and qid not in rewarded:
             miss.append("no reward recorded")
-        if not xp:
+        if not xp and not money:  # (money and no XP: a turn-in to repeat, listed by gold)
             a = api.get(qid)
             miss.append("gives no XP (Blizzard's API agrees)" if a and a[0] else
                         "no XP in forever-db, and Blizzard's API doesn't know the quest" if a else
@@ -508,8 +508,8 @@ def _why_not_listed(conn, faction, char, level=None):
         r = reqs.get(q["id"]) or {}
         if not world.race_ok(r.get("races"), faction, race) or not world.class_ok(r.get("classes"), cls):
             return "for another race or class than this character"
-        if not q["name"] or not q["level"] or not q["xp"]:
-            return ""  # counted already ("no name", "no level", the XP reasons): the list ranks by XP
+        if not q["name"] or not q["level"] or not (q["xp"] or q["money"]):
+            return ""  # counted already ("no name", "no level", the XP reasons): the list ranks by XP or gold
         if r and shut(r, max(60, q["min"] or 1), frozenset({q["id"]})):
             return "needs an earlier quest this character can't take"
         if r and level and shut(r, max(level, q["min"] or 1), frozenset({q["id"]})):
@@ -761,6 +761,7 @@ def collect_exports(app, p):
     web = set()
     for level in range(1, 61):
         web |= {r["id"] for r in app.run_quests(p, level)["rows"]}
+        web |= {r["id"] for r in app.run_quests(p, level, sort="gold")["rows"] if r.get("repeat")}  # money, no XP
     out["web_quests"] = web
     out["nav"] = app.db.kv_get("nav")
     char = p.get("character") or {}

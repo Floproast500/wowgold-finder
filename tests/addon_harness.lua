@@ -1809,6 +1809,15 @@ step("forever-db extras: quest gold and turn-ins, zones, mailboxes, containers, 
   fire("QUEST_ACCEPTED", 3, 3000)
   said = table.concat(printed, "\n", n + 1)
   if not said:find("hand that quest in to Stormwind Guard", 1, true) then error("quest accepted: " .. said) end
+  -- I6: a turn-in that pays money and no XP is listed by gold, not by XP
+  local supplies = {}
+  for _, q in ipairs(d.quests) do if q[1] == 3000 then for k, v in pairs(q) do supplies[k] = v end end end
+  supplies[1], supplies[2], supplies[3], supplies[4], supplies[5], supplies[6] = 3999, "Supplies to Repeat", 10, 1, 0, 90000
+  table.insert(d.quests, supplies)
+  local byGold, byXP = ns.QuestRows(10, "gold"), ns.QuestRows(10, "xp")
+  table.remove(d.quests)
+  if byGold[1].q[1] ~= 3999 then error("a money-only turn-in should top Most gold: " .. tostring(byGold[1].q[2])) end
+  for _, e in ipairs(byXP) do if e.q[1] == 3999 then error("a money-only turn-in listed by XP") end end
   ns.db.settings.farmQuestSort = "xp"
   ns.RefreshOpen()
   if not (fp.list.rows[1].right.text or ""):find("XP") then error("XP order shows XP") end
