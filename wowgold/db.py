@@ -186,6 +186,9 @@ CREATE TABLE IF NOT EXISTS holidays (id INTEGER PRIMARY KEY, name TEXT, hours TE
 CREATE TABLE IF NOT EXISTS creature_facts (npc_id INTEGER PRIMARY KEY, rank INTEGER, min_lv INTEGER, max_lv INTEGER,
     ts INTEGER);
 CREATE TABLE IF NOT EXISTS mob_spells (npc_id INTEGER, spell TEXT, n INTEGER, ts INTEGER, PRIMARY KEY (npc_id, spell));
+-- the 3D model (display ID) the addon saw on creatures you targeted or moused over, for the ones the
+-- shipped table (creature_displays.json.gz) has none for: WoW: Forever's own creatures
+CREATE TABLE IF NOT EXISTS creature_models (npc_id INTEGER PRIMARY KEY, display_id INTEGER, ts INTEGER);
 -- what a quest asks for (quest time estimates): enders and objectives ([kind c/o/i, id, count]) as
 -- JSON, objective spots {map: [[x, y]]}, the item the giver hands you (not an objective)
 CREATE TABLE IF NOT EXISTS quest_objectives (quest_id INTEGER PRIMARY KEY, enders TEXT, objectives TEXT, spots TEXT,

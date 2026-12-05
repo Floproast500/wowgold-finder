@@ -164,9 +164,27 @@ function Frame:AddDoubleLine(l, r) self.lines = self.lines or {}; self.lines[#se
 function Frame:AddLine(l) self.lines = self.lines or {}; self.lines[#self.lines + 1] = tostring(l) end
 function Frame:StartMoving() end
 function Frame:StopMovingOrSizing() end
+-- model frames: what was asked of them (modelCalls), and whether they draw: a display ID with a file
+-- in MODEL_FILES, a creature the game has cached (CACHED_CREATURES); a unit's model is UNIT_DISPLAYS[unit]
+local modelCalls = {}
+MODEL_FILES, CACHED_CREATURES, UNIT_DISPLAYS = {}, {}, {}
+function Frame:SetDisplayInfo(id) modelCalls[#modelCalls + 1] = "display:" .. tostring(id) self._file = MODEL_FILES[id] end
+function Frame:SetCreature(npc) modelCalls[#modelCalls + 1] = "creature:" .. tostring(npc) self._file = CACHED_CREATURES[npc] end
+function Frame:ClearModel() self._file, self._display = nil, nil end
+function Frame:GetModelFileID() return self._file end
+function Frame:SetUnit(u) self._display = UNIT_DISPLAYS[u] return self._display ~= nil end
+function Frame:GetDisplayInfo() return self._display or 0 end
+NO_SPINNER_TEMPLATE = false  -- a client without the game's LoadingSpinnerTemplate
 
 function CreateFrame(kind, name, parent, template)
+  if template == "LoadingSpinnerTemplate" and NO_SPINNER_TEMPLATE then
+    error('CreateFrame(): Couldn\'t find inherited node "LoadingSpinnerTemplate"', 2)
+  end
   local f = setmetatable({ kind = kind, name = name, parent = parent, template = template, shown = true }, Frame)
+  if template == "LoadingSpinnerTemplate" then  -- (the game's: 48 px, a looping turn while shown)
+    f._w, f._h = 48, 48
+    f.Anim = { Play = function(a) a.playing = true end, Stop = function(a) a.playing = false end }
+  end
   frames[#frames + 1] = f
   addKid(parent, f)
   if template == "UIPanelCloseButton" then f._w, f._h = 32, 32 end
@@ -198,6 +216,7 @@ function CombatLogGetCurrentEventInfo() fail("called CombatLogGetCurrentEventInf
 function UnitGUID(u)
   if u == "player" then return "Player-1-00000001" end
   if u == "target" then return TARGET_GUID end
+  if u == "mouseover" then return MOUSEOVER_GUID end
   return nil
 end
 function UnitIsDead(u) return u == "target" and TARGET_DEAD or false end
@@ -299,6 +318,8 @@ C_Map = {
 }
 UiMapPoint = { CreateFromCoordinates = function(m, x, y) return { m, x, y } end }
 C_SuperTrack = { SetSuperTrackedUserWaypoint = function() end }
+local askedLinks = {}
+C_TooltipInfo = { GetHyperlink = function(link) askedLinks[#askedLinks + 1] = link return {} end }
 local tickers = {}
 local later = {} -- long timers (timeouts) wait until a scenario runs them
 local function runLater()
@@ -1406,6 +1427,132 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   PLAYER_LEVEL = 34
 end)
 
+-- the encyclopedia's creatures with no display ID from the app (like WoW: Forever's own), lowest first
+local function modelless()
+  local out = {}
+  for npc in pairs(WoWGoldFinderBestiary.mobs) do if #ns.MobDisplays(npc) == 0 then out[#out + 1] = npc end end
+  table.sort(out)
+  return out
+end
+
+step("creature models: by display ID or by creature, a spinner until it draws, a note if it never does", function()
+  ns.ShowTab("bestiary")
+  local page = ns.main.pages.bestiary
+  local m = page.detailFrame.model
+  -- the app's display IDs: creature 2000 has two (test_addon_round_trip gives it them)
+  local ids = ns.MobDisplays(2000)
+  if #ids ~= 2 or ids[1] ~= 4500 or ids[2] ~= 4501 then error("display IDs not decoded: " .. table.concat(ids, ",")) end
+  local bare = modelless()
+  if #bare < 2 then error("need two creatures without a display ID to check") end
+  if m.spinner.fallback or m.spinner.template ~= "LoadingSpinnerTemplate" then error("the game's LoadingSpinnerTemplate isn't used") end
+  local function open(npc)
+    if page.detailFrame.shown ~= false then page.detailFrame.back.scripts.OnClick(page.detailFrame.back) end
+    m.scripts.OnHide(m)  -- (opened afresh, as after Back: the game hides the model with its page)
+    for k in pairs(modelCalls) do modelCalls[k] = nil end
+    for k in pairs(askedLinks) do askedLinks[k] = nil end
+    ns.ShowCreature(npc)
+  end
+  local function tick(s) m.scripts.OnUpdate(m, s) end
+  local function calls() return table.concat(modelCalls, " ") end
+  local function loading() return m.state == "loading" and m.spinner.shown ~= false and m.note.shown == false end
+  -- 1. a creature with a display ID: SetDisplayInfo (not SetCreature), the spinner until it draws
+  open(2000)
+  if calls() ~= "display:4500" then error("a creature with a display ID should load by it: " .. calls()) end
+  if not loading() then error("no spinner while the model loads") end
+  tick(0.5)
+  if not loading() then error("the spinner went before the model drew") end
+  m._file = 123456
+  m.scripts.OnModelLoaded(m)
+  if m.state ~= "shown" or m.spinner.shown ~= false or m.note.shown ~= false then error("the spinner stayed after the model drew") end
+  ns.RefreshOpen()  -- a refresh keeps it as it is
+  tick(1)
+  if calls() ~= "display:4500" or m.state ~= "shown" then error("a refresh reloaded the model: " .. calls()) end
+  -- 2. a model the game has ready: drawn at once, no spinner
+  MODEL_FILES[4500] = 123456
+  open(2000)
+  if m.state ~= "shown" or m.spinner.shown ~= false then error("a model that drew at once still shows the spinner") end
+  MODEL_FILES[4500] = nil
+  -- 3. display IDs that don't draw: the next one, then the creature itself after asking the game,
+  -- then after the wait the note (and nothing more is tried)
+  open(2000)
+  tick(1.6)
+  if calls() ~= "display:4500 display:4501" then error("the next display ID wasn't tried: " .. calls()) end
+  if #askedLinks ~= 0 then error("asked the game about a creature that has display IDs") end
+  tick(1.6)
+  if calls() ~= "display:4500 display:4501 creature:2000" then error("no SetCreature after the display IDs: " .. calls()) end
+  if askedLinks[1] ~= "unit:Creature-0-0-0-0-2000-0000000000" then error("the game wasn't asked about it: " .. tostring(askedLinks[1])) end
+  tick(1.6)
+  if not loading() then error("gave up before " .. ns.MODEL_WAIT .. " s") end
+  tick(0.3)
+  if m.state ~= "none" or m.spinner.shown ~= false or m.note.shown == false then error("no note after the wait") end
+  if plainText(m.note.text) ~= "No model for this creature." then error("the note: " .. tostring(m.note.text)) end
+  local n = #modelCalls
+  tick(2)
+  if #modelCalls ~= n then error("kept trying after giving up") end
+  m._file = 99  -- a model that turns up after all replaces the note
+  m.scripts.OnModelLoaded(m)
+  if m.state ~= "shown" or m.note.shown ~= false then error("a late model didn't replace the note") end
+  -- 4. no display ID: the game is asked about it first, then SetCreature every half second until it draws
+  open(bare[1])
+  if askedLinks[1] ~= "unit:Creature-0-0-0-0-" .. bare[1] .. "-0000000000" then error("the game wasn't asked about creature " .. bare[1]) end
+  if calls() ~= "creature:" .. bare[1] then error("no SetCreature for a creature with no display ID: " .. calls()) end
+  if not loading() then error("no spinner while the creature loads") end
+  tick(0.6)
+  tick(0.6)
+  if #modelCalls ~= 3 then error("SetCreature wasn't tried again: " .. calls()) end
+  CACHED_CREATURES[bare[1]] = 4242  -- the game knows it now
+  tick(0.6)
+  if m.state ~= "shown" or m.spinner.shown ~= false then error("the model drew but the box still waits") end
+  CACHED_CREATURES[bare[1]] = nil
+  open(bare[1])  -- ...or the note when it never draws
+  for _ = 1, 11 do tick(0.5) end
+  if m.state ~= "none" or m.note.shown == false or m.spinner.shown ~= false then error("no note for a creature that never drew") end
+  -- 5. a client without the game's spinner: a turning icon instead
+  NO_SPINNER_TEMPLATE = true
+  local m2 = ns.CreatureModel(UIParent)
+  NO_SPINNER_TEMPLATE = false
+  if not m2.spinner.fallback then error("no fallback spinner") end
+  ns.ShowCreatureModel(m2, bare[1])
+  if m2.spinner.shown == false then error("the fallback spinner isn't shown while it loads") end
+  local turned = 0
+  m2.spinner.tex.SetRotation = function(_, a) turned = a end
+  m2.spinner.scripts.OnUpdate(m2.spinner, 0.25)
+  if turned == 0 then error("the fallback spinner doesn't turn") end
+  m2:Hide()
+  -- 6. models noted in game: your target's or mouseover's, only for creatures with none, never players
+  local facts = {}
+  for k, v in pairs(ns.db.mobFacts or {}) do facts[k] = v end
+  ns.db.mobModels = nil
+  UNIT_DISPLAYS.target, UNIT_DISPLAYS.mouseover = 6100, 6101
+  TARGET_GUID = "Creature-0-1-2-3-2000-0004"
+  fire("PLAYER_TARGET_CHANGED")
+  TARGET_GUID = "Player-1-00000002"
+  fire("PLAYER_TARGET_CHANGED")
+  if ns.db.mobModels and next(ns.db.mobModels) then error("noted a model the app has, or a player's") end
+  -- a value the game hides just now (in combat, instances) isn't kept, and is tried again later
+  local SECRET, keepSecret = 9999, issecretvalue  -- (a hidden number still says "number" to type())
+  issecretvalue = function(v) return v == SECRET end
+  UNIT_DISPLAYS.mouseover = SECRET
+  MOUSEOVER_GUID = "Creature-0-1-2-3-" .. bare[2] .. "-0005"
+  fire("UPDATE_MOUSEOVER_UNIT")
+  issecretvalue = keepSecret
+  if ns.db.mobModels and ns.db.mobModels[bare[2]] then error("kept a display ID the game hides") end
+  UNIT_DISPLAYS.mouseover = 6101
+  fire("UPDATE_MOUSEOVER_UNIT")
+  if not ns.db.mobModels or ns.db.mobModels[bare[2]] ~= 6101 then error("your mouseover's model wasn't noted") end
+  ns.db.mobModels[bare[2]] = nil  -- (the switch check below uses it)
+  TARGET_GUID, MOUSEOVER_GUID = "Creature-0-1-2-3-" .. bare[1] .. "-0006", nil
+  fire("PLAYER_TARGET_CHANGED")
+  TARGET_GUID, UNIT_DISPLAYS.target, UNIT_DISPLAYS.mouseover = nil, nil, nil
+  if ns.db.mobModels[bare[1]] ~= 6100 then error("your target's model wasn't noted") end
+  if ns.MobDisplays(bare[1])[1] ~= 6100 then error("a noted model isn't used") end
+  open(bare[1])
+  if calls() ~= "display:6100" then error("a noted model should load by its display ID: " .. calls()) end
+  -- (bare[1]'s stays: the app adds it to the encyclopedia, test_addon_round_trip checks)
+  ns.db.mobFacts = facts
+  page.detailFrame.back.scripts.OnClick(page.detailFrame.back)
+end)
+
 step("price chart", function()
   local C = d.charts
   if not C or not C.items or not next(C.items) then error("no charts from the app") end
@@ -2450,6 +2597,27 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
       if bp.listView.shown ~= false then fail("the creature view should hide the list's controls") end
       checkMain(where .. " bestiary creature view")
       states = states + 1
+      -- the model box while it loads (the spinner), with no model (the note) and drawn: all in the box
+      local m = bp.detailFrame.model
+      local function modelBox(state)
+        if m.state ~= state then error("the model box isn't " .. state .. ": " .. tostring(m.state)) end
+        local mw, mh = m:GetWidth(), m:GetHeight()
+        layoutCheck(where .. " creature model (" .. state .. ")", m, mw, mh)
+        if m.spinner.shown ~= false then
+          local L, R, T, B = boxer(m, mw, mh)(m.spinner)
+          if L < 0 or R > mw or T > 0 or B < -mh then layoutFail(where, "the model's spinner is outside its box") end
+        end
+        checkMain(where .. " bestiary creature view (model " .. state .. ")")
+        states = states + 1
+      end
+      m.scripts.OnHide(m)
+      ns.ShowCreatureModel(m, bp.current)
+      modelBox("loading")
+      for _ = 1, 12 do m.scripts.OnUpdate(m, 0.5) end
+      modelBox("none")
+      m._file = 1
+      m.scripts.OnModelLoaded(m)
+      modelBox("shown")
       bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
     end
     -- the Party tab while a sync waits for step 2 (the button and the line count down)
@@ -3776,6 +3944,19 @@ step("every switch in Settings turns its feature off and on again", function()
       local recorded = ns.db.mobFacts[2000] == "0.12.12"
       ns.db.mobFacts[2000] = keep  -- leave the record as it was
       return recorded
+    end,
+    recordModels = function()
+      local npc = modelless()[1]  -- (the first one's model was noted above)
+      local facts = ns.db.mobFacts and ns.db.mobFacts[npc]
+      ns.db.mobModels = ns.db.mobModels or {}
+      ns.db.mobModels[npc] = nil
+      TARGET_GUID, UNIT_DISPLAYS.target = "Creature-0-1-2-3-" .. npc .. "-0007", 6200
+      fire("PLAYER_TARGET_CHANGED")
+      TARGET_GUID, UNIT_DISPLAYS.target = nil, nil
+      local noted = ns.db.mobModels[npc] == 6200
+      ns.db.mobModels[npc] = nil  -- leave the records as they were
+      if ns.db.mobFacts then ns.db.mobFacts[npc] = facts end
+      return noted
     end,
     recordNodes = function()
       local n = #(ns.db.mined or {})
