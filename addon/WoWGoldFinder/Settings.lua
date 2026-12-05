@@ -348,6 +348,7 @@ local INGAME_SWITCHES = {
   } },
   { "Quests and the map", {
     feature("tracker", "Quest tracker", "Your Gold Finder quests and their steps on screen.", function() ns.UpdateTracker() end),
+    feature("autoSteps", "Steps tick themselves", "Posting, crafting and selling to a vendor tick their quest steps off."),
     feature("autoAdvance", "Next stop by itself", "Arriving at a stop moves the pin on to the next one."),
     feature("pins", "Map pins", "Quests, Track and the Pin buttons put a pin on your map."),
     own("routeLine", "Line to follow", "A dotted line on your minimap and world map to the next stop.", true,

@@ -2430,6 +2430,58 @@ local function sweepTab(key, where)
   return n
 end
 
+step("quest steps tick themselves: crafting, posting, selling to a vendor (F6)", function()
+  local ITEM, MADE = 990101, 990102
+  local task = { id = "t:autosteps", kind = "craft", title = "Auto steps", profit = 100, cost = 0, play = 10, verified = true,
+    steps = { { ["do"] = "craft", item = MADE, qty = 3, recipe = "Made Thing" },
+              { ["do"] = "post", item = MADE, qty = 3, price = 500, house = "home" },
+              { ["do"] = "vendor", item = ITEM, qty = 4 } } }
+  ns.SetFeature("autoFinish", false)  -- (so it stays to look at; finishing would record a result)
+  BAGS[3] = { { itemID = ITEM, stackCount = 4 } }
+  ns.Accept(task)
+  local q = ns.db.quests[task.id]
+  -- crafting: the made items reach your bags
+  table.insert(BAGS[3], { itemID = MADE, stackCount = 2 })
+  fire("BAG_UPDATE_DELAYED")
+  if (q.auto or {})[1] ~= 2 or q.done[1] then error("2 of 3 crafted: " .. tostring((q.auto or {})[1])) end
+  local _, prog = ns.StepProgress(q, 1, ns.Count)
+  if prog ~= "2/3 crafted" then error("the craft step's progress: " .. tostring(prog)) end
+  BAGS[3][2].stackCount = 3
+  fire("BAG_UPDATE_DELAYED")
+  if not q.done[1] then error("crafting 3 should tick the craft step") end
+  -- posting: at the auction house the made items leave your bags as auctions are made
+  fire("AUCTION_HOUSE_SHOW")
+  BAGS[3][2].stackCount = 1
+  fire("AUCTION_HOUSE_AUCTION_CREATED", 1)
+  if (q.auto or {})[2] ~= 2 or q.done[2] then error("2 of 3 posted: " .. tostring((q.auto or {})[2])) end
+  table.remove(BAGS[3], 2)
+  fire("BAG_UPDATE_DELAYED")
+  if not q.done[2] then error("posting 3 should tick the post step") end
+  if not q.done[1] then error("posting the made items un-ticked the craft step") end
+  fire("AUCTION_HOUSE_CLOSED")
+  -- selling to a vendor: at a merchant the item leaves your bags and your money goes up
+  fire("MERCHANT_SHOW")
+  BAGS[3][1].stackCount = 1
+  fire("BAG_UPDATE_DELAYED")
+  if (q.auto or {})[3] then error("counted as sold before the money came") end
+  MONEY = MONEY + 300
+  fire("PLAYER_MONEY")
+  if (q.auto or {})[3] ~= 3 or q.done[3] then error("3 of 4 sold: " .. tostring((q.auto or {})[3])) end
+  fire("MERCHANT_CLOSED")
+  -- away from a merchant, items leaving your bags aren't sales
+  BAGS[3][1].stackCount = 0
+  MONEY = MONEY + 100
+  fire("PLAYER_MONEY")
+  fire("BAG_UPDATE_DELAYED")
+  if q.done[3] then error("away from a merchant it counted a sale") end
+  -- the tracker's hover says it ticks itself
+  ns.UpdateTracker()
+  ns.Finish(task.id, true)
+  BAGS[3] = nil
+  MONEY = MONEY - 400
+  ns.SetFeature("autoFinish", true)
+end)
+
 -- 200 more creatures in the encyclopedia (copies of the Defias Thug, "Pager Rat 1".."Pager Rat 200"),
 -- for the pages; fn runs with them, then the encyclopedia is as it was
 local function withManyCreatures(fn)
@@ -3849,6 +3901,21 @@ step("every switch in Settings turns its feature off and on again", function()
       local recorded = ns.db.xpCal ~= nil
       ns.db.xpCal = keep  -- leave the record as it was (the app checks it later)
       return recorded
+    end,
+    -- a craft step ticks itself when the made item reaches your bags
+    autoSteps = function()
+      local task = { id = "t:probe-auto", kind = "craft", title = "Probe", steps = { { ["do"] = "craft", item = 990103, qty = 1 } } }
+      local finish = ns.FeatureOn("autoFinish")
+      ns.SetFeature("autoFinish", false)
+      ns.Accept(task)
+      local q = ns.db.quests[task.id]
+      BAGS[3] = { { itemID = 990103, stackCount = 1 } }
+      fire("BAG_UPDATE_DELAYED")
+      local ticked = q.done[1] == true
+      BAGS[3] = nil
+      ns.Finish(task.id, true)
+      ns.SetFeature("autoFinish", finish)
+      return ticked
     end,
     -- away, with a change the app hasn't seen: one safe reload (never in combat)
     autoReload = function()

@@ -516,6 +516,7 @@ end
 -- quests: progress of one accepted task
 -------------------------------------------------------------------------------
 -- counts(itemID) -> how many you have now; q = {task, counts0 = {[item] = n}, done = {[i] = true}}
+local AUTO_WORD = { post = "posted", craft = "crafted", vendor = "sold" }
 function ns.StepProgress(q, i, counts)
   local st = q.task.steps[i]
   if q.done and q.done[i] then return 1, "done" end
@@ -536,6 +537,9 @@ function ns.StepProgress(q, i, counts)
     local mins = st.minutes or 60
     local elapsed = ((q.now or time()) - (q.accepted or time())) / 60
     return min(1, elapsed / mins), string.format("%d gathered, %d/%d min", got, min(floor(elapsed), mins), mins)
+  elseif AUTO_WORD[st["do"]] and q.auto and q.auto[i] then  -- posted, crafted or sold so far (Steps tick themselves)
+    local qty = st.qty or 1
+    return min(1, q.auto[i] / qty), string.format("%d/%d %s", min(q.auto[i], qty), qty, AUTO_WORD[st["do"]])
   elseif st["do"] == "farm" then
     local mins = st.minutes or 60
     local elapsed = ((q.now or time()) - (q.accepted or time())) / 60

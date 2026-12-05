@@ -430,8 +430,12 @@ end
 -- the tracker
 -------------------------------------------------------------------------------
 local HOUSE = { home = "your faction's auction house", blackwater = "a Blackwater auction house" }
--- steps the addon can't see happen: you tick these off yourself
+-- steps the addon can't see happen: you tick these off yourself (posting, crafting and selling to
+-- a vendor tick themselves when Steps tick themselves is on; a click still works)
 local MANUAL = { post = true, craft = true, vendor = true, disenchant = true, learn = true }
+local AUTO = { post = "Ticks itself off as you post it. Click to tick it off by hand.",
+               craft = "Ticks itself off as the made items reach your bags. Click to tick it off by hand.",
+               vendor = "Ticks itself off as you sell it to a merchant. Click to tick it off by hand." }
 
 function ns.StepText(st, task)
   local d = st["do"]
@@ -563,7 +567,10 @@ function ns.UpdateTracker()
       l:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(plain, 1, 1, 1, 1, true)
-        if MANUAL[q.task.steps[i]["do"]] then
+        local kind = q.task.steps[i]["do"]
+        if AUTO[kind] and ns.FeatureOn("autoSteps") then
+          GameTooltip:AddLine(AUTO[kind], 0.7, 0.7, 0.7, true)
+        elseif MANUAL[kind] then
           GameTooltip:AddLine("Click when you've done this (click again to undo).", 0.7, 0.7, 0.7, true)
         else
           GameTooltip:AddLine("Ticks itself off as the items reach your bags.", 0.7, 0.7, 0.7, true)
@@ -683,7 +690,82 @@ ns.On("WGF_READY", function()
     end
   end)
 end)
-ns.On("WGF_BAGS", function() ns.UpdateTracker() end)
+
+-------------------------------------------------------------------------------
+-- steps that tick themselves (Settings: Steps tick themselves): posting (at the auction house,
+-- the item leaves your bags as an auction is made), crafting (the made item reaches your bags)
+-- and selling to a vendor (at a merchant, the item leaves your bags and your money goes up).
+-- A click on the step still ticks it off by hand.
+-------------------------------------------------------------------------------
+local function eachStep(kind, fn)
+  for _, q in pairs(ns.db and ns.db.quests or {}) do
+    for i, st in ipairs(q.task.steps or {}) do
+      if st["do"] == kind and st.item and not (q.done and q.done[i]) then fn(q, i, st) end
+    end
+  end
+end
+
+local function credit(q, i, st, n)
+  if n <= 0 then return end
+  q.auto = q.auto or {}
+  q.done = q.done or {}
+  q.auto[i] = math.min(st.qty or 1, (q.auto[i] or 0) + n)
+  if q.auto[i] >= (st.qty or 1) then q.done[i] = true end
+end
+
+-- seen: item -> how many you had; what has left your bags since goes to that kind's steps in turn
+local function snapshot(kind, seen)
+  for k in pairs(seen) do seen[k] = nil end
+  eachStep(kind, function(_, _, st) seen[st.item] = ns.Count(st.item) or 0 end)
+end
+local function handOut(kind, seen)
+  local gone = {}
+  for item, was in pairs(seen) do gone[item] = math.max(0, was - (ns.Count(item) or 0)) end
+  local any = false
+  eachStep(kind, function(q, i, st)
+    local n = math.min(gone[st.item] or 0, (st.qty or 1) - ((q.auto or {})[i] or 0))
+    if n > 0 then
+      credit(q, i, st, n)
+      gone[st.item] = gone[st.item] - n
+      any = true
+    end
+  end)
+  for item in pairs(seen) do seen[item] = ns.Count(item) or 0 end
+  return any
+end
+
+local atAH, ahSeen = false, {}
+local atMerchant, merchantSeen, merchantMoney = false, {}, 0
+
+-- the quest steps your bags and money say are done
+function ns.AutoTickSteps()
+  if not ns.db or not ns.FeatureOn("autoSteps") then return false end
+  local any = false
+  if atAH and handOut("post", ahSeen) then any = true end
+  if atMerchant and GetMoney() > merchantMoney then
+    if handOut("vendor", merchantSeen) then any = true end
+    merchantMoney = GetMoney()
+  end
+  -- crafts: the made item in your bags beyond what you had when you took the quest (the most seen)
+  eachStep("craft", function(q, i, st)
+    local made = (ns.Count(st.item) or 0) - ((q.counts0 or {})[st.item] or 0)
+    local have = (q.auto or {})[i] or 0
+    if made > have then
+      credit(q, i, st, made - have)
+      any = true
+    end
+  end)
+  if any then ns.UpdateTracker() end
+  return any
+end
+
+ns.On("AUCTION_HOUSE_SHOW", function() atAH = true snapshot("post", ahSeen) end)
+ns.On("AUCTION_HOUSE_CLOSED", function() ns.AutoTickSteps() atAH = false end)
+ns.On("AUCTION_HOUSE_AUCTION_CREATED", function() ns.AutoTickSteps() end)
+ns.On("MERCHANT_SHOW", function() atMerchant = true merchantMoney = GetMoney() snapshot("vendor", merchantSeen) end)
+ns.On("MERCHANT_CLOSED", function() ns.AutoTickSteps() atMerchant = false end)
+ns.On("PLAYER_MONEY", function() ns.AutoTickSteps() end)
+ns.On("WGF_BAGS", function() if not ns.AutoTickSteps() then ns.UpdateTracker() end end)
 ns.On("WGF_READY", function()
   if WorldMapFrame and WorldMapFrame.HookScript then
     WorldMapFrame:HookScript("OnShow", function() ns.DrawRouteDots() end)
