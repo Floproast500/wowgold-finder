@@ -1,13 +1,15 @@
 -- WoW Gold Finder: a panel next to the auction house.
---   Buy   - your plan's shopping list and accepted quests (click: search for it)
---   Sell  - what in your bags is worth posting, at what price (or vendoring instead)
+--   Buy   - your plan's shopping list and accepted quests (click: details, with Buy)
+--   Sell  - what in your bags is worth posting, at what price (click: details, with Post)
 --   Deals - while you browse, listings under your plan's price limit (or well under market)
--- Buying and posting stay your own clicks on Blizzard's buttons (the game requires that).
+-- Buy and Post are buttons in a row's details: the game lets an addon buy and post only from a
+-- click on its own button, one call per click (see "Buy and Post buttons" below).
 local ADDON, ns = ...
 if not CreateFrame then return end
 
 local panel, view = nil, "buy"
 local deals = {}
+local repaintTrades  -- (below: the Buy and Post buttons say what they'd do now)
 
 local function atBlackwater()
   -- Blackwater auctioneers are neutral: the faction check below is the most reliable signal
@@ -43,7 +45,7 @@ local function buyRows()
   local house = bw and "blackwater" or "home"  -- (used for live prices too)
   if not ns.FeatureOn("ahBuy") then return { { left = "The shopping list is off (Settings -> Advanced)." } } end
   local seen = {}
-  for _, q in pairs(ns.db.quests or {}) do
+  for qid, q in pairs(ns.db.quests or {}) do
     for i, st in ipairs(q.task.steps or {}) do
       if st["do"] == "buy" and st.house == house and st.item and not (q.done and q.done[i]) then
         seen[st.item] = true
@@ -54,7 +56,8 @@ local function buyRows()
                             sub = string.format("at most %s each  -  your quest: %s bought", ns.Money(st.max), prog or "0") .. (live and ("  -  " .. live) or ""),
                             tip = ns.TipFooter({ ns.ItemName(st.item), string.format("Buy %d for %s or less each.", st.qty or 0, ns.Money(st.max)),
                                     "For your quest: " .. (q.task.title or "") }, { click = "search for it", item = true }),
-                            color = { 1, 0.82, 0 }, item = st.item, onClick = function() search(st.item) end }
+                            color = { 1, 0.82, 0 }, item = st.item, onClick = function() search(st.item) end,
+                            trade = st.max and { kind = "buy", item = st.item, qty = st.qty or 1, max = st.max, house = st.house, quest = qid, step = i } or nil }
       end
     end
   end
@@ -69,7 +72,8 @@ local function buyRows()
       rows[#rows + 1] = { icon = "buy", left = ns.ItemName(s.item), right = ns.Money(s.max),
                           sub = string.format("at most %s each  -  app plan (return on gold): buy %d", ns.Money(s.max), s.qty) .. (live and ("  -  " .. live) or ""),
                           tip = ns.TipFooter(tip, { click = "search for it", item = true }),
-                          item = s.item, onClick = function() search(s.item) end }
+                          item = s.item, onClick = function() search(s.item) end,
+                          trade = s.max and { kind = "buy", item = s.item, qty = s.qty or 1, max = s.max, house = s.house } or nil }
     end
   end
   if #rows == 0 then
@@ -123,6 +127,7 @@ local function sellRows()
                   p and (p.proven and "Price backed by real sales." or ns.Tone("caution", "Price is what sellers ask: nobody may buy at it.")) or "" },
                   { click = "search for it (and see the competition)", item = true }),
           value = value, onClick = function() search(id) end,
+          trade = better and ah and ah >= 1 and { kind = "post", item = id, qty = n, price = math.floor(ah) } or nil,
           color = better and { 0.4, 1, 0.4 } or { 0.7, 0.7, 0.7 },
         }
       end
@@ -142,9 +147,13 @@ local function dealRows()
 end
 
 local VIEW_CAPTION = {
-  buy = "Your shopping list. Click an item to search for it.",
-  sell = "What's worth selling from your bags. Click to search.",
+  buy = "Your shopping list. Click an item to buy it.",
+  sell = "What's worth selling from your bags. Click to post it.",
   deals = "Cheap listings found while you search (yours to buy).",
+}
+local CAPTION_NO_TRADE = {
+  buy = "Your shopping list. Click an item for details.",
+  sell = "What's worth selling from your bags. Click for details.",
 }
 
 function ns.AHView() return view end
@@ -169,7 +178,7 @@ function ns.UpdateAHPanel()
   end
   local rows = view == "buy" and buyRows() or view == "sell" and sellRows() or dealRows()
   panel.views:Update()
-  panel.caption:SetText(VIEW_CAPTION[view])
+  panel.caption:SetText(not ns.FeatureOn("ahTrade") and CAPTION_NO_TRADE[view] or VIEW_CAPTION[view])
   panel.list:Set(rows)
   local age = ns.DataAgeHours()
   local running, left = false, 0
@@ -215,6 +224,7 @@ local function build()
   panel.body:SetPoint("TOPLEFT", 0, -38)
   panel.body:SetPoint("BOTTOMRIGHT", 0, 0)
   panel.body.detailsInset = 10
+  panel.body.pw = 320  -- (the panel's width: a row's details lay out their buttons in it)
   panel.views = ns.Choice(panel.body, "", {
     { value = "buy", label = "Buy", tip = "Your plan's shopping list and the quests you've accepted." },
     { value = "sell", label = "Sell", tip = "Items in your bags worth selling, and at what price." },
@@ -228,18 +238,28 @@ local function build()
   panel.list:SetPoint("TOPLEFT", panel.caption, "BOTTOMLEFT", -4, -4)
   panel.list:SetPoint("BOTTOMRIGHT", -28, 22)
   panel.hint = ns.Hint(panel.body, "Click a row for details. Shift-click: search.",
-    { "Buying and posting stay your own clicks." })
+    { "A row's details have Buy (or Post): one click, one purchase or post." })
   panel.body.hint = panel.hint
   panel.hint:ClearAllPoints()
   panel.hint:SetPoint("BOTTOMLEFT", 12, 8)
   panel.hint:SetPoint("BOTTOMRIGHT", -12, 8)
 end
 
+local ahOpen = false  -- between the auction house's open and close events (Buy and Post work only then)
+
 local function onOpen()
+  ahOpen = true
   build()
   if panel then ns.CloseDetails(panel.body) end
   deals = {}
   ns.UpdateAHPanel()
+  repaintTrades()
+end
+
+local function onClose()
+  ahOpen = false
+  if panel then panel:Hide() end
+  if ns.TradesClosed then ns.TradesClosed() end
 end
 
 ns.On("AUCTION_HOUSE_SHOW", onOpen)
@@ -248,19 +268,33 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
     if C_Timer then C_Timer.After(0, onOpen) else onOpen() end
   end
 end)
-ns.On("AUCTION_HOUSE_CLOSED", function() if panel then panel:Hide() end end)
-ns.On("WGF_BAGS", function() if panel and panel:IsShown() then ns.UpdateAHPanel() end end)
+ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
+  if Enum and Enum.PlayerInteractionType and kind == Enum.PlayerInteractionType.Auctioneer then onClose() end
+end)
+ns.On("AUCTION_HOUSE_CLOSED", onClose)
+ns.On("WGF_BAGS", function()
+  if panel and panel:IsShown() then ns.UpdateAHPanel() end
+  repaintTrades()
+end)
 
--- the price you'd pay at most for an item: your plan/quest limit, else 80% of market value
-local function limitFor(id)
-  for _, q in pairs(ns.db.quests or {}) do
-    for _, st in ipairs(q.task.steps or {}) do
-      if st["do"] == "buy" and st.item == id and st.max then return st.max, "quest" end
+-- your plan's or quest's limit for an item: {max, qty, why = "quest"/"plan", quest, step}
+local function planFor(id)
+  for qid, q in pairs(ns.db.quests or {}) do
+    for i, st in ipairs(q.task.steps or {}) do
+      if st["do"] == "buy" and st.item == id and st.max then
+        return { max = st.max, qty = st.qty or 1, house = st.house, why = "quest", quest = qid, step = i }
+      end
     end
   end
   for _, s in ipairs((ns.Data() or {}).shopping or {}) do
-    if s.item == id then return s.max, "plan" end
+    if s.item == id and s.max then return { max = s.max, qty = s.qty or 1, house = s.house, why = "plan" } end
   end
+end
+
+-- the price you'd pay at most for an item: your plan/quest limit, else 80% of market value
+local function limitFor(id)
+  local pl = planFor(id)
+  if pl then return pl.max, pl.why end
   local p = ns.Price(id, atBlackwater())
   if p and (p.sale or p.mv) then return math.floor((p.sale or p.mv) * 0.8), "market" end
   return nil
@@ -268,14 +302,18 @@ end
 
 local function recordDeal(id, units, cheapest, limit, why)
   if units <= 0 or not ns.FeatureOn("ahDeals") then deals[id] = nil return end
+  -- Buy in its details: for your plan's or quest's buys (a market-value deal has no amount planned)
+  local pl = why ~= "market" and planFor(id) or nil
   deals[id] = {
+    trade = pl and { kind = "buy", item = id, qty = pl.qty, max = pl.max, house = pl.house, quest = pl.quest, step = pl.step } or nil,
     left = string.format("%s: %d under %s", ns.ItemName(id), units, ns.Money(limit)),
     right = ns.Money(cheapest),
     sub = "cheapest " .. ns.Money(cheapest) .. "  -  " .. (why == "market" and "20%+ under market value" or ("within your " .. why .. "'s limit")),
     saving = units * (limit - cheapest), color = { 0.4, 1, 0.4 },
     tip = ns.TipFooter({ ns.ItemName(id), string.format("%d listed at or under %s (cheapest %s).", units, ns.Money(limit), ns.Money(cheapest)),
             why == "market" and "That's 20%+ under market value." or ("Within your " .. why .. "'s price limit."),
-            "Buy with Blizzard's Buy button." }, { click = "search for it again", item = true }),
+            (pl and ns.FeatureOn("ahTrade")) and "Its details have a Buy button." or "Buy with Blizzard's Buy button." },
+            { click = "search for it again", item = true }),
     icon = "gold", item = id,
     onClick = function() search(id) end,
   }
@@ -313,4 +351,498 @@ ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
     end
   end
   recordDeal(id, units, cheapest or 0, limit, why)
+end)
+
+-------------------------------------------------------------------------------
+-- Buy and Post buttons (in a row's details). The game lets an addon buy and post only from a click
+-- on its own button, so every purchase and post is one call made inside one click here:
+--   commodities: Buy asks the auction house for the exact price; the button turns into
+--     "Confirm: N for <total>" and the next click buys (refused above the plan's price limit,
+--     without the gold, or when no price comes back)
+--   gear: one click buys the cheapest listing at or under the limit
+--   Post: one click posts what's in your bags at the suggested price
+-- A trade is {kind = "buy", item, qty, max, house, quest, step} or {kind = "post", item, qty, price}.
+-------------------------------------------------------------------------------
+local WAIT = 5               -- seconds the auction house has to answer
+local QUOTE = 10             -- seconds a price counts for (when the game doesn't say)
+local HOURS = { 2, 8, 24 }   -- auction lengths: the game's durations 1, 2 and 3
+local pend                   -- the buy or post the auction house hasn't answered yet
+local bound = setmetatable({}, { __mode = "k" })  -- [button] = {trade =, relayout =}
+local kindOf, keyOf, asked, tried = {}, {}, {}, {}  -- an item's kind and search key, searches asked, auctions bid on
+
+local function say(msg) ns.Print(msg) end
+local function atAH() return ahOpen and ns.AtAH and ns.AtAH() or false end
+local function ready()
+  local ah = C_AuctionHouse
+  return ah and not (ah.IsThrottledMessageSystemReady and not ah.IsThrottledMessageSystemReady())
+end
+
+-- buys of an item since a time (the app's data doesn't know about them yet; bought goods wait in the mail)
+local function boughtSince(id, house, since)
+  local n = 0
+  for _, b in ipairs(ns.db.ahBuys or {}) do
+    if b.item == id and (b.ts or 0) > since and (not house or b.house == house) then n = n + (b.qty or 0) end
+  end
+  return n
+end
+
+-- how many a Buy button still has to buy
+local function wanted(t)
+  local since = (ns.Data() or {}).generated or 0
+  if t.quest then
+    local q = ns.db.quests[t.quest]
+    local st = q and q.task.steps[t.step]
+    if not st or (q.done and q.done[t.step]) then return 0 end
+    local have = math.max(0, (ns.Count(t.item) or 0) - ((q.counts0 or {})[t.item] or 0))
+    have = math.max(have, boughtSince(t.item, t.house, math.max(since, q.accepted or 0)))
+    return math.max(0, (st.qty or 1) - have)
+  end
+  return math.max(0, (t.qty or 1) - boughtSince(t.item, t.house, since))
+end
+
+-- the cheapest units listed at or under the limit (not your own), up to n: how many, what they cost
+local function commodityOffer(t, n)
+  local units, cost = 0, 0
+  for i = 1, (C_AuctionHouse.GetNumCommoditySearchResults(t.item) or 0) do
+    if units >= n then break end
+    local r = C_AuctionHouse.GetCommoditySearchResultInfo(t.item, i)
+    if r and r.unitPrice and r.unitPrice <= t.max then
+      local take = math.min(n - units, math.max(0, (r.quantity or 0) - (r.numOwnerItems or 0)))
+      units, cost = units + take, cost + take * r.unitPrice
+    end
+  end
+  return units, cost
+end
+
+-- the cheapest buyout at or under the limit (not yours, not bid on already)
+local function itemOffer(t)
+  local key = keyOf[t.item] or (C_AuctionHouse.MakeItemKey and C_AuctionHouse.MakeItemKey(t.item))
+  if not key then return nil end
+  local best, bestEach
+  for i = 1, (C_AuctionHouse.GetNumItemSearchResults(key) or 0) do
+    local r = C_AuctionHouse.GetItemSearchResultInfo(key, i)
+    local q = r and math.max(1, r.quantity or 1)
+    local each = r and r.buyoutAmount and r.buyoutAmount / q
+    if each and r.auctionID and not tried[r.auctionID] and not r.containsOwnerItem and each <= t.max
+      and (not best or each < bestEach) then
+      best, bestEach = r, each
+    end
+  end
+  return best
+end
+
+-- ask the auction house for an item's listings (the answer repaints the buttons)
+local function lookUp(id)
+  if not (C_AuctionHouse.SendSearchQuery and C_AuctionHouse.MakeItemKey) or not ready() then return false end
+  local sorts = { { sortOrder = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0, reverseSort = false } }
+  local ok = pcall(C_AuctionHouse.SendSearchQuery, C_AuctionHouse.MakeItemKey(id), sorts, false)
+  if ok then asked[id] = GetTime() end
+  return ok
+end
+
+-- what's in your bags to post: the first stack's location, and how many in all
+local function bagStack(id)
+  if not (C_Container and ItemLocation) then return nil, 0 end
+  local loc, n = nil, 0
+  for bag = 0, 5 do
+    for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
+      local info = C_Container.GetContainerItemInfo(bag, slot)
+      if info and info.itemID == id and not info.isBound then
+        n = n + (info.stackCount or 1)
+        if not loc and not info.isLocked then loc = ItemLocation:CreateFromBagAndSlot(bag, slot) end
+      end
+    end
+  end
+  return loc, n
+end
+
+local function postKind(loc, id)
+  local ah, S = C_AuctionHouse, Enum and Enum.ItemCommodityStatus
+  if ah.GetItemCommodityStatus and S then
+    local ok, s = pcall(ah.GetItemCommodityStatus, loc)
+    if ok and s == S.Commodity then return "commodity" end
+    if ok and s == S.Item then return "item" end
+  end
+  if kindOf[id] then return kindOf[id] end
+  local stack = C_Item and C_Item.GetItemInfo and select(8, C_Item.GetItemInfo(id))
+  if type(stack) == "number" and stack > 0 then return stack > 1 and "commodity" or "item" end
+end
+
+-- the auction length: the one you post (Settings -> Advanced, sent by the app), else 24 hours
+local function duration()
+  local d = ns.Data() or {}
+  local mine = ns.db.appSettings
+  local h = (mine and mine.post_hours and (mine.ts or 0) > (d.generated or 0)) and mine.post_hours or (d.settings or {}).post_hours
+  for i, x in ipairs(HOURS) do if x == h then return i end end
+  return 3
+end
+local function lengthText(dur)
+  local game = _G["AUCTION_DURATION_" .. (({ "ONE", "TWO", "THREE" })[dur] or "")]
+  return type(game) == "string" and game or (HOURS[dur] .. " hours")
+end
+
+-- how many one Post click puts up: commodities all you have, anything else one at a time
+local function postQty(loc, n, k)
+  if k ~= "commodity" then return 1 end
+  local ok, avail = false, nil
+  if C_AuctionHouse.GetAvailablePostCount then ok, avail = pcall(C_AuctionHouse.GetAvailablePostCount, loc) end
+  return math.min(n, ok and type(avail) == "number" and avail > 0 and avail or n)
+end
+
+local function deposit(k, loc, id, dur, qty)
+  local ah, ok, v = C_AuctionHouse, false, nil
+  if k == "commodity" and ah.CalculateCommodityDeposit then ok, v = pcall(ah.CalculateCommodityDeposit, id, dur, qty)
+  elseif k == "item" and ah.CalculateItemDeposit then ok, v = pcall(ah.CalculateItemDeposit, loc, dur, qty) end
+  return ok and type(v) == "number" and v or nil
+end
+
+local function away(t)
+  return t.house == "blackwater" and "At an auction house (Blackwater)." or "At an auction house."
+end
+
+-- a Buy button now: its label, whether it can be clicked, its hover
+local function buyLook(t)
+  local name, need = ns.ItemName(t.item), wanted(t)
+  local each = string.format("%s, %s or less each.", name, ns.Money(t.max))
+  local label = "Buy " .. need .. (t.named and (" " .. name) or "")
+  if need <= 0 then return "Bought", false, { "Bought", name .. ": you have what the plan buys." } end
+  if not atAH() then return label, false, { label, each, away(t) } end
+  if t.house and t.house ~= ns.House() then
+    return label, false, { label, each, t.house == "blackwater" and "At Blackwater." or ("At the " .. ns.HouseName(t.house) .. ".") }
+  end
+  if pend and pend.kind == "buy" and pend.item == t.item then
+    if pend.state == "quote" then
+      local l = string.format("Confirm: %d for %s", pend.qty, ns.Money(pend.total))
+      return l, true, { l, string.format("%s at %s each: the auction house's price now.", name, ns.Money(pend.unit)), "Click: buy them." }
+    end
+    local l = pend.state == "start" and "Checking price..." or "Buying..."
+    return l, false, { l, each }
+  end
+  if pend then return label, false, { label, each, "Waiting for the auction house." } end
+  if asked[t.item] and GetTime() - asked[t.item] < WAIT then return "Searching...", false, { "Searching...", each } end
+  local k = kindOf[t.item]
+  if k == "commodity" then
+    local units, cost = commodityOffer(t, need)
+    if units > 0 then
+      local l = "Buy " .. units .. (t.named and (" " .. name) or "")
+      return l, true, { l, string.format("%d %s listed at or under %s each: about %s.", units, name, ns.Money(t.max), ns.Money(cost)),
+                        "Click: the exact price, to confirm." }
+    end
+  elseif k == "item" then
+    local best = itemOffer(t)
+    if best then
+      local l = string.format("Buy %d for %s", best.quantity or 1, ns.Money(best.buyoutAmount))
+      return l, true, { l, string.format("%s: the cheapest listed at or under %s each.", name, ns.Money(t.max)), "Click: buy it." }
+    end
+  end
+  if k then return label, true, { label, string.format("None listed at or under %s.", ns.Money(t.max)), "Click: search again." } end
+  return label, true, { label, each, "Click: look up the listings." }
+end
+
+-- a Post button now
+local function postLook(t)
+  local name = ns.ItemName(t.item)
+  local loc, n = bagStack(t.item)
+  local k = loc and postKind(loc, t.item)
+  local qty = loc and postQty(loc, n, k) or 0
+  local label = string.format("Post %d at %s", qty > 0 and qty or t.qty or 0, ns.Money(t.price))
+  local each = string.format("%s at %s each.", name, ns.Money(t.price))
+  if not atAH() then return label, false, { label, each, "At an auction house." } end
+  if pend and pend.kind == "post" and pend.item == t.item then
+    if pend.state == "warn" then return "Confirm post", true, { "Confirm post", each, "The auction house asks to confirm this one." } end
+    return "Posting...", false, { "Posting...", each }
+  end
+  if pend then return label, false, { label, each, "Waiting for the auction house." } end
+  if qty <= 0 then return "Post", false, { "Post", name .. ": none in your bags." } end
+  if not k then return label, false, { label, each, "The game hasn't loaded this item yet." } end
+  local dur = duration()
+  local dep = deposit(k, loc, t.item, dur, qty)
+  return label, true, { label, string.format("%d %s at %s each, for %s.", qty, name, ns.Money(t.price), lengthText(dur)),
+                        dep and ("Deposit: " .. ns.Money(dep) .. " (kept if it doesn't sell).") or "Deposit: the auction house's usual.",
+                        "Click: post it." }
+end
+
+local function showTip(b)
+  local tip = b.tradeTip
+  if not tip then return end
+  GameTooltip:SetOwner(b, "ANCHOR_BOTTOM")
+  GameTooltip:SetText(tip[1], 1, 0.82, 0, 1, true)
+  for i = 2, #tip do GameTooltip:AddLine(tip[i], 1, 1, 1, true) end
+  GameTooltip:Show()
+end
+
+local function paint(b, e)
+  if not ns.FeatureOn("ahTrade") then
+    b:Hide()
+    if e.relayout then e.relayout() end
+    return
+  end
+  local label, on, tip = (e.trade.kind == "post" and postLook or buyLook)(e.trade)
+  b.tradeTip = tip
+  local changed = b:GetText() ~= label
+  if changed then b:SetLabel(label) end
+  b:SetEnabled(on and true or false)
+  if changed and e.relayout then e.relayout() end
+  if GameTooltip.IsOwned and GameTooltip:IsOwned(b) then showTip(b) end
+end
+
+repaintTrades = function()
+  for b, e in pairs(bound) do if b:IsShown() then paint(b, e) end end
+end
+ns.RepaintTrades = repaintTrades
+
+-- not taken, refused or gone quiet: forget it (a price nobody confirmed is cancelled) and say why
+local function stop(p, msg)
+  if pend ~= p then return end
+  if p.kind == "buy" and (p.state == "start" or p.state == "quote") and C_AuctionHouse.CancelCommoditiesPurchase then
+    pcall(C_AuctionHouse.CancelCommoditiesPurchase)
+  end
+  pend = nil
+  if msg then say(msg) end
+  repaintTrades()
+end
+
+-- the answer is in: fresh listings and rows
+local function done(p, msg)
+  if pend ~= p then return end
+  pend = nil
+  if msg then say(msg) end
+  if p.kind == "buy" then lookUp(p.item) end
+  ns.UpdateAHPanel()
+  repaintTrades()
+end
+
+local function timeout(p, secs, msg)
+  local state, at = p.state, p.at
+  C_Timer.After(secs, function()
+    if pend == p and p.state == state and p.at == at and GetTime() - at >= secs - 0.05 then
+      if state == "start" or state == "quote" then stop(p, msg) else done(p, msg) end
+    end
+  end)
+end
+
+local function quoteLeft(p)
+  local left = C_AuctionHouse.GetQuoteDurationRemaining and C_AuctionHouse.GetQuoteDurationRemaining()
+  if type(left) == "number" then return left end
+  return QUOTE - (GetTime() - p.at)
+end
+
+local function confirmBuy(p)
+  if quoteLeft(p) <= 0 then return stop(p, "The price ran out: nothing bought.") end
+  if GetMoney() < p.total then
+    return stop(p, string.format("Not enough gold: %d %s cost %s. Nothing bought.", p.qty, ns.ItemName(p.item), ns.Money(p.total)))
+  end
+  if not ready() then return say("The auction house is busy: nothing bought yet.") end
+  p.state, p.at = "buying", GetTime()
+  C_AuctionHouse.ConfirmCommoditiesPurchase(p.item, p.qty)
+  timeout(p, WAIT * 2, "No answer from the auction house yet.")
+  repaintTrades()
+end
+
+local function confirmPost(p)
+  local ah = C_AuctionHouse
+  local f = (p.k == "commodity" and ah.ConfirmPostCommodity) or (p.k == "item" and ah.ConfirmPostItem) or nil
+  if not f then return done(p, "Not posted.") end
+  if not ready() then return say("The auction house is busy: nothing posted yet.") end
+  p.state, p.at = "posting", GetTime()
+  if p.k == "commodity" then f(p.loc, p.dur, p.qty, p.price) else f(p.loc, p.dur, p.qty, nil, p.price) end
+  timeout(p, WAIT * 2, nil)
+  repaintTrades()
+end
+
+local function buyClick(t)
+  local name, need = ns.ItemName(t.item), wanted(t)
+  if pend then
+    if pend.kind == "buy" and pend.item == t.item and pend.state == "quote" then confirmBuy(pend) end
+    return  -- anything else: still waiting for the auction house
+  end
+  if need <= 0 or (t.house and t.house ~= ns.House()) then return end
+  if not ready() then return say("The auction house is busy: nothing bought.") end
+  local k = kindOf[t.item]
+  if k == "commodity" then
+    local units, cost = commodityOffer(t, need)
+    if units <= 0 then lookUp(t.item) return repaintTrades() end
+    if GetMoney() < cost then
+      return say(string.format("Not enough gold: %d %s cost about %s. Nothing bought.", units, name, ns.Money(cost)))
+    end
+    pend = { kind = "buy", item = t.item, qty = units, max = t.max, state = "start", at = GetTime() }
+    C_AuctionHouse.StartCommoditiesPurchase(t.item, units)
+    timeout(pend, WAIT, "No price from the auction house: nothing bought.")
+  elseif k == "item" then
+    local best = itemOffer(t)
+    if not best then lookUp(t.item) return repaintTrades() end
+    if GetMoney() < best.buyoutAmount then
+      return say(string.format("Not enough gold: %s costs %s. Nothing bought.", name, ns.Money(best.buyoutAmount)))
+    end
+    tried[best.auctionID] = true
+    pend = { kind = "buy", item = t.item, qty = best.quantity or 1, total = best.buyoutAmount, auction = best.auctionID,
+             state = "buying", at = GetTime() }
+    C_AuctionHouse.PlaceBid(best.auctionID, best.buyoutAmount)
+    timeout(pend, WAIT * 2, "No answer from the auction house yet.")
+  else
+    lookUp(t.item)
+  end
+  repaintTrades()
+end
+
+local function postClick(t)
+  local name = ns.ItemName(t.item)
+  if pend then
+    if pend.kind == "post" and pend.item == t.item and pend.state == "warn" then confirmPost(pend) end
+    return
+  end
+  if not ready() then return say("The auction house is busy: nothing posted.") end
+  local loc, n = bagStack(t.item)
+  if not loc or n <= 0 then return say(name .. ": none in your bags.") end
+  local k = postKind(loc, t.item)
+  if not k or not t.price or t.price < 1 then return end
+  local p = { kind = "post", item = t.item, k = k, loc = loc, dur = duration(), qty = postQty(loc, n, k),
+              price = math.floor(t.price), state = "posting", at = GetTime() }
+  pend = p
+  if k == "commodity" then
+    C_AuctionHouse.PostCommodity(p.loc, p.dur, p.qty, p.price)
+  else
+    C_AuctionHouse.PostItem(p.loc, p.dur, p.qty, nil, p.price)
+  end
+  timeout(p, WAIT * 2, nil)
+  repaintTrades()
+end
+
+-- every buy and post starts here, from a click on the button
+local function click(t)
+  if not ns.FeatureOn("ahTrade") or not atAH() or not C_AuctionHouse then return end
+  if t.kind == "post" then postClick(t) else buyClick(t) end
+end
+
+-- a details button for a trade (UI.lua); no trade: the button is an ordinary one again.
+-- relayout: called when the label changes (its width does too)
+function ns.BindTrade(b, t, relayout)
+  if not t then
+    if bound[b] then
+      bound[b], b.trade, b.tradeTip = nil, nil, nil
+      b:SetEnabled(true)
+      b:SetScript("OnEnter", nil)
+      b:SetScript("OnLeave", nil)
+    end
+    return
+  end
+  bound[b] = { trade = t, relayout = relayout }
+  b.trade = t
+  if b.SetMotionScriptsWhileDisabled then b:SetMotionScriptsWhileDisabled(true) end  -- (its hover says why)
+  b:SetScript("OnClick", function() click(t) end)
+  b:SetScript("OnEnter", showTip)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  paint(b, bound[b])
+end
+
+-- a task's next buy (the Plan's and Deals' details): the first step still to buy, at this auction
+-- house's when it has one
+local function taskTrade(task)
+  local q = task.id and ns.db.quests[task.id]
+  local here = atAH() and ns.House() or nil
+  local buys, pick = 0, nil
+  for i, st in ipairs((q and q.task.steps) or task.steps or {}) do
+    if st["do"] == "buy" and st.item and st.max then
+      buys = buys + 1
+      local t = { kind = "buy", item = st.item, qty = st.qty or 1, max = st.max, house = st.house,
+                  quest = q and task.id or nil, step = q and i or nil }
+      if wanted(t) > 0 and (not pick or (here and pick.house ~= here and t.house == here)) then pick = t end
+    end
+  end
+  if pick then pick.named = buys > 1 end
+  return pick
+end
+
+-- the trade a row's details offer: its own (the panel's rows), or a task's next buy (tasks: the
+-- Plan's and Deals' details)
+function ns.TradeFor(it, tasks)
+  if not ns.FeatureOn("ahTrade") or not C_AuctionHouse then return nil end
+  if it.trade then return it.trade end
+  if tasks and type(it.share) == "table" and it.share.steps then return taskTrade(it.share) end
+end
+
+-- the auction house closed: a price nobody confirmed is cancelled
+function ns.TradesClosed()
+  if pend and pend.kind == "buy" and (pend.state == "start" or pend.state == "quote") then stop(pend, nil) end
+  pend, asked, tried = nil, {}, {}
+  repaintTrades()
+end
+
+ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(id)
+  if not id then return end
+  kindOf[id], asked[id] = "commodity", nil
+  repaintTrades()
+end)
+ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
+  local id = itemKey and itemKey.itemID
+  if not id then return end
+  kindOf[id], keyOf[id], asked[id] = "item", itemKey, nil
+  if not pend then tried = {} end
+  repaintTrades()
+end)
+ns.On("AUCTION_HOUSE_THROTTLED_SYSTEM_READY", function() repaintTrades() end)
+
+-- the price for Buy: over the limit, more than your gold or no price at all is refused and cancelled
+ns.On("COMMODITY_PRICE_UPDATED", function(unit, total)
+  local p = pend
+  if not p or p.kind ~= "buy" or (p.state ~= "start" and p.state ~= "quote") then return end
+  local name = ns.ItemName(p.item)
+  if type(unit) ~= "number" or type(total) ~= "number" then return stop(p, "No price from the auction house: nothing bought.") end
+  if unit > p.max or total > p.max * p.qty then
+    return stop(p, string.format("%s costs %s each now, over your %s: nothing bought.", name, ns.Money(unit), ns.Money(p.max)))
+  end
+  if GetMoney() < total then
+    return stop(p, string.format("Not enough gold: %d %s cost %s. Nothing bought.", p.qty, name, ns.Money(total)))
+  end
+  p.state, p.unit, p.total, p.at = "quote", unit, total, GetTime()
+  -- a price nobody confirms runs out: cancelled, nothing bought
+  local at, left = p.at, quoteLeft(p)
+  C_Timer.After(math.max(1, left), function()
+    if pend == p and p.state == "quote" and p.at == at and quoteLeft(p) <= 0 then stop(p, "The price ran out: nothing bought.") end
+  end)
+  repaintTrades()
+end)
+ns.On("COMMODITY_PRICE_UNAVAILABLE", function()
+  local p = pend
+  if p and p.kind == "buy" and (p.state == "start" or p.state == "quote") then stop(p, "No price from the auction house: nothing bought.") end
+end)
+ns.On("AUCTION_HOUSE_POST_WARNING", function()
+  if pend and pend.kind == "post" and pend.state == "posting" then
+    pend.state, pend.at = "warn", GetTime()
+    repaintTrades()
+  end
+end)
+
+-- the answers (registered after Live.lua's handlers, which save your buys for the app: Buy counts them)
+ns.On("WGF_READY", function()
+  ns.On("COMMODITY_PURCHASE_SUCCEEDED", function()
+    local p = pend
+    if p and p.kind == "buy" and p.state == "buying" and not p.auction then
+      done(p, string.format("Bought %d %s for %s.", p.qty, ns.ItemName(p.item), ns.Money(p.total)))
+    end
+  end)
+  ns.On("COMMODITY_PURCHASE_FAILED", function()
+    local p = pend
+    if p and p.kind == "buy" and p.state == "buying" and not p.auction then done(p, "The auction house said no: nothing bought.") end
+  end)
+  ns.On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(auctionID)
+    local p = pend
+    if p and p.auction and (auctionID == nil or auctionID == p.auction) then
+      done(p, string.format("Bought %s for %s.", ns.ItemName(p.item), ns.Money(p.total)))
+    end
+  end)
+  ns.On("AUCTION_HOUSE_AUCTION_CREATED", function()
+    local p = pend
+    if p and p.kind == "post" then done(p, string.format("Posted %d %s at %s each.", p.qty, ns.ItemName(p.item), ns.Money(p.price))) end
+  end)
+  ns.On("AUCTION_HOUSE_POST_ERROR", function()
+    local p = pend
+    if p and p.kind == "post" then done(p, "Not posted.") end
+  end)
+  ns.On("AUCTION_HOUSE_SHOW_ERROR", function()
+    local p = pend
+    if p and (p.state == "buying" or p.state == "posting") then
+      done(p, p.kind == "post" and "Not posted." or "The auction house said no: nothing bought.")
+    end
+  end)
 end)
