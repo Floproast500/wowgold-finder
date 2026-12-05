@@ -34,7 +34,7 @@ os.environ["WOWGOLD_API_BASE"] = BASE
 os.environ["WOWGOLD_OAUTH_URL"] = BASE + "/token"
 os.environ["WOWGOLD_WAGO_BASE"] = BASE
 
-from wowgold import analysis, auctions, config, trends  # noqa: E402
+from wowgold import analysis, auctions, config, luaparse, trends  # noqa: E402
 from wowgold.app import App  # noqa: E402
 
 # Other test modules may have imported wowgold.config first (with the real Blizzard URLs and
@@ -433,7 +433,11 @@ class Pipeline(unittest.TestCase):
             self.assertIsNone(addon.write_bestiary(self.app, bp))  # nothing changed: not written again
             bestiary_file.write_text("WoWGoldFinderBestiary = nil\n")  # replaced by something else
             self.assertTrue(addon.write_bestiary(self.app, bp))
-            self.assertEqual(bestiary_file.read_text(), ours)
+            def same(text):  # the contents, not when it was written ("made": a second later is fine)
+                d = luaparse.loads(text)["WoWGoldFinderBestiary"]
+                d.pop("made")
+                return d
+            self.assertEqual(same(bestiary_file.read_text()), same(ours))
             harness = Path(__file__).with_name("addon_harness.lua")
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
                                capture_output=True, text=True, timeout=60)
