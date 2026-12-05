@@ -263,6 +263,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(p["region"], "us")
         self.assertEqual({x["id"] for x in p["professions"]}, {186, 171})
         self.assertIn(1600, p["character"]["known_recipes"])
+        self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (9, 7))  # which quests you can take
         wait_job(self.app)
         rows, _ = self.app.run_crafting(self.app.profile("other"))
         names = {r["recipe"] for r in rows}
@@ -376,6 +377,12 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(data["crafting_meta"]["craftable"])
             # forever-db extras: quests at your level, where to train, the holiday calendar
             self.assertEqual(data["quests"][0][1], "The Defias Brotherhood")
+            # ...with who can take each one, for the addon to check your race, class and done quests
+            q = {r[1]: r for r in data["quests"]}
+            self.assertEqual((q["After the Defias"][16], q["After the Defias"][18]), ([3000], [3001]))
+            self.assertEqual((q["Call of Fire"][15], q["Night Elf Errand"][14], q["Breadcrumb to the Defias"][19]), (64, 8, 3000))
+            self.assertNotIn("Salve via Hunting", q)  # a Horde quest
+            self.assertNotIn("Second Step", q)        # after a quest you can't pick up before level 15
             self.assertEqual(data["gather"]["trainers"]["Mining"][0][1], "Brant Ironhand")
             self.assertIsInstance(data["holidays"], list)
             self.assertTrue(data["charts"]["items"])
@@ -403,6 +410,7 @@ class Pipeline(unittest.TestCase):
             self.assertIn("2770", p["own_materials"])  # Copper Ore from the bags
             self.assertEqual(len(self.app.db.kv_get("quest_results")), 3)
             self.assertEqual(self.app.db.kv_get("combat_stats")["kills"], 13)  # measured kill speed reached the app
+            self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (1, 2))  # your class and race in game
             self.assertEqual(self.app.db.scalar("SELECT object_id FROM node_seen"), 1732)  # a node you mined
             # settings and stars changed in game reach the app
             self.assertEqual((p["min_profit_gold"], p["min_roi"], p["own_value"]), (3, 0.25, "free"))
@@ -607,6 +615,35 @@ class OpportunityMath(unittest.TestCase):
         # nobody has bought it: no row
         self.assertEqual(analysis.vendor_buys(M(ladders, sold_price={k: 5000 for k in ladders}, rate=10, evidence="unproven"),
                                               items, p, vendors, 0.05), [])
+
+    def test_vendor_buys_leave_out_limited_stock(self):
+        """Vendor goods sold a few at a time (1.12 stock limits, vendor_stock.json) aren't everyday
+        stock, however many vendors carry them; vendors that limit an item others sell freely
+        don't count."""
+        from wowgold import staticdata
+
+        class M(StubMarket):
+            def min_price(self, key):
+                return self.ladders[key][0][0]
+
+            def quantity(self, key):
+                return sum(q for _p, q in self.ladders[key])
+
+        places = [{"npc": n, "name": f"Vendor {n}", "zone": "Durotar"} for n in range(1, 5)]
+        items = {i: {"name": f"Goods {i}", "item_class": "Trade Goods", "item_subclass": "Parts", "purchase_price": 10,
+                     "purchase_quantity": 1, "sell_price": 2} for i in (20, 21, 22)}
+        ladders = {str(i): [(5000, 10)] for i in items}
+        market = M(ladders, sold_price={k: 5000 for k in ladders}, rate=10)
+        stock = ({20}, {21: {1, 2}, 22: {1}})
+        rows = analysis.vendor_buys(market, items, self.profile(), {i: places for i in items}, 0.05, stock=stock)
+        self.assertEqual([r["item_id"] for r in rows], [22])  # 20: limited everywhere; 21: two everyday vendors left
+        self.assertEqual((rows[0]["vendor_count"], [v["npc"] for v in rows[0]["vendors"]]), (3, [2, 3, 4]))
+        self.assertEqual(len(analysis.vendor_buys(market, items, self.profile(), {i: places for i in items}, 0.05,
+                                                  stock=(set(), {}))), 3)
+        # the shipped list: Bronze Tube, Strange Dust and Lesser Magic Essence come a few at a time
+        limited, _some = staticdata.vendor_stock()
+        self.assertTrue({4371, 10940, 10938} <= limited)
+        self.assertNotIn(159, limited)  # Refreshing Spring Water: everyday stock
 
     def test_deposit_math(self):
         items = {5: {"sell_price": 100}}

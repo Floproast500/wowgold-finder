@@ -2,8 +2,9 @@
 (or a party) can do at their skill levels, where to do it, and a route through each zone.
 
 Data: node skill requirements, spawn points, zone sizes and skinnable creatures come from
-forever-db (see foreverdb.py); what each node yields comes from gathering.json; prices come
-from your auction house (what buyers actually pay, after the cut, capped by demand).
+forever-db (see foreverdb.py); what each node yields comes from gathering.json (the items and
+how many of each), with forever-db's 1.12 loot chances where it knows them; prices come from
+your auction house (what buyers actually pay, after the cut, capped by demand).
 
 The gold-per-hour numbers are estimates: they depend on how many nodes other players take,
 your mount and your route. Treat them as a ranking, not a promise.
@@ -23,6 +24,7 @@ DEMAND_DAYS = 3
 RESPAWN_SECONDS = 600   # a spawn point visited sooner than this is usually still empty
 PARTY_SPLIT_BONUS = 0.3  # a second gatherer of the same kind finds ~30% more nodes, not 100%
 PARTY_KILL_BONUS = 0.7   # each extra party member adds ~70% to the kill rate
+PRISTINE = (249427, 249428, 249429)  # Forever's Pristine Leather, Hide and Scale
 
 _DATA = None
 
@@ -45,8 +47,11 @@ def gatherable_item_ids():
     return ids
 
 
-def family(name):
-    """Yields [(item id, chance, avg qty)] for a node name (resolving "same_as")."""
+def family(name, loot=None):
+    """Yields [(item id, chance, avg qty)] for a node name (resolving "same_as"). loot: {item:
+    chance} forever-db knows for this kind of node (geo["loot"][name]): its chances replace the
+    estimates in gathering.json (which keeps the quantities, and the chances forever-db lacks:
+    Forever's Scarce materials)."""
     nodes = data()["nodes"]
     fam = nodes.get(name)
     seen = set()
@@ -56,7 +61,8 @@ def family(name):
     if not fam:
         return None
     scarce = data()["scarce_chance"]
-    return [(iid, scarce if chance == "scarce" else chance, qty) for iid, chance, qty in fam["yield"]]
+    loot = loot or {}
+    return [(iid, loot.get(iid) or (scarce if chance == "scarce" else chance), qty) for iid, chance, qty in fam["yield"]]
 
 
 def skill_color(profession, required, skill):
@@ -102,7 +108,24 @@ def load_geo(db):
             npc_spawns[mid][nid] += 1
     by_name = {z["name"]: mid for mid, z in zones.items()}
     return {"zones": zones, "nodes": nodes, "spawns": spawns, "npcs": npcs, "skins": skins,
-            "npc_spawns": npc_spawns, "zone_by_name": by_name}
+            "npc_spawns": npc_spawns, "zone_by_name": by_name, "loot": node_loot(db, nodes, spawns)}
+
+
+def node_loot(db, nodes, spawns):
+    """{node name: {item: chance}} from forever-db's node loot: for each kind, the node object
+    with the most spawn points that has loot data (the same kind can have several objects)."""
+    count = defaultdict(int)
+    for pts in spawns.values():
+        for oid, _x, _y in pts:
+            count[oid] += 1
+    by_obj = defaultdict(dict)
+    for oid, iid, chance in db.q("SELECT object_id, item_id, chance FROM node_loot"):
+        if oid in nodes and chance:
+            by_obj[oid][iid] = chance
+    out = {}
+    for oid in sorted(by_obj, key=lambda o: (-count.get(o, 0), o)):
+        out.setdefault(nodes[oid]["name"], by_obj[oid])
+    return out
 
 
 # ---- prices --------------------------------------------------------------------------
@@ -332,7 +355,7 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
         node = geo["nodes"].get(oid)
         if not node or node["profession"] not in best_skill or node["skill"] > best_skill[node["profession"]]:
             return 0.0
-        fam = family(node["name"])
+        fam = family(node["name"], (geo.get("loot") or {}).get(node["name"]))
         if not fam:
             return 0.0
         return sum(chance * qty * prices.unit(iid)[0] for iid, chance, qty in fam)
@@ -404,7 +427,7 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
         skillups = defaultdict(float)
         for oid, f in found.items():
             node = geo["nodes"][oid]
-            for iid, chance, qty in family(node["name"]) or ():
+            for iid, chance, qty in family(node["name"], (geo.get("loot") or {}).get(node["name"])) or ():
                 units_h[iid] += f * loops_h * chance * qty
             color = skill_color(node["profession"], node["skill"], best_skill.get(node["profession"], 0))
             skillups[node["profession"]] += f * loops_h * SKILLUP_CHANCE.get(color, 0)
@@ -492,7 +515,7 @@ def unlocks(geo, best_skill, prices):
             if shown >= 3:
                 break
             shown += 1
-            value = sum(c * q * prices.unit(i)[0] for i, c, q in family(name))
+            value = sum(c * q * prices.unit(i)[0] for i, c, q in family(name, (geo.get("loot") or {}).get(name)))
             best = max(zones, key=zones.get)
             out.append({"profession": prof, "node": name, "skill": f["skill"], "points_away": f["skill"] - skill,
                         "value_node": round(value),
@@ -517,8 +540,12 @@ def skinning(geo, members, skill, skinners, prices, kill_rate, level):
             req = skinning_required(lv)
             if req is None or req > skill or (level and lv and lv > level + 3):
                 continue
-            per_skin = sum(ch * prices.unit(iid)[0] for iid, ch in geo["skins"].get(nid, ()))
-            per_skin += sum(ch * q * prices.unit(iid)[0] for iid, ch, q in pristine)
+            skins = geo["skins"].get(nid, ())
+            per_skin = sum(ch * prices.unit(iid)[0] for iid, ch in skins)
+            # Forever's Pristine materials: forever-db's measured rate for this creature if it has
+            # one (already counted above), else the flat estimate from gathering.json
+            if not any(iid in PRISTINE for iid, _ch in skins):
+                per_skin += sum(ch * q * prices.unit(iid)[0] for iid, ch, q in pristine)
             mobs.append({"name": npc["name"], "level": lv, "spawns": n, "value_skin": round(per_skin),
                          "color": skill_color("Skinning", req, skill), "npc_id": nid, "required": req})
             total += n

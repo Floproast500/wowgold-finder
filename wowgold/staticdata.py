@@ -133,6 +133,23 @@ def vendor_item_ids():
         return set()
 
 
+_STOCK = None
+
+
+def vendor_stock():
+    """(items every vendor sells in limited stock, {item: {vendors that limit it}}) from
+    vendor_stock.json (cMaNGOS stock limits, built by tools/build_vendor_stock.py)."""
+    global _STOCK
+    if _STOCK is None:
+        try:
+            d = json.loads(config.VENDOR_STOCK_PATH.read_text())
+            _STOCK = ({int(i) for i in d.get("items") or ()},
+                      {int(k): {int(n) for n in v} for k, v in (d.get("vendors") or {}).items()})
+        except (OSError, ValueError, TypeError, AttributeError):
+            _STOCK = (set(), {})
+    return _STOCK
+
+
 # ---- professions & recipes --------------------------------------------------------
 
 def sync_professions(client, db):

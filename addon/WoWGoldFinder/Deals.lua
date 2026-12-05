@@ -278,7 +278,7 @@ local function vendorBuyRows(page)
   local d = ns.Data().deals or {}
   local where = ns.db.settings.dealWhere or "all"
   local q = (ns.db.settings.dealQuery or ""):lower()
-  page.detail:SetText("Everyday goods (3+ vendors stock them; no herbs or recipes) that buyers pay more for. About two days of demand each.")
+  page.detail:SetText("Everyday goods (3+ vendors stock them without a limit; no herbs, recipes or goods sold a few at a time) that buyers pay more for. About two days of demand each.")
   local rows = {}
   for _, r in ipairs(d.vendor_buy or {}) do
     local name = r.name or ns.ItemName(r.item)

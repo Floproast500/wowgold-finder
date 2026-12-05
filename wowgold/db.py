@@ -99,6 +99,8 @@ CREATE TABLE IF NOT EXISTS gather_nodes (
     object_id INTEGER PRIMARY KEY, name TEXT, profession TEXT, skill INTEGER);
 CREATE TABLE IF NOT EXISTS gather_spawns (object_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);
 CREATE INDEX IF NOT EXISTS gather_spawns_map ON gather_spawns(map_id);
+-- what a gathering node gives (1.12 loot tables): chance per node, known rates only
+CREATE TABLE IF NOT EXISTS node_loot (object_id INTEGER, item_id INTEGER, chance REAL);
 CREATE TABLE IF NOT EXISTS zones (
     map_id INTEGER PRIMARY KEY, name TEXT, parent INTEGER, type INTEGER, width_yd REAL, height_yd REAL);
 CREATE TABLE IF NOT EXISTS skin_sources (item_id INTEGER, npc_id INTEGER, chance REAL);
@@ -130,6 +132,11 @@ CREATE INDEX IF NOT EXISTS creature_drops_npc ON creature_drops(npc_id);
 CREATE TABLE IF NOT EXISTS world_drops (item_id INTEGER PRIMARY KEY, min_level INTEGER);
 CREATE TABLE IF NOT EXISTS quests (id INTEGER PRIMARY KEY, name TEXT, level INTEGER, min_level INTEGER, xp INTEGER,
     money INTEGER, seconds REAL, runs INTEGER, givers TEXT);
+-- who can take a quest (QuestieDB via forever-db; only quests with a limit): race and class
+-- masks, prerequisites (any one of pre_single, all of pre_group, JSON lists), quests that shut
+-- it out (exclusive) and the quest it's a breadcrumb for
+CREATE TABLE IF NOT EXISTS quest_reqs (quest_id INTEGER PRIMARY KEY, races INTEGER, classes INTEGER,
+    pre_single TEXT, pre_group TEXT, exclusive TEXT, breadcrumb_for INTEGER);
 CREATE TABLE IF NOT EXISTS vendor_items (item_id INTEGER, npc_id INTEGER);
 CREATE INDEX IF NOT EXISTS vendor_items_item ON vendor_items(item_id);
 CREATE TABLE IF NOT EXISTS taxi_nodes (id INTEGER PRIMARY KEY, name TEXT, cont INTEGER, x REAL, y REAL,

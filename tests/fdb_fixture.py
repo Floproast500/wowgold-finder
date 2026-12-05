@@ -14,6 +14,10 @@ DATA = {
         "2318": ["Light Leather", 1, None, 10, 7, 6, 0, 1, None],
         "900001": ["Felbloom Sprig", 2, 10, 20, 7, 9, 0, 1, None],
         "900002": [None, None, None, None, 4, 4, 1, 1, None],
+        "900004": ["Golem Plating Belt", 2, 8, 12, 4, 3, 6, 1, None],   # the golem's own green
+        "900005": ["Red Burlap Bandana", 1, None, 10, 12, 0, 0, 1, None],  # a quest item (class 12)
+        "2835": ["Rough Stone", 1, None, 10, 7, 7, 0, 1, None],
+        "249427": ["Pristine Leather", None, None, None, 7, 6, 0, 1, None],
     },
     # the same key names appear nested elsewhere in the real file: must not be picked up
     "meta": {"build": "2026-12-01", "counts": {"spz": 3, "item": 2, "oskill": 1}},
@@ -26,18 +30,41 @@ DATA = {
             "2008": ["Brant Ironhand", "Mining Trainer", 30, 30, 0], "2009": ["Gorak", "Mining Trainer", 30, 30, 0]},
     # recorded kills (WoW Forever loot counts): {item: [times dropped, kills]}, money per kill
     "seen": {"c2000": {"2589": [12, 20], "900003": [1, 20], "5000": [1, 20]},
-             "c2001": {"2589": [2, 30], "2770": [9, 30]},
+             "c2001": {"2589": [2, 30], "2770": [9, 30], "900004": [3, 30]},
              "c2002": {"2589": [5, 10]}, "c2003": {"2589": [10, 10]}, "c2004": {"2589": [3, 3]},
              "c2005": {}},
     "gold": {"2000": [40, 10, 80, 20]},
+    # 1.12 drop rates (chance x 10000): quest items come with no quest condition
+    "drop": {"900005": [[2000, 8000]], "2589": [[2000, 6000]]},
+    # world drops (items in loot tables many creatures share): {item: lowest creature level}
+    "world": {"900003": 8},
     "nfac": {"2002": "A", "2001": "AH", "2006": "H", "2007": "AH", "2008": "A", "2009": "H"},
     # quests: [name, level, min level]; rewards [money, xp]; measured [seconds, runs]; givers
     "quest": {"3000": ["The Defias Brotherhood", 12, 9], "3001": ["Wolves Across the Border", 6, 4],
               "3002": ["For the Horde", 10, 8], "3003": ["Much Later", 30, 25], "3004": ["The Coastal Menace", 11, 10],
-              "3005": ["Wild Fires", 60, 1]},
-    "qrw": {"3000": [600, 1200], "3001": [50, 400], "3002": [100, 900], "3003": [5000, 3000], "3004": [0, 1000], "3005": [0, 33000]},
+              "3005": ["Wild Fires", 60, 1],
+              # who can take them (qx below): a neutral innkeeper gives them all
+              "3006": ["Salve via Hunting", 10, 8], "3007": ["Call of Fire", 10, 8], "3008": ["Night Elf Errand", 10, 8],
+              "3009": ["Second Step", 10, 8], "3010": ["Far Away First Step", 18, 15], "3011": ["After the Defias", 10, 8],
+              "3012": ["Never Implemented", 10, 8], "3013": ["After the Unimplemented", 10, 8],
+              "3014": ["Breadcrumb to the Defias", 10, 8]},
+    "qrw": {"3000": [600, 1200], "3001": [50, 400], "3002": [100, 900], "3003": [5000, 3000], "3004": [0, 1000], "3005": [0, 33000],
+            "3006": [0, 700], "3007": [0, 690], "3008": [0, 680], "3009": [0, 670], "3010": [0, 1500], "3011": [0, 660],
+            "3012": [0, 650], "3013": [0, 640], "3014": [0, 630]},
     "qwk": {"3000": [900, 4]},
-    "qg": {"3000": ["c2007"], "3001": ["c2002"], "3002": ["c2006"], "3003": ["c2007"], "3004": ["o1618"], "3005": ["c2007"]},
+    "qg": {"3000": ["c2007"], "3001": ["c2002"], "3002": ["c2006"], "3003": ["c2007"], "3004": ["o1618"], "3005": ["c2007"],
+           "3006": ["c2007"], "3007": ["c2007"], "3008": ["c2007"], "3009": ["c2007"], "3010": ["c2007"], "3011": ["c2007"],
+           "3012": ["c2007"], "3013": ["c2007"], "3014": ["c2007"]},
+    # QuestieDB details: [races, classes, any-of earlier quests, all-of, shut out by, breadcrumb for, ...]
+    "qx": {"3000": [0, None], "3001": [4294967373, None],
+           "3006": [8589934770, None],          # Horde races + Forever's Horde bit
+           "3007": [0, 64],                     # Shamans only
+           "3008": [8, None],                   # Night Elves only
+           "3009": [0, None, [3010]],           # after a quest you can't pick up before level 15
+           "3011": [0, None, [3000], None, [3001]],  # after the Defias; not once you've done 3001
+           "3013": [0, None, [3012]],           # after a quest Forever never had
+           "3014": [0, None, None, None, None, 3000]},
+    "nyi": {"q3012": 1, "i12584": 1},
     # spf: forever-db's travel and service tables (only the trainers are read)
     "spf": {"Zones": {}, "ZoneCells": {}, "ProfessionTrainers": {"2008": 186, "2009": 186}},
     # the game's holiday calendar: [name, ..., [hours], [packed start times]] (year 31 = every year)
@@ -49,7 +76,10 @@ DATA = {
             "1618": ["Peacebloom"], "35253": ["Mining Node Point Check"]},
     "oskill": {"1731": ["Mining", 1], "1732": ["Mining", 65], "1733": ["Mining", 75], "1735": ["Mining", 125],
                "1618": ["Herbalism", 1], "35253": ["Mining", 1]},
-    "skin": {"2318": [[1000, 5000], [1001, 4000]]},
+    "skin": {"2318": [[1000, 5000], [1001, 4000]], "249427": [[1000, 300]]},  # Pristine Leather measured on wolves
+    # node loot (chance x 10000; 0 = rate unknown): Copper Vein's stone and gems, and a quest item
+    "odrop": {"2770": [[1731, 10000]], "2835": [[1731, 4500], [1732, 0]], "774": [[1731, 100]],
+              "249391": [[1731, 0]], "5075": [[1731, 200]]},
     "spz": {
         "c1000": {"1429": [400, 400, 420, 410, 440, 430]},
         "c1001": {"1436": [300, 300, 310, 320]},

@@ -1,5 +1,5 @@
 {
-  "_about": "What gathering nodes yield, per node family (matched to forever-db node names). Average quantities and drop chances are estimates from Classic loot data and community reports for Forever (Dec 2026); Forever's new Scarce materials (Pyrite, Bauxite, Pitchblende, Frilled Lichen, Rosecap, Stranglevine) have no published drop rate, so 8% is assumed. Edit freely if you know better numbers.",
+  "_about": "What gathering nodes yield, per node family (matched to forever-db node names). Average quantities and drop chances are estimates from Classic loot data and community reports for Forever (Dec 2026); where forever-db has a node's 1.12 loot chance for an item, that chance is used instead of the one here (the quantities always come from here). Forever's new Scarce materials (Pyrite, Bauxite, Pitchblende, Frilled Lichen, Rosecap, Stranglevine) have no published drop rate, so 8% is assumed. Edit freely if you know better numbers.",
   "professions": {"Mining": 186, "Herbalism": 182, "Skinning": 393, "Fishing": 356},
   "colors": {
     "_about": "Skill above the node's requirement at which it turns yellow / green / grey (gives no more skill). Forever pushed herb green 15 points later than Classic.",
@@ -63,7 +63,7 @@
     "Marefoil": {"yield": [[248823, 1, 2.0], [249274, 0.12, 1], [248822, 0.05, 1]]}
   },
   "skinning": {
-    "_about": "Leather and hides come from forever-db's skinning table (creature -> item, chance). Extra materials Forever added to every skin:",
+    "_about": "Leather and hides come from forever-db's skinning table (creature -> item, chance). Extra materials Forever added to every skin, counted only for creatures forever-db has no measured Pristine Leather, Hide or Scale rate for (where it has one, that rate is used):",
     "pristine": [[249427, 0.02, 1]]
   },
   "fishing": {

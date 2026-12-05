@@ -8,7 +8,7 @@ import unittest  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import fdb_fixture  # noqa: E402
-from wowgold import config, farming, foreverdb, gathering, navigation, planner  # noqa: E402
+from wowgold import bestiary, config, farming, foreverdb, gathering, navigation, planner  # noqa: E402
 from wowgold.db import DB  # noqa: E402
 
 
@@ -59,6 +59,45 @@ class GatheringMathTest(unittest.TestCase):
         self.assertEqual(ooze, gathering.family("Silver Vein"))
         self.assertIn((249391, gathering.data()["scarce_chance"], 1), gathering.family("Copper Vein"))
         self.assertIsNone(gathering.family("Unknown Thing"))
+
+    def test_node_chances_from_forever_db(self):
+        """forever-db's 1.12 loot chances replace gathering.json's estimates where it has them;
+        quantities, Scarce materials and items it has no rate for stay; its other rows (quest
+        items like Blood Shard) aren't added."""
+        geo = gathering.load_geo(geo_db())
+        loot = geo["loot"]
+        self.assertEqual(loot["Copper Vein"], {2770: 1.0, 2835: 0.45, 774: 0.01, 5075: 0.02})
+        self.assertNotIn("Tin Vein", loot)  # only "rate unknown" rows
+        fam = {i: (c, q) for i, c, q in gathering.family("Copper Vein", loot["Copper Vein"])}
+        json_fam = {i: (c, q) for i, c, q in gathering.family("Copper Vein")}
+        self.assertEqual(fam[2770], (1.0, 2.0))          # chance from forever-db, quantity from gathering.json
+        self.assertEqual(fam[2835], (0.45, 1))           # Rough Stone: 45%, not the json's 60%
+        self.assertEqual(fam[774], (0.01, 1))            # Malachite: 1%, not 3%
+        self.assertEqual(fam[818], json_fam[818])        # Tigerseye: no rate in forever-db, the json's stays
+        self.assertEqual(fam[249391], (gathering.data()["scarce_chance"], 1))  # Pyrite (Scarce): rate unknown there
+        self.assertNotIn(5075, fam)
+        self.assertEqual(set(fam), set(json_fam))
+        # the finder values nodes with them
+        m = FakeMarket({"2770": 30, "2835": 10, "774": 500})
+        p = profile(professions=[{"id": 186, "skill": 70}])
+        out = gathering.finder(m, ITEMS, geo, p, gathering.members_from(p), 0.0)
+        elw = next(r for r in out["routes"] if r["zone"] == "Elwynn Forest")
+        stone = next(i for i in elw["items"] if i["item_id"] == 2835)
+        ore = next(i for i in elw["items"] if i["item_id"] == 2770)
+        self.assertAlmostEqual(stone["units_h"] / ore["units_h"], 0.45 / 2.0, delta=0.02)  # (rounded to 0.1 an hour)
+
+    def test_pristine_counted_once(self):
+        """Forever's Pristine Leather: forever-db's measured rate where it has one (already in the
+        skinning table), the flat gathering.json estimate only for the other creatures."""
+        flat = gathering.data()["skinning"]["pristine"][0]
+        geo = {"zones": {1429: {"name": "Elwynn Forest"}},
+               "npcs": {1000: {"name": "Young Wolf", "min": 5, "max": 6}, 1001: {"name": "Coyote", "min": 5, "max": 6}},
+               "npc_spawns": {1429: {1000: 5, 1001: 5}},
+               "skins": {1000: [(2318, 0.5), (249427, 0.03)], 1001: [(2318, 0.4)]}}
+        prices = gathering.Prices(FakeMarket({"2318": 100, "249427": 1000}), ITEMS, 0.0)
+        mobs = {x["name"]: x for x in gathering.skinning(geo, [None], 100, 1, prices, 40, 10)[0]["mobs"]}
+        self.assertEqual(mobs["Young Wolf"]["value_skin"], round(0.5 * 100 + 0.03 * 1000))  # no flat 2% on top
+        self.assertEqual(mobs["Coyote"]["value_skin"], round(0.4 * 100 + flat[1] * flat[2] * 1000))
 
     def test_loop_order_and_length(self):
         zone = {"w": 1000, "h": 1000}
@@ -234,6 +273,8 @@ class FarmingTest(unittest.TestCase):
     ITEMS = {2589: {"name": "Linen Cloth", "sell_price": 13, "quality": "COMMON", "item_class": "Trade Goods"},
              2770: {"name": "Copper Ore", "sell_price": 5, "quality": "COMMON", "item_class": "Trade Goods"},
              900003: {"name": "Lucky Green Ring", "sell_price": 400, "quality": "UNCOMMON", "item_class": "Armor"},
+             900004: {"name": "Golem Plating Belt", "sell_price": 300, "quality": "UNCOMMON", "item_class": "Armor"},
+             900005: {"name": "Red Burlap Bandana", "sell_price": 0, "quality": "COMMON", "item_class": "Quest"},
              5000: {"name": "Broken Fang", "sell_price": 50, "quality": "POOR", "item_class": "Miscellaneous"}}
 
     def setUp(self):
@@ -265,12 +306,28 @@ class FarmingTest(unittest.TestCase):
         self.assertAlmostEqual(linen["unit"], 95)        # net of the 5% cut
         fang = next(d for d in r["drops"] if d["item_id"] == 5000)
         self.assertEqual(fang["unit"], 50)               # grey: what a merchant pays
-        self.assertFalse(any(d["item_id"] == 900003 for d in r["drops"]))  # random green: pooled instead
+        self.assertFalse(any(d["item_id"] == 900003 for d in r["drops"]))  # a world drop: pooled instead
         self.assertIn("Lucky Green Ring", r["world_seen"])
+        # a green that isn't a world drop (the creature's own) keeps its recorded rate
+        golem = self.rows()["Harvest Golem"]
+        belt = next(d for d in golem["drops"] if d["item_id"] == 900004)
+        self.assertAlmostEqual(belt["rate"], 3 / 35, places=4)
+        self.assertEqual((belt["unit"], golem["world_seen"]), (300, []))
         self.assertEqual(r["money"], 40)
         self.assertFalse(r["money_estimated"])
         self.assertTrue(self.rows()["Harvest Golem"]["money_estimated"])  # no money recorded: level estimate
         self.assertAlmostEqual(r["value_kill"], round(40 + r["item_value"]), delta=1)
+
+    def test_world_drops_and_quest_items(self):
+        self.assertEqual(self.data["world"], {900003: 8})
+        # the encyclopedia (and the addon's tooltips): no quest items among a creature's drops
+        data = bestiary.load(self.db)
+        self.assertEqual({d[0] for d in data["drops"][2000]}, {2589, 900003, 5000})  # Red Burlap Bandana left out
+        self.assertIn(2000, data["looted"])
+        valuer = bestiary.Valuer(self.m, self.ITEMS, 0.05, self.data)
+        loot, _total, world = valuer.loot(data["drops"][2000], 10)
+        self.assertEqual({x["item_id"] for x in loot}, {2589, 5000})  # the world drop is pooled
+        self.assertTrue(bestiary.has_loot(data, 2000))
 
     def test_kill_speed_and_respawns(self):
         r = self.rows()["Defias Thug"]

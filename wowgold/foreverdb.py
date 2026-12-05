@@ -4,9 +4,11 @@ forever-db merges the Forever game client with Questie, AllTheThings, vmangos/cm
 pfQuest data, and is rebuilt daily. The app downloads it once a week (about 20 MB) and keeps
 only what it uses:
   - names for items Blizzard's API doesn't know (most new Forever items 404 there),
-  - gathering nodes (required Mining/Herbalism skill) and every spot they can spawn,
+  - gathering nodes (required Mining/Herbalism skill), every spot they can spawn and what
+    each one gives (1.12 loot chances),
   - zone names and sizes in yards (for routes),
-  - which creatures can be skinned for which leather, their levels and where they live.
+  - which creatures can be skinned for which leather, their levels and where they live,
+  - creatures, their drops, quests (and who can take them), vendors and trainers.
 
 The full file is about 85 MB of JSON, mostly quest/locale text. Parsing all of it would need
 ~700 MB of memory, so only the needed top-level tables are decoded, straight from the text.
@@ -21,7 +23,8 @@ import urllib.request
 URL = os.environ.get("WOWGOLD_FOREVERDB_URL",
                      "https://github.com/Woulve/forever-db/releases/latest/download/forever.json.gz")
 REFRESH_DAYS = 7
-DATA_VERSION = 4  # bump when extract() keeps more: the next start downloads again
+DATA_VERSION = 5  # bump when extract() keeps more: the next start downloads again
+# 5: who can take a quest (qx), never-implemented quests (nyi), node loot chances (odrop)
 MIN_DB_CHANCE = 50  # 1.12 drop rates under 0.5% (per 10000) are left out: random world drops
 RETRY_HOURS = 24
 MAX_BYTES = 400 * 1024 * 1024
@@ -82,8 +85,10 @@ def _valid(name, v):
     if name == "world":
         return k.isdigit() and isinstance(x, int)
     if name in ("oskill", "umap", "item", "npc", "obj", "skin", "gold", "umaa", "drop", "ctype",
-                "quest", "qrw", "qwk", "qg", "vend", "taxi", "dng", "hol"):
+                "quest", "qrw", "qwk", "qg", "vend", "taxi", "dng", "hol", "qx", "odrop"):
         return k.lstrip("-").isdigit() and isinstance(x, list)
+    if name == "nyi":
+        return k[:1] in ("i", "q") and k[1:].isdigit()
     if name == "seen":
         return k[:1] == "c" and isinstance(x, dict)
     if name == "nfac":
@@ -99,7 +104,8 @@ def _valid(name, v):
 
 # tables only some features need: missing ones are empty (the rest still works)
 OPTIONAL = ("seen", "gold", "nfac", "spf", "walls", "zcross", "zcrossDel", "umaa",
-            "drop", "ctype", "resp", "ind", "dng", "world", "quest", "qrw", "qwk", "qg", "vend", "taxi", "note", "hol")
+            "drop", "ctype", "resp", "ind", "dng", "world", "quest", "qrw", "qwk", "qg", "vend", "taxi", "note", "hol",
+            "qx", "nyi", "odrop")
 
 
 def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", "npc"), optional=OPTIONAL):
@@ -183,6 +189,14 @@ def extract(t):
             continue
         for mid, coords in by_map.items():
             spawns += [(int(key[1:]), int(mid), x, y) for x, y in _pairs(coords)]
+    # what each gathering node gives (1.12 loot tables, chance x 10000; 0 = rate unknown: left out)
+    node_loot = []
+    for iid, rows in (t.get("odrop") or {}).items():
+        if not iid.isdigit() or not isinstance(rows, list):
+            continue
+        for r in rows:
+            if isinstance(r, list) and len(r) >= 2 and r[0] in node_ids and isinstance(r[1], int) and r[1] > 0:
+                node_loot.append((r[0], int(iid), min(10000, r[1]) / 10000))
 
     skin, skinnable = [], set()
     for iid, rows in t["skin"].items():
@@ -222,7 +236,7 @@ def extract(t):
             if mid.isdigit():
                 mob_spawns += [(nid, int(mid), x, y) for x, y in _pairs(coords)]
     out = {"fdb_items": items, "gather_nodes": nodes, "zones": zones, "gather_spawns": spawns,
-           "skin_sources": skin, "npcs": npcs, "npc_spawns": npc_spawns,
+           "node_loot": node_loot, "skin_sources": skin, "npcs": npcs, "npc_spawns": npc_spawns,
            "mobs": mobs, "mob_drops": mob_drops, "mob_spawns": mob_spawns}
     out.update(extract_world(t))
     return out
@@ -278,11 +292,15 @@ def extract_world(t):
             drops[(nid, iid)] = (n / kills, "rec" if kills >= 20 else "few", n, kills)
     creature_drops = [(nid, iid, round(ch, 5), src, n, k) for (nid, iid), (ch, src, n, k) in drops.items()]
     world = [(int(k), v) for k, v in (t.get("world") or {}).items() if k.isdigit() and isinstance(v, int)]
-    quests = []
-    qrw, qwk, qg = t.get("qrw") or {}, t.get("qwk") or {}, t.get("qg") or {}
+    quests, quest_reqs = [], []
+    qrw, qwk, qg, qx = t.get("qrw") or {}, t.get("qwk") or {}, t.get("qg") or {}, t.get("qx") or {}
+    closed = never_open(qx, t.get("nyi") or {})
     for k, v in (t.get("quest") or {}).items():
-        if not k.isdigit() or not v or not isinstance(v[0], str):
+        if not k.isdigit() or not v or not isinstance(v[0], str) or int(k) in closed:
             continue
+        req = quest_req(int(k), qx.get(k))
+        if req:
+            quest_reqs.append(req)
         r = qrw.get(k) or []
         w = qwk.get(k) or []
         givers = [x for x in (qg.get(k) or []) if isinstance(x, str)]
@@ -311,8 +329,48 @@ def extract_world(t):
             dates = [x for x in (v[7] if len(v) > 7 and isinstance(v[7], list) else []) if isinstance(x, int)]
             holidays.append((int(k), v[0], json.dumps(hours[:8]), json.dumps(dates[:16])))
     return {"creatures": creatures, "creature_spawns": spawns, "creature_drops": creature_drops,
-            "world_drops": world, "quests": quests, "vendor_items": vendors, "taxi_nodes": taxi,
-            "dungeons": dungeons, "trainers": trainers, "holidays": holidays}
+            "world_drops": world, "quests": quests, "quest_reqs": quest_reqs, "vendor_items": vendors,
+            "taxi_nodes": taxi, "dungeons": dungeons, "trainers": trainers, "holidays": holidays}
+
+
+def _ids(v):
+    return sorted({x for x in v if isinstance(x, int)}) if isinstance(v, list) else []
+
+
+def quest_req(qid, row):
+    """Who can take a quest (QuestieDB's details in forever-db's qx): (quest, race mask, class mask,
+    any-of prerequisites, all-of prerequisites, quests that shut it out, the quest it's a
+    breadcrumb for), or None when anyone can take it any time."""
+    if not isinstance(row, list):
+        return None
+    get = lambda i: row[i] if len(row) > i else None  # noqa: E731
+    races = get(0) if isinstance(get(0), int) and get(0) > 0 else None
+    classes = get(1) if isinstance(get(1), int) and get(1) > 0 else None
+    single, group, excl = _ids(get(2)), _ids(get(3)), _ids(get(4))
+    crumb = get(5) if isinstance(get(5), int) and get(5) > 0 else None
+    if not (races or classes or single or group or excl or crumb):
+        return None
+    return (qid, races, classes, json.dumps(single) if single else None, json.dumps(group) if group else None,
+            json.dumps(excl) if excl else None, crumb)
+
+
+def never_open(qx, nyi):
+    """Quests nobody can take in WoW: Forever: never implemented there (forever-db's nyi), or
+    one that needs such a quest first (every one of its any-of prerequisites, or one of its
+    all-of prerequisites)."""
+    closed = {int(k[1:]) for k in nyi if isinstance(k, str) and k[:1] == "q" and k[1:].isdigit()}
+    grew = True
+    while grew:
+        grew = False
+        for k, row in qx.items():
+            if not k.isdigit() or int(k) in closed or not isinstance(row, list):
+                continue
+            single = _ids(row[2]) if len(row) > 2 else []
+            group = _ids(row[3]) if len(row) > 3 else []
+            if (single and all(q in closed for q in single)) or any(q in closed for q in group):
+                closed.add(int(k))
+                grew = True
+    return closed
 
 
 def store(db, rows):

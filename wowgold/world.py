@@ -51,15 +51,96 @@ def load_quests(db):
             for r in db.q("SELECT id, name, level, min_level, xp, money, seconds, runs, givers FROM quests")]
 
 
-def quests(qs, data, zone_names, faction, level):
+def load_quest_reqs(db):
+    """{quest: {races, classes, single, group, exclusive, breadcrumb}} for quests not everyone can take."""
+    return {r[0]: {"races": r[1], "classes": r[2], "single": json.loads(r[3] or "[]"), "group": json.loads(r[4] or "[]"),
+                   "exclusive": json.loads(r[5] or "[]"), "breadcrumb": r[6]}
+            for r in db.q("SELECT quest_id, races, classes, pre_single, pre_group, exclusive, breadcrumb_for "
+                          "FROM quest_reqs")}
+
+
+# race bits (race id - 1) by faction, and WoW: Forever's own bit that marks a whole faction's quest
+FACTION_RACES = {"alliance": 1 | 4 | 8 | 64,     # Human, Dwarf, Night Elf, Gnome
+                 "horde": 2 | 16 | 32 | 128}      # Orc, Undead, Tauren, Troll
+FACTION_BIT = {"alliance": 1 << 32, "horde": 1 << 33}
+CLASSIC_RACES = (1 << 32) - 1
+
+
+def race_ok(mask, faction, race=None):
+    """Can your faction (and your race, when known) take a quest with this race mask? A Forever
+    faction bit says whose quest it is; without one, a race of your faction must be in the mask."""
+    if not mask:
+        return True
+    low, forever = mask & CLASSIC_RACES, mask & (FACTION_BIT["alliance"] | FACTION_BIT["horde"])
+    if forever:
+        if not mask & FACTION_BIT[faction]:
+            return False
+    elif not low & FACTION_RACES[faction]:
+        return False
+    if race and low:
+        return bool(low & (1 << (race - 1)))
+    return True
+
+
+def class_ok(mask, cls=None):
+    """Can your class (when known) take a quest with this class mask (bit = class id - 1)?"""
+    return not mask or not cls or bool(mask & (1 << (cls - 1)))
+
+
+def own_races(mask, faction):
+    """The race bits a quest of your faction is limited to (0: any race of your faction), for
+    the addon, which knows your race: the same answer as race_ok with your race."""
+    low = (mask or 0) & CLASSIC_RACES
+    mine = low & FACTION_RACES[faction]
+    return 0 if not low or mine == FACTION_RACES[faction] else (mine or low)
+
+
+def prereq_check(by_id, reqs, faction, cls=None, race=None):
+    """f(req, level) -> True when a quest's earlier quests can't have been done by `level`:
+    every any-of prerequisite (or one all-of prerequisite) is another faction's, race's or
+    class's quest, one you can't pick up before a higher level, or locked the same way itself.
+    Quests not in the data count as open: the app can't tell which quests you've done (the
+    addon checks that in game)."""
+    memo = {}
+
+    def locked(qid, at, path):
+        if (qid, at) in memo:
+            return memo[(qid, at)]
+        q = by_id.get(qid)
+        if q is None or qid in path:  # unknown, or a loop in the data
+            return False
+        r = reqs.get(qid) or {}
+        out = ((q["min"] or 1) > at or not race_ok(r.get("races"), faction, race)
+               or not class_ok(r.get("classes"), cls) or pre(r, at, path | {qid}))
+        memo[(qid, at)] = out
+        return out
+
+    def pre(r, at, path=frozenset()):
+        single = [locked(p, at, path) for p in r.get("single") or ()]
+        if single and all(single):
+            return True
+        return any(locked(p, at, path) for p in r.get("group") or ())
+    return pre
+
+
+def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None):
     """Quests at your level by XP: what each gives you now, its money, who gives it and where,
-    and how long it took players (forever-db's measured runs) where known."""
+    and how long it took players (forever-db's measured runs) where known. Quests you can't take
+    are left out: another faction's, race's or class's (race and class when known), and those
+    whose earlier quests you can't have done yet (reqs: load_quest_reqs)."""
+    reqs = reqs or {}
+    shut = prereq_check({q["id"]: q for q in qs}, reqs, faction, cls, race)
     rows = []
     for q in qs:
         if not q["xp"] or not q["level"] or not q["name"]:
             continue
         need = q["min"] or 1
         if need > level + QUEST_ABOVE or q["level"] < level - QUEST_BELOW or q["level"] > level + QUEST_HARDER:
+            continue
+        r = reqs.get(q["id"]) or {}
+        if not race_ok(r.get("races"), faction, race) or not class_ok(r.get("classes"), cls):
+            continue
+        if r and shut(r, max(level, need), frozenset({q["id"]})):
             continue
         giver, usable = None, False  # quests with no known giver (battlegrounds, item drops) can't be planned
         for g in q["givers"]:
@@ -84,7 +165,11 @@ def quests(qs, data, zone_names, faction, level):
         rows.append({"id": q["id"], "name": q["name"], "level": q["level"], "min_level": need,
                      "xp": xp, "xp_full": q["xp"], "money": q["money"] or 0, "minutes": minutes,
                      "runs": q["runs"] or 0, "xp_h": int(xp * 60 / minutes) if minutes else None,
-                     "later": need > level, "giver": giver})
+                     "later": need > level, "giver": giver,
+                     # for the addon, which knows your race, class and the quests you've done
+                     "races": own_races(r.get("races"), faction), "classes": r.get("classes") or 0,
+                     "pre": r.get("single") or [], "pre_all": r.get("group") or [],
+                     "exclusive": r.get("exclusive") or [], "breadcrumb": r.get("breadcrumb")})
     rows.sort(key=lambda r: (r["later"], -r["xp"], -r["money"]))
     return rows[:MAX_QUESTS]
 

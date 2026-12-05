@@ -464,7 +464,8 @@ class FakeHandler(BaseHTTPRequestHandler):
         c = CHARACTER
         if p == f"/profile/wow/character/{c['slug']}":
             return self._json({"name": c["name"], "surname": c["surname"], "level": c["level"],
-                               "faction": {"type": c["faction"]}, "ruleset": {"id": c["ruleset"], "name": "Normal"}})
+                               "faction": {"type": c["faction"]}, "ruleset": {"id": c["ruleset"], "name": "Normal"},
+                               "character_class": {"id": 9, "name": "Warlock"}, "race": {"id": 7, "name": "Gnome"}})
         if p == f"/profile/wow/character/{c['slug']}/professions":
             prim = []
             for pid, (skill, known) in c["professions"].items():

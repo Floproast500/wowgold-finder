@@ -93,9 +93,12 @@ def load(db):
                            "fac": r[6], "type": r[7], "family": r[8], "gold": r[9], "gold_min": r[10],
                            "gold_max": r[11], "gold_n": r[12], "kills": r[13] or 0, "respawn": r[14],
                            "dungeon": r[15], "note": r[16]}
-    drops = defaultdict(list)
+    drops, looted = defaultdict(list), set()
+    quest_items = {r[0] for r in db.rows(farming.QUEST_ITEMS)}
     for nid, iid, ch, src, n, k in db.rows("SELECT npc_id, item_id, chance, src, n, kills FROM creature_drops"):
-        drops[nid].append((iid, ch, src, n, k))
+        looted.add(nid)
+        if iid not in quest_items:  # quest items only drop while you're on the quest: not loot
+            drops[nid].append((iid, ch, src, n, k))
     spawns = defaultdict(lambda: defaultdict(list))
     for nid, mid, x, y in db.rows("SELECT npc_id, map_id, x, y FROM creature_spawns"):
         spawns[nid][mid].append((x, y))
@@ -104,8 +107,13 @@ def load(db):
         spells[nid].append((spell, n))
     dungeons = {r[0]: r[1] for r in db.rows("SELECT area_id, name FROM dungeons")}
     zone_names = {r[0]: r[1] for r in db.rows("SELECT map_id, name FROM zones")}
-    return {"creatures": creatures, "drops": drops, "spawns": spawns, "spells": spells, "dungeons": dungeons,
-            "zone_names": zone_names}
+    return {"creatures": creatures, "drops": drops, "looted": looted, "spawns": spawns, "spells": spells,
+            "dungeons": dungeons, "zone_names": zone_names}
+
+
+def has_loot(data, nid):
+    """Anything at all drops from it (quest items too): people fight it."""
+    return nid in data.get("looted", ()) or bool(data["drops"].get(nid))
 
 
 def hostile(c, faction, has_drops=False):
@@ -143,11 +151,12 @@ class Valuer:
         self.prices = gathering.Prices(m, items, cut)
         self.money_lv = farming._money_by_level(data_farm["mobs"]) if data_farm else {}
         self.world_lv = farming._world_by_level(data_farm, self.prices, items) if data_farm else {}
+        self.world = (data_farm or {}).get("world") or {}
         self._unit = {}
 
     def unit(self, iid):
         if iid not in self._unit:
-            self._unit[iid] = farming._unit(self.prices, self.items, iid)
+            self._unit[iid] = farming._unit(self.prices, self.items, iid, self.world)
         return self._unit[iid]
 
     def loot(self, drops, lv):
@@ -155,7 +164,7 @@ class Valuer:
         for iid, ch, src, n, k in drops:
             unit, proven, kind = self.unit(iid)
             it = self.items.get(iid) or {}
-            if kind == "world":  # random gear: one creature's rate for one piece says nothing
+            if kind == "world":  # a random world drop: one creature's rate for one piece says nothing
                 continue
             if src in ("rec", "few") and k:
                 ch = (n or 0) / (k + farming.PRIOR_KILLS)  # shrunk like the Farming tab
@@ -245,7 +254,7 @@ def browse(data, valuer, geo, p, level, q="", lo=None, hi=None, rank=None, zone=
     q = (q or "").strip().lower()
     rows = []
     for c in data["creatures"].values():
-        if not hostile(c, p["faction"], bool(data["drops"].get(c["id"]))):
+        if not hostile(c, p["faction"], has_loot(data, c["id"])):
             continue
         lv = c["max"] or c["min"] or 0
         if lo is not None and lv < lo or hi is not None and (c["min"] or lv) > hi:
@@ -283,7 +292,7 @@ def xp_farm(data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, to
     rows = []
     for c in data["creatures"].values():
         lv = c["max"] or c["min"] or 0
-        if not hostile(c, p["faction"], bool(data["drops"].get(c["id"]))) or c["rank"] not in (0, None) or c["dungeon"]:
+        if not hostile(c, p["faction"], has_loot(data, c["id"])) or c["rank"] not in (0, None) or c["dungeon"]:
             continue
         if not (level - farming.LEVEL_BELOW <= lv <= level + 3) or kill_xp(lv, level) <= 0:
             continue

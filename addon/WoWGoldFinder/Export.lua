@@ -109,6 +109,9 @@ function ns.SaveState(what, leaving)
   c.seen = time()
   c.level = ns.Plain(UnitLevel("player")) or c.level
   c.faction = UnitFactionGroup("player") or c.faction
+  -- class and race ids: the app lists only quests you can take
+  if UnitClass then c.class = ns.Plain(select(3, UnitClass("player"))) or c.class end
+  if UnitRace then c.race = ns.Plain(select(3, UnitRace("player"))) or c.race end
   local money = ns.Plain(GetMoney())
   if type(money) == "number" and not (leaving and money == 0 and (c.money or 0) > 0) then c.money = money end
   if what == nil or what == "profs" then

@@ -50,7 +50,7 @@ class Serve:
 class ForeverDbTest(unittest.TestCase):
     def test_reads_only_top_level_tables(self):
         t = foreverdb.tables(fdb_fixture.raw())
-        self.assertEqual(len(t["item"]), 8)      # not meta.counts.item
+        self.assertEqual(len(t["item"]), 12)     # not meta.counts.item
         self.assertIn("o1731", t["spz"])         # not meta.counts.spz
         self.assertEqual(t["oskill"]["1735"], ["Mining", 125])
 

@@ -36,12 +36,47 @@ local function questDone(id)
   return false
 end
 
--- quests from the app at a level: {q = raw, xp, later, done} (done ones left out), most XP first
+-- bit `n` (0 = lowest) of a race or class mask (Lua 5.1 has no bit operators)
+local function hasBit(mask, n)
+  return math.floor(mask / 2 ^ n) % 2 == 1
+end
+
+local function playerId(fn)
+  if not fn then return nil end
+  local ok, _, _, id = pcall(fn, "player")
+  return ok and ns.Plain(id) or nil
+end
+
+-- a quest you can take: your race and class (q[15] / q[16]: the bits it's limited to, 0 = anyone),
+-- its earlier quests done (q[17] any one of them, q[18] all of them), none done that shuts it out
+-- (q[19]) and, for a breadcrumb, the quest it leads to not done yet (q[20])
+function ns.QuestOpen(q)
+  local race, class = playerId(UnitRace), playerId(UnitClass)
+  if (q[15] or 0) > 0 and race and not hasBit(q[15], race - 1) then return false end
+  if (q[16] or 0) > 0 and class and not hasBit(q[16], class - 1) then return false end
+  if not (C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted) then return true end  -- can't tell what you've done
+  if type(q[17]) == "table" and #q[17] > 0 then
+    local any = false
+    for _, id in ipairs(q[17]) do if questDone(id) then any = true break end end
+    if not any then return false end
+  end
+  for _, id in ipairs(type(q[18]) == "table" and q[18] or {}) do
+    if not questDone(id) then return false end
+  end
+  for _, id in ipairs(type(q[19]) == "table" and q[19] or {}) do
+    if questDone(id) then return false end
+  end
+  if q[20] and questDone(q[20]) then return false end
+  return true
+end
+
+-- quests from the app at a level: {q = raw, xp, later, done} (done ones and ones you can't take
+-- left out), most XP first
 function ns.QuestRows(level)
   local out = {}
   for _, q in ipairs((ns.Data() or {}).quests or {}) do
     local id, qlevel, need, full = q[1], q[3] or 1, q[4] or 1, q[5] or 0
-    if need <= level + 2 and qlevel >= level - 9 and not questDone(id) then
+    if need <= level + 2 and qlevel >= level - 9 and not questDone(id) and ns.QuestOpen(q) then
       out[#out + 1] = { q = q, xp = ns.QuestXP(full, qlevel, level), later = need > level }
     end
   end
@@ -294,7 +329,7 @@ local function farmTip(e, level)
     lines[#lines + 1] = string.format("  %s: %.0f%% of kills, %s a kill", ns.ItemName(dr[1]), dr[2] * 100, ns.Money(dr[3]))
   end
   if (r.world or 0) > 0 then
-    lines[#lines + 1] = string.format("  Random gear and recipes: %s a kill (pooled over every recorded kill at this level)", ns.Money(r.world))
+    lines[#lines + 1] = string.format("  Random world drops: %s a kill (pooled over every recorded kill at this level)", ns.Money(r.world))
   end
   lines[#lines + 1] = " "
   local c = ns.Combat()
@@ -369,7 +404,8 @@ local function xpRefresh(page)
   page.list:Set(out, "No creatures giving XP around your level are known.")
 end
 
--- the Quests view: quests worth the most XP at your level (forever-db), the ones you've done hidden
+-- the Quests view: quests worth the most XP at your level (forever-db), the ones you've done or
+-- can't take hidden
 local function questsRefresh(page)
   for _, w in ipairs({ page.sort, page.xpSort, page.band }) do w:Hide() w.caption:Hide() end
   local level, ahead = farmLevel()
@@ -382,7 +418,7 @@ local function questsRefresh(page)
   end
   local list = ns.QuestRows(level)
   page.head:SetText(string.format("Quests for XP at level %d%s", level, ahead and " |cffaaaaaa(planning ahead)|r" or ""))
-  page.speed:SetText("|cffaaaaaaFor your faction; the ones you've done are hidden. Click: pin who gives it.|r")
+  page.speed:SetText("|cffaaaaaaFor your faction, race and class; the ones you've done or can't take yet are hidden. Click: pin who gives it.|r")
   local rows = {}
   for i = 1, math.min(MAX_ROWS, #list) do
     local e = list[i]
@@ -410,7 +446,7 @@ local function questsRefresh(page)
   local sent = farm().level
   page.list:Set(rows, (sent and math.abs(sent - level) > 3)
     and string.format("The app sent quests for level %d. Type /reload: the app reads your level and sends the quests for it.", sent)
-    or "No quests for your faction around this level that you haven't done.")
+    or "No quests around this level that you can take and haven't done.")
 end
 
 local function refresh(page)
