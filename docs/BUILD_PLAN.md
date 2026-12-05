@@ -432,8 +432,13 @@ the big tables.
   - Away from the AH: each hourly snapshot checks your auction IDs and raises a desktop/phone alert.
   - A switch, on by default.
 
+- I9 `AGENTS.md` (your ask, 5 Dec) tells a user's AI agent how to install the app and the addon unattended, gives a
+  setup checklist (with the API key guide and the rule never to take the secret in chat) and a knowledge base.
+  `CLAUDE.md` points Claude Code at it, and a test keeps its routes, options and commands in step with the code.
+
 **Releases:**
-- **1.12:** E validated on GitHub, F, G, H, I1–I3 and J, merged and tested.
+- **1.12:** E validated on GitHub, F, G, H, I1–I3 and J, merged and tested. AGENTS.md rechecked
+  against what shipped (Settings name, first-start setup, the feed).
   1. Bump the version.
   2. Restart the service so a full static sync runs.
   3. Build the packages and publish the release.
