@@ -100,7 +100,7 @@ The app gets smarter the longer it watches the market (price history, trends, wh
 ## Using it
 
 - **Which days the numbers come from** is in the bar under the tabs: where the prices come from, the first and newest snapshot, and their age. It turns amber when the newest snapshot is over 2 hours old, so old data never looks live. **Date range** (All, 24h, 3 days, 7 days or your own dates) picks which snapshots every view uses.
-- **A fresh install isn't empty**: it comes with a few days of price history (the dates are shown in that bar), so sales rates and charts work from the start. Your own collection carries on from there. It holds market data only: no API key, profile or character.
+- **A fresh install isn't empty**: it comes with a few days of price history (the dates are shown in that bar), so sales rates and charts work from the start, in the app and in the addon. Until you pick your ruleset, the app uses the one that history is from. Your own collection carries on from there. It holds market data only: no API key, profile or character.
 - **Start with Plan, Deals and Crafting.** Rows marked **sales ✓** are backed by real sales on your auction house. Rows without proof are hidden until you click **Include unproven** (one switch for every tab).
 - **Click any item** for its chart, order book and alerts.
 - **Alerts** (🔔 in the top bar): from an item's chart panel, ask to be told when its cheapest listing drops to a price, its value rises to a price, a buy pattern appears, or supply runs low. Alerts are checked after every new snapshot and can show as desktop notifications.
@@ -293,7 +293,7 @@ data/                      created on first run: wowgold.db, config.json, wowgol
 ```
 
 ```sh
-python3 -m unittest discover -s tests   # 300 tests: simulated market + fake API, the addon under
+python3 -m unittest discover -s tests   # 314 tests: simulated market + fake API, the addon under
                                         # Lua 5.1 with a stubbed WoW API (needs lua5.1/luac5.1)
 python3 tools/demo.py                   # the UI with 3 days of simulated data (no API key needed)
 python3 tools/coverage.py               # data audit: is every item, creature, quest, zone, path, node and
