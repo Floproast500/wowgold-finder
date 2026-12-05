@@ -907,7 +907,7 @@ def apply_item_names(db):
 
 def sync(db, force=False, url=None):
     """Download and store forever-db data if it's a week old (or force). Errors are recorded
-    (shown in Setup) and retried a day later; the rest of the app works without this data."""
+    (shown in Settings) and retried a day later; the rest of the app works without this data."""
     url = URL if url is None else url
     if not url or (not force and not needs_sync(db)):
         return None

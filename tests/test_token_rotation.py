@@ -6,7 +6,7 @@ starts at log in) runs against the fake Blizzard API, whose access tokens expire
 hourly snapshots, the test checks the background copy keeps collecting through:
   1. many token expiries (renewed before they run out),
   2. Blizzard revoking every token at once (renewed on the 401),
-  3. the user replacing their client secret in Setup while it runs (old secret rejected,
+  3. the user replacing their client secret in Settings while it runs (old secret rejected,
      the error is shown, then collection resumes with the new secret).
 """
 import os as _os, sys as _sys  # noqa: E401
@@ -120,7 +120,7 @@ class TokenRotationViaService(unittest.TestCase):
         self.advance_until(lambda: "failed" in (self.status()["job"]["error"] or "").lower(),
                            what="login failure shown in the app")
         stalled = self.snapshots()
-        # ...and they paste the new secret into Setup, which goes to the background copy
+        # ...and they paste the new secret into Settings, which goes to the background copy
         req = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/api/credentials", method="POST",
             data=json.dumps({"client_id": "my-client", "client_secret": "secret-2"}).encode(),

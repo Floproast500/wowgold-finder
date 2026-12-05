@@ -516,7 +516,7 @@ class App:
             if changed and changed.get("terrain"):  # the addon wants a zone's ground: fetch it now
                 self.start("Reading the ground for map lines", self.sync_terrain)
             return changed
-        except Exception as e:  # noqa: BLE001 - shown in Setup
+        except Exception as e:  # noqa: BLE001 - shown in Settings
             traceback.print_exc()
             st = self.db.kv_get("addon") or {}
             st["error"] = f"{type(e).__name__}: {e}"
@@ -889,7 +889,7 @@ class App:
                 addon.write_terrain(self.db, force=True)
             self.db.kv_set("terrain_error", None)
             return built
-        except Exception as e:  # noqa: BLE001 - shown in Setup
+        except Exception as e:  # noqa: BLE001 - shown in Settings
             self.db.kv_set("terrain_error", f"{type(e).__name__}: {e}")
             return []
 
