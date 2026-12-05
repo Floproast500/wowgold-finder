@@ -1075,7 +1075,7 @@ def bestiary_lua(app, p):
         spots = f"{mid}:" + ".".join(f"{x}.{y}" for x, y in pts[::step][:MAX_MOB_SPOTS]) if pts else ""
         respawn = c["respawn"] or (bestiary.RARE_RESPAWN_SECONDS if c["rank"] in bestiary.RARE else bestiary.RESPAWN_SECONDS)
         cap = round(len(pts) * 3600 / respawn * (1 - comp), 1) if pts else 0
-        walk = round(bestiary._spacing((geo.get("zones") or {}).get(mid), len(pts)) / farming.RUN_YARDS_S, 1)
+        walk = round(bestiary._spacing((geo.get("zones") or {}).get(mid), len(pts), pts) / farming.RUN_YARDS_S, 1)
         drops = ";".join(f"{x['item_id']}.{int(round(x['chance'] * 10000))}.{int(x['unit'])}.{x['src']}"
                          f".{int(x.get('seen') or 0)}.{int(x.get('of') or 0)}.{1 if x.get('grey') else 0}"
                          for x in loot[:MAX_MOB_DROPS])
