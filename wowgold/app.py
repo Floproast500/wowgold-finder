@@ -817,7 +817,7 @@ class App:
     def run_farming(self, p, level=None, below=farming.LEVEL_BELOW, above=farming.LEVEL_ABOVE, top=40):
         """The best creatures to farm at your level (or the level given)."""
         m = self.market(p, "home")
-        level = int(level or (p.get("character") or {}).get("level") or 1)
+        level = int(level or self.xp_state(p)["level"])
         skin = next((x["skill"] for x in p["professions"] if x["id"] == 393), 0)
         combat = self.db.kv_get("combat_stats")
         key = ("farming", p["region"], m.ts, level, below, above, top, skin, p["faction"], p["faction_cut"],

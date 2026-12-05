@@ -593,7 +593,7 @@ def market_tab(app, p, names, user="local"):
 def farming_tab(app, p, names):
     """Creatures to farm around your level, with what the addon needs to rank them by your live
     level and your measured kill speed."""
-    level = int((p.get("character") or {}).get("level") or 1)
+    level = app.xp_state(p)["level"]  # your live level (the addon's), not level 1 without an import
     out = app.run_farming(p, level, below=farming.EXPORT_BELOW, above=farming.EXPORT_ABOVE, top=160)
     rows = []
     for r in out["rows"]:
@@ -1418,16 +1418,40 @@ def read_saved(root):
 
 
 def _char_for(saved, p):
+    """The character the profile follows: the one imported through Blizzard's API by name; without an
+    import, the one you played last."""
     chars = saved.get("chars") or {}
     if not isinstance(chars, dict) or not chars:
         return None, None
-    want = ((p.get("character") or {}).get("name") or "").lower()
+    char = p.get("character") or {}
+    want = (char.get("name") or "").lower() if char.get("imported_at") else ""
     if want:
         for key, c in chars.items():
             if isinstance(c, dict) and str(c.get("name") or "").lower() == want:
                 return key, c
     key = max(chars, key=lambda k: (chars[k] or {}).get("seen", 0) if isinstance(chars[k], dict) else 0)
     return key, chars[key]
+
+
+def known_recipes(db, rec):
+    """The addon's {profession: [recipe spell ids you know]} -> {profession id: [the app's recipe ids]}.
+    The game's recipe ids are spell ids; the client's skill table maps them (the profession comes from
+    the recipe itself, so whatever id the game used for the window doesn't matter)."""
+    spells = set()
+    for v in (rec.values() if isinstance(rec, dict) else ()):
+        spells |= {s for s in (v if isinstance(v, list) else ()) if isinstance(s, int) and 0 < s < 10_000_000}
+    if not spells:
+        return {}
+    profs = {r[0] for r in db.q("SELECT id FROM professions")}
+    out = defaultdict(set)
+    ids = sorted(spells)
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        for rid, line in db.q(f"SELECT recipe_id, skill_line FROM skill_thresholds WHERE spell_id IN "
+                              f"({','.join('?' * len(part))})", part):
+            if line in profs or not profs:
+                out[line].add(rid)
+    return {k: sorted(v) for k, v in out.items()}
 
 
 ROSTER_RETRY = 6 * 3600  # a party member the app couldn't find is looked up again after this
@@ -1448,7 +1472,21 @@ def import_saved(app, user="local", force=False):
     changes, summary = {}, {"character": key}
     if isinstance(c, dict):
         seen = int(c.get("seen") or 0)
-        char = dict(p.get("character") or {})
+        before = dict(p.get("character") or {})
+        char = dict(before)
+        # without an import (Blizzard's API: it needs a key) your character is the one you play: its name,
+        # level, class, race and faction come from the addon, and it follows you to another character
+        api, switched = bool(char.get("imported_at")), False
+        if not api and isinstance(c.get("name"), str) and c["name"]:
+            if str(char.get("name") or "").lower() != c["name"].lower():
+                switched = bool(char.get("name"))  # another character: none of the last one's professions
+                char = {}
+            char.update(name=c["name"], surname=str(c.get("surname") or ""))
+            faction = str(c.get("faction") or "").lower()
+            if faction in config.FACTIONS:
+                char["faction"] = faction
+                if faction != p["faction"]:
+                    changes["faction"] = faction
         newer = seen > (char.get("imported_at") or 0)
         profs, caps = [], {}
         for x in c.get("profs") or []:
@@ -1460,19 +1498,25 @@ def import_saved(app, user="local", force=False):
             app.db.kv_set("prof_caps", {"ts": seen or mtime, "caps": caps})
         if profs and newer:
             ids = {x["id"] for x in profs}
-            keep = [x for x in p["professions"] if x["id"] not in ids and x["id"] not in set(char.get("professions") or [])]
+            keep = [x for x in p["professions"] if x["id"] not in ids and x["id"] not in set(before.get("professions") or [])
+                    and not switched]
             changes["professions"] = profs + keep
             summary["professions"] = len(profs)
         if char and newer and isinstance(c.get("level"), int):
             char["level"] = c["level"]
+        same = str(c.get("name") or "").lower() == str(char.get("name") or "").lower()
+        # your class and race (which quests you can take): only from the character you imported (or play)
+        if char and same:
+            char.update({k: c.get(src) for k, src in (("class_id", "class"), ("race_id", "race"))
+                         if isinstance(c.get(src), int) and c.get(src) != char.get(k)})
+        # the recipes you know, read in game when a profession window opens: crafting lists only those
+        known = known_recipes(app.db, c.get("recipes"))
+        if char and same and known:
+            char["known_recipes"] = sorted(set(char.get("known_recipes") or []) | {r for rs in known.values() for r in rs})
+            char["professions"] = sorted(set(char.get("professions") or []) | set(known))
+            summary["recipes"] = sum(len(rs) for rs in known.values())
+        if char and char != before:
             changes["character"] = char
-        # your class and race (which quests you can take): only from the character you imported
-        if char and str(c.get("name") or "").lower() == str(char.get("name") or "").lower():
-            ids = {k: c.get(src) for k, src in (("class_id", "class"), ("race_id", "race"))
-                   if isinstance(c.get(src), int) and c.get(src) != char.get(k)}
-            if ids:
-                char.update(ids)
-                changes["character"] = char
         z = c.get("zone")
         if isinstance(z, dict) and isinstance(z.get("map"), int):
             changes["location"] = {"map_id": z["map"], "zone": str(z.get("name") or ""),
