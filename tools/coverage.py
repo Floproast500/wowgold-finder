@@ -56,6 +56,9 @@ EXCEPTIONS = {
     "quests: giver has no spawn point":
         "the giver is summoned by an event or script: forever-db has no spot for it (dungeon ones are "
         "placed at the dungeon's entrance)",
+    "quests: starts from an item no source says where to get":
+        "no giver, and forever-db names no creature, object, container or quest for the item that starts it "
+        "(raid and dungeon trophies such as the Head of Onyxia, items from removed events)",
     "quests: no ender in any source":
         "event, gossip (<CHANGE TO GOSSIP>) or removed quests: forever-db (QuestieDB) names no one to hand them in to",
     "quests: a turn-in: nothing to do but talk to someone":
@@ -76,6 +79,9 @@ EXCEPTIONS = {
         "the addon and the web app are built for this character; your other characters get theirs",
     "quests: needs an earlier quest this character can't take":
         "its earlier quest is another race's or class's, or opens only above level 60",
+    "quests: needs an earlier quest above this character's level (sent once you reach it)":
+        "its earlier quest opens only at a higher level: the app sends it to the addon once the addon reports "
+        "that level",
     "quests: only a hostile or other-faction creature gives it":
         "you can't talk to the giver on this faction",
     "drops: classic rate ruled out by the Forever kills":
@@ -405,7 +411,8 @@ def audit_quests(conn, zones, exports=None, faction=None):
     api = {r[0]: r[1:] for r in _rows(conn, "SELECT quest_id, found, xp FROM quest_api")}
     reach_web = (exports or {}).get("web_quests")
     reach_addon = (exports or {}).get("addon_quests")
-    why_not = _why_not_listed(conn, faction, (exports or {}).get("char") or (None, None)) if faction else None
+    why_not = _why_not_listed(conn, faction, (exports or {}).get("char") or (None, None),
+                              (exports or {}).get("level")) if faction else None
     for q in sorted(world.load_quests(_DBShim(conn)), key=lambda q: q["id"]):
         qid, name, level, min_level, xp, money = q["id"], q["name"], q["level"], q["min"], q["xp"], q["money"]
         givers = json.dumps(q["givers"])
@@ -465,10 +472,12 @@ def audit_quests(conn, zones, exports=None, faction=None):
                     if addon_miss:
                         miss.append("doesn't reach the addon")
         c.check(qid, miss)
+    c.notes.append({"level estimated (no source has it: the level you can pick it up at)": len(_ids(
+        conn, "SELECT id FROM quests WHERE COALESCE(level, 0) = 0 AND min_level > 0"))})
     return c
 
 
-def _why_not_listed(conn, faction, char):
+def _why_not_listed(conn, faction, char, level=None):
     """f(quest) -> why the quest list leaves a quest of your faction out on purpose (the same checks
     as world.quests), or None when it should be listed."""
     from wowgold import bestiary, world
@@ -477,6 +486,7 @@ def _why_not_listed(conn, faction, char):
     qs = world.load_quests(shim)
     reqs = world.load_quest_reqs(shim)
     starters = world.load_quest_starters(shim)
+    starter_src = world.load_starter_sources(shim)
     data = bestiary.load(shim)
     shut = world.prereq_check({q["id"]: q for q in qs}, reqs, faction, cls, race)
 
@@ -488,11 +498,15 @@ def _why_not_listed(conn, faction, char):
             return ""  # counted already ("no name", "no level", the XP reasons): the list ranks by XP
         if r and shut(r, max(60, q["min"] or 1), frozenset({q["id"]})):
             return "needs an earlier quest this character can't take"
+        if r and level and shut(r, max(level, q["min"] or 1), frozenset({q["id"]})):
+            return "needs an earlier quest above this character's level (sent once you reach it)"
         if q["givers"] and not any(g[:1] == "o" or (g[1:].isdigit() and world.friendly(
                 (data["creatures"].get(int(g[1:])) or {}).get("fac"), faction)) for g in q["givers"]):
             return "only a hostile or other-faction creature gives it"
         if not q["givers"] and not starters.get(q["id"]):
             return ""  # counted already ("no giver in any source")
+        if not q["givers"] and not any(starter_src.get(i) for i in starters[q["id"]]):
+            return "starts from an item no source says where to get"
         return None
     return why
 
@@ -732,6 +746,7 @@ def collect_exports(app, p):
     out["nav"] = app.db.kv_get("nav")
     char = p.get("character") or {}
     out["char"] = (char.get("class_id"), char.get("race_id"))
+    out["level"] = app.xp_state(p)["level"]  # the level the addon's quest list is made for
     return out
 
 

@@ -71,19 +71,67 @@ def load_quest_starters(db):
     return dict(out)
 
 
-def starter_place(iid, sources, data, zone_names, name_of=None):
-    """Where a quest-starting item comes from: {item, name, npc, from, map, x, y, zone} at the creature
-    most likely to drop it that has a place (sources: [(kind, id, chance)]), or None."""
+def load_starter_sources(db):
+    """{item: [(kind, id, chance)]} for every quest-starting item: "c" a creature drops it, "o" an
+    object holds it, "q" a quest hands it out. forever-db's quest items first, then the 1.12 loot
+    tables, then the container it comes in (the container's own sources, chances multiplied)."""
+    wanted = {r[0] for r in db.rows("SELECT item_id FROM quest_starters")}
+    if not wanted:
+        return {}
+    qi, drops, inside, reward_of = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
+    for iid, kind, sid, ch in db.rows("SELECT item_id, kind, source_id, chance FROM quest_items"):
+        qi[iid].append((kind, sid, ch))
+    for nid, iid, ch in db.rows("SELECT npc_id, item_id, chance FROM creature_drops"):
+        drops[iid].append(("c", nid, ch))
+    for cid, iid in db.rows("SELECT container_id, item_id FROM container_loot"):
+        if iid in wanted:
+            inside[iid].append(cid)
+    for qid, iid in db.rows("SELECT quest_id, item_id FROM quest_rewards"):
+        reward_of[iid].append(qid)
+    for qid, items in db.rows("SELECT quest_id, items FROM quest_api WHERE items IS NOT NULL"):
+        for iid, _choice in json.loads(items):
+            if qid not in reward_of[iid]:
+                reward_of[iid].append(qid)
+
+    def direct(iid):
+        return (qi.get(iid) or drops.get(iid) or []) + [("q", q, 1.0) for q in reward_of.get(iid, ())]
+    out = {}
+    for iid in wanted:
+        src = direct(iid)
+        for cid in inside.get(iid, ()):
+            src += [(k, sid, ch) for k, sid, ch in direct(cid)]
+        if src:
+            out[iid] = src
+    return out
+
+
+def starter_place(iid, sources, data, zone_names, name_of=None, objects=None, ender_of=None):
+    """Where a quest-starting item comes from: {item, name, npc, from, map, x, y, zone} at the source
+    most likely to give it that has a place (sources: [(kind, id, chance)]), or None. A creature
+    that drops it; an object that holds it (objects: f(id) -> (name, {map: [(x, y)]})); a quest that
+    hands it out: whoever takes that quest back (ender_of: f(quest) -> {npc, name, map, x, y, zone})."""
+    item = None
     for kind, sid, _ch in sorted(sources or (), key=lambda s: -(s[2] or 0)):
-        if kind != "c":
-            continue
-        c = data["creatures"].get(sid)
-        place = _place(sid, data, zone_names) if c else None
-        if place:
-            mid, x, y, zone = place
-            item = (name_of(iid) if name_of else None) or f"Item #{iid}"
-            return {"item": iid, "npc": sid, "name": f"{item} (from {c['name']})", "from": c["name"],
-                    "map": mid, "x": x, "y": y, "zone": zone}
+        at = None
+        if kind == "c":
+            c = data["creatures"].get(sid)
+            place = _place(sid, data, zone_names) if c else None
+            if place:
+                at = {"npc": sid, "from": c["name"], "map": place[0], "x": place[1], "y": place[2], "zone": place[3]}
+        elif kind == "o" and objects:
+            name, spawns = objects(sid)
+            best = max(((m, pts) for m, pts in (spawns or {}).items() if m in zone_names and pts),
+                       key=lambda mp: len(mp[1]), default=None)
+            if name and best:
+                mid, pts = best
+                at = {"from": name, "map": mid, "x": pts[0][0], "y": pts[0][1], "zone": zone_names[mid]}
+        elif kind == "q" and ender_of:
+            e = ender_of(sid)
+            if e and e.get("map"):
+                at = {"npc": e.get("npc"), "from": e["name"], "map": e["map"], "x": e["x"], "y": e["y"], "zone": e["zone"]}
+        if at:
+            item = item or (name_of(iid) if name_of else None) or f"Item #{iid}"
+            return dict(at, item=iid, name=f"{item} (from {at['from']})")
     return None
 
 
@@ -149,8 +197,10 @@ def quest_text(text, name=None, cls=None, race=None, female=None):
 
 
 def load_quests(db):
-    """Every quest: forever-db's, with the XP and money Blizzard's API gives where forever-db has none."""
-    return [{"id": r[0], "name": r[1], "level": r[2], "min": r[3], "xp": r[4], "money": r[5], "seconds": r[6],
+    """Every quest: forever-db's, with the XP and money Blizzard's API gives where forever-db has none.
+    A quest no source gives a level (a few of WoW: Forever's repeatable turn-ins) is taken to be the
+    level you can pick it up at: an estimate that errs low (its XP drops off sooner)."""
+    return [{"id": r[0], "name": r[1], "level": r[2] or r[3], "min": r[3], "xp": r[4], "money": r[5], "seconds": r[6],
              "runs": r[7], "givers": json.loads(r[8] or "[]")}
             for r in db.q("SELECT q.id, q.name, q.level, q.min_level, "
                           "CASE WHEN COALESCE(q.xp, 0) > 0 THEN q.xp ELSE COALESCE(a.xp, q.xp) END, "

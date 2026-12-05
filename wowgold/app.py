@@ -925,6 +925,7 @@ class App:
                                                      "quest_rewards": world.load_quest_rewards(self.db),
                                                      "quest_info": world.load_quest_info(self.db),
                                                      "quest_starters": world.load_quest_starters(self.db),
+                                                     "starter_sources": world.load_starter_sources(self.db),
                                                      "trainers": world.load_trainers(self.db),
                                                      "holidays": world.load_holidays(self.db)}, keep=4)
 
@@ -1027,11 +1028,18 @@ class App:
         def compute():
             w = self.world_data()
             prices, facts = gathering.Prices(m, self.items(), p["faction_cut"]), self.item_facts()
-            sources, zone_names, bdata = self.quest_data()["sources"], self.zone_names(), self.bestiary_data()
-            more = {"rewards": w.get("quest_rewards"), "info": w.get("quest_info"),
+            qd, zone_names, bdata = self.quest_data(), self.zone_names(), self.bestiary_data()
+            starts, qinfo = w.get("starter_sources") or {}, w.get("quest_info") or {}
+
+            def ender_of(qid):  # a quest that hands out the starting item: whoever takes it back
+                return next((e for e in (world._npc_at(ref, bdata, zone_names, p["faction"])
+                                         for ref in (qinfo.get(qid) or {}).get("enders") or () if isinstance(ref, str))
+                             if e and e.get("map")), None)
+            more = {"rewards": w.get("quest_rewards"), "info": qinfo,
                     "starters": w.get("quest_starters"),
                     "starter_place": lambda iid: world.starter_place(
-                        iid, sources.get(iid), bdata, zone_names, lambda i: (facts.get(i) or {}).get("name")),
+                        iid, starts.get(iid), bdata, zone_names, lambda i: (facts.get(i) or {}).get("name"),
+                        objects=lambda oid: (qd["objects"].get(oid), qd["object_spawns"].get(oid)), ender_of=ender_of),
                     "value": lambda iid: world.item_value(prices, facts, iid),
                     "text": (lambda t: t) if raw_text else
                     (lambda t: world.quest_text(t, char.get("name"), world.CLASS_NAMES.get(cls), world.RACE_NAMES.get(race)))}

@@ -131,6 +131,38 @@ class SeenInGame(unittest.TestCase):
         self.assertEqual(marks, [200003])  # 200001 was seen in game
 
 
+class QuestsStartedByItems(unittest.TestCase):
+    def test_objects_containers_and_quest_rewards_place_the_start(self):
+        db = fresh_db("s.db")
+        db.many("INSERT INTO quest_starters VALUES (?,?)", [(4098, 594), (9250, 2876), (6775, 1642), (18422, 7490)])
+        db.x("INSERT INTO quest_items VALUES (4098, 'o', 2560, 0.25)")            # a bottle on the beach
+        db.x("INSERT INTO objects VALUES (2560, 'Half-Buried Bottle')")
+        db.many("INSERT INTO object_spawns VALUES (2560, 1434, ?, ?)", [(300, 700), (310, 720)])
+        db.x("INSERT INTO container_loot VALUES (9276, 9250, 1.0, 'db', NULL, NULL)")  # in a footlocker...
+        db.x("INSERT INTO creatures (id, name, min_lv, max_lv, rank, fac) VALUES (7856, 'Southsea Freebooter', 45, 46, 0, NULL)")
+        db.x("INSERT INTO creature_drops VALUES (7856, 9276, 0.04, 'db', NULL, NULL)")   # ...pirates drop
+        db.x("INSERT INTO creature_spawns VALUES (7856, 1446, 700, 200)")
+        db.x("INSERT INTO quest_rewards VALUES (1641, 6775, 0)")                       # an earlier quest's reward
+        db.x("INSERT INTO quest_info VALUES (1641, '[\"c6171\"]', NULL)")
+        src = world.load_starter_sources(db)
+        self.assertEqual(src[4098], [("o", 2560, 0.25)])
+        self.assertEqual(src[9250], [("c", 7856, 0.04)])
+        self.assertEqual(src[6775], [("q", 1641, 1.0)])
+        self.assertNotIn(18422, src)  # the Head of Onyxia: no source says where it drops
+        data = bestiary.load(db)
+        zones = {1434: "Stranglethorn Vale", 1446: "Tanaris", 1429: "Elwynn Forest"}
+        objs = {2560: ("Half-Buried Bottle", {1434: [(300, 700), (310, 720)]})}
+        at = world.starter_place(4098, src[4098], data, zones, objects=objs.get)
+        self.assertEqual((at["map"], at["x"], at["y"], at.get("npc")), (1434, 300, 700, None))
+        self.assertEqual(at["name"], "Item #4098 (from Half-Buried Bottle)")
+        at = world.starter_place(9250, src[9250], data, zones, lambda i: "Ship Schedule")
+        self.assertEqual((at["npc"], at["zone"], at["name"]), (7856, "Tanaris", "Ship Schedule (from Southsea Freebooter)"))
+        ender = {"npc": 6171, "name": "Duthorian Rall", "map": 1429, "x": 400, "y": 300, "zone": "Elwynn Forest"}
+        at = world.starter_place(6775, src[6775], data, zones, ender_of={1641: ender}.get)
+        self.assertEqual((at["npc"], at["map"], at["from"]), (6171, 1429, "Duthorian Rall"))
+        self.assertIsNone(world.starter_place(6775, src[6775], data, zones))  # no way to tell who takes it back
+
+
 class FakeClient:
     """get_json / get_many like BlizzardClient, from a dict of answers (404 for the rest)."""
 
