@@ -45,8 +45,19 @@ def _int(v, default, lo, hi):
         return default
 
 
-# rows a page of the Enemies and Market lists (the addon's pages are the same size)
-PAGE_LIMITS = {"bestiary": 80, "market": 60}
+# rows a page of the Enemies, Market and Farming lists (the addon's pages are the same size)
+PAGE_LIMITS = {"bestiary": 80, "market": 60, "farming": 40}
+# Farming's creatures from the app: its best this many around your level (the addon gets as many)
+FARMING_TOP = 160
+# the orders the Farming list takes from the page: a row's value (rows without one go last)
+FARMING_SORTS = {
+    "gold_h": lambda r: r.get("gold_h"),
+    "value_kill": lambda r: r.get("value_kill"),
+    "kills_h": lambda r: r.get("kills_h"),
+    "max_level": lambda r: r.get("max_level"),
+    "name": lambda r: (r.get("name") or "").lower(),
+    "trip": lambda r: (r.get("trip") or {}).get("min"),
+}
 
 
 def _page(rows, qs, kind, total=None):
@@ -56,6 +67,21 @@ def _page(rows, qs, kind, total=None):
     total = len(rows) if total is None else total
     offset = _int(qs.get("offset"), 0, 0, max(0, total - 1))
     return {"rows": rows[offset:offset + limit], "total": total, "offset": offset, "limit": limit}
+
+
+def _sorted(rows, qs, sorts):
+    """The rows in the order the query asks (`sort`, a key of `sorts`, highest first; `asc=1`
+    lowest first), rows without a value last; as they came for any other order."""
+    val = sorts.get(qs.get("sort"))
+    if not val:
+        return rows
+    have = [r for r in rows if val(r) is not None]
+    return sorted(have, key=val, reverse=qs.get("asc") != "1") + [r for r in rows if val(r) is None]
+
+
+def _pattern_profit(r):
+    """The best profit among an item's patterns (0 when none says)."""
+    return max([s.get("profit") or 0 for s in r.get("signals") or []] or [0])
 
 
 def _sanitize(v):
@@ -389,8 +415,13 @@ class Handler(BaseHTTPRequestHandler):
                 d = app.run_trends(p, self._house(qs), tz)
                 return data({**d, "rows": [r for r in d["rows"] if r["signals"]]})
             if route == ("GET", "/api/market"):
-                out = dict(app.run_market(p, self._house(qs), tz, qs.get("chip", "all"),
+                chip = qs.get("chip", "all")
+                out = dict(app.run_market(p, self._house(qs), tz, "all" if chip == "patterns" else chip,
                                           qs.get("q", "")[:60], qs.get("thin") == "1", limit=None))
+                if chip == "patterns":  # items showing a pattern: best profit first, then the strongest
+                    out["rows"] = sorted((r for r in out["rows"] if r.get("signals")),
+                                         key=lambda r: (-_pattern_profit(r), -(r.get("strength") or 0)))
+                    out["total"] = len(out["rows"])
                 out.update(_page(out["rows"], qs, "market", out.get("total")))
                 out["holidays"] = app.run_holidays()
                 return data(out)
@@ -400,7 +431,11 @@ class Handler(BaseHTTPRequestHandler):
                 house = qs.get("house") if qs.get("house") in ("home", "other", "blackwater") else "home"
                 return data(app.item_detail(p, qs["key"][:64], house, tz))
             if route == ("GET", "/api/farming"):
-                return data(app.run_farming(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None))
+                out = dict(app.run_farming(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None,
+                                           top=FARMING_TOP))
+                out.update(_page(_sorted(out["rows"], qs, FARMING_SORTS), qs, "farming"))
+                out["top"] = FARMING_TOP
+                return data(out)
             if route == ("GET", "/api/bestiary"):
                 rank = qs.get("rank")
                 out = dict(app.run_bestiary(

@@ -685,7 +685,15 @@ class WebHelpers(unittest.TestCase):
                       "\nstate.sort.t = { k: 'n', asc: false }; table('t', rows, cols, o); out.resorted = ids()[0];"
                       "\ntable('b', rows.slice(80, 160), cols, { serverFiltered: true, sorts: false, page: { total: 6011, offset: 80, limit: 80, go: (x) => { out.went = x; } } });"
                       "\nout.server = $('#b-table').innerHTML;"
-                      "\ntable('c', rows.slice(0, 5), cols, o); out.short = $('#c-table').innerHTML;",
+                      "\ntable('c', rows.slice(0, 5), cols, o); out.short = $('#c-table').innerHTML;"
+                      # a list the server sorts too (Farming): its page as it came, Sort asks for page 1
+                      "\nconst cols3 = cols.concat([{ k: 'm', label: 'M', num: true }]);"
+                      "\nconst fo = { defaultSort: { k: 'n', asc: false }, page: { total: 160, offset: 40, limit: 40, sorts: true,"
+                      " note: 'The app keeps its best 160 creatures around your level; Enemies lists every one.', go: (x) => { out.fwent = x; } } };"
+                      "\nconst fids = () => [...$('#f-table').innerHTML.matchAll(/data-row=\"(\\d+)\"/g)].map((m) => Number(m[1]));"
+                      "\ntable('f', rows.slice(40, 80), cols3, fo); out.fOrder = fids().slice(0, 2); out.fHtml = $('#f-table').innerHTML;"
+                      "\n$('#f-table').onchange({ target: { closest: () => ({ value: 'm' }) } }); out.fSort = state.sort.f;"
+                      "\ntable('b', rows.slice(80, 160), cols3, { page: { total: 6011, offset: 80, limit: 80, go: () => {} } }); out.unsorted = $('#b-table').innerHTML;",
                       pre="const state = { filters: {}, sort: {}, expanded: new Set(), page: {}, pageSig: {} };")
         self.assertEqual((out["first"][0], len(out["first"])), (0, 100))
         self.assertIn("1–100 of 250", out["html1"])
@@ -702,6 +710,11 @@ class WebHelpers(unittest.TestCase):
         self.assertIn("81–160 of 6,011", out["server"])
         self.assertIn('title="Page 2 of 76"', out["server"])
         self.assertNotIn('class="pager"', out["short"])            # one page: no pager
+        self.assertEqual(out["fOrder"], [40, 41])                   # the server's order, not this page re-sorted
+        self.assertIn('data-sort-by="f"', out["fHtml"])
+        self.assertIn('title="Page 2 of 4&#10;The app keeps its best 160 creatures around your level; Enemies lists every one."', out["fHtml"])
+        self.assertEqual((out["fwent"], out["fSort"]), (0, {"k": "m", "asc": False}))  # a new order: page 1 from the server
+        self.assertNotIn("data-sort-by", out["unsorted"])           # pages the server doesn't sort: no Sort
 
     def test_every_view_glances(self):
         """The rule on real views: Flips, Plan, Crafting (now and coming up), Farming (gold, XP,
@@ -897,6 +910,13 @@ class PageMarkup(unittest.TestCase):
             src = js_function(loader)
             self.assertIn("offset=${off}", src, loader)
             self.assertIn("page: { total: d.total", src, loader)
+        farm = js_function("loadFarming")
+        for part in ("params.set('offset'", "page: {", "sorts: true", "Enemies lists every one"):
+            self.assertIn(part, farm)
+        # the Market opens on Patterns, its first section (as the addon's)
+        self.assertIn("marketFilter: 'patterns'", js)
+        self.assertTrue(js_const("MARKET_CHIPS").split("{", 1)[1].strip().startswith("patterns: 'Patterns'"))
+        self.assertIn('<h3 id="market-title">Patterns</h3>', html)
         # the old shared settings are never sent
         for legacy in ("min_profit_gold", "min_roi:", "node_competition:", "kill_rate:"):
             self.assertNotIn(legacy, js_function("saveProfile"), legacy)
@@ -911,8 +931,8 @@ class PageMarkup(unittest.TestCase):
 
 
 class ServerPages(unittest.TestCase):
-    """F8: the Enemies and Market lists come from the app a page at a time: `offset` and `limit`
-    in, the page and the list's `total` out."""
+    """F8: the Enemies, Market and Farming lists come from the app a page at a time: `offset` and
+    `limit` in, the page and the list's `total` out."""
 
     def setUp(self):
         import threading
@@ -922,7 +942,7 @@ class ServerPages(unittest.TestCase):
         class StubApp:
             def __init__(self):
                 self.p = config.validate_profile({})
-                self.market_limits = []
+                self.market_limits, self.market_chips, self.farming_tops = [], [], []
 
             def profile(self, user):
                 return self.p
@@ -935,8 +955,15 @@ class ServerPages(unittest.TestCase):
 
             def run_market(self, p, house, tz, chip, q, thin, limit=300):
                 self.market_limits.append(limit)
-                rows = [{"key": str(i)} for i in range(130)]
+                self.market_chips.append(chip)
+                rows = [{"key": str(i), "strength": i, "signals": [{"profit": i % 7}] if i % 3 == 0 else []} for i in range(130)]
                 return {"rows": rows[:limit], "total": len(rows), "liquid": 1, "snapshots": 1}
+
+            def run_farming(self, p, level=None, top=40):
+                self.farming_tops.append(top)
+                rows = [{"npc_id": i, "name": f"Mob {i}", "gold_h": 1000 - i, "kills_h": i % 50,
+                         "trip": {"min": i} if i % 2 else None} for i in range(top)]
+                return {"rows": rows, "level": 10, "has_data": True}
 
             def run_holidays(self):
                 return []
@@ -971,3 +998,32 @@ class ServerPages(unittest.TestCase):
         self.assertEqual((m["total"], m["offset"], m["limit"], m["rows"][0]["key"], len(m["rows"])), (130, 60, 60, "60", 60))
         self.assertEqual(self.stub.market_limits[-1], None)  # the whole list, then the page
         self.assertEqual(len(self.get("/api/market?offset=120")["rows"]), 10)
+
+    def test_market_patterns(self):
+        """The Market's Patterns: the items showing a pattern, best profit first, then the strongest."""
+        d = self.get("/api/market?chip=patterns")
+        self.assertEqual(self.stub.market_chips[-1], "all")
+        self.assertEqual(d["total"], 44)                                       # every third of 130
+        self.assertTrue(all(r["signals"] for r in d["rows"]))
+        profits = [r["signals"][0]["profit"] for r in d["rows"]]
+        self.assertEqual(profits, sorted(profits, reverse=True))
+        self.assertEqual([r["key"] for r in d["rows"][:2]], ["111", "90"])     # profit 6: strength 111 before 90
+        self.assertEqual(self.get("/api/market?chip=patterns&offset=40")["rows"][-1]["signals"][0]["profit"], 0)
+
+    def test_farming_pages(self):
+        """Farming: the app's best 160 creatures, 40 a page, in the order the page asks."""
+        first = self.get("/api/farming")
+        self.assertEqual(self.stub.farming_tops[-1], 160)
+        self.assertEqual((first["total"], first["offset"], first["limit"], len(first["rows"]), first["top"]), (160, 0, 40, 40, 160))
+        self.assertEqual(first["rows"][0]["npc_id"], 0)                        # the app's order: gold an hour
+        page3 = self.get("/api/farming?offset=80")
+        self.assertEqual((page3["rows"][0]["npc_id"], len(page3["rows"])), (80, 40))
+        self.assertEqual(self.get("/api/farming?offset=9999")["offset"], 159)
+        self.assertEqual(len(self.get("/api/farming?limit=10&offset=5")["rows"]), 10)
+        kills = self.get("/api/farming?sort=kills_h")["rows"]
+        self.assertEqual([r["kills_h"] for r in kills[:4]], [49, 49, 49, 48])  # highest first
+        trip = self.get("/api/farming?sort=trip&asc=1")
+        self.assertEqual([r["npc_id"] for r in trip["rows"][:2]], [1, 3])      # nearest first
+        last = self.get("/api/farming?sort=trip&asc=1&offset=120")["rows"]
+        self.assertTrue(all(r["trip"] is None for r in last))                  # no way known: last
+        self.assertEqual(self.get("/api/farming?sort=bogus")["rows"][0]["npc_id"], 0)

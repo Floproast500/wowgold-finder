@@ -18,7 +18,7 @@ const state = {
   pageSig: {},
   expanded: new Set(),
   signalFilter: 'all',
-  marketFilter: 'all',
+  marketFilter: 'patterns', // the Market opens on Patterns, as the addon's does
   formFilled: false,
   drawer: null,
   creature: null,
@@ -348,12 +348,13 @@ function selectHtml(attrs, options, value) {
 // rows a page in lists the page cuts itself (the server's lists say their own)
 const PAGE_SIZE = 100;
 // under a list that shows part of its rows: "◀ 81–160 of 6,011 ▶", the page number on hover;
-// nothing when it all fits on one page. A button's data-page is the first row of its page.
-function pager(total, offset, size) {
+// nothing when it all fits on one page. A button's data-page is the first row of its page. note: a
+// second line for the hover (e.g. how many rows the app keeps)
+function pager(total, offset, size, note = '') {
   if (!(total > size)) return '';
   const a = offset + 1, b = Math.min(total, offset + size);
   const page = Math.floor(offset / size) + 1, pages = Math.ceil(total / size);
-  return `<nav class="pager" title="Page ${page} of ${pages}" aria-label="Pages">`
+  return `<nav class="pager" title="Page ${page} of ${pages}${note ? '&#10;' + esc(note) : ''}" aria-label="Pages">`
     + `<button type="button" class="icon-btn" data-page="${Math.max(0, offset - size)}" aria-label="Previous page"${offset > 0 ? '' : ' disabled'}>◀</button>`
     + `<span class="pager-text">${num(a)}–${num(b)} of ${num(total)}</span>`
     + `<button type="button" class="icon-btn" data-page="${offset + size}" aria-label="Next page"${b < total ? '' : ' disabled'}>▶</button></nav>`;
@@ -368,8 +369,10 @@ function matchesFilter(name, r, searchText) {
   return !filter || (searchText ? searchText(r) : r.name).toLowerCase().includes(filter);
 }
 // opts: defaultSort, main (the number to show unless you sort by another), sorts: false (the list
-// keeps its own order: no Sort), page: { total, offset, limit, go(offset) } for a list the server
-// pages, serverFiltered, rowId, rowClick, expand, empty, sinkLast, pinFirst, dim, searchText
+// keeps its own order: no Sort), page: { total, offset, limit, go(offset), sorts, note } for a list
+// the server pages (sorts: the server sorts it by state.sort[name], so Sort asks it for page 1 in
+// the new order; note: the pager's second hover line), serverFiltered, rowId, rowClick, expand,
+// empty, sinkLast, pinFirst, dim, searchText
 function table(name, rows, cols, opts = {}) {
   const el = $(`#${name}-table`);
   const filter = (state.filters[name] || '').toLowerCase();
@@ -378,7 +381,8 @@ function table(name, rows, cols, opts = {}) {
   // a column marked hideEmpty only shows when some row has a value for it
   cols = cols.filter((c) => !c.hideEmpty || rows.some((r) => { const v = c.val ? c.val(r) : r[c.k]; return v != null && v !== 0 && v !== ''; }));
   const sort = opts.sorts === false ? opts.defaultSort : (state.sort[name] || opts.defaultSort);
-  if (sort || opts.sinkLast || opts.pinFirst) {
+  // a page from the server comes in its list's order: sorting one page would mix the pages up
+  if (!opts.page && (sort || opts.sinkLast || opts.pinFirst)) {
     const col = sort && cols.find((c) => c.k === sort.k);
     const val = col?.sortVal || ((r) => r[sort.k]);
     list = [...list].sort((a, b) => {
@@ -464,18 +468,22 @@ function table(name, rows, cols, opts = {}) {
     const rowCls = [click ? 'clickable' : '', opts.dim && opts.dim(r) ? 'dim' : ''].filter(Boolean).join(' ');
     return `<tr data-row="${esc(id)}"${hover ? ` title="${esc(hover)}"` : ''}${rowCls ? ` class="${rowCls}"` : ''}${!drill && !opts.rowClick && item[1] ? ` data-open-item="${item[1]}" data-open-house="${item[2] || 'home'}"` : ''}>${chev ? `<td class="chev">${drill ? icon('expand', open ? 'turn' : '') : ''}</td>` : ''}${tds}</tr>${expandRow}`;
   }).join('');
-  // Sort: the number a row shows, from every column it could be (not where the list keeps its own order)
-  const sortable = opts.sorts === false || opts.serverFiltered ? [] : cols.filter((c, i) => c.num || i === nameCol);
+  // Sort: the number a row shows, from every column it could be (not where the list keeps its own
+  // order, nor on a server's pages it doesn't sort)
+  const fixed = opts.sorts === false || opts.serverFiltered || (server && !server.sorts);
+  const sortable = fixed ? [] : cols.filter((c, i) => c.num || i === nameCol);
   const tools = sortable.length > 2
     ? `<div class="table-tools"><span class="seg-label">Sort</span>${selectHtml(`data-sort-by="${name}" aria-label="Sort"`, sortable.map((c) => [c.k, plainText(c.label)]), sort?.k)}</div>` : '';
-  el.innerHTML = `${tools}<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>${pager(total, offset, size)}`;
+  el.innerHTML = `${tools}<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>${pager(total, offset, size, server?.note)}`;
   const redraw = () => table(name, rows, cols, opts);
+  // a new order on a server's pages: its first page in that order
+  const resort = () => (server ? server.go(0) : redraw());
   el.onchange = (e) => {
     const s = e.target.closest('[data-sort-by]');
     if (!s) return;
     const col = cols.find((c) => c.k === s.value);
     state.sort[name] = { k: s.value, asc: opts.defaultSort?.k === s.value ? !!opts.defaultSort.asc : !col?.num };
-    redraw();
+    resort();
   };
   el.onclick = (e) => {
     if (e.target.closest('.info, [popover]')) return;
@@ -488,11 +496,11 @@ function table(name, rows, cols, opts = {}) {
     }
     const th = e.target.closest('th[data-sort]');
     if (th) {
-      if (opts.sorts === false || server) return;
+      if (opts.sorts === false || (server && !server.sorts)) return;
       const k = th.dataset.sort;
       const cur = state.sort[name] || opts.defaultSort;
       state.sort[name] = { k, asc: cur?.k === k ? !cur.asc : false };
-      return redraw();
+      return resort();
     }
     if (e.target.closest('.item, .star, button, a, select, tr.expand')) return;
     const tr = e.target.closest('tr[data-row]');
@@ -1239,8 +1247,19 @@ async function loadFarming(force) {
   const params = new URLSearchParams();
   if (lvl) params.set('level', lvl);
   if (mode === 'quests' && qsort === 'gold') params.set('sort', 'gold');
+  let paged = '';
+  if (mode === 'gold') {
+    // the server pages the gold list in the order picked; a new level or order starts at page 1
+    // (the page is kept across tab switches)
+    const s = state.sort.farming;
+    if (s) { params.set('sort', s.k); params.set('asc', s.asc ? '1' : '0'); }
+    const sig = `gold:${params}`;
+    if (state.pageSig.farming !== sig) { state.pageSig.farming = sig; state.page.farming = 0; }
+    params.set('offset', state.page.farming || 0);
+    paged = `:${params}`;
+  }
   const q = params.toString() ? `?${params}` : '';
-  const d = await cached(`farming:${mode}:${lvl}${mode === 'quests' ? ':' + qsort : ''}`, (mode === 'xp' ? 'xp' : mode === 'quests' ? 'quests' : 'farming') + q, force);
+  const d = await cached(`farming:${mode}:${lvl}${mode === 'quests' ? ':' + qsort : ''}${paged}`, (mode === 'xp' ? 'xp' : mode === 'quests' ? 'quests' : 'farming') + q, force);
   if (!$('#farm-level').value && d.level) $('#farm-level').placeholder = d.level;
   const xs = d.xp_state;
   const you = xs?.level || state.status?.profile?.character?.level;
@@ -1290,7 +1309,14 @@ async function loadFarming(force) {
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'drops', label: 'Best drops', minor: true, fmt: (r) => dropsText(r) },
     ...tripCols(d.rows),
-  ], { defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d), expand: (r) => `<p class="drill-actions">${creatureButton(r.npc_id, r.name)}${trackButton(r.npc_id, r.name)}</p>` });
+  ], {
+    defaultSort: { k: 'gold_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d), expand: (r) => `<p class="drill-actions">${creatureButton(r.npc_id, r.name)}${trackButton(r.npc_id, r.name)}</p>`,
+    page: {
+      total: d.total ?? d.rows.length, offset: d.offset || 0, limit: d.limit || d.rows.length || 1, sorts: true,
+      note: d.top && d.total >= d.top ? `The app keeps its best ${num(d.top)} creatures around your level; Enemies lists every one.` : '',
+      go: (o) => { state.page.farming = o; loadTab(); },
+    },
+  });
 }
 
 /* ---------- encyclopedia ---------- */
@@ -1516,13 +1542,13 @@ async function loadTrends(force) {
 
 /* ---------- market (screener + watchlist): filtered on the server ---------- */
 const MARKET_CHIPS = {
-  all: 'Most listed', watch: 'Watchlist', gainers: 'Gainers', losers: 'Losers', sellers: 'Fastest selling',
+  patterns: 'Patterns', all: 'Most listed', watch: 'Watchlist', gainers: 'Gainers', losers: 'Losers', sellers: 'Fastest selling',
 };
-// the number a Market row shows: the one its list is sorted by
-const MARKET_NUMBER = { all: 'qty', watch: 'price', gainers: 'change_24h', losers: 'change_24h', sellers: 'sold_per_day' };
+// the number a Market row shows: the one its list is sorted by (Patterns: the best pattern profit)
+const MARKET_NUMBER = { patterns: 'opp', all: 'qty', watch: 'price', gainers: 'change_24h', losers: 'change_24h', sellers: 'sold_per_day' };
 async function loadMarket(force) {
   const house = state.house.market;
-  const chip = MARKET_CHIPS[state.marketFilter] ? state.marketFilter : 'all';
+  const chip = MARKET_CHIPS[state.marketFilter] ? state.marketFilter : 'patterns';
   const q = state.filters.market || '';
   const thin = state.marketThin ? 1 : 0;
   // a new section, house, search or Thin items starts at the first page (kept across tab switches)
@@ -1532,9 +1558,9 @@ async function loadMarket(force) {
   const d = await cached(`market:${sig}:${off}`, `market?house=${house}&tz=${TZ}&chip=${chip}&thin=${thin}&q=${encodeURIComponent(q)}&offset=${off}`, force);
   const wl = new Set(state.status.profile.watchlist);
   $('#market-holidays').innerHTML = holidayChip(d.holidays);
-  // Patterns first: the price patterns view, then the Market's own lists
-  $('#market-chips').innerHTML = `<button class="chip" data-act="tab" data-arg="patterns">${icon('chart')}Patterns</button>`
-    + Object.entries(MARKET_CHIPS).map(([k, l]) => `<button class="chip ${chip === k ? 'on' : ''}" data-mkt="${k}">${k === 'watch' ? icon('watch') : ''}${l}${k === 'watch' ? `<b>${wl.size}</b>` : ''}</button>`).join('');
+  // Patterns first (items showing a price pattern, best profit first), then the other lists
+  const chipIcon = { patterns: 'chart', watch: 'watch' };
+  $('#market-chips').innerHTML = Object.entries(MARKET_CHIPS).map(([k, l]) => `<button class="chip ${chip === k ? 'on' : ''}" data-mkt="${k}">${chipIcon[k] ? icon(chipIcon[k]) : ''}${l}${k === 'watch' ? `<b>${wl.size}</b>` : ''}</button>`).join('');
   $('#mkt-thin').setAttribute('aria-pressed', String(!!thin));
   $('#market-title').textContent = `${MARKET_CHIPS[chip]} on ${houseName(house)}`;
   $('#market-meta').textContent = `${num(d.total)} ${d.total === 1 ? 'item' : 'items'}${['gainers', 'losers', 'sellers'].includes(chip) ? ' · last 24 hours' : ''}`;
@@ -1550,6 +1576,7 @@ async function loadMarket(force) {
     { k: 'sold_per_day', label: 'Sold / day', minor: true, num: true, fmt: (r) => perDay(r.sold_per_day) },
     { k: 'sold_price', label: 'Average sold', num: true, minor: true, fmt: (r) => money(r.sold_price) },
     { k: 'signals', label: 'Patterns', minor: true, fmt: (r) => r.signals.map(sigBadge).join(''), sortVal: (r) => r.strength },
+    ...(chip === 'patterns' ? [{ k: 'opp', label: 'Pattern profit', num: true, title: 'Expected profit of the buy patterns, for your gold', fmt: signalOpportunity }] : []),
   ], {
     serverFiltered: true, // search and chip filters run on the server, and its pages
     sorts: false, main: MARKET_NUMBER[chip],
@@ -1557,7 +1584,8 @@ async function loadMarket(force) {
     rowClick: (r) => r && openItem(r.key, house), // its drill-down is the item's chart and numbers
     // a search that hides every starred item isn't an empty watchlist
     empty: q ? stateBlock('filtered', `No items match "${esc(q)}"`, 'Clear the search box to see them all.', { act: 'clear-filter', arg: 'market', label: 'Clear search' })
-      : chip === 'watch' ? 'Watchlist empty.' : 'No items match.',
+      : chip === 'watch' ? 'Watchlist empty.'
+        : chip === 'patterns' ? (d.snapshots < 12 ? `Collecting history: ${num(d.snapshots)} of about 12 snapshots.` : 'No patterns right now.') : 'No items match.',
   });
 }
 
