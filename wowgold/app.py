@@ -609,6 +609,7 @@ class App:
     def items(self):
         n = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(MAX(fetched_at), 0) FROM items", default="0")
         n += ":" + str(self.db.scalar("SELECT COUNT(*) FROM no_vendor", default=0))
+        n += ":" + str(self.db.scalar("SELECT COUNT(*) FROM recipes", default=0))  # crafts named by their recipe
         meta = json.dumps(self.db.kv_get("thresholds_meta"))
         analysis.SUFFIXES = self.cached(("suffixes", meta), lambda: staticdata.load_bonus_names(self.db))
         fdb = json.dumps(self.db.kv_get("foreverdb_meta"))  # names of items the API doesn't know

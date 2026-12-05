@@ -28,6 +28,10 @@ EXCEPTIONS = {
     "items: vendor price unknown until seen in game":
         "a WoW: Forever item that Blizzard's API answers 404 for and the game client's item table lacks: "
         "the addon reads it from the game the first time it's shown (GetItemInfo)",
+    "items: no name until seen in game":
+        "WoW: Forever's newest items (made by its new recipes, rewards of its new quests): forever-db has no "
+        "name, Blizzard's API answers 404 and the client table lacks them; the addon reads the name in game "
+        "and the web app shows it after the next sync",
     "creatures: no spawn point in any source":
         "summoned or scripted creatures (quest events, totems, wards): forever-db has no place for them",
     "quests: objective creature or object has no spawn point":
@@ -45,6 +49,8 @@ EXCEPTIONS = {
     "creatures: only a rough spot on the whole continent's map":
         "creatures a script summons (Serpentbloom Snake and Cloned Ectoplasm in Wailing Caverns, Mistress "
         "Natalia Mar'alith in Silithus): forever-db marks them only on the Kalimdor map, and no quest needs them",
+    "creatures: only in a battleground":
+        "Alterac Valley, Arathi Basin and Warsong Gulch creatures: the app never sends you into a battleground",
     "creatures: no loot recorded or in the 1.12 tables":
         "nobody recorded a kill and the 1.12 loot tables list nothing (wards, totems, event creatures)",
     "quests: no giver in any source":
@@ -59,6 +65,8 @@ EXCEPTIONS = {
     "quests: starts from an item no source says where to get":
         "no giver, and forever-db names no creature, object, container or quest for the item that starts it "
         "(raid and dungeon trophies such as the Head of Onyxia, items from removed events)",
+    "quests: starts from an item whose source has no spot":
+        "the item that starts it comes from a creature, object or quest ender forever-db has no spot for",
     "quests: no ender in any source":
         "event, gossip (<CHANGE TO GOSSIP>) or removed quests: forever-db (QuestieDB) names no one to hand them in to",
     "quests: a turn-in: nothing to do but talk to someone":
@@ -105,6 +113,9 @@ EXCEPTIONS = {
         "that hands out a quest item, not loot",
     "gathering: no catch table in any source":
         "Moonglade's lake: forever-db has no fishing tables, and no community source gives its catch",
+    "gathering: skinnable creature with no spawn point":
+        "forever-db has no spot for them, not even inside a dungeon (Deviate Moccasin, Hakkari Bloodkeeper and a "
+        "few of WoW: Forever's own creatures)",
     "gathering: skinnable only inside a dungeon":
         "skinning routes are open-world loops; the creature is in the encyclopedia with its dungeon",
     "professions: recipe item with no known source":
@@ -216,15 +227,16 @@ def audit_items(conn, items, exports=None):
             history[int(k.split(":")[0])].add(k)
         charted = {int(k.split(":")[0]) for k in charts if k.split(":")[0].isdigit()}
     by_group = {g: Cls(g) for g in groups}
+    asked = set(((exports or {}).get("data") or {}).get("unknown") or ())  # the addon reads these in game
     for iid in sorted(every):
         it = items.get(iid) or {}
         miss = []
         name = it.get("name")
         if not name or name.startswith("Item #"):
-            miss.append("no name")
+            miss.append("no name until seen in game" if iid in asked else "no name")
         if not it.get("quality"):
             miss.append("no quality")
-        if it.get("sell_price") is None or it.get("source") in (None, "missing", "forever-db"):
+        if it.get("sell_price") is None or it.get("source") in (None, "missing", "forever-db", "recipe"):
             miss.append("vendor price unknown until seen in game" if it.get("name") else "vendor price unknown")
         if iid in traded and charts is not None:
             if history.get(iid) and iid not in charted:
@@ -262,6 +274,7 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
         spawns[nid][mid] = n
     entrance = _entrances(conn)
     continents = _ids(conn, "SELECT map_id FROM zones WHERE type=2")
+    battlegrounds = {m for m, t in _rows(conn, "SELECT map_id, type FROM zones") if t in INSTANCED_TYPES}
     # the drops the encyclopedia shows: no quest items, no classic rate the Forever kills rule out,
     # no random world drops (valued per level instead; greys a merchant buys stay)
     bdata = bestiary.load(_DBShim(conn))
@@ -300,6 +313,7 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
             miss.append("no spawn point in any source")
         elif zones and not placed and not inside:
             miss.append("only a rough spot on the whole continent's map" if set(spawns[nid]) <= continents
+                        else "only in a battleground" if set(spawns[nid]) <= battlegrounds
                         else "spawns only on maps the app has no size for")
         fight = bestiary.hostile({"fac": fac, "sub": None, "kills": kills, "gold_n": gold_n}, "horde", nid in looted) or \
             bestiary.hostile({"fac": fac, "sub": None, "kills": kills, "gold_n": gold_n}, "alliance", nid in looted)
@@ -507,6 +521,8 @@ def _why_not_listed(conn, faction, char, level=None):
             return ""  # counted already ("no giver in any source")
         if not q["givers"] and not any(starter_src.get(i) for i in starters[q["id"]]):
             return "starts from an item no source says where to get"
+        if not q["givers"]:
+            return "starts from an item whose source has no spot"
         return None
     return why
 
@@ -706,7 +722,10 @@ def audit_professions(conn):
     teach = {r[0]: r[1] for r in _rows(conn, "SELECT recipe_id, teach_item FROM recipe_meta WHERE teach_item IS NOT NULL")}
     sourced = (_ids(conn, "SELECT item_id FROM vendor_items") | _ids(conn, "SELECT item_id FROM creature_drops")
                | _ids(conn, "SELECT item_id FROM quest_rewards") | _ids(conn, "SELECT item_id FROM container_loot")
-               | _ids(conn, "SELECT DISTINCT CAST(item_key AS INTEGER) FROM price_history"))
+               | _ids(conn, "SELECT DISTINCT CAST(item_key AS INTEGER) FROM price_history")
+               | _ids(conn, "SELECT item_id FROM world_drops"))  # drops anywhere around its level
+    for (its,) in _rows(conn, "SELECT items FROM quest_api WHERE items IS NOT NULL"):
+        sourced |= {x[0] for x in json.loads(its)}
     for rid, pid, name, crafted, reagents in _rows(
             conn, "SELECT id, profession_id, name, crafted_item, reagents FROM recipes ORDER BY id"):
         miss = []

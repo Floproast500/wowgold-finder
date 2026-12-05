@@ -936,7 +936,9 @@ def build_data(app, p, user="local"):
         if iid not in names and it.get("name") and it.get("source") != "missing":
             names[iid] = it["name"]
     # ...and the ones the app has no vendor price or quality for: the addon reads them in game
-    unknown = sorted(i for i in shown if (items.get(i) or {}).get("source") in (None, "missing", "forever-db"))
+    named_by_recipe = {i for i, it in items.items() if it.get("source") == "recipe"}
+    unknown = sorted(i for i in shown | named_by_recipe
+                     if (items.get(i) or {}).get("source") in (None, "missing", "forever-db", "recipe"))
     quests, quest_more = quests_export(app, p, names)
     containers = containers_export(app, p, names)
     names = {k: v for k, v in names.items() if isinstance(k, int) and k > 0 and v}

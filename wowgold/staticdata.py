@@ -216,6 +216,12 @@ def load_items(db):
             items[iid] = {**(it or {}), "id": iid, "name": name, "quality": QUALITY.get(q, "COMMON"),
                           "level": ilvl, "required_level": req, "item_class": ITEM_CLASS.get(cls),
                           "source": "forever-db"}
+    # still no name: an item a recipe makes is named like the recipe (WoW: Forever's newest crafts);
+    # the addon reads the rest in game
+    for iid, name in db.rows("SELECT crafted_item, name FROM recipes WHERE crafted_item IS NOT NULL AND name IS NOT NULL"):
+        it = items.get(iid)
+        if unknown(it):
+            items[iid] = {**(it or {}), "id": iid, "name": name, "source": "recipe"}
     # the API lists a sell price for some items vendors won't take (e.g. Blinding Powder)
     for iid, in db.q("SELECT item_id FROM no_vendor"):
         it = items.get(iid)
@@ -232,7 +238,7 @@ def load_item_facts(db, items=None):
                   "locked": bool(r[5])}
            for r in db.rows("SELECT id, name, quality, sell_price, binding, locked FROM client_items")}
     for iid, it in (items or {}).items():
-        if it.get("source") in ("missing", "forever-db"):  # Blizzard didn't know it: no price or binding
+        if it.get("source") in ("missing", "forever-db", "recipe"):  # Blizzard didn't know it: no price or binding
             continue
         f = out.setdefault(iid, {"id": iid, "locked": False})
         for k in ("name", "quality", "sell_price", "binding"):

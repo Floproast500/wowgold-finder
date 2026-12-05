@@ -241,6 +241,17 @@ class QuestRewardsFromTheApi(unittest.TestCase):
         self.assertFalse(client.asked)
 
 
+class CraftNames(unittest.TestCase):
+    def test_a_craft_nobody_names_is_named_like_its_recipe(self):
+        db = fresh_db("n.db")
+        db.x("INSERT INTO items (id, name, source) VALUES (250326, 'Item #250326', 'missing')")  # the API: 404
+        db.x("INSERT INTO recipes (id, profession_id, name, crafted_item, reagents) VALUES "
+             "(54533, 171, 'Revealing Draught', 250326, '[]')")
+        it = staticdata.load_items(db)[250326]
+        self.assertEqual((it["name"], it["source"]), ("Revealing Draught", "recipe"))
+        self.assertNotIn(250326, staticdata.load_item_facts(db, staticdata.load_items(db)))  # no price: read in game
+
+
 class Audit(unittest.TestCase):
     def test_audit_on_the_fixture(self):
         db = fresh_db("a.db")
