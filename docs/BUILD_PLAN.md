@@ -225,6 +225,12 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
   *All built and tested (app and addon); waits for an in-game check: flight map names and known paths, the line to
   the flight master and on after landing, quest stops moving on as objectives complete, pool loops. Quest estimates
   run about 3.6× the 99 timed quests (those look overlevelled); portals and the hearthstone aren't counted.*
+- ☑ D3 Data coverage: `tools/coverage.py` audits every item, creature, drop, quest, zone, place, path, gathering node
+  and profession, and whether each reaches the app and the addon; what no source has is a named exception with why.
+  *Filled: a chart for every listed item (packed, no request flow), no list caps, dungeon creatures at their entrance,
+  quest XP/money/items from Blizzard's API where forever-db has none, classic drop rates the Forever kills rule out
+  left out, Zephras Isle terrain, city fishing, Mount Hyjal herbs (skill estimated); enemy level and elite/rare mark
+  recorded in game for Forever's own creatures.*
 
 **Later:** AH price notices, mailbox helper, level-up planner, food and drink vendors, class trainers, reputation items,
 `vend` replacing vendor_items.json, names in your language. **No:** exploration XP.

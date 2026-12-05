@@ -42,6 +42,9 @@ EXCEPTIONS = {
     "creatures: no elite or rare mark in any source (the addon records it in game)":
         "mostly WoW: Forever's own creatures (ids from 200000): forever-db has no rank and Blizzard's API answers "
         "404; shown as normal until the addon saves the mark the first time you target, mouse over or see it",
+    "creatures: only a rough spot on the whole continent's map":
+        "creatures a script summons (Serpentbloom Snake and Cloned Ectoplasm in Wailing Caverns, Mistress "
+        "Natalia Mar'alith in Silithus): forever-db marks them only on the Kalimdor map, and no quest needs them",
     "creatures: no loot recorded or in the 1.12 tables":
         "nobody recorded a kill and the 1.12 loot tables list nothing (wards, totems, event creatures)",
     "quests: no giver in any source":
@@ -252,6 +255,7 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
     for nid, mid, n in _rows(conn, "SELECT npc_id, map_id, COUNT(*) FROM creature_spawns GROUP BY npc_id, map_id"):
         spawns[nid][mid] = n
     entrance = _entrances(conn)
+    continents = _ids(conn, "SELECT map_id FROM zones WHERE type=2")
     # the drops the encyclopedia shows: no quest items, no classic rate the Forever kills rule out,
     # no random world drops (valued per level instead; greys a merchant buys stay)
     bdata = bestiary.load(_DBShim(conn))
@@ -289,7 +293,8 @@ def audit_creatures(conn, exports=None, zones=None, items=None):
         if not spawns.get(nid) and not inside:
             miss.append("no spawn point in any source")
         elif zones and not placed and not inside:
-            miss.append("spawns only on maps the app has no size for")
+            miss.append("only a rough spot on the whole continent's map" if set(spawns[nid]) <= continents
+                        else "spawns only on maps the app has no size for")
         fight = bestiary.hostile({"fac": fac, "sub": None, "kills": kills, "gold_n": gold_n}, "horde", nid in looted) or \
             bestiary.hostile({"fac": fac, "sub": None, "kills": kills, "gold_n": gold_n}, "alliance", nid in looted)
         if fight and not fac:
