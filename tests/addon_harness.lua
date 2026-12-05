@@ -1570,7 +1570,7 @@ step("a raid counts as your party", function()
   -- party plans count the whole raid
   ns.db.settings.party = true
   ns.ShowTab("quests")
-  local detail = ns.main.pages.quests.detail.text or ""
+  local detail = table.concat(ns.main.pages.quests.summaryHover.getLines(), "\n")
   if not detail:find("your party %(3%)") then error("party plan in a raid: " .. detail) end
   fire("GROUP_ROSTER_UPDATE")  -- the roster saved for the app has the raid in it
   local saved = {}
