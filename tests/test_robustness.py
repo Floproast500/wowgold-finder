@@ -19,6 +19,29 @@ import fake_blizzard  # noqa: E402
 from wowgold import blizzard, config  # noqa: E402
 
 
+class SharedCache(unittest.TestCase):
+    def test_a_small_keep_never_throws_out_other_results(self):
+        """App.cached is shared: run_quests keeps 4, the map and bestiary 16. A call asking for 4
+        once emptied the cache down to 4, so the map was rebuilt on the next request."""
+        import collections
+        import threading
+        from wowgold.app import App
+        c = types.SimpleNamespace(_cache=collections.OrderedDict(), _cache_lock=threading.Lock(),
+                                  _inflight={}, _cache_keep=0)
+        built = []
+        def make(k):
+            return lambda: built.append(k) or k
+        for i in range(10):
+            App.cached(c, ("big", i), make(i), keep=16)
+        App.cached(c, "small", make("small"), keep=4)
+        for i in range(10):
+            self.assertEqual(App.cached(c, ("big", i), make(i), keep=16), i)
+        self.assertEqual(built, list(range(10)) + ["small"])  # nothing built twice
+        for i in range(10, 30):
+            App.cached(c, ("big", i), make(i), keep=16)
+        self.assertEqual(len(c._cache), 16)  # still bounded
+
+
 class NetworkFaults(unittest.TestCase):
     def setUp(self):
         start = int(time.time()) // 3600 * 3600 - 5 * 3600
