@@ -1,0 +1,36 @@
+# The shared prices (wowgold/feed.py): every 20 minutes, download the new hourly auction snapshots of
+# the shared rulesets from Blizzard's API and publish them, unchanged, on the prerelease tagged
+# "feed" (tools/collect_feed.py). GitHub never holds more than the past 7 days.
+name: Shared prices
+
+on:
+  schedule:
+    - cron: "9,29,49 * * * *"   # Blizzard publishes at about :04; a late hour is caught 20 minutes on
+  workflow_dispatch:
+
+permissions:
+  contents: write               # the feed release's files, nothing else
+
+concurrency:
+  group: feed
+  cancel-in-progress: false     # a run never stops halfway through an upload
+
+jobs:
+  collect:
+    if: github.repository == 'Floproast500/wowgold-finder'   # forks have no key and no feed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Collect and publish
+        env:
+          BLIZZARD_CLIENT_ID: ${{ secrets.BLIZZARD_CLIENT_ID }}
+          BLIZZARD_CLIENT_SECRET: ${{ secrets.BLIZZARD_CLIENT_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+          FEED_RULESETS: "us:1"
+        run: python3 tools/collect_feed.py --gh "$GITHUB_REPOSITORY"

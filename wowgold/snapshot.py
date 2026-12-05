@@ -23,7 +23,8 @@ SNAPSHOT_DIR = Path(os.environ.get("WOWGOLD_SNAPSHOT_DIR", config.ROOT / "snapsh
 MANIFEST = "manifest.json"
 PART_BYTES = 90 * 1024 * 1024        # GitHub refuses files over 100 MB
 CACHE_TABLES = ("terrain_tiles",)    # rebuilt or shipped separately: not worth the space
-CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_error", "thresholds_error")
+CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_error", "thresholds_error",
+            "shared:%")  # this copy's shared-prices state (switch, downloads, checks)
 # yours, not the market's: your profile (character, gold, where you are, party), alerts, quest
 # results, kill speed, XP, bags, the spots you gathered and your Plan's paper trades. A fresh
 # install starts without them.

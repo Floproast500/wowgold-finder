@@ -21,6 +21,7 @@ A copy of the app:
   - with no API key, gets every hour this way;
   - never uploads anything.
 """
+import argparse
 import calendar
 import hashlib
 import io
@@ -38,12 +39,14 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import auctions, config
+from . import auctions, config, snapshot
 
 REPO = "Floproast500/wowgold-finder"
 TAG = "feed"
 # the release listing; an empty value turns the shared prices off (the tests do that)
 API = os.environ.get("WOWGOLD_FEED_API", f"https://api.github.com/repos/{REPO}/releases/tags/{TAG}")
+if os.environ.get("WOWGOLD_TESTING") and "WOWGOLD_FEED_API" not in os.environ:
+    API = ""  # a test that didn't say where: never the real GitHub
 USER_AGENT = "wowgold-finder-feed"
 LOCAL_HOSTS = ("127.0.0.1", "localhost")    # plain http only for these (tests)
 
@@ -376,9 +379,20 @@ class _Files:
         shutil.rmtree(self.folder, ignore_errors=True)
 
 
+def every_house(groups):
+    """{region: {(ruleset, house)}} for every (region, ruleset) in `groups`: what a new install with
+    no character yet takes (its first profile then defaults to them)."""
+    out = {}
+    for region, rs in groups:
+        if rs in config.HOUSES:
+            out.setdefault(region, set()).update((rs, h) for h in config.HOUSES[rs].values())
+    return out
+
+
 def sync(db, tracked, keep=(), has_key=False, now=None, progress=None, api=None, bundled=None, folder=None):
-    """Fill this copy's data from the shared prices. tracked: {region: {(ruleset, house)}}.
-    -> snapshots added. Never raises: problems are kept for the status, and the next check retries."""
+    """Fill this copy's data from the shared prices. tracked: {region: {(ruleset, house)}}, or None
+    for everything they have (a new install). -> snapshots added. Never raises: problems are kept for
+    the status, and the next check retries."""
     now = int(now or time.time())
     say = progress or (lambda msg: None)
     _state(db, at=now)
@@ -392,6 +406,8 @@ def sync(db, tracked, keep=(), has_key=False, now=None, progress=None, api=None,
             traceback.print_exc()
             return 0
     groups = _groups(assets)
+    if tracked is None:
+        tracked = every_house(groups)
     st = _state(db, ok_at=now, error=None, covers=[list(g) for g in sorted(groups)])
     newest = dict(st.get("newest") or {})
     added, waiting = 0, None
@@ -716,6 +732,10 @@ def _offline_fallback(db, tracked, keep, bundled, say):
     if bundled is False:
         return 0
     bases = bundled_bases(bundled)
+    if tracked is None:
+        tracked = every_house(bases)
+    if not bases:
+        return _legacy_snapshot(db, say)
     added = 0
     for region, houses in sorted(tracked.items()):
         for rs in sorted({rs for rs, _h in houses}):
@@ -743,3 +763,64 @@ def _offline_fallback(db, tracked, keep, bundled, say):
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
     return added
+
+
+def _legacy_snapshot(db, say):
+    """No GitHub and no bundled base (a git checkout offline on its first start): the older price
+    history in snapshot/, copied into this database's empty tables. -> snapshots added."""
+    if db.scalar("SELECT 1 FROM snapshots LIMIT 1"):
+        return 0
+    if os.environ.get("WOWGOLD_TESTING") and not os.environ.get("WOWGOLD_SNAPSHOT_DIR"):
+        return 0  # tests only use a snapshot they point to themselves
+    tmp = Path(tempfile.mkdtemp(prefix="wowgold-feed-"))
+    try:
+        path = tmp / "wowgold.db"
+        if not snapshot.restore_if_missing(path, log=say):
+            return 0
+
+        def run(con):
+            for (t,) in con.execute("SELECT name FROM base.sqlite_master WHERE type='table'").fetchall():
+                if t.startswith("sqlite_") or not _cols(con, "main", t):
+                    continue
+                if t == "kv":
+                    _copy(con, "kv")  # your own keys win
+                elif not con.execute(f"SELECT 1 FROM main.{t} LIMIT 1").fetchone():
+                    _copy(con, t, verb="INSERT")
+        _with_base(db, path, run)
+        return db.scalar("SELECT COUNT(*) FROM snapshots", default=0)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main(argv=None):
+    """The installer, on a new install: fill the empty database with the past 7 days now, so the app
+    has prices on its first start (it fetches them itself when this can't)."""
+    ap = argparse.ArgumentParser(description="Download the past 7 days of shared prices into a new install")
+    ap.parse_args(argv)
+    if not API:
+        return 0
+    from .db import DB
+    if config.DB_PATH.exists():
+        db = DB(config.DB_PATH)
+        if db.scalar("SELECT 1 FROM snapshots LIMIT 1"):
+            print("Prices are already there.")
+            return 0
+    else:
+        db = DB(config.DB_PATH)
+    last = [""]
+
+    def say(msg):
+        if msg != last[0]:
+            last[0] = msg
+            print(msg, flush=True)
+    added = sync(db, None, has_key=all(config.credentials()), progress=say, bundled=False)
+    st = status(db)
+    if not added:
+        print(f"Couldn't download the shared prices ({st.get('error') or 'nothing there yet'}): the app gets them when it starts.")
+        return 1
+    print(f"Prices downloaded: {added} snapshots.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -50,8 +50,10 @@ analysis.GATHERABLE.update(gathering.gatherable_item_ids())
 class App:
     def __init__(self):
         # first start: no database yet -> the price history that ships with the app (dated, so
-        # it never passes for live prices). Tests only use one they point to themselves.
-        if not os.environ.get("WOWGOLD_TESTING") or os.environ.get("WOWGOLD_SNAPSHOT_DIR"):
+        # it never passes for live prices). Tests only use one they point to themselves. With the
+        # shared prices on, they bring the past 7 days instead, and the copy that ships with the
+        # app is only for a first start without internet (feed.sync falls back to it).
+        if not feed.API and (not os.environ.get("WOWGOLD_TESTING") or os.environ.get("WOWGOLD_SNAPSHOT_DIR")):
             try:
                 snapshot.restore_if_missing(config.DB_PATH)
             except Exception:  # noqa: BLE001 - an empty database still works
@@ -266,6 +268,8 @@ class App:
         if not feed.enabled(self.db):
             return 0
         tracked = self.tracked() if tracked is None else tracked
+        if not self.db.scalar("SELECT 1 FROM profiles LIMIT 1") and not self.db.scalar("SELECT 1 FROM snapshots LIMIT 1"):
+            tracked = None  # a new install: everything they have (your first profile then defaults to it)
         if keep is None:
             keep = {k for prof in self.active_profiles() for k in prof["watchlist"]}
         if has_key is None:
