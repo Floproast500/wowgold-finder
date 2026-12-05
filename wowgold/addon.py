@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import analysis, config, farming, gathering, luaparse, planner, staticdata, trends, updater
+from . import analysis, config, farming, gathering, luaparse, papertrade, planner, staticdata, trends, updater
 
 NAME = "WoWGoldFinder"
 SOURCE = config.ROOT / "addon" / NAME
@@ -882,6 +882,7 @@ def build_data(app, p, user="local"):
         "cut": p["faction_cut"], "bw_cut": p["blackwater_cut"],
         "prices": prices, "bw": price_table(bw, 6000),
         "tasks": [_compact_task(t) for t in pick.values()],
+        "paper": papertrade.summary(app.db, user),
         "shopping": [{"item": s["item_id"], "house": s["house"], "qty": s["qty"], "max": s["max_price"]}
                      for s in solo_plan["shopping"]],
         "crafts": crafts,

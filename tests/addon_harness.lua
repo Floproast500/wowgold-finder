@@ -812,6 +812,14 @@ step("market tab", function()
   if not ns.TrackText("dip"):find("7 of 10") then error("track record text") end
   d.market.track.dip.tone = "buy"   -- buy patterns are judged on what real buyers paid
   if not ns.TrackText("dip"):find("resale to a buyer within a day %+4%.0%%") then error("buy track text: " .. ns.TrackText("dip")) end
+  -- the Plan's paper-trading record, per hourly plan
+  if ns.PaperText(nil) ~= nil or ns.PaperText({ trades = 0, waiting = 0 }) ~= nil then error("empty paper record shown") end
+  if not ns.PaperText({ trades = 0, waiting = 7 }):find("7 planned trades are waiting") then error("paper waiting text") end
+  local pt = ns.PaperText({ trades = 20, plans = 4, days = 7, cost = 400000, expected = 40000, result = 36000,
+    in_profit = 15, sold_share = 0.8, vs_expected = 0.9 })
+  if not (pt:find("a plan spending 10") and pt:find("made %+") and pt:find("90%% of the") and pt:find("15 of 20 trades")) then
+    error("paper text: " .. pt)
+  end
   d.market.track.dip.median = nil   -- nobody bought: no move to report
   if ns.TrackText("dip") ~= "Track record here: worked 7 of 10 times (70%)." then error("track text without a move") end
   ns.db.settings.marketChip = "signals"

@@ -807,7 +807,8 @@ local function refresh(page)
     end
   end
   local chosen, totals = ns.Plan(tasks, mode, {
-    budget = ns.Budget and ns.Budget() or GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 12,
+    -- no 12-task cap (gold sat idle above ~20g): your gold decides how many fit, like the app's Plan
+    budget = ns.Budget and ns.Budget() or GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 200,
   })
   page.totals = totals
   if #chosen > 0 then
@@ -837,9 +838,10 @@ local function refresh(page)
   local budget = ns.Budget and ns.Budget() or GetMoney()
   local spend = budget < GetMoney() and string.format("Spending up to %s of your %s (Settings)", ns.Money(budget), ns.Money(GetMoney()))
     or ("Gold in your bags: " .. ns.Money(GetMoney()))
+  local paper = ns.PaperText((ns.Data() or {}).paper)
   page.detail:SetText(status .. string.format("Picked for %s. Planning for %s. %s. %s.",
     RANK_HELP[mode], party and string.format("your party (%d)", #members) or "just you",
-    ns.db.settings.unproven and "Including unproven tasks" or "Proven tasks only", spend))
+    ns.db.settings.unproven and "Including unproven tasks" or "Proven tasks only", spend) .. (paper and ("  " .. paper) or ""))
   -- the list order (which tasks were picked doesn't change)
   local order = {}
   for i, t in ipairs(chosen) do order[i] = t end

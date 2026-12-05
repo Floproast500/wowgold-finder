@@ -12,8 +12,8 @@ import time
 import traceback
 import urllib.parse
 
-from . import (addon, alerts, analysis, auctions, bestiary, config, farming, foreverdb, gathering, planner, service,
-               snapshot, staticdata, terrain, trends, updater, world)
+from . import (addon, alerts, analysis, auctions, bestiary, config, farming, foreverdb, gathering, papertrade, planner,
+               service, snapshot, staticdata, terrain, trends, updater, world)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -236,6 +236,8 @@ class App:
         if stamp != self.db.kv_get("alerts_stamp"):  # only when new auction data arrived
             self.job.update(message="Checking alerts and patterns", done=0, total=0)
             alerts.after_refresh(self)
+            self.job.update(message="Paper-trading the Plan", done=0, total=0)
+            papertrade.after_refresh(self)
             self.db.kv_set("alerts_stamp", stamp)
             self.sync_addon()
 

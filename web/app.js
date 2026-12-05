@@ -572,6 +572,16 @@ function membersText(members) {
   const profNames = Object.fromEntries(state.status.professions.map((x) => [x.id, x.name]));
   return members.map((m) => `<b>${esc(m.name)}</b>${m.level ? ` <span class="muted">${m.level}</span>` : ''} (${Object.entries(m.skills).map(([k, v]) => `${esc(k)} ${v}`).join(', ') || 'no professions'})`).join(' · ');
 }
+// the Plan's paper-trading record: each hour's picks as if you had followed them, checked a day
+// later against what buyers actually paid (per hourly plan, on average)
+function paperText(pp) {
+  if (!pp) return '';
+  if (!pp.trades) return pp.waiting ? `<div class="small muted" style="margin-top:8px">Track record: ${num(pp.waiting)} planned trades are waiting for a day of real sales to check them against.</div>` : '';
+  const plans = Math.max(pp.plans || 1, 1);
+  const made = (pp.result || 0) / plans;
+  const vs = pp.vs_expected != null ? ` (${Math.round(pp.vs_expected * 100)}% of the ${money(pp.expected / plans)} it expected)` : '';
+  return `<div class="small" style="margin-top:8px" title="Each hour the app writes down this plan as if you had followed it (bought at its prices, posted at its price) and a day later checks it against what buyers actually paid. Unsold goods are valued at the market a day later.">Track record, last ${pp.days} days: a plan spending ${money(pp.cost / plans)} made <b class="${made >= 0 ? 'up' : 'down'}">${made >= 0 ? '+' : ''}${money(made)}</b> a day later${vs}; ${num(pp.in_profit)} of ${num(pp.trades)} trades made money and ${Math.round((pp.sold_share || 0) * 100)}% of the goods sold within the day.</div>`;
+}
 async function loadPlan(force) {
   const nd = noData();
   if (nd) { $('#plan-table').innerHTML = `<div class="empty">${nd}</div>`; $('#plan-summary').innerHTML = ''; return; }
@@ -609,7 +619,7 @@ async function loadPlan(force) {
   $('#shopping-card').hidden = !d.shopping.length;
   const qs = Object.entries(d.quest_stats || {});
   const record = qs.length ? `<div class="small" style="margin-top:8px">Your in-game quests so far: ${qs.map(([k, v]) => `${v.n} ${esc(KIND[k]?.[0] || k)} (${v.estimated ? Math.round(v.actual / v.estimated * 100) : 0}% of the estimate)`).join(' · ')}. After 3 of a kind, estimates follow how yours actually went.</div>` : '';
-  $('#plan-meta').insertAdjacentHTML('beforeend', record);
+  $('#plan-meta').insertAdjacentHTML('beforeend', record + paperText(d.paper));
   $('#plan-skipped').innerHTML = d.skipped.length ? `Also considered: ${d.skipped.slice(0, 8).map((x) => `${esc(x.title)} <span class="muted">(${esc(x.why)})</span>`).join(' · ')}` : '';
 }
 

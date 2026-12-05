@@ -319,6 +319,24 @@ function ns.TaskScore(t, mode, ctx)
   return quick, -(t.sell_h or 48)
 end
 
+-- The Plan's paper-trading record: each hour the app writes down the Plan as if you'd followed
+-- it and, a day later, checks it against what buyers actually paid. Per hourly plan, on average.
+function ns.PaperText(pp)
+  if not pp then return nil end
+  if (pp.trades or 0) == 0 then
+    if (pp.waiting or 0) > 0 then
+      return string.format("|cffaaaaaaTrack record: %d planned trades are waiting for a day of real sales.|r", pp.waiting)
+    end
+    return nil
+  end
+  local plans = max(pp.plans or 1, 1)
+  local made = (pp.result or 0) / plans
+  local vs = pp.vs_expected and string.format(" (%d%% of the %s expected)", floor(pp.vs_expected * 100 + 0.5),
+    ns.Money((pp.expected or 0) / plans)) or ""
+  return string.format("Track record, last %d days: a plan spending %s made %s%s a day later%s; %d of %d trades made money.",
+    pp.days or 7, ns.Money((pp.cost or 0) / plans), made >= 0 and "+" or "", ns.Money(made), vs, pp.in_profit or 0, pp.trades)
+end
+
 -- ctx: {budget = copper, skills = {prof = skill} of everyone present, map = current map,
 --       unproven = bool, max = n}. -> chosen tasks, totals
 function ns.Plan(tasks, mode, ctx)

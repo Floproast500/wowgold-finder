@@ -21,7 +21,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import addon, config, remote, service, updater
+from . import addon, config, papertrade, remote, service, updater
 from .app import App
 from .blizzard import ApiError, BlizzardClient
 from .version import VERSION  # noqa: F401  (also read by tools and the installer)
@@ -401,8 +401,9 @@ class Handler(BaseHTTPRequestHandler):
                 out["trainers"] = {str(k): v for k, v in app.run_trainers(p).items()}
                 return data(out)
             if route == ("GET", "/api/plan"):
-                return data(app.run_plan(p, qs.get("mode", "gold"), party=qs.get("party") == "1",
-                                                    include_unproven=qs.get("unproven") == "1"))
+                out = app.run_plan(p, qs.get("mode", "gold"), party=qs.get("party") == "1",
+                                   include_unproven=qs.get("unproven") == "1")
+                return data(dict(out, paper=papertrade.summary(app.db, user)))
             if route == ("GET", "/api/search"):
                 return data({"rows": app.search_items(p, qs.get("q", "")[:60])})
             return self._send(404, {"error": "not found"})

@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS alert_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, ts INTEGER, alert_id TEXT, item_key TEXT,
     house_id INTEGER, text TEXT, seen INTEGER);
 
+-- paper trading: each hour's Plan as if you had followed it, and (a day later) how it went
+CREATE TABLE IF NOT EXISTS plan_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, ts INTEGER, task_id TEXT, kind TEXT, region TEXT,
+    sell_house INTEGER, sell_key TEXT, qty INTEGER, cost INTEGER, price INTEGER, cut REAL, promised INTEGER,
+    expected INTEGER, result INTEGER, sold INTEGER);
+CREATE INDEX IF NOT EXISTS plan_log_idx ON plan_log(user, ts);
+
 -- every buy/sell pattern shown, and (a day later) whether the price moved as suggested
 CREATE TABLE IF NOT EXISTS signal_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT, region TEXT, house_id INTEGER, item_key TEXT, type TEXT,
