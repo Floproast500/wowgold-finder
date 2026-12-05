@@ -2099,6 +2099,256 @@ step("fullscreen: fills the screen, remembered, no resize grip, back to the wind
   f:Hide()
 end)
 
+-------------------------------------------------------------------------------
+-- the stories of docs/UX_REVIEW.md, one step each (1.12)
+-------------------------------------------------------------------------------
+step("names (UX 1.1, 6.1, H6): Plan, Enemies, Rank by, Include unproven, Patterns, XP quests", function()
+  local labels = {}
+  for _, t in ipairs(ns.tabs) do labels[t.key] = t.label end
+  if labels.quests ~= "Plan" or labels.bestiary ~= "Enemies" then error("tab names: " .. tostring(labels.quests) .. ", " .. tostring(labels.bestiary)) end
+  local f = ns.Main()
+  ns.ShowTab("quests")
+  local q = f.pages.quests
+  if q.rank.caption.text ~= "Rank by:" then error("Plan's ranking is captioned " .. tostring(q.rank.caption.text)) end
+  for key, page in pairs({ quests = q, deals = f.pages.deals, crafting = f.pages.crafting }) do
+    if page.show.text ~= "Include unproven" then error(key .. ": the unproven switch reads " .. tostring(page.show.text)) end
+  end
+  if f.pages.market.chips.buttons[1].text ~= "Patterns" then error("Market's first chip: " .. tostring(f.pages.market.chips.buttons[1].text)) end
+  local goals = {}
+  for _, b in ipairs(f.pages.farming.goal.buttons) do goals[#goals + 1] = b.text end
+  if table.concat(goals, ",") ~= "Gold,XP,XP quests" then error("Farming goals: " .. table.concat(goals, ",")) end
+  if f.pages.bestiary.asLevel.label.text ~= "At level:" then error("Enemies' level box: " .. tostring(f.pages.bestiary.asLevel.label.text)) end
+  -- the section switches have no caption (M10)
+  for key, c in pairs({ quests = q.section, deals = f.pages.deals.view, gathering = f.pages.gathering.view, market = f.pages.market.chips,
+                        party = f.pages.party.section, settings = f.pages.settings.pageChoice }) do
+    if (c.caption.text or "") ~= "" then error(key .. "'s section switch has a caption: " .. c.caption.text) end
+  end
+  f:Hide()
+end)
+
+step("default ranking: Return on gold; a choice you made still wins (UX 1.3)", function()
+  local s = ns.db.settings
+  local keepMode, keepChosen = s.mode, s.modeChosen
+  s.mode, s.modeChosen = "hour", nil
+  fire("ADDON_LOADED", "WoWGoldFinder")
+  if ns.db.settings.mode ~= "gold" then error("the old default (per hour) should become Return on gold, got " .. tostring(ns.db.settings.mode)) end
+  ns.db.settings.mode, ns.db.settings.modeChosen = "hour", true
+  fire("ADDON_LOADED", "WoWGoldFinder")
+  if ns.db.settings.mode ~= "hour" then error("a ranking you picked yourself must stay") end
+  ns.db.settings.mode = nil
+  if ns.PlanMode() ~= "gold" then error("no saved ranking should mean Return on gold") end
+  ns.ShowTab("quests")
+  local page = ns.main.pages.quests
+  ns.db.settings.modeChosen = nil
+  local b = page.rank.buttons[2]
+  b.scripts.OnClick(b)
+  if not ns.db.settings.modeChosen then error("picking a ranking should mark it as your choice") end
+  ns.db.settings.mode, ns.db.settings.modeChosen = keepMode, keepChosen
+  ns.main:Hide()
+end)
+
+step("Plan / Left out / Gone, the status line, the summary hover (UX 1.3 H9, M18, L8)", function()
+  ns.ShowTab("quests")
+  local page = ns.main.pages.quests
+  local labels = {}
+  for _, b in ipairs(page.section.buttons) do labels[#labels + 1] = b.text end
+  local all = table.concat(labels, ",")
+  if not (all:find("^Plan %(%d+%)") and all:find("Left out %(%d+%)") and all:find("Gone %(%d+%)")) then error("sections: " .. all) end
+  for _, v in ipairs({ "left", "gone", "plan" }) do
+    for _, b in ipairs(page.section.buttons) do if b.value == v then b.scripts.OnClick(b) end end
+    if (ns.db.settings.planView or "plan") ~= v then error("section " .. v .. " not shown") end
+  end
+  -- the hover has the rest: the choices, the record
+  local lines = table.concat(page.summaryHover.getLines(), "\n")
+  if not lines:find("Return on gold") and not lines:find("Profit per hour") and not lines:find("Quick") then error("summary hover: " .. lines) end
+  -- L8: old prices say what to do
+  local keepAge, keepAt = ns.DataAgeHours, ns.AtAH
+  ns.DataAgeHours = function() return 5 end
+  ns.AtAH = function() return false end
+  local text = ns.PlanStatusText(0, 0)
+  ns.DataAgeHours, ns.AtAH = keepAge, keepAt
+  if not text:find("Reload prices loads the app's newest") then error("L8 wording: " .. text) end
+  ns.main:Hide()
+end)
+
+step("Reload prices away from the AH, Scan at it (UX 6.4 L12)", function()
+  local f = ns.Main()
+  local shown = AuctionHouseFrame and AuctionHouseFrame.shown
+  if AuctionHouseFrame then AuctionHouseFrame.shown = false end
+  ns.ShowTab("quests")
+  if f.refresh.text ~= "Reload prices" then error("away from the AH the button reads " .. tostring(f.refresh.text)) end
+  if AuctionHouseFrame then
+    AuctionHouseFrame.shown = true
+    ns.UpdateRefreshButton()
+    if f.refresh.text ~= "Scan" then error("at the AH the button reads " .. tostring(f.refresh.text)) end
+    AuctionHouseFrame.shown = shown
+    ns.UpdateRefreshButton()
+  end
+  f:Hide()
+end)
+
+step("every hint has a hover with the whole text (UX 6.4 L9)", function()
+  local f = ns.Main()
+  for _, tab in ipairs(ns.tabs) do
+    ns.ShowTab(tab.key)
+    local page = f.pages[tab.key]
+    if page.hint then
+      if not page.hint.hover then error(tab.key .. "'s hint has no hover") end
+      local lines = table.concat(page.hint.hover.getLines(), "\n")
+      if not lines:find(page.hint.text, 1, true) then error(tab.key .. "'s hint hover lacks its text") end
+    elseif tab.key ~= "settings" then
+      error(tab.key .. " has no hint")
+    end
+  end
+  -- Farming: a hint for each goal (M8)
+  ns.ShowTab("farming")
+  local page, said = f.pages.farming, {}
+  for _, b in ipairs(page.goal.buttons) do
+    b.scripts.OnClick(b)
+    said[page.hint.text] = true
+  end
+  local n = 0
+  for _ in pairs(said) do n = n + 1 end
+  if n ~= #page.goal.buttons then error("Farming should have a hint per goal, has " .. n) end
+  page.goal.buttons[1].scripts.OnClick(page.goal.buttons[1])
+  f:Hide()
+end)
+
+step("the AH panel stays on your view and counts the deals (M14); Buy rows say plan or quest (H10)", function()
+  fire("AUCTION_HOUSE_SHOW")
+  local panel = _G.WoWGoldFinderAH
+  local function button(v) for _, b in ipairs(panel.views.buttons) do if b.value == v then return b end end end
+  button("buy").scripts.OnClick(button("buy"))
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2770)
+  if ns.AHView() ~= "buy" then error("a deal switched the AH panel to " .. tostring(ns.AHView())) end
+  if not tostring(button("deals").text):find("^Deals %(%d+%)$") then error("the Deals button should count: " .. tostring(button("deals").text)) end
+  local subs = {}
+  for _, r in ipairs(panel.list.rows) do if r.shown ~= false then subs[#subs + 1] = r.sub.text or "" end end
+  local all = table.concat(subs, "\n")
+  if #(WoWGoldFinderData.shopping or {}) > 0 and not all:find("app plan %(return on gold%)") then error("Buy rows don't say they're the app's plan: " .. all) end
+  for _, line in ipairs(subs) do
+    if line ~= "" and not (line:find("app plan") or line:find("your quest")) then error("a Buy row without its source: " .. line) end
+  end
+  fire("AUCTION_HOUSE_CLOSED")
+end)
+
+step("party chat: 2-3 lines with the steps (M16); raid chat and raid messages in a raid", function()
+  local keepGroup = IN_GROUP
+  IN_GROUP = true
+  local t = { id = "t:chat", title = "Flip Copper Ore", zone = "Orgrimmar", profit = 12345,
+              steps = { { ["do"] = "buy", item = 2770, qty = 20, max = 500, house = "home" },
+                        { ["do"] = "post", item = 2770, qty = 20, price = 900, house = "home" } } }
+  local c0 = #chat
+  ns.ShareQuest(t)
+  local said = {}
+  for i = c0 + 1, #chat do said[#said + 1] = chat[i] end
+  if #said < 2 or #said > 3 then error("party chat should get 2-3 lines, got " .. #said .. ": " .. table.concat(said, " | ")) end
+  if not said[1]:find("^PARTY: %[Gold Finder%] Flip Copper Ore %- Orgrimmar") then error("first line: " .. said[1]) end
+  if not said[2]:find("^PARTY: 1%) Buy ") or not said[2]:find("; 2%) Post ") then error("steps line: " .. said[2]) end
+  for _, l in ipairs(said) do
+    if l:find("|c") or l:find("|T") or #l > 250 + 8 then error("chat line not plain or too long: " .. l) end
+  end
+  -- a route: its first stops
+  local lines = ns.ShareLines({ id = "route:x", title = "Mining loop", zone = "Westfall", waypoints = { { 100, 200 }, { 300, 400 } } })
+  if not (lines[2] or ""):find("Stops in Westfall: 10%.0, 20%.0 > 30%.0, 40%.0") then error("route stops: " .. tostring(lines[2])) end
+  -- a long one: at most 3 lines, the last ending "..."
+  local many = { id = "t:long", title = "Long", steps = {} }
+  for i = 1, 30 do many.steps[i] = { ["do"] = "buy", item = 2770, qty = i, max = 500, house = "home" } end
+  lines = ns.ShareLines(many)
+  if #lines ~= 3 or not lines[3]:find("%.%.%.$") then error("a long quest should be 3 lines ending '...': " .. #lines) end
+  for _, l in ipairs(lines) do if #l > 250 then error("a chat line over 250 characters") end end
+  -- in a raid: raid chat and raid addon messages, and quests come in over the raid
+  RAID = true
+  local a0, c1 = #addonMessages, #chat
+  ns.ShareQuest(t)
+  if not chat[c1 + 1]:find("^RAID: ") then error("in a raid the quest should go to raid chat: " .. chat[c1 + 1]) end
+  if addonMessages[#addonMessages][3] ~= "RAID" then error("in a raid the addon message should go to RAID") end
+  ns.incoming["t:chat"] = nil
+  for i = a0 + 1, #addonMessages do local m = addonMessages[i]; fire("CHAT_MSG_ADDON", m[1], m[2], "RAID", "Tessa-Ironbrook") end
+  if not ns.incoming["t:chat"] then error("a quest shared over the raid wasn't received") end
+  RAID = false
+  -- Shared quests: their own section, with a count; right-click dismisses
+  ns.ShowTab("party")
+  local page = ns.main.pages.party
+  local sharedB
+  for _, b in ipairs(page.section.buttons) do if b.value == "shared" then sharedB = b end end
+  if not tostring(sharedB.text):find("^Shared quests %(%d+%)$") then error("the Shared quests button should count: " .. tostring(sharedB.text)) end
+  sharedB.scripts.OnClick(sharedB)
+  local row
+  for _, r in ipairs(page.list.rows) do if r.shown ~= false and (r.left.text or ""):find("Flip Copper Ore") then row = r end end
+  if not row then error("the shared quest isn't in Shared quests") end
+  if page.addName.shown ~= false then error("Shared quests shouldn't show the add-by-name row") end
+  row.scripts.OnClick(row, "RightButton")
+  if ns.incoming["t:chat"] then error("right-click should dismiss a shared quest") end
+  for _, b in ipairs(page.section.buttons) do if b.value == "people" then b.scripts.OnClick(b) end end
+  IN_GROUP = keepGroup
+  ns.main:Hide()
+end)
+
+step("party sync: the button says it reloads; step 2 of 2 counts down (UX 5.2)", function()
+  ns.ShowTab("party")
+  local page = ns.main.pages.party
+  if not tostring(page.sync.text):find("reloads") then error("the sync button should say it reloads: " .. tostring(page.sync.text)) end
+  if page.info2 then error("the repeated 'Party plans are on/off' line should be gone") end
+  local r0 = reloads
+  page.sync.scripts.OnClick(page.sync)
+  if reloads ~= r0 + 1 or not ns.db.partySync then error("step 1 didn't save and reload") end
+  -- after the reload, with data older than the sync: step 2 counts down
+  local gen = WoWGoldFinderData.generated
+  WoWGoldFinderData.generated = ns.db.partySync.ts - 5
+  local before = #printed
+  ns.Fire("WGF_READY")
+  if not table.concat(printed, "\n", before + 1):find("step 2 of 2") then error("no step-2 note in chat") end
+  ns.RefreshOpen()
+  if not tostring(page.info.text):find("Step 2 of 2") or not tostring(page.info.text):find("30 seconds") then error("countdown line: " .. tostring(page.info.text)) end
+  if not tostring(page.sync.text):find("step 2") then error("the button during step 2: " .. tostring(page.sync.text)) end
+  NOW = NOW + 31
+  runTickers(1)
+  if page.sync.text ~= "Reload now (step 2)" or not tostring(page.info.text):find("Reload now") then
+    error("after the wait: " .. tostring(page.sync.text) .. " / " .. tostring(page.info.text))
+  end
+  page.sync.scripts.OnClick(page.sync)
+  if reloads ~= r0 + 2 then error("step 2 didn't reload") end
+  -- the app answered: done, said once
+  WoWGoldFinderData.generated = NOW
+  before = #printed
+  ns.Fire("WGF_READY")
+  if not table.concat(printed, "\n", before + 1):find("Party synced") then error("no 'Party synced' note") end
+  if ns.db.partySync then error("the sync wasn't cleared") end
+  ns.RefreshOpen()
+  if tostring(page.info.text):find("Step 2") or page.sync.text ~= "Sync with app (reloads)" then error("still showing step 2") end
+  WoWGoldFinderData.generated = gen
+  ns.main:Hide()
+end)
+
+step("/wgf for every tab, the help and the minimap tooltip list them all (UX 6.4 L6)", function()
+  local f = ns.Main()
+  for cmd, key in pairs(ns.TAB_COMMANDS) do
+    f:Hide()
+    SlashCmdList.WOWGOLDFINDER(cmd)
+    if not f.shown or ns.db.settings.tab ~= key then error("/wgf " .. cmd .. " didn't open " .. key) end
+  end
+  local wanted = {}
+  for _, tab in ipairs(ns.tabs) do
+    local found = false
+    for _, key in pairs(ns.TAB_COMMANDS) do if key == tab.key then found = true end end
+    if not found then error("no /wgf command for " .. tab.key) end
+    wanted[#wanted + 1] = tab.label
+  end
+  local help = ns.HelpText():lower()
+  for _, w in ipairs({ "plan", "deals", "crafting", "gather", "farming", "enemies", "market", "party", "settings", "full" }) do
+    if not help:find(w, 1, true) then error("/wgf help doesn't mention " .. w) end
+  end
+  local mm = _G.WoWGoldFinderMinimapButton
+  GameTooltip.lines = {}
+  mm.scripts.OnEnter(mm)
+  local tip = table.concat(GameTooltip.lines, "\n")
+  for _, label in ipairs(wanted) do
+    if not tip:find(label, 1, true) then error("the minimap tooltip doesn't list " .. label) end
+  end
+  f:Hide()
+end)
+
 step("slash commands", function()
   for _, c in ipairs({ "", "gather", "party", "ah", "ah", "tooltip", "tooltip", "minimap", "minimap", "help" }) do
     SlashCmdList.WOWGOLDFINDER(c)
