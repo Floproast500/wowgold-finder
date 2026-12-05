@@ -113,6 +113,31 @@ class GatheringMathTest(unittest.TestCase):
         self.assertAlmostEqual(val, (30 * 100 + 170 * 5) / 200)
         self.assertEqual(prices.capped(2770, 5)[0], 100)
 
+    def test_addon_gets_fishing_and_skinning_for_every_skill(self):
+        """The addon picks zones by your live skill from what the app sent. The app used to send
+        the best 15 at skill 300 only: Fishing 1 found nothing (5 Dec), and a new skinner too."""
+        from wowgold import addon
+
+        class Prices:
+            def unit(self, iid):
+                return (500 if iid == 4304 else 20 if iid == 2934 else 0), None
+
+        zones = {mid: {"map_id": mid, "name": f"High {mid}"} for mid in range(100, 120)}  # 20 rich zones
+        zones[1] = {"map_id": 1, "name": "Starter"}
+        npcs = {mid: {"id": mid, "name": f"Beast {mid}", "min": 40, "max": 40} for mid in range(100, 120)}
+        npcs[1] = {"id": 1, "name": "Boar", "min": 5, "max": 5}
+        geo = {"zones": zones, "npcs": npcs, "zone_by_name": {z["name"]: m for m, z in zones.items()},
+               "npc_spawns": {mid: {mid: 30} for mid in zones},
+               "skins": {**{mid: [(4304, 1.0)] for mid in range(100, 120)}, 1: [(2934, 1.0)]}}
+        out = addon.gather_extras({"assumptions": {}, "leveling": {}}, geo, Prices(),
+                                  {"kill_rate": 40, "character": {"level": 60}})
+        every = {z for tier in gathering.data()["fishing"]["tiers"] for z in tier["zones"]}
+        self.assertEqual({r["zone"] for r in out["fishing"]}, every)
+        self.assertIn("Durotar", every)
+        skin = {r["zone"]: r for r in out["skinning"]}
+        self.assertEqual(len(skin), 16)  # the best 15 at each skill step (here the same 15), and the starter zone
+        self.assertEqual([m[5] for m in skin["Starter"]["mobs"]], [1])  # skill needed: 1
+
     def test_finder_routes_unlocks_skinning(self):
         geo = gathering.load_geo(geo_db())
         m = FakeMarket({"2770": 30, "2771": 25, "2775": 90, "2772": 40, "2318": 20})

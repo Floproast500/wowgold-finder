@@ -286,8 +286,9 @@ C_Item = {
 local MAP = 1436
 PX, PY, HAS_PIN = 0.5, 0.5, true
 local waypointsSet = 0
-DONE_QUESTS = {}
-C_QuestLog = { IsQuestFlaggedCompleted = function(id) return DONE_QUESTS[id] == true end }
+DONE_QUESTS, ON_QUESTS = {}, {}
+C_QuestLog = { IsQuestFlaggedCompleted = function(id) return DONE_QUESTS[id] == true end,
+               IsOnQuest = function(id) return ON_QUESTS[id] == true end }
 C_Map = {
   GetBestMapForUnit = function() return MAP end,
   GetPlayerMapPosition = function() return { GetXY = function() return PX, PY end } end,
@@ -1005,6 +1006,17 @@ end)
 step("settings tab", function()
   ns.ShowTab("settings")
   local page = ns.main.pages.settings
+  -- the General / Advanced buttons switch the page (5 Dec: Advanced lit up but General stayed)
+  local function press(value)
+    for _, b in ipairs(page.pageChoice.buttons) do
+      if b.value == value then b.scripts.OnClick(b) return end
+    end
+    error("no " .. value .. " button")
+  end
+  press("advanced")
+  if page.general:IsShown() or not page.advanced:IsShown() then error("Advanced didn't switch the settings page") end
+  press("general")
+  if not page.general:IsShown() or page.advanced:IsShown() then error("General didn't switch back") end
   ns.db.settings.budget = "all"
   if ns.Budget() ~= MONEY then error("budget all") end
   ns.db.settings.budget = "keep"
@@ -1453,6 +1465,73 @@ step("price chart", function()
   if #ns.RangeLines(r.newest) < 3 then error("range tooltip too short") end
 end)
 
+step("quest stops, fishing pools, flight paths (D2)", function()
+  -- a quest's places: who gives it, its objective areas, who takes it back; a click pins the next
+  local q = { 1, "Q", 10, 8, 100, 0, nil, 0, 2007, "Pip", 1436, 550, 550, "Westfall", 0, 0, {}, {}, {}, nil,
+              12.5, { { 1436, 410, 410, "Kill 10 Defias Thug", "Westfall" } }, { "Stormwind Guard", 1429, 300, 300, "Elwynn Forest" } }
+  local stops = ns.QuestStops(q)
+  if #stops ~= 3 or not stops[2][4]:find("Defias") or not stops[3][4]:find("Hand in to Stormwind Guard") then error("quest stops") end
+  if ns.QuestNextStop(q, nil, false) ~= 1 then error("not on the quest: the giver first") end
+  if ns.QuestNextStop(q, 1, true, false) ~= 2 then error("on the quest: the objective area") end
+  if ns.QuestNextStop(q, 2, true, false) ~= 2 then error("on the quest, not done: not the hand-in yet") end
+  if ns.QuestNextStop(q, 2, true, true) ~= 3 then error("done: the hand-in") end
+  if ns.QuestNextStop(q, 3, nil, nil) ~= 1 then error("no quest log to ask: each click the next place") end
+  local est = 0
+  for _, r in ipairs(d.quests) do if r[21] then est = est + 1 end end
+  if est == 0 then error("no quest time estimates from the app") end
+  -- the Quests view: estimates marked, a click pins the next place
+  ns.db.settings.farmGoal = "quests"
+  ns.db.settings.farmLevel = "10"
+  ns.ShowTab("farming")
+  local fp = ns.main.pages.farming
+  local marked = false
+  for _, r in ipairs(fp.list.rows) do
+    if r.shown and (r.sub.text or ""):find("estimate") then marked = true end
+  end
+  if not marked then error("estimated quest times not marked as estimates") end
+  fp.list.rows[1].scripts.OnClick(fp.list.rows[1])
+  ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", nil
+  -- fishing pool loops at your live skill
+  d.gather.pools = { { map = 1436, zone = "Westfall", skill = 75, t = 300, f = 600, v = 50000, per = 400, pools_h = 10,
+                       names = { "Oily Blackmouth" }, waypoints = { { 100, 900, 2 }, { 300, 900, 2 } }, spots = { { 100, 900 } }, items = { 6358 } } }
+  local hi, lo = ns.PoolRows(300), ns.PoolRows(1)
+  if #hi ~= 1 or math.abs(hi[1].gold_h - 200000) > 1 then error("pool loop gold an hour") end
+  if #lo ~= 1 or lo[1].gold_h >= hi[1].gold_h then error("pool loops not by live skill") end
+  if #ns.PoolRows(nil) ~= 0 then error("no Fishing: no pool loops") end
+  ns.db.settings.gatherView = "fishing"
+  ns.ShowTab("gathering")
+  local gp = ns.main.pages.gathering
+  local poolRow
+  for _, r in ipairs(gp.list.rows) do if r.shown and (r.left.text or ""):find("^Pools: ") then poolRow = r end end
+  if not poolRow then error("no pool loop in the Fishing view") end
+  poolRow.scripts.OnClick(poolRow)
+  local pq = ns.db.quests["pools:1436"]
+  if not pq or #pq.task.waypoints ~= 2 or pq.task.steps[1].items[1] ~= 6358 then error("pool loop quest not started") end
+  ns.Finish("pools:1436", true)
+  ns.db.settings.gatherView = "routes"
+  -- the app's travel table is the Alliance's (the profile): this Horde character never gets it
+  if d.travel and ns.TravelData() then error("the other faction's flight masters used") end
+  if d.travel and not ns.TravelData("Alliance") then error("travel table missing") end
+  if ns.TravelTip(1436, 500, 500) then error("a travel tip from the other faction's table") end
+  -- the flight paths you know, read from your flight map
+  NumTaxiNodes = function() return 2 end
+  TaxiNodeName = function(i) return ({ "Sentinel Hill, Westfall", "Stormwind, Elwynn" })[i] end
+  TaxiNodeGetType = function(i) return i == 1 and "CURRENT" or "NONE" end
+  fire("TAXIMAP_OPENED")
+  local fl = ns.Char().flights or {}
+  if fl["Sentinel Hill, Westfall"] ~= true or fl["Stormwind, Elwynn"] ~= false then error("flight paths not recorded") end
+  -- a client with only the newer flight map API
+  NumTaxiNodes, TaxiNodeName, TaxiNodeGetType = nil, nil, nil
+  GetTaxiMapID = function() return 1415 end
+  C_TaxiMap = { GetAllTaxiNodes = function() return { { name = "Lakeshire, Redridge", state = 1 }, { name = "Darkshire, Duskwood", state = 2 } } end }
+  fire("TAXIMAP_OPENED")
+  fl = ns.Char().flights
+  if fl["Lakeshire, Redridge"] ~= true or fl["Darkshire, Duskwood"] ~= false or fl["Sentinel Hill, Westfall"] ~= true then
+    error("flight paths (C_TaxiMap) not recorded")
+  end
+  GetTaxiMapID, C_TaxiMap = nil, nil
+end)
+
 step("quests, trainers, holidays (forever-db)", function()
   if not d.quests or #d.quests == 0 then error("no quests from the app") end
   if ns.QuestXP(1000, 10, 16) ~= 800 or ns.QuestXP(1000, 10, 30) ~= 100 or ns.QuestXP(1000, 10, 12) ~= 1000 then error("quest XP falloff") end
@@ -1631,6 +1710,103 @@ step("crates and writs: search at an auction house, say why not away from one", 
   end
   deals.crates, deals.writs, AuctionHouseFrame.shown = oldCrates, oldWrits, wasAH
   ns.db.settings.dealView = "flips"
+end)
+
+step("forever-db extras: quest gold and turn-ins, zones, mailboxes, containers, build", function()
+  local fp = ns.main.pages.farming
+  -- quest 3000: reward items valued by the app, who you hand it in to, its objective ($N kept)
+  local qm = d.quest_more and d.quest_more[3000]
+  if not qm or not qm.g or qm.g <= 0 or not qm.r or #qm.r == 0 then error("quest 3000: no reward items from the app") end
+  if not qm.e or qm.e[2] ~= "Stormwind Guard" then error("quest 3000: turn-in " .. tostring(qm.e and qm.e[2])) end
+  if not (qm.o or ""):find("$N", 1, true) then error("the objective should keep $N for the addon: " .. tostring(qm.o)) end
+  local qt = ns.QuestText("Kill them for $N the $C.$B$BThen   come back, $Gsir:madam;.")
+  if qt ~= "Kill them for Brumboldt the warrior. Then come back, sir/madam." then error("quest text: " .. qt) end
+  ns.db.settings.farmGoal, ns.db.settings.farmLevel, ns.db.settings.farmQuestSort = "quests", "10", "gold"
+  ns.ShowTab("farming")
+  ns.RefreshOpen()
+  if not fp.qSort.shown then error("quest sort hidden on Quests") end
+  if not (fp.zones.text or ""):find("Elwynn Forest") then error("zones for level 10: " .. tostring(fp.zones.text)) end
+  local top = ns.QuestRows(10, "gold")[1]
+  if top.q[1] ~= 3000 or top.gold ~= 600 + qm.g then error("gold order: " .. tostring(top.q[2]) .. " " .. tostring(top.gold)) end
+  local row = fp.list.rows[1]
+  if not (row.left.text or ""):find("Defias Brotherhood") then error("top quest by gold: " .. tostring(row.left.text)) end
+  local tip = table.concat(row.tip or {}, "\n")
+  if not tip:find("To do: Kill 15 Defias Thugs for Brumboldt the warrior. Then come back.", 1, true) then error("objective in the tip: " .. tip) end
+  if not tip:find("Hand it in to Stormwind Guard", 1, true) then error("turn-in in the tip: " .. tip) end
+  if not tip:find("reward items", 1, true) then error("reward items in the tip: " .. tip) end
+  -- before taking it: the click pins the giver, says what to do and who takes it back
+  local n = #printed
+  row.scripts.OnClick(row)
+  local said = table.concat(printed, "\n", n + 1)
+  if not said:find("Pick up from Pip Quickwit", 1, true) or not said:find("To do:", 1, true)
+    or not said:find("Hand it in to Stormwind Guard in Elwynn Forest", 1, true) then
+    error("giver click: " .. said)
+  end
+  -- on the quest: the next click pins where to do it; once it's done, who you hand it in to
+  ON_QUESTS[3000] = true
+  n = #printed
+  row.scripts.OnClick(row)
+  said = table.concat(printed, "\n", n + 1)
+  if not said:find("Kill 10 Defias Thug", 1, true) then error("objective click: " .. said) end
+  C_QuestLog.IsComplete = function(id) return id == 3000 end
+  n = #printed
+  row.scripts.OnClick(row)
+  said = table.concat(printed, "\n", n + 1)
+  if not said:find("Hand in to Stormwind Guard", 1, true) then error("turn-in click: " .. said) end
+  C_QuestLog.IsComplete, ON_QUESTS[3000], ns.db.questStop[3000] = nil, nil, nil
+  n = #printed
+  fire("QUEST_ACCEPTED", 3, 3000)
+  said = table.concat(printed, "\n", n + 1)
+  if not said:find("hand that quest in to Stormwind Guard", 1, true) then error("quest accepted: " .. said) end
+  ns.db.settings.farmQuestSort = "xp"
+  ns.RefreshOpen()
+  if not (fp.list.rows[1].right.text or ""):find("XP") then error("XP order shows XP") end
+  -- zones: contested, and the other faction's (you're Horde here, the app's data is an Alliance profile's)
+  if ns.ZoneFlag(1418) ~= "contested" or ns.ZoneFlag(1429) ~= "Alliance land" or ns.ZoneFlag(999999) ~= nil then error("zone flags") end
+  if not ns.ZoneFlagText(1418):find("contested") then error("zone flag text") end
+  -- the gold view: no quest controls; ctrl-click a creature pins the mailbox nearest its loop
+  ns.db.settings.farmGoal = "gold"
+  ns.RefreshOpen()
+  if fp.qSort.shown or fp.zones.shown then error("quest sort or zones shown on Gold") end
+  local hovered = fp.zonesTip.getLines()
+  if not hovered or not table.concat(hovered, " "):find("Zones for level 10", 1, true) then error("zones on hovering the heading") end
+  for _, r in ipairs(d.farming.rows) do
+    if r.map == 1436 and not r.mail then error("a Westfall creature without its loop's mailbox: " .. r.name) end
+  end
+  if not fp.list.rows[1] or fp.list.rows[1].shown == false then error("no farming rows at level 10") end
+  CTRL = true
+  n = #printed
+  fp.list.rows[1].scripts.OnClick(fp.list.rows[1])
+  CTRL = false
+  ns.db.settings.farmLevel = nil
+  said = table.concat(printed, "\n", n + 1)
+  if not said:find("Pinned a mailbox", 1, true) then error("ctrl-click: " .. said) end
+  -- /wgf mail: the nearest mailbox to you (here: Westfall's, by map position)
+  n = #printed
+  SlashCmdList.WOWGOLDFINDER("mail")
+  said = table.concat(printed, "\n", n + 1)
+  if not said:find("Pinned a mailbox in Westfall", 1, true) then error("/wgf mail: " .. said) end
+  local map = ns.NearestMailbox()
+  if map ~= 1436 then error("nearest mailbox map " .. tostring(map)) end
+  -- containers: open or sell, in the item tooltip
+  local box = d.containers and d.containers[900030]
+  if not box or box.src ~= "rec" or box.n ~= 25 then error("container 900030 from the app") end
+  GameTooltip.lines = {}
+  tooltipCallback(GameTooltip, { id = 900030 })
+  local text = table.concat(GameTooltip.lines or {}, "\n")
+  if not (text:find("Open it", 1, true) or text:find("Sell it", 1, true)) or not text:find("25 openings", 1, true) then error("container tooltip: " .. text) end
+  GameTooltip.lines = {}
+  tooltipCallback(GameTooltip, { id = 900020 })
+  text = table.concat(GameTooltip.lines or {}, "\n")
+  if not text:find("1.12 loot tables", 1, true) or not text:find("unknown odds", 1, true) then error("container tooltip (1.12): " .. text) end
+  -- Settings: the forever-db build
+  local keepOps = ns.db.updateOps
+  ns.db.updateOps = nil
+  ns.ShowTab("settings")
+  ns.RefreshOpen()
+  local about = ns.main.pages.settings.about:GetText() or ""
+  ns.db.updateOps = keepOps
+  if not about:find("forever-db build 2026-12-01", 1, true) then error("about: " .. about) end
 end)
 
 step("item names", function()
@@ -1914,7 +2090,61 @@ local function deepCopy(v)
   return o
 end
 
--- every state of the shown tab: each option of each choice, cycle, toggle and switch on it
+-- tooltips: every tooltip on a page (rows, hovers, buttons) fits on the smallest screen (1024x768
+-- UI units): no line wider than the screen, not taller than it. A line added with wrap=true wraps
+-- at the tooltip's width (the widest unwrapped line, or about 300 px); the others don't wrap.
+local TIP_WRAP, TIP_MAX_W, TIP_MAX_H = 300, 1000, 740
+local tipsSeen = { n = 0, text = {} }
+local function hoverAll(where, root)
+  local lines
+  local fields = { "SetOwner", "SetText", "AddLine", "AddDoubleLine", "SetItemByID", "Show" }
+  local keep = {}
+  for _, k in ipairs(fields) do keep[k] = rawget(GameTooltip, k) end
+  GameTooltip.SetOwner = function() lines = {} end
+  GameTooltip.SetText = function(_, t, _, _, _, _, wrap) lines[#lines + 1] = { tostring(t or ""), wrap } end
+  GameTooltip.AddLine = function(_, t, _, _, _, wrap) lines[#lines + 1] = { tostring(t or ""), wrap } end
+  GameTooltip.AddDoubleLine = function(_, l, r) lines[#lines + 1] = { tostring(l or "") .. "    " .. tostring(r or ""), false } end
+  GameTooltip.SetItemByID = function() lines[#lines + 1] = { "(the item's own tooltip)", false } end
+  GameTooltip.Show = function()
+    if not lines or #lines == 0 then return end
+    tipsSeen.n = tipsSeen.n + 1
+    local widest, width = 0, 0
+    for _, l in ipairs(lines) do
+      local w = measure(l[1], "GameFontNormal")
+      if l[2] then width = math.max(width, math.min(w, TIP_WRAP)) else widest = math.max(widest, w) end
+      tipsSeen.text[#tipsSeen.text + 1] = plainText(l[1])
+    end
+    width = math.max(width, widest, 1)
+    local h = 20
+    for _, l in ipairs(lines) do
+      for part in (plainText(l[1]) .. "\n"):gmatch("(.-)\n") do
+        local w = #part * FONT_W.normal
+        h = h + (l[2] and math.max(1, math.ceil(w / width)) or 1) * FONT_H.normal + 2
+      end
+    end
+    local title = plainText(lines[1][1]):sub(1, 40)
+    if widest > TIP_MAX_W then layoutFail(where, string.format("tooltip '%s' is wider than the screen (%d px)", title, widest)) end
+    if h > TIP_MAX_H then layoutFail(where, string.format("tooltip '%s' is taller than the screen (%d px)", title, h)) end
+  end
+  local function walk(r)
+    for _, k in ipairs(rawget(r, "_kids") or {}) do
+      if k.shown ~= false then
+        if k.scripts and k.scripts.OnEnter then
+          lines = nil
+          local ok, e = pcall(k.scripts.OnEnter, k)
+          if not ok then layoutFail(where, name(k) .. " hover: " .. tostring(e)) end
+        end
+        walk(k)
+      end
+    end
+  end
+  walk(root)
+  for _, k in ipairs(fields) do rawset(GameTooltip, k, keep[k]) end
+end
+
+-- every state of the shown tab: each option of each choice, cycle, toggle and switch on it (and,
+-- with tips, every tooltip in each state)
+local TIPS = false
 local function sweepTab(key, where)
   local f = ns.main
   local page = f.pages[key]
@@ -1922,8 +2152,8 @@ local function sweepTab(key, where)
   local n = 0
   local function check(what)
     n = n + 1
-    local c = checkMain(where .. " " .. key .. what)
-    if what == "" and os.getenv("SWEEP_DEBUG") then real_print("DBG", where, key, ns.main:GetWidth(), c) end
+    checkMain(where .. " " .. key .. what)
+    if TIPS then hoverAll(where .. " " .. key .. what, page) end
   end
   check("")
   local done = {}
@@ -1990,13 +2220,44 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
   local keepUI = { UIParent:GetWidth(), UIParent:GetHeight() }
   local before = #errors
   local states = 0
-  for _, s in ipairs(SIZES) do
+  for i, s in ipairs(SIZES) do
     sizeMain(s)
+    TIPS = i == 1  -- (a tooltip is the same size whatever the window's)
     local where = s.full and string.format("fullscreen on %dx%d", s[1], s[2]) or "window"
     for _, tab in ipairs(ns.tabs) do
       ns.ShowTab(tab.key)
       states = states + sweepTab(tab.key, where)
     end
+    -- the quest rows (estimates marked "~", gold, turn-ins elsewhere, zone flags) at a level the app
+    -- sent quests for, by XP and by gold
+    ns.db.settings.farmGoal, ns.db.settings.farmLevel = "quests", "10"
+    ns.ShowTab("farming")
+    if shownRows(f.pages.farming.list) == 0 then fail("no quest rows to check at level 10") end
+    local estimated = false
+    for _, r in ipairs(f.pages.farming.list.rows) do
+      if r.shown ~= false and plainText(r.badge.text):find("^~") then estimated = true end
+    end
+    if not estimated then fail("no quest row with an estimated time (~) to check") end
+    states = states + sweepTab("farming", where .. " (XP quests at level 10)")
+    ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", nil
+    -- travel times in the tooltips (the app's travel table is the Alliance's): quests, routes,
+    -- skinning zones, fishing and its pool loops
+    if TIPS and WoWGoldFinderData.travel then
+      local keepFaction = UnitFactionGroup
+      UnitFactionGroup = function() return "Alliance" end
+      local seen = #tipsSeen.text
+      ns.db.settings.farmGoal, ns.db.settings.farmLevel = "quests", "10"
+      ns.ShowTab("farming")
+      states = states + sweepTab("farming", where .. " (as Alliance: travel times)")
+      ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", nil
+      ns.ShowTab("gathering")
+      states = states + sweepTab("gathering", where .. " (as Alliance: travel times)")
+      local travel = 0
+      for k = seen + 1, #tipsSeen.text do if tipsSeen.text[k]:find("^Getting there: ") then travel = travel + 1 end end
+      if travel == 0 then fail("no tooltip had a travel time (Getting there: ...) to check") end
+      UnitFactionGroup = keepFaction
+    end
+    TIPS = false
     -- the creature view: only its own controls (Back first), none of the list's
     ns.ShowTab("bestiary")
     local bp = f.pages.bestiary
@@ -2067,7 +2328,14 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
     panel.views.buttons[1].scripts.OnClick(panel.views.buttons[1])
     panel.shown = shown
   end
-  real_print(string.format("layout sweep: %d states at %d sizes", states, #SIZES))
+  -- the tooltips checked had the quests' new lines in them
+  for pattern, what in pairs({ ["an estimate: what it asks for"] = "a quest time estimate", ["^Hand it in to "] = "a hand-in",
+                               ["^  .- %- .- %(%d+, %d+%)$"] = "an objective area", ["^Getting there: "] = "a travel time" }) do
+    local found = false
+    for _, t in ipairs(tipsSeen.text) do if t:find(pattern) then found = true break end end
+    if not found then fail("no tooltip with " .. what .. " was checked") end
+  end
+  real_print(string.format("layout sweep: %d states at %d sizes, %d tooltips", states, #SIZES, tipsSeen.n))
   ns.db.settings.tab = keepTab
   f:Hide()
   if #errors > before then error("layout problems (see above)") end

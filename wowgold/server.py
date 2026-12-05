@@ -395,7 +395,9 @@ class Handler(BaseHTTPRequestHandler):
             if route == ("GET", "/api/xp"):
                 return data(app.run_xp(p, _int(qs.get("level"), 0, 0, 80) or None))
             if route == ("GET", "/api/quests"):
-                return data(app.run_quests(p, _int(qs.get("level"), 0, 0, 80) or None))
+                return data(app.run_quests(p, _int(qs.get("level"), 0, 0, 80) or None, qs.get("sort", "xp")))
+            if route == ("GET", "/api/containers"):
+                return data({"rows": app.run_containers(p)["rows"]})
             if route == ("GET", "/api/gathering"):
                 out = dict(app.run_gathering(p, party=qs.get("party") == "1"))
                 out["trainers"] = {str(k): v for k, v in app.run_trainers(p).items()}

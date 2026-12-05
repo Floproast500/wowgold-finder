@@ -146,17 +146,18 @@ def reaction(c, faction):
 class Valuer:
     """Value of one kill's loot, with the Farming tab's rules."""
 
-    def __init__(self, m, items, cut, data_farm):
+    def __init__(self, m, items, cut, data_farm, opened=None):
         self.items = items
         self.prices = gathering.Prices(m, items, cut)
+        self.opened = opened or {}  # {container: copper inside}
         self.money_lv = farming._money_by_level(data_farm["mobs"]) if data_farm else {}
-        self.world_lv = farming._world_by_level(data_farm, self.prices, items) if data_farm else {}
+        self.world_lv = farming._world_by_level(data_farm, self.prices, items, self.opened) if data_farm else {}
         self.world = (data_farm or {}).get("world") or {}
         self._unit = {}
 
     def unit(self, iid):
         if iid not in self._unit:
-            self._unit[iid] = farming._unit(self.prices, self.items, iid, self.world)
+            self._unit[iid] = farming._unit(self.prices, self.items, iid, self.world, self.opened)
         return self._unit[iid]
 
     def loot(self, drops, lv):

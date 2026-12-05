@@ -15,7 +15,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import analysis, auctions, config, farming, gathering, luaparse, papertrade, planner, staticdata, trends, updater
+from . import (analysis, auctions, config, farming, gathering, luaparse, papertrade, planner, questtime,
+               staticdata, travel, trends, updater)
 
 NAME = "WoWGoldFinder"
 SOURCE = config.ROOT / "addon" / NAME
@@ -40,6 +41,8 @@ MAX_CRAFTS = 160      # crafting rows sent to the addon
 MAX_DEALS = 60        # rows per Deals view
 MAX_TREND_ROWS = 400  # rows for the in-game Market tab
 MAX_NAMES = 6000      # item names sent along (so search works for items your game hasn't cached)
+MAX_GOLD_QUESTS = 40  # quests worth the most gold sent along with the ones worth the most XP
+OBJECTIVE_CHARS = 150  # quest objectives are cut to this in game (memory)
 # app settings the in-game Settings tab can change (applied at the next /reload)
 ADDON_SETTINGS = ("min_profit_gold", "min_roi", "max_crafts", "own_value", "use_known_recipes", "node_competition",
                   # the Advanced page
@@ -292,7 +295,9 @@ def _compact_task(t):
         steps.append(s)
     out = {"id": t["id"], "kind": t["kind"], "title": t["title"], "cost": int(t["cost"]), "profit": int(t["profit"]),
            "ev": int(t["expected"]), "ev24": int(t["profit_24h"]), "dep": int(t.get("dep") or 0),
-           "play": round(t["play_minutes"], 1), "sell_h": round(t["hours_to_sell_est"], 1), "fill": round(t["fill"], 2),
+           # gathering: the session alone (the addon adds the way there from where you are now)
+           "play": round(t["play_minutes"] - (t.get("trip_minutes") or 0 if t["kind"] == "gather" else 0), 1),
+           "sell_h": round(t["hours_to_sell_est"], 1), "fill": round(t["fill"], 2),
            "verified": bool(t["verified"]), "steps": steps, "gear": bool(t.get("gear")),
            "neff": round(t.get("n_eff") or 0, 1),
            "st": round(t["sell_through"], 2) if t.get("sell_through") is not None else None,
@@ -577,7 +582,7 @@ def farming_tab(app, p, names):
             "kills": r["kills_recorded"], "proven": r["proven_share"], "walk": r["walk_s"], "handling": r["handling_s"],
             "cap": r["kills_h_spawns"], "spawns": r["spawns"], "world": round(r["world_value"]),
             "drops": [[x["item_id"], x["rate"], round(x["value"])] for x in r["drops"][:8]],
-            "waypoints": r["waypoints"], "spots": r["spots"],
+            "waypoints": r["waypoints"], "spots": r["spots"], "mail": _mail(r.get("mailbox")),
         })
     # the app's XP loops (spawn spots grouped and put in walking order) for the creatures giving
     # the most XP at your level, so an XP quest's line follows the same route as in the app
@@ -588,6 +593,11 @@ def farming_tab(app, p, names):
     return {"rows": rows, "level": level, "xp_routes": xp_routes,
             "model": {"base": farming.FIGHT_BASE, "per_level": farming.FIGHT_PER_LEVEL, "step": farming.LEVEL_STEP,
                       "rest": farming.REST_SHARE, "respawn": farming.RESPAWN_SECONDS}}
+
+
+def _mail(mb):
+    """The nearest mailbox to a loop for the addon: [map, x, y, yards] (or None)."""
+    return [mb["map_id"], mb["x"], mb["y"], mb["yards"]] if mb else None
 
 
 _B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -839,7 +849,8 @@ def build_data(app, p, user="local"):
                 "skillups": r.get("skillups_h") or {},
                 # what you bring home an hour: item, units, each, gold, sales seen, more than sells
                 "items": [[i["item_id"], i["units_h"], i["unit_value"], i["value_h"], 1 if i.get("proven") else 0,
-                           1 if i.get("demand_capped") else 0] for i in r.get("items") or []]}
+                           1 if i.get("demand_capped") else 0] for i in r.get("items") or []],
+                "mail": _mail(r.get("mailbox"))}
             for i in r.get("items") or []:
                 gather_names[i["item_id"]] = i.get("name")
 
@@ -866,6 +877,8 @@ def build_data(app, p, user="local"):
     charts = charts_tab(app, p, names, [r["key"] for r in market.get("rows", [])[:60]])
     for k, v in gather_names.items():
         names.setdefault(k, v)
+    quests, quest_more = quests_export(app, p, names)
+    containers = containers_export(app, p, names)
     names = {k: v for k, v in names.items() if isinstance(k, int) and k > 0 and v}
     pr = app.provenance(p)
     return {
@@ -895,25 +908,107 @@ def build_data(app, p, user="local"):
                    "professions": gathering.data()["professions"],
                    "unlocks": g["unlocks"], **gather_extras(solo, geo, gathering.Prices(home, items, p["faction_cut"]), p),
                    "trainers": trainers_export(app, p)},
-        "quests": quests_export(app, p), "holidays": app.run_holidays(),
+        "quests": quests, "quest_more": quest_more, "holidays": app.run_holidays(), "travel": travel_export(app, p),
+        "containers": containers, **world_export(app, p),
         "party": party, "party_failed": ((app.db.kv_get("addon") or {}).get("last_import") or {}).get("party_failed") or [],
         "unknown": unknown,
     }
 
 
-def quests_export(app, p):
-    """Quests worth XP around your level, for your faction: [id, name, level, min level, full XP,
-    money, measured minutes, runs, giver npc, giver name, map, x, y, zone, races, classes,
-    {any-of earlier quests}, {all-of earlier quests}, {quests that shut it out}, breadcrumb for].
-    races / classes: the race and class bits (id - 1) it's limited to, 0 = anyone. The addon works
-    out the XP at your live level and hides the quests you've done and the ones you can't take."""
-    out = []
-    for r in app.run_quests(p)["rows"]:
+def travel_export(app, p):
+    """The travel network for Core.lua's ns.TravelPlan: your faction's flight masters (the ones you
+    know, once the addon has seen your flight map), docks, the links between them and every map's
+    place in the world (Nighthaven only for druids)."""
+    data = app.travel_data()
+    if not data.get("nodes"):
+        return None
+    return travel.data_lua(data, p["faction"], (p.get("character") or {}).get("class_id"), app.db.kv_get("flights") or {})
+
+
+def quests_export(app, p, names=None):
+    """Quests worth XP around your level, for your faction (and the ones worth the most gold): [id,
+    name, level, min level, full XP, money, measured minutes, runs, giver npc, giver name, map, x, y,
+    zone, races, classes, {any-of earlier quests}, {all-of earlier quests}, {quests that shut it
+    out}, breadcrumb for, estimated minutes (when no one has timed it), {objective areas: [map, x,
+    y, what to do, zone]}, who takes it back [name, map, x, y, zone] (when not the giver)]. races / classes: the race and class bits (id - 1) it's limited to, 0 =
+    anyone. The addon works out the XP at your live level and hides the quests you've done and the
+    ones you can't take. -> (rows, {quest: more}) with more = {g = reward items' value, r = {{item,
+    value, choice}}, e = {npc, name, map, x, y, zone} who you hand it in to, o = objective}."""
+    out, more, done = [], {}, set()
+    rows = app.run_quests(p, raw_text=True)["rows"] + app.run_quests(p, sort="gold", raw_text=True)["rows"][:MAX_GOLD_QUESTS]
+    for r in rows:
+        if r["id"] in done:
+            continue
+        done.add(r["id"])
+        m = _quest_more(r, names)
+        if m:
+            more[r["id"]] = m
         g = r["giver"] or {}
-        out.append([r["id"], r["name"], r["level"], r["min_level"], r["xp_full"], r["money"], r["minutes"], r["runs"],
+        e = r.get("ender")
+        stops = [[s["map"], s["x"], s["y"], questtime.stop_text(s), s.get("zone")] for s in r.get("stops") or ()]
+        hand_in = ([e["name"], e["map"], e["x"], e["y"], e.get("zone")]
+                   if e and e.get("map") and e.get("name") != g.get("name") else None)
+        out.append([r["id"], r["name"], r["level"], r["min_level"], r["xp_full"], r["money"],
+                    None if r.get("est") else r["minutes"], r["runs"],
                     g.get("npc"), g.get("name"), g.get("map"), g.get("x"), g.get("y"), g.get("zone"),
-                    r["races"], r["classes"], r["pre"], r["pre_all"], r["exclusive"], r["breadcrumb"]])
+                    r["races"], r["classes"], r["pre"], r["pre_all"], r["exclusive"], r["breadcrumb"],
+                    r["minutes"] if r.get("est") else None, stops, hand_in])
+    return out, more
+
+
+def _quest_more(r, names=None):
+    """A quest's reward items, turn-in and objective for the addon (short: it all sits in memory)."""
+    out = {}
+    if r.get("items_value"):
+        out["g"] = r["items_value"]
+        out["r"] = [[it["item_id"], it["value"], 1 if it["choice"] else 0] for it in r["rewards"][:4]]
+        if names is not None:
+            for it in r["rewards"][:4]:
+                if it.get("name") and not it["name"].startswith("Item #"):
+                    names.setdefault(it["item_id"], it["name"])
+    e = r.get("ender") or {}
+    if e.get("npc"):
+        out["e"] = [e["npc"], e["name"], e["map"], e["x"], e["y"], e["zone"]]
+    text = r.get("objective")
+    if text:
+        out["o"] = text if len(text) <= OBJECTIVE_CHARS else text[:OBJECTIVE_CHARS].rsplit(" ", 1)[0] + "..."
     return out
+
+
+def containers_export(app, p, names=None):
+    """{container: {inside, sell, v = "open" / "sell", lock, unk (items with unknown odds), src, n
+    (openings recorded), top = {{item, chance per 10000}}}} for item tooltips."""
+    out = {}
+    for r in app.run_containers(p)["rows"]:
+        if r["inside"] <= 0 and r["sell"] <= 0:
+            continue
+        out[r["item_id"]] = {"inside": r["inside"], "sell": r["sell"], "v": r["verdict"], "lock": 1 if r["locked"] else 0,
+                             "unk": r["unknown"], "src": r["src"], "n": r["opens"],
+                             "top": [[c["item_id"], int(round(c["chance"] * 10000))] for c in r["contents"][:4]]}
+        if names is not None:
+            for c in r["contents"][:4]:
+                if c.get("name") and not c["name"].startswith("Item #"):
+                    names.setdefault(c["item_id"], c["name"])
+    return out
+
+
+def world_export(app, p):
+    """Zones (whose land, levels), mailboxes and the forever-db build, for the addon:
+    zinfo = {map: {name, f = "A" / "H" / "C" contested, lo, hi}}, mailboxes = {{map, x, y, continent,
+    world x, world y}}, fdb = {build, hash}."""
+    geo = app.geo()
+    zone_names = app.bestiary_data().get("zone_names") or {}
+    zinfo = {}
+    for mid, z in (geo.get("zinfo") or {}).items():
+        name = (geo["zones"].get(mid) or {}).get("name") or zone_names.get(mid)
+        if name and (z.get("faction") or z.get("lo")):
+            zinfo[mid] = {"name": name, "f": z.get("faction"), "lo": z.get("lo"), "hi": z.get("hi")}
+    # the other faction's town mailboxes stay out (their guards attack you)
+    other = "H" if p["faction"] == "alliance" else "A"
+    mail = [[m["map"], m["x"], m["y"], m["cont"], round(m["wx"]), round(m["wy"])] for m in geo.get("mailboxes") or ()
+            if m.get("faction") != other]
+    meta = app.db.kv_get("foreverdb_meta") or {}
+    return {"zinfo": zinfo, "mailboxes": mail, "fdb": {k: meta[k] for k in ("build", "hash") if meta.get(k)}}
 
 
 def trainers_export(app, p):
@@ -923,6 +1018,25 @@ def trainers_export(app, p):
             for sl, rows in app.run_trainers(p).items()}
 
 
+SKILL_STEPS = (1, 25, 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300)
+
+
+def _skinning_every_skill(geo, prices, kill_rate, level):
+    """Skinning zones for the addon to choose from at whatever skill you have by then: the best
+    zones at each step from 1 to 300 (with their best creatures at that step), merged. The best
+    zones at 300 alone left a new skinner with nothing (5 Dec: the same for Fishing at 1)."""
+    zones = {}
+    for skill in SKILL_STEPS:
+        for r in gathering.skinning(geo, [None], skill, 1, prices, kill_rate, level):
+            z = zones.setdefault(r["map_id"], dict(r, mobs=[]))
+            seen = {m["npc_id"] for m in z["mobs"]}
+            z["mobs"] += [m for m in r["mobs"] if m["npc_id"] not in seen]
+    out = sorted(zones.values(), key=lambda r: -r["gold_h"])
+    for z in out:
+        z["mobs"].sort(key=lambda m: -m["spawns"] * m["value_skin"])
+    return out
+
+
 def gather_extras(g, geo, prices, p):
     """The Gathering tab's other lists, for you alone: zones to level each profession fastest,
     skinning and fishing, and the assumptions. Skinning and fishing are listed for any skill
@@ -930,8 +1044,9 @@ def gather_extras(g, geo, prices, p):
     hears about it."""
     a = g.get("assumptions") or {}
     level = (p.get("character") or {}).get("level")
-    skins = gathering.skinning(geo, [None], 300, 1, prices, p.get("kill_rate", 40), level)
-    fish = gathering.fishing(geo, 300, prices)
+    skins = _skinning_every_skill(geo, prices, p.get("kill_rate", 40), level)
+    fish = gathering.fishing(geo, 300, prices, limit=None)  # every zone: the addon keeps the ones your skill can fish
+    pools = gathering.fishing_pools(geo, 300, prices, p.get("node_competition", 0.5), level)
     return {
         "leveling": {prof: [[x["zone"], x["map_id"], x["skillups_h"], x["gold_h"]] for x in rows[:5]]
                      for prof, rows in (g.get("leveling") or {}).items()},
@@ -941,6 +1056,12 @@ def gather_extras(g, geo, prices, p):
                                 m.get("required") or 1] for m in r["mobs"]]} for r in skins],
         "fishing": [{"map": r.get("map_id"), "zone": r["zone"], "skill": r["skill"], "per": r["value_catch"]}
                     for r in fish],
+        # loops through fishing pools: a loop's seconds on the way (t), fishing at full skill (f)
+        # and gold (v); the addon works out gold an hour for your live skill
+        "pools": [{"map": r["map_id"], "zone": r["zone"], "skill": r["skill"], "t": r["loop_travel_s"],
+                   "f": r["loop_fish_s"], "v": r["gold_loop"], "per": r["value_catch"], "pools_h": r["pools_h"],
+                   "names": r["pools"], "waypoints": r["waypoints"], "spots": r["spots"][:120],
+                   "items": [i["item_id"] for i in r["items"]]} for r in pools],
         "casts_h": a.get("casts_per_hour"),
         "assume": {"taken": a.get("node_competition"), "speed": a.get("speed_yards_per_sec"),
                    "per_node": a.get("gather_seconds"), "kills_h": a.get("kill_rate"), "casts_h": a.get("casts_per_hour")},
@@ -1214,6 +1335,13 @@ def import_saved(app, user="local", force=False):
                                    "x": round(float(z["x"]) * 1000) if isinstance(z.get("x"), (int, float)) else None,
                                    "y": round(float(z["y"]) * 1000) if isinstance(z.get("y"), (int, float)) else None,
                                    "ts": seen or mtime}
+        # the flight paths you know (the addon reads your flight map): travel times use only these
+        fl = c.get("flights")
+        if isinstance(fl, dict) and fl:
+            known = dict(app.db.kv_get("flights") or {})
+            known.update({k: bool(v) for k, v in fl.items() if isinstance(k, str) and len(k) < 80})
+            if known != (app.db.kv_get("flights") or {}):
+                app.db.kv_set("flights", known)
         # a blank snapshot (the game returned nothing while reloading: no professions, no bags,
         # no money) says nothing about your gold or materials: keep what we have
         blank = not c.get("profs") and not c.get("bags") and not c.get("money")

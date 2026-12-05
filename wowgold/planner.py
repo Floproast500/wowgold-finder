@@ -130,6 +130,10 @@ def tasks_from(results, markets, now, members=None):
                            "qty": r["units"], "max_price": r["vendor_price"] - 1},
                           {"do": "vendor", "item_id": r["item_id"], "qty": r["units"]}],
             })
+    # the way to a Blackwater auction house and back to yours: from where you are when the addon
+    # has told us (travel.py), else a flat guess
+    bw = results.get("blackwater_trip") or BLACKWATER_TRIP
+    bw_text = f" (about {bw:g} min there and back)" if results.get("blackwater_trip") else ""
     for r in results.get("arbitrage") or []:
         b, s = ("blackwater", "home") if r["direction"] == "blackwater_to_home" else ("home", "blackwater")
         out.append({
@@ -138,11 +142,12 @@ def tasks_from(results, markets, now, members=None):
             "title": f"Carry {r['name']} from {'Blackwater' if b == 'blackwater' else 'your faction AH'} to "
                      f"{'Blackwater' if s == 'blackwater' else 'your faction AH'}",
             "detail": f"Buy {r['units']} at or under {r['buy_up_to']}c, sell at {r['sell_price']}c"
-                      + (f", posting for {r['post_hours']} hours (big deposits)" if r.get("post_hours") == 8 else ""),
+                      + (f", posting for {r['post_hours']} hours (big deposits)" if r.get("post_hours") == 8 else "")
+                      + bw_text,
             "units": r["units"], "cost": r["cost"], "profit": r["profit"],
-            "play_minutes": AH_VISIT * 2 + BLACKWATER_TRIP, "hours_to_sell": _hours(r.get("days_to_sell")),
+            "play_minutes": AH_VISIT * 2 + bw, "trip_minutes": bw, "hours_to_sell": _hours(r.get("days_to_sell")),
             "fill": _fill(markets.get(b), r["key"], r.get("buy_min"), now, r.get("buy_time_left"),
-                          AH_VISIT * 2 + BLACKWATER_TRIP, r.get("units")),
+                          AH_VISIT * 2 + bw, r.get("units")),
             "verified": bool(r.get("verified")),
             "buy": [(b, r["key"])], "sell": [(s, r["key"])], "scalable": r.get("units", 0) > 1,
             "steps": [{"do": "buy", "house": b, "item_id": r["item_id"], "key": r["key"], "qty": r["units"],
@@ -188,12 +193,13 @@ def tasks_from(results, markets, now, members=None):
         })
     g = results.get("gathering") or {}
     for r in (g.get("routes") or [])[:6]:
+        trip = _trip(r)
         out.append({
             "id": f"route:{r['map_id']}:{'+'.join(r['professions'])}", "kind": "gather", "house": None,
             "item_id": (r["items"][0]["item_id"] if r["items"] else None), "key": None,
             "name": r["zone"], "title": f"{' & '.join(r['professions'])} loop in {r['zone']}",
-            "detail": f"About {r['nodes_h']:g} nodes an hour, {r['loop_minutes']:g} min per loop",
-            "units": 1, "cost": 0, "profit": r["gold_h"], "play_minutes": GATHER_SESSION,
+            "detail": f"About {r['nodes_h']:g} nodes an hour, {r['loop_minutes']:g} min per loop" + _trip_text(r),
+            "units": 1, "cost": 0, "profit": r["gold_h"], "play_minutes": GATHER_SESSION + trip, "trip_minutes": trip,
             "hours_to_sell": 24 * (1 - r.get("proven_share", 0)) + 6, "fill": 1.0,
             "verified": r.get("proven_share", 0) >= 0.5, "zone": r["zone"], "map_id": r["map_id"],
             "buy": [], "sell": [("home", str(i["item_id"])) for i in r["items"][:4]], "scalable": False,
@@ -205,13 +211,26 @@ def tasks_from(results, markets, now, members=None):
         out.append({
             "id": f"skin:{r['map_id']}", "kind": "gather", "house": None, "item_id": None, "key": None,
             "name": r["zone"], "title": f"Skinning in {r['zone']}",
-            "detail": f"About {r['kills_h']} kills an hour, {r['value_skin']}c per skin",
-            "units": 1, "cost": 0, "profit": r["gold_h"], "play_minutes": GATHER_SESSION, "hours_to_sell": 24,
+            "detail": f"About {r['kills_h']} kills an hour, {r['value_skin']}c per skin" + _trip_text(r),
+            "units": 1, "cost": 0, "profit": r["gold_h"], "play_minutes": GATHER_SESSION + _trip(r),
+            "trip_minutes": _trip(r), "hours_to_sell": 24,
             "fill": 1.0, "verified": False, "zone": r["zone"], "map_id": r["map_id"], "buy": [], "sell": [],
             "scalable": False, "professions": ["Skinning"],
             "steps": [{"do": "gather", "map_id": r["map_id"], "zone": r["zone"], "minutes": GATHER_SESSION}],
         })
     return score_tasks(out)
+
+
+def _trip(r):
+    """Minutes to get to a gathering zone from where you are (0 when we don't know)."""
+    return round((r.get("trip") or {}).get("min") or 0, 1)
+
+
+def _trip_text(r):
+    t = r.get("trip")
+    if not t or t["min"] < 1:
+        return ""
+    return f"; about {t['min']:g} min to get there" + (f" ({t['via']})" if t.get("via") else "")
 
 
 def _learn_step(r):
@@ -385,12 +404,13 @@ def plan(tasks, budget, mode="gold", include_unproven=False, min_profit=0, max_t
         used |= keys
         left -= t["cost"] + t.get("dep", 0)
     trips = sum(1 for t in chosen if t["kind"] == "cross")
+    bw = next((t.get("trip_minutes") or BLACKWATER_TRIP for t in chosen if t["kind"] == "cross"), BLACKWATER_TRIP)
     totals = {
         "cost": sum(t["cost"] for t in chosen), "profit": sum(t["profit"] for t in chosen),
         "deposits": sum(t.get("dep", 0) for t in chosen),
         "expected": round(sum(t["expected"] for t in chosen)),
         # one Blackwater trip carries every cross-AH task
-        "play_minutes": round(sum(t["play_minutes"] for t in chosen) - max(0, trips - 1) * BLACKWATER_TRIP),
+        "play_minutes": round(sum(t["play_minutes"] for t in chosen) - max(0, trips - 1) * bw),
         "idle_gold": max(0, left), "profit_24h": round(sum(t["profit_24h"] for t in chosen)),
         "slowest_hours": max((t["hours_to_sell_est"] for t in chosen), default=0),
     }

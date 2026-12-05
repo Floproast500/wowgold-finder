@@ -70,18 +70,23 @@ function ns.QuestOpen(q)
   return true
 end
 
--- quests from the app at a level: {q = raw, xp, later, done} (done ones and ones you can't take
--- left out), most XP first
-function ns.QuestRows(level)
+-- quests from the app at a level: {q = raw, xp, later, gold, more} (done ones and ones you can't
+-- take left out), most XP first (by = "gold": most gold, money plus reward items). more: the
+-- app's reward items (g = their value, r = {{item, value, choice}}), turn-in (e) and objective (o)
+function ns.QuestRows(level, by)
   local out = {}
+  local more = (ns.Data() or {}).quest_more or {}
   for _, q in ipairs((ns.Data() or {}).quests or {}) do
     local id, qlevel, need, full = q[1], q[3] or 1, q[4] or 1, q[5] or 0
     if need <= level + 2 and qlevel >= level - 9 and not questDone(id) and ns.QuestOpen(q) then
-      out[#out + 1] = { q = q, xp = ns.QuestXP(full, qlevel, level), later = need > level }
+      local m = more[id] or {}
+      out[#out + 1] = { q = q, xp = ns.QuestXP(full, qlevel, level), later = need > level,
+                        gold = (q[6] or 0) + (m.g or 0), more = m }
     end
   end
   table.sort(out, function(a, b)
     if a.later ~= b.later then return not a.later end
+    if by == "gold" and a.gold ~= b.gold then return a.gold > b.gold end
     if a.xp ~= b.xp then return a.xp > b.xp end
     return a.q[1] < b.q[1]
   end)
@@ -266,7 +271,7 @@ end
 local HINTS = {
   gold = "Click: farm it as a quest (its spawn spots go on your map and a line leads you there). Shift-click: post it to party chat.",
   xp = "Click: farm it as a quest for XP (its spawn spots go on your map). Shift-click: post it to party chat.",
-  quests = "Click: pin who gives the quest on your map.",
+  quests = "Click: pin where to go next (who gives it, each place to do it, then the hand-in).",
 }
 
 local function build(page)
@@ -275,7 +280,7 @@ local function build(page)
   page.goal = ns.Choice(page, nil, {
     { value = "gold", label = "Gold", tip = "The creatures that make the most gold an hour (from what they drop)." },
     { value = "xp", label = "XP", tip = "The creatures that give the most XP an hour at your level and kill speed, counting your rested XP." },
-    { value = "quests", label = "XP quests", tip = "Quests worth the most XP at your level, for your faction (the ones you've done are hidden). Click one to pin who gives it." },
+    { value = "quests", label = "XP quests", tip = "Quests worth the most XP at your level, for your faction (the ones you've done are hidden). Click one to pin where to go next." },
   }, function() return ns.db.settings.farmGoal or "gold" end,
      function(v) ns.db.settings.farmGoal = v ns.RefreshOpen() end)
   page.atLevel = ns.SearchBox(page, "At level:", 28, function(text)
@@ -317,14 +322,30 @@ local function build(page)
     { value = "gold", label = "Gold too" },
   }, function() return ns.db.settings.farmXpSort or "xp" end,
      function(v) ns.db.settings.farmXpSort = v ns.RefreshOpen() end)
+  page.qSort = ns.Choice(page, "Sort by:", {
+    { value = "xp", label = "Most XP", tip = "Most XP at your level first." },
+    { value = "gold", label = "Most gold", tip = "Most gold first: money plus the reward items (vendor price, or what buyers pay on your auction house for ones you can sell; with a choice, the best one). An estimate." },
+  }, function() return ns.db.settings.farmQuestSort or "xp" end,
+     function(v) ns.db.settings.farmQuestSort = v ns.RefreshOpen() end)
   page.top:Add(page.band, { newLine = true })
   page.top:Add(page.sort)
   page.top:Add(page.xpSort)
+  page.top:Add(page.qSort, { newLine = true })
+  page.zones = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"), 3)
+  page.zones:Hide()
+  -- zones for the level, on every view: hover the heading
+  page.zonesTip = ns.HoverTip(page.head, function()
+    local text = ns.ZonesForLevelText(farmLevel(), 8)
+    if not text then return nil end
+    return { page.head:GetText() or "", text, ns.Tone("neutral", "Orange: contested (on a PvP ruleset the other faction can attack you). Red: the other faction's land.") }
+  end)
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
   page.hint = ns.Hint(page, HINTS.gold)
   function page:Layout(w)
-    ns.Stack(self, self.top:Layout(w), { self.head, self.speed }, self.list)
+    local lines = { self.head, self.speed }
+    if self.zones:IsShown() then lines[#lines + 1] = self.zones end
+    ns.Stack(self, self.top:Layout(w), lines, self.list)
   end
 end
 
@@ -357,6 +378,15 @@ local function farmTip(e, level)
     lines[#lines + 1] = ns.Tone("caution", string.format("Limited by respawns: %d spawns on the loop, about %.0f kills an hour.", r.spawns or 0, r.cap or 0))
   end
   if (r.kills or 0) < 15 then lines[#lines + 1] = ns.Tone("caution", "Few recorded kills: the drop rates are rough.") end
+  local flag = ns.ZoneFlag(r.map)
+  if flag == "contested" then lines[#lines + 1] = ns.Tone("caution", "Contested zone: on a PvP ruleset the other faction can attack you here.")
+  elseif flag then lines[#lines + 1] = ns.Tone("neg", flag .. ": its guards attack you.") end
+  local mail = r.mail
+  if mail then
+    local mz = ((ns.Data() or {}).zinfo or {})[mail[1]]
+    lines[#lines + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies. Ctrl-click: pin it.",
+      mz and mz.name or "?", mail[2] / 10, mail[3] / 10, mail[4] or 0)
+  end
   lines[#lines + 1] = string.format("%s: %d spawn spots.", r.zone or "?", r.spawns or 0)
   ns.TipFooter(lines, { click = "farm it as a quest (spots on your map, a line to follow)", shift = "post it to party chat" })
   return lines
@@ -408,7 +438,7 @@ local function xpRefresh(page)
       left = string.format("|cff%02x%02x%02x[%s]|r %s", col[1] * 255, col[2] * 255, col[3] * 255, ns.MobLevelText(m), m.name),
       right = ns.Tone("info", string.format("%d XP/h", r.xpRested)),
       badge = active and ns.Badge("active") or (hours and string.format("level in %s", ns.Hours(hours)) or nil),
-      sub = string.format("%s  -  %.0f kills/h  -  %d XP a kill%s  -  %s/h in loot", m.zone or "?", r.kills, r.xp,
+      sub = string.format("%s%s  -  %.0f kills/h  -  %d XP a kill%s  -  %s/h in loot", m.zone or "?", ns.ZoneFlagText(m.map), r.kills, r.xp,
         toLevel and r.xp > 0 and string.format(" (%d kills to level)", math.ceil(toLevel / (r.xp * (rested > 0 and 2 or 1)))) or "",
         ns.Money(r.gold)),
       tip = {
@@ -429,12 +459,139 @@ local function xpRefresh(page)
   page.list:Set(out, "No creatures giving XP around your level are known.")
 end
 
+-- the places a quest takes you: who gives it, its objective areas (q[22]), who takes it back
+-- (q[23], else the giver) -> { {map, x, y, label, zone}, ... }
+function ns.QuestStops(q)
+  local stops = {}
+  if q[11] then stops[#stops + 1] = { q[11], q[12], q[13], "Pick up from " .. (q[10] or "?"), q[14] } end
+  for _, s in ipairs(type(q[22]) == "table" and q[22] or {}) do stops[#stops + 1] = { s[1], s[2], s[3], s[4], s[5] } end
+  local e = type(q[23]) == "table" and q[23] or nil
+  if e then stops[#stops + 1] = { e[2], e[3], e[4], "Hand in to " .. (e[1] or "?"), e[5] }
+  elseif q[11] and #stops > 1 then stops[#stops + 1] = { q[11], q[12], q[13], "Hand in to " .. (q[10] or "?"), q[14] } end
+  return stops
+end
+
+-- are you on the quest, and is it done? (nil when the game can't tell)
+local function questState(id)
+  local on, complete
+  if C_QuestLog and C_QuestLog.IsOnQuest then
+    local ok, v = pcall(C_QuestLog.IsOnQuest, id)
+    if ok then on = ns.Plain(v) == true end
+  elseif GetQuestLogIndexByID then
+    local ok, v = pcall(GetQuestLogIndexByID, id)
+    if ok then on = (ns.Plain(v) or 0) > 0 end
+  end
+  if on then
+    local fn = (C_QuestLog and C_QuestLog.IsComplete) or IsQuestComplete
+    if fn then
+      local ok, v = pcall(fn, id)
+      complete = ok and ns.Plain(v) and ns.Plain(v) ~= 0 or false
+    end
+  end
+  return on, complete
+end
+
+-- which stop a click pins: the giver until you have the quest, then each objective area in turn
+-- (one per click), the hand-in once it's done; with no quest log to ask, each click the next one
+function ns.QuestNextStop(q, last, on, complete)
+  local stops = ns.QuestStops(q)
+  local n = #stops
+  if n == 0 then return nil end
+  local first = q[11] and 2 or 1          -- the first objective area
+  local final = (n > 1 and (q[23] or q[11])) and n or nil  -- the hand-in
+  if on == false then return 1 end
+  if on and complete and final then return final end
+  local i = (last or 0) % n + 1
+  if on and (i < first or (final and i == final and not complete)) then i = math.min(first, n) end
+  return i
+end
+
 -- the Quests view: quests worth the most XP at your level (forever-db), the ones you've done or
 -- can't take hidden
+local function questTip(e, level)
+  local q, m = e.q, e.more or {}
+  local name, qlevel, need, full, money, minutes, runs = q[2], q[3], q[4], q[5], q[6], q[7], q[8]
+  local gName, gx, gy, gZone, gMap = q[10], q[12], q[13], q[14], q[11]
+  local tip = { string.format("%s  (level %d, from level %d)", name, qlevel or 0, need or 1),
+    string.format("|cff9fd0ff%d XP at level %d|r%s", e.xp, level, e.xp < full and string.format(" (%d at its own level: you're over 5 levels above it)", full) or "") }
+  if (m.g or 0) > 0 then
+    tip[#tip + 1] = string.format("|cff40ff40Gold: about %s|r (%s money + %s in reward items, estimated)", ns.Money(e.gold), ns.Money(money or 0), ns.Money(m.g))
+    for _, it in ipairs(m.r or {}) do
+      tip[#tip + 1] = string.format("  %s: %s%s", ns.ItemName(it[1]), ns.Money(it[2] or 0), it[3] == 1 and "  |cffaaaaaa(a choice)|r" or "")
+    end
+  elseif (money or 0) > 0 then
+    tip[#tip + 1] = "Money: " .. ns.Money(money)
+  end
+  if minutes then
+    tip[#tip + 1] = string.format("Took players about %s (%d run%s measured): %d XP an hour%s.", ns.Minutes(minutes), runs or 0, runs == 1 and "" or "s",
+      e.xp * 60 / minutes, e.gold > 0 and (", " .. ns.Money(e.gold * 60 / minutes) .. " an hour") or "")
+  end
+  local est = not minutes and q[21] or nil
+  if est then
+    tip[#tip + 1] = string.format("About %s (an estimate: what it asks for, your kill speed and the way there and back): about %d XP an hour.",
+      ns.Minutes(est), e.xp * 60 / est)
+  end
+  if m.o then tip[#tip + 1] = "To do: " .. ns.QuestText(m.o) end
+  tip[#tip + 1] = gName and string.format("Given by %s in %s (%.0f, %.0f)%s.", gName, gZone or "?", (gx or 0) / 10, (gy or 0) / 10, ns.ZoneFlagText(gMap))
+    or "Started from an object or an item."
+  if gMap and ns.TravelTip then tip[#tip + 1] = ns.TravelTip(gMap, gx, gy) end
+  for _, st in ipairs(type(q[22]) == "table" and q[22] or {}) do
+    tip[#tip + 1] = string.format("  %s - %s (%.0f, %.0f)", st[4] or "?", st[5] or "?", (st[2] or 0) / 10, (st[3] or 0) / 10)
+  end
+  local en = m.e
+  if en and en[1] ~= q[9] then
+    tip[#tip + 1] = string.format("Hand it in to %s in %s (%.0f, %.0f)%s.", en[2] or "?", en[6] or "?", (en[4] or 0) / 10, (en[5] or 0) / 10, ns.ZoneFlagText(en[3]))
+  elseif en then
+    tip[#tip + 1] = "Hand it in to the same NPC."
+  end
+  tip[#tip + 1] = "From forever-db's quest data."
+  ns.TipFooter(tip, { click = "pin where to go next (who gives it, each place to do it, then the hand-in)" })
+  return tip
+end
+
+-- pin a quest's giver, or its turn-in once it's in your quest log
+local function questClick(e)
+  local q, m = e.q, e.more or {}
+  local name, gNpc, gName, gMap, gx, gy, gZone = q[2], q[9], q[10], q[11], q[12], q[13], q[14]
+  local en = m.e
+  local stops = ns.QuestStops(q)
+  if #stops > 0 then  -- who gives it, then each place to do it, then the hand-in
+    local on, complete = questState(q[1])
+    local k = ns.QuestNextStop(q, ns.db.questStop[q[1]], on, complete)
+    local st = stops[k]
+    ns.db.questStop[q[1]] = k
+    ns.PinPlace(st[1], st[2], st[3], st[4])
+    ns.Print(string.format("Pinned for \"%s\": %s in %s (%.0f, %.0f).", name, st[4], st[5] or "?", (st[2] or 0) / 10, (st[3] or 0) / 10))
+    if k == 1 then
+      if m.o then ns.Print("To do: " .. ns.QuestText(m.o)) end
+      local h = type(q[23]) == "table" and q[23] or nil
+      if h then ns.Print(string.format("Hand it in to %s in %s.", h[1] or "?", h[5] or "?")) end
+    end
+    return
+  end
+  if en and en[3] and (ns.OnQuest(q[1]) or not gMap) then
+    ns.PinPlace(en[3], en[4], en[5], en[2])
+    ns.Print(string.format("Pinned %s in %s: hand in \"%s\" there.", en[2] or "?", en[6] or "?", name))
+    return
+  end
+  if not gMap then return end
+  ns.PinPlace(gMap, gx, gy, gName)
+  ns.Print(string.format("Pinned %s in %s for \"%s\".", gName, gZone or "?", name))
+  if m.o then ns.Print("To do: " .. ns.QuestText(m.o)) end
+  if en and en[1] ~= gNpc then
+    ns.Print(string.format("You hand it in to %s in %s: click the quest again once you have it to pin them.", en[2] or "?", en[6] or "?"))
+  end
+end
+
 local function questsRefresh(page)
   for _, w in ipairs({ page.sort, page.xpSort, page.band }) do w:Hide() end
-  page:Layout(ns.PageWidth(page))
+  page.qSort:Show()
+  page.qSort:Update()
   local level, ahead = farmLevel()
+  local zones = ns.ZonesForLevelText(level, 6)
+  page.zones:SetText(zones or "")
+  page.zones:SetShown(zones ~= nil)
+  page:Layout(ns.PageWidth(page))
   local qs = (ns.Data() or {}).quests
   if not qs then
     page.head:SetText("No quests from the app yet.")
@@ -442,35 +599,36 @@ local function questsRefresh(page)
     page.list:Set({}, "Once the app has sent its data, the quests worth the most XP at your level appear here.")
     return
   end
-  local list = ns.QuestRows(level)
-  page.head:SetText(string.format("Quests for XP at level %d%s", level, ahead and " |cffaaaaaa(planning ahead)|r" or ""))
+  local by = ns.db.settings.farmQuestSort or "xp"
+  local list = ns.QuestRows(level, by)
+  page.head:SetText(string.format("Quests for %s at level %d%s", by == "gold" and "gold" or "XP", level, ahead and " |cffaaaaaa(planning ahead)|r" or ""))
   setSpeed(page, ns.Tone("neutral", "For your faction, race and class (hover for more)"),
     { "XP quests", "For your faction, race and class; the ones you've done or can't take yet are hidden.",
-      "XP at your level: full until you're more than 5 levels above the quest, then less.", "From forever-db's quest data." })
+      "XP at your level: full until you're more than 5 levels above the quest, then less.",
+      "Click a quest: pin where to go next (who gives it, each place to do it, then the hand-in).", "From forever-db's quest data." })
   local rows = {}
+  ns.db.questStop = ns.db.questStop or {}
   for i = 1, math.min(MAX_ROWS, #list) do
     local e = list[i]
     local q = e.q
-    local name, qlevel, need, full, money, minutes, runs = q[2], q[3], q[4], q[5], q[6], q[7], q[8]
-    local gNpc, gName, gMap, gx, gy, gZone = q[9], q[10], q[11], q[12], q[13], q[14]
+    local name, qlevel, need, money, minutes = q[2], q[3], q[4], q[6], q[7]
+    local gName, gMap, gZone = q[10], q[11], q[14]
+    local est = not minutes and q[21] or nil  -- no one has timed it: the app's estimate
+    minutes = minutes or est
     local col = ns.ConColor(qlevel, level)
-    local tip = { string.format("%s  (level %d, from level %d)", name, qlevel or 0, need or 1),
-      string.format("|cff9fd0ff%d XP at level %d|r%s", e.xp, level, e.xp < full and string.format(" (%d at its own level: you're over 5 levels above it)", full) or "") }
-    if (money or 0) > 0 then tip[#tip + 1] = "Money: " .. ns.Money(money) end
-    if minutes then tip[#tip + 1] = string.format("Took players about %s (%d run%s measured): %d XP an hour.", ns.Minutes(minutes), runs or 0, runs == 1 and "" or "s", e.xp * 60 / minutes) end
-    tip[#tip + 1] = gName and string.format("Given by %s in %s (%.0f, %.0f).", gName, gZone or "?", (gx or 0) / 10, (gy or 0) / 10)
-      or "Started from an object or an item."
-    tip[#tip + 1] = "From forever-db's quest data."
-    if gMap then ns.TipFooter(tip, { click = "pin who gives it on your map" }) end
+    local items = (e.more.g or 0) > 0
     rows[#rows + 1] = {
       icon = "quest",
       left = string.format("|cff%02x%02x%02x[%d]|r %s", col[1] * 255, col[2] * 255, col[3] * 255, qlevel or 0, name),
-      right = ns.Tone("info", string.format("%d XP", e.xp)),
-      badge = e.later and ns.Badge("later", string.format("at level %d", need)) or (minutes and string.format("%s", ns.Minutes(minutes)) or nil),
-      sub = string.format("%s%s%s", gName and string.format("%s - %s", gName, gZone or "?") or "object or item",
-        (money or 0) > 0 and ("  -  " .. ns.Money(money)) or "", minutes and string.format("  -  about %d XP/h", e.xp * 60 / minutes) or ""),
-      tip = tip,
-      onClick = gMap and function() ns.PinPlace(gMap, gx, gy, gName) ns.Print(string.format("Pinned %s in %s for \"%s\".", gName, gZone or "?", name)) end or nil,
+      right = by == "gold" and ns.Tone("pos", ns.Money(e.gold)) or ns.Tone("info", string.format("%d XP", e.xp)),
+      badge = e.later and ns.Badge("later", string.format("at level %d", need)) or (minutes and string.format("%s%s", est and "~" or "", ns.Minutes(minutes)) or nil),
+      sub = string.format("%s%s%s%s", gName and string.format("%s - %s%s", gName, gZone or "?", ns.ZoneFlagText(gMap)) or "object or item",
+        by == "gold" and string.format("  -  %d XP", e.xp)
+          or ((e.gold or 0) > 0 and ("  -  " .. ns.Money(e.gold) .. (items and " (with items)" or "")) or ""),
+        minutes and string.format("  -  about %d XP/h%s", e.xp * 60 / minutes, est and " (estimate)" or "") or "",
+        e.more.e and e.more.e[1] ~= q[9] and "  -  turn in elsewhere" or ""),
+      tip = questTip(e, level),
+      onClick = (gMap or (e.more.e and e.more.e[3]) or #ns.QuestStops(q) > 0) and function() questClick(e) end or nil,
     }
   end
   local sent = farm().level
@@ -487,6 +645,8 @@ local function refresh(page)
   local goal = ns.db.settings.farmGoal or "gold"
   page.hint:SetText(HINTS[goal] or HINTS.gold)
   if goal == "quests" then return questsRefresh(page) end
+  page.qSort:Hide()
+  page.zones:Hide()
   page.band:Show()
   if goal == "xp" then return xpRefresh(page) end
   page.xpSort:Hide()
@@ -535,10 +695,11 @@ local function refresh(page)
       right = "|cff40ff40" .. ns.Money(e.gold) .. "/h|r",
       badge = active and ns.Badge("active") or ((r.kills or 0) < 15 and ns.Badge("warn", "few recorded"))
         or ((r.proven or 0) < 0.5 and ns.Badge("unproven", "unproven prices")) or nil,
-      sub = string.format("%s  -  %.0f kills/h  -  %s a kill  -  %s", r.zone or "?", e.kills, ns.Money(r.value or 0), table.concat(tops, ", ")),
+      sub = string.format("%s%s  -  %.0f kills/h  -  %s a kill  -  %s", r.zone or "?", ns.ZoneFlagText(r.map), e.kills, ns.Money(r.value or 0), table.concat(tops, ", ")),
       tip = farmTip(e, level),
       onClick = function()
-        if IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(q) elseif not active then ns.Accept(q) end
+        if IsControlKeyDown and IsControlKeyDown() and r.mail then ns.PinMailbox(r.mail)
+        elseif IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(q) elseif not active then ns.Accept(q) end
       end,
     }
   end
@@ -547,5 +708,21 @@ local function refresh(page)
 end
 
 ns.AddTab("farming", "Farming", build, refresh, 2.2)
+-- a quest from the app taken: who you hand it in to, when that's someone else
+ns.On("QUEST_ACCEPTED", function(a, b)
+  local more = (ns.Data() or {}).quest_more or {}
+  local id = (type(b) == "number" and more[b]) and b or a  -- (log index, quest) or (quest)
+  local m = type(id) == "number" and more[id] or nil
+  local en = m and m.e
+  if not en then return end
+  for _, q in ipairs((ns.Data() or {}).quests or {}) do
+    if q[1] == id then
+      if q[9] == en[1] then return end  -- the same NPC: nothing to say
+      break
+    end
+  end
+  ns.Print(string.format("You hand that quest in to %s in %s (%.0f, %.0f)%s. Farming -> Quests: click it to pin them.",
+    en[2] or "?", en[6] or "?", (en[4] or 0) / 10, (en[5] or 0) / 10, ns.ZoneFlagText(en[3])))
+end)
 ns.On("PLAYER_LEVEL_UP", function() ns.RefreshOpen() end)
 ns.On("PLAYER_XP_UPDATE", function() if (ns.db.settings.farmGoal or "gold") == "xp" then ns.RefreshOpen() end end)

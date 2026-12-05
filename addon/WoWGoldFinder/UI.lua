@@ -1473,6 +1473,7 @@ function ns.HelpText()
   return "/wgf opens the window. Tabs: /wgf plan, deals, crafting, gather, farming, enemies, market, party, settings "
     .. "(or their first letter). Also: /wgf chart <item> (or Alt-click any item), /wgf ah (AH panel on/off), "
     .. "/wgf tooltip (prices in tooltips on/off), /wgf minimap (button on/off), /wgf full (fullscreen on/off), "
+    .. "/wgf mail (pin the nearest mailbox), "
     .. "/wgf sync (save for the app: reloads)."
 end
 
@@ -1501,6 +1502,8 @@ SlashCmdList.WOWGOLDFINDER = function(msg)
   elseif msg == "full" or msg == "fullscreen" then
     ns.SetFullscreen(not ns.Main().fullscreen)
     ns.ShowTab(ns.db.settings.tab or "quests")
+  elseif msg == "mail" or msg == "mailbox" then
+    if ns.PinMailbox then ns.PinMailbox() end
   elseif msg == "sync" then
     ns.Print("saving for the app...")
     ReloadUI()

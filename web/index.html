@@ -105,6 +105,7 @@
       </div>
       <div class="row">
         <div class="seg" data-opt="farmMode"><button data-v="gold" class="on">Gold / hour</button><button data-v="xp">XP / hour</button><button data-v="quests" title="Quests worth the most XP at your level (forever-db)">Quests</button></div>
+        <div class="seg" data-opt="questSort" id="quest-sort" hidden title="Gold: money plus the reward items (an estimate)"><button data-v="xp" class="on">Most XP</button><button data-v="gold">Most gold</button></div>
         <span class="seg-label">At level</span><input id="farm-level" type="number" min="1" max="80" style="width:64px">
       </div>
     </div>
@@ -153,7 +154,7 @@
       <div class="card"><h3>Coming up</h3><div id="unlocks"></div><h4>Where to train</h4><div id="trainers"></div></div>
     </div>
     <div class="card" id="skin-card" hidden><h3>Skinning</h3><div class="table-wrap" id="skinning-table"></div></div>
-    <div class="card" id="fish-card" hidden><h3>Fishing</h3><div class="table-wrap" id="fishing-table"></div></div>
+    <div class="card" id="fish-card" hidden><h3>Fishing</h3><div class="table-wrap" id="fishing-table"></div><h4 id="pools-head" hidden>Fishing pools (schools, wreckage): loops</h4><div class="table-wrap" id="pools-table"></div></div>
     <p class="muted small" id="gathering-notes" hidden></p>
   </section>
 
@@ -257,6 +258,11 @@
       <h3>Disenchanting</h3>
       <div class="meta" id="disenchant-meta"></div>
       <div class="table-wrap" id="disenchant-table"></div>
+    </div>
+    <div class="card" id="containers-card" hidden>
+      <h3>Clams, trunks and lockboxes: open or sell</h3>
+      <div class="meta" id="containers-meta"></div>
+      <div class="table-wrap" id="containers-table"></div>
     </div>
     <div class="card" id="writs-card" hidden>
       <h3>Craftsman's Writs</h3>

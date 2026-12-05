@@ -70,6 +70,35 @@ function ns.FishingRows(skill)
   return out
 end
 
+-- loops through fishing pools for a live Fishing skill: below a zone's skill some fish get away,
+-- so the same catches take longer (a loop: t seconds on the way, f fishing at full skill, v gold)
+function ns.PoolRows(skill)
+  local g = (ns.Data() or {}).gather or {}
+  local out = {}
+  if not skill then return out end
+  for _, z in ipairs(g.pools or {}) do
+    local land = math.min(1, math.max(0, (skill - z.skill + 100) / 100))
+    if land > 0.25 then
+      local loop = (z.t or 0) + (z.f or 0) / land
+      out[#out + 1] = { zone = z.zone, map = z.map, skill = z.skill, land = land, per = z.per, names = z.names or {},
+                        gold_h = loop > 0 and (z.v or 0) * 3600 / loop or 0, pools_h = z.pools_h, pool = z }
+    end
+  end
+  table.sort(out, function(a, b) return a.gold_h > b.gold_h end)
+  return out
+end
+
+-- a fishing pool loop as a quest: walk the app's loop, fish each pool you find
+function ns.PoolQuest(z)
+  local p = z.pool or z
+  return {
+    id = "pools:" .. (p.map or 0), kind = "gather", title = "Fishing pools in " .. (p.zone or "?"),
+    map = p.map, zone = p.zone, waypoints = p.waypoints or {}, spots = p.spots, profs = { "Fishing" },
+    profit = math.floor(z.gold_h or 0), cost = 0, play = 60, verified = true,
+    steps = { { ["do"] = "gather", map = p.map, zone = p.zone, minutes = 60, items = p.items or {} } },
+  }
+end
+
 local VIEWS = {
   { value = "routes", label = "Routes", tip = "The best zones and loops for gold with the professions you have." },
   { value = "level", label = "Level up", tip = "Where each profession gets the most skill points an hour." },
@@ -113,6 +142,9 @@ end
 
 local function routeTip(z)
   local tip = { z.name, string.format("Nodes you can gather here: %d spots", z.count) }
+  local wp = z.route and z.route.waypoints and z.route.waypoints[1]
+  local trip = ns.TravelTip and ns.TravelTip(z.map, wp and wp[1], wp and wp[2])
+  if trip then tip[#tip + 1] = trip end
   for k = 1, math.min(6, #z.nodes) do
     tip[#tip + 1] = string.format("  %s: %d spots, about %s each", (function(n)
       local c = ns.COLOR_RGB[n.color or "grey"]
@@ -137,7 +169,16 @@ local function routeTip(z)
           it[5] == 1 and "" or "  |cffff9933unproven|r", it[6] == 1 and "  |cffff9933more than sells|r" or "")
       end
     end
+    local mail = r.mail
+    if mail then
+      local mz = ((ns.Data() or {}).zinfo or {})[mail[1]]
+      tip[#tip + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies. Ctrl-click: pin it.",
+        mz and mz.name or "?", mail[2] / 10, mail[3] / 10, mail[4] or 0)
+    end
   end
+  local flag = ns.ZoneFlag(z.map)
+  if flag == "contested" then tip[#tip + 1] = "|cffff9933Contested zone: on a PvP ruleset the other faction can attack you here.|r"
+  elseif flag then tip[#tip + 1] = "|cffff4040" .. flag .. ": its guards attack you.|r" end
   return tip
 end
 
@@ -246,13 +287,14 @@ local function otherViewRows(view, skills)
         names[k] = string.format("|cff%02x%02x%02x%s|r %d", c[1] * 255, c[2] * 255, c[3] * 255, m.name, m.level or 0)
       end
       local tip = { z.zone, string.format("About %s a skin, %d kills an hour.", ns.Money(z.per), z.kills_h or 0) }
+      if ns.TravelTip then tip[#tip + 1] = ns.TravelTip(z.map) end
       for k = 1, math.min(6, #z.mobs) do
         local m = z.mobs[k]
         tip[#tip + 1] = string.format("  %s (level %d): %d spawns, %s a skin", m.name, m.level or 0, m.spawns or 0, ns.Money(m.value))
       end
       tip[#tip + 1] = "|cffaaaaaaClick: farm the first creature as a quest (kill, skin, loot).|r"
       rows[#rows + 1] = {
-        left = z.zone, right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = ns.Money(z.per) .. " a skin",
+        left = z.zone .. ns.ZoneFlagText(z.map), right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = ns.Money(z.per) .. " a skin",
         sub = table.concat(names, ", "), tip = tip,
         onClick = function()
           local m = z.mobs[1]
@@ -266,10 +308,22 @@ local function otherViewRows(view, skills)
   elseif view == "fishing" then
     for _, z in ipairs(ns.FishingRows(skills.Fishing)) do
       rows[#rows + 1] = {
-        left = z.zone, right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = string.format("%d%% landed", math.floor(z.land * 100 + 0.5)),
+        left = z.zone .. ns.ZoneFlagText(z.map), right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = string.format("%d%% landed", math.floor(z.land * 100 + 0.5)),
         sub = string.format("zone skill %d  -  about %s a catch", z.skill, ns.Money(z.per)),
         tip = { z.zone, string.format("Fishing skill %d zone: you land about %d%% of the fish at your skill.", z.skill, math.floor(z.land * 100 + 0.5)),
           string.format("About %s a catch.", ns.Money(z.per)) },
+      }
+    end
+    for _, z in ipairs(ns.PoolRows(skills.Fishing)) do
+      rows[#rows + 1] = {
+        left = "Pools: " .. z.zone, right = "|cff40ff40~" .. ns.Money(z.gold_h) .. "/h|r",
+        badge = string.format("~%.0f pools/h", z.pools_h or 0),
+        sub = table.concat(z.names, ", "),
+        tip = { "Fishing pools in " .. z.zone, string.format("A loop through %s: about %.0f pools an hour, about %s a catch.", table.concat(z.names, ", "), z.pools_h or 0, ns.Money(z.per or 0)),
+          string.format("Fishing skill %d zone: you land about %d%% at your skill.", z.skill, math.floor(z.land * 100 + 0.5)),
+          ns.TravelTip and ns.TravelTip(z.map, (z.pool.waypoints or {})[1] and z.pool.waypoints[1][1], (z.pool.waypoints or {})[1] and z.pool.waypoints[1][2]) or "",
+          "|cffaaaaaaAn estimate (how many pools are up isn't published). Click: start the loop as a quest.|r" },
+        onClick = function() ns.Accept(ns.PoolQuest(z)) end,
       }
     end
     return rows, skills.Fishing and "No fishing zones for your skill." or "You don't have Fishing."
@@ -326,13 +380,14 @@ local function refresh(page)
     tip[#tip + 1] = "|cffaaaaaaClick: start this route as a quest with waypoints.|r"
     rows[#rows + 1] = {
       icon = "gather",
-      left = (z.map == map and "|cff40ff40You are here: |r" or "") .. z.name,
+      left = (z.map == map and "|cff40ff40You are here: |r" or "") .. z.name .. ns.ZoneFlagText(z.map),
       right = z.route and ("|cff40ff40" .. ns.Money(z.route.gold_h) .. "/h|r") or ns.Money(z.avg),
       badge = z.route and "" or "per node",
       sub = table.concat(names, ", "),
       tip = tip,
       onClick = function()
-        if ns.Accept then ns.Accept(ns.RouteQuest(z)) end
+        if IsControlKeyDown and IsControlKeyDown() and z.route and z.route.mail then ns.PinMailbox(z.route.mail)
+        elseif ns.Accept then ns.Accept(ns.RouteQuest(z)) end
       end,
     }
   end

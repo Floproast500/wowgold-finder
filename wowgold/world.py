@@ -1,9 +1,13 @@
 """Quests, profession trainers and holidays from forever-db, next to the numbers from your own data:
-the quests worth the most XP at your level (Farming -> Quests), where to train a profession when
-you near its cap (Gathering), and the yearly events coming up (Market).
+the quests worth the most XP (or gold) at your level (Farming -> Quests), where to train a profession
+when you near its cap (Gathering), and the yearly events coming up (Market). Also the zones: whose
+land each one is (contested zones are open to the other faction on PvP rulesets), the levels it's
+for, and the nearest mailbox to a loop.
 """
 import calendar
 import json
+import math
+import re
 import time
 from collections import defaultdict
 
@@ -43,6 +47,75 @@ def _place(npc, data, zones):
         return None
     x, y = pts[0]
     return best, x, y, zones[best]
+
+
+def load_quest_rewards(db):
+    """{quest: [(item, choice)]}: what a quest gives (choice: pick one of these)."""
+    out = defaultdict(list)
+    for qid, iid, choice in db.rows("SELECT quest_id, item_id, choice FROM quest_rewards"):
+        out[qid].append((iid, bool(choice)))
+    return dict(out)
+
+
+def load_quest_info(db):
+    """{quest: {"enders": ["c123", "o45"], "objective": text}}."""
+    return {r[0]: {"enders": json.loads(r[1] or "[]"), "objective": r[2]}
+            for r in db.rows("SELECT quest_id, enders, objective FROM quest_info")}
+
+
+BOUND = ("ON_ACQUIRE", "QUEST")  # soulbound when you get it: only a vendor will take it
+
+
+def item_value(prices, facts, iid):
+    """(value of one to you, proven): what buyers pay on your auction house after the cut for items
+    you can trade, never below what a vendor pays; a vendor's price for soulbound ones. facts: item
+    facts from the game client and the API (staticdata.load_item_facts)."""
+    f = facts.get(iid) or {}
+    vendor = f.get("sell_price") or 0
+    if f.get("binding") in BOUND:
+        return vendor, True
+    v, proven = prices.unit(iid)
+    if vendor and vendor >= v:
+        return vendor, True
+    return v, proven
+
+
+def reward_value(rewards, value_of):
+    """(copper, [{item_id, value, choice, best}]): every fixed reward plus the best of the choices."""
+    items, fixed, best = [], 0, None
+    for iid, choice in rewards or ():
+        v, proven = value_of(iid)
+        x = {"item_id": iid, "value": round(v), "choice": choice, "proven": proven}
+        items.append(x)
+        if choice:
+            if best is None or v > best["value"]:
+                best = x
+        else:
+            fixed += v
+    if best:
+        best["best"] = True
+    items.sort(key=lambda x: (x["choice"], -x["value"]))
+    return round(fixed + (best["value"] if best else 0)), items
+
+
+CLASS_NAMES = {1: "Warrior", 2: "Paladin", 3: "Hunter", 4: "Rogue", 5: "Priest", 7: "Shaman", 8: "Mage", 9: "Warlock",
+               11: "Druid"}
+RACE_NAMES = {1: "Human", 2: "Orc", 3: "Dwarf", 4: "Night Elf", 5: "Undead", 6: "Tauren", 7: "Gnome", 8: "Troll"}
+
+
+def quest_text(text, name=None, cls=None, race=None, female=None):
+    """Quest text for you: $N your name, $C your class, $R your race, $Gmale:female; by your gender
+    (both when unknown), $B a space."""
+    if not text:
+        return text
+    text = re.sub(r"\$[Bb]", " ", text)
+    text = re.sub(r"\$[Gg]\s*([^:;]*):([^;]*);",
+                  lambda m: m.group(1).strip() if female is False else m.group(2).strip() if female else
+                  f"{m.group(1).strip()}/{m.group(2).strip()}", text)
+    text = re.sub(r"\$[Nn]", name or "you", text)
+    text = re.sub(r"\$[Cc]", (cls or "adventurer").lower() if cls else "adventurer", text)
+    text = re.sub(r"\$[Rr]", race or "adventurer", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def load_quests(db):
@@ -123,12 +196,34 @@ def prereq_check(by_id, reqs, faction, cls=None, race=None):
     return pre
 
 
-def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None):
-    """Quests at your level by XP: what each gives you now, its money, who gives it and where,
-    and how long it took players (forever-db's measured runs) where known. Quests you can't take
-    are left out: another faction's, race's or class's (race and class when known), and those
-    whose earlier quests you can't have done yet (reqs: load_quest_reqs)."""
-    reqs = reqs or {}
+def _npc_at(ref, data, zone_names, faction):
+    """{npc, name, map, x, y, zone} for a quest giver or ender ("c123") friendly to you with a known
+    place; {"object": id} for an object ("o45"); None otherwise."""
+    kind, gid = ref[:1], ref[1:]
+    if not gid.isdigit():
+        return None
+    if kind == "o":
+        return {"object": int(gid)}
+    c = data["creatures"].get(int(gid))
+    if c is None or not friendly(c.get("fac"), faction):
+        return None
+    place = _place(int(gid), data, zone_names)
+    if not place:
+        return None
+    mid, x, y, zone = place
+    return {"npc": int(gid), "name": c["name"], "map": mid, "x": x, "y": y, "zone": zone}
+
+
+def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None, more=None, sort="xp"):
+    """Quests at your level by XP (sort="gold": by money plus reward items): what each gives you now,
+    its money and items, who gives it and where, who you hand it in to, what it asks, and how long
+    it took players (forever-db's measured runs) where known. Quests you can't take are left out:
+    another faction's, race's or class's (race and class when known), and those whose earlier
+    quests you can't have done yet (reqs: load_quest_reqs). more: {"rewards": load_quest_rewards,
+    "info": load_quest_info, "value": f(item) -> (copper, proven), "text": f(text) -> text}."""
+    reqs, more = reqs or {}, more or {}
+    rewards, info, value_of = more.get("rewards") or {}, more.get("info") or {}, more.get("value")
+    text_of = more.get("text") or quest_text
     shut = prereq_check({q["id"]: q for q in qs}, reqs, faction, cls, race)
     rows = []
     for q in qs:
@@ -162,16 +257,108 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None)
             continue  # only the other faction gives it
         xp = quest_xp(q["xp"], q["level"], level)
         minutes = round(q["seconds"] / 60, 1) if q["seconds"] else None
+        items_value, items = reward_value(rewards.get(q["id"]), value_of) if value_of else (0, [])
+        gold = (q["money"] or 0) + items_value
+        qi = info.get(q["id"]) or {}
+        ender = None
+        for ref in qi.get("enders") or ():
+            ender = _npc_at(ref, data, zone_names, faction) if isinstance(ref, str) else None
+            if ender:
+                break
         rows.append({"id": q["id"], "name": q["name"], "level": q["level"], "min_level": need,
                      "xp": xp, "xp_full": q["xp"], "money": q["money"] or 0, "minutes": minutes,
+                     "items_value": items_value, "rewards": items[:8], "gold": gold,
+                     "gold_h": int(gold * 60 / minutes) if minutes and gold else None,
+                     "ender": ender, "objective": text_of(qi.get("objective")),
                      "runs": q["runs"] or 0, "xp_h": int(xp * 60 / minutes) if minutes else None,
                      "later": need > level, "giver": giver,
                      # for the addon, which knows your race, class and the quests you've done
                      "races": own_races(r.get("races"), faction), "classes": r.get("classes") or 0,
                      "pre": r.get("single") or [], "pre_all": r.get("group") or [],
                      "exclusive": r.get("exclusive") or [], "breadcrumb": r.get("breadcrumb")})
-    rows.sort(key=lambda r: (r["later"], -r["xp"], -r["money"]))
+    if sort == "gold":
+        rows.sort(key=lambda r: (r["later"], -r["gold"], -r["xp"]))
+    else:
+        rows.sort(key=lambda r: (r["later"], -r["xp"], -r["money"]))
     return rows[:MAX_QUESTS]
+
+
+# ---- zones: whose land, which levels, the nearest mailbox ---------------------------------
+
+def load_zone_info(db):
+    """{map: {faction 'A' / 'H' / 'C' (contested) / None, lo, hi, cont, bounds (min x, min y, max x, max y)}}."""
+    return {r[0]: {"faction": r[1], "lo": r[2], "hi": r[3], "cont": r[4],
+                   "bounds": (r[5], r[6], r[7], r[8]) if r[5] is not None else None}
+            for r in db.rows("SELECT map_id, faction, min_level, max_level, cont, min_x, min_y, max_x, max_y "
+                             "FROM zone_info")}
+
+
+def load_mailboxes(db):
+    """[{map, x, y, cont, wx, wy, faction}]: every mailbox in the open world; faction: whose town
+    it stands in ('A' / 'H', '' neutral)."""
+    return [{"map": r[0], "x": r[1], "y": r[2], "cont": r[3], "wx": r[4], "wy": r[5], "faction": r[6] or ""}
+            for r in db.rows("SELECT map_id, x, y, cont, wx, wy, faction FROM mailboxes")]
+
+
+def zone_flag(zinfo, mid, faction):
+    """'contested' (both factions' land: open PvP on PvP rulesets), 'Alliance land' / 'Horde land'
+    (the other faction's: its guards attack you), or None (your own faction's, or unknown)."""
+    f = ((zinfo or {}).get(mid) or {}).get("faction")
+    if f == "C":
+        return "contested"
+    if f in ("A", "H") and f != ("A" if faction == "alliance" else "H"):
+        return "Alliance land" if f == "A" else "Horde land"
+    return None
+
+
+def zone_levels(zinfo, mid):
+    z = (zinfo or {}).get(mid) or {}
+    return [z["lo"], z["hi"]] if z.get("lo") and z.get("hi") else None
+
+
+def zones_for_level(zinfo, zone_names, level, faction, limit=8):
+    """Zones whose level range holds your level, the ones it's most in the middle of first:
+    [{map_id, zone, lo, hi, flag}]."""
+    rows = []
+    for mid, z in (zinfo or {}).items():
+        lo, hi, name = z.get("lo"), z.get("hi"), (zone_names or {}).get(mid)
+        if not lo or not hi or not name or not lo <= level <= hi:
+            continue
+        rows.append({"map_id": mid, "zone": name, "lo": lo, "hi": hi, "flag": zone_flag(zinfo, mid, faction)})
+    rows.sort(key=lambda r: (abs((r["lo"] + r["hi"]) / 2 - level), r["zone"]))
+    return rows[:limit]
+
+
+def to_world(z, x, y):
+    """A map position (0-1000) in a zone -> world yards (x north, y west), or None."""
+    b = (z or {}).get("bounds")
+    if not b:
+        return None
+    min_x, min_y, max_x, max_y = b
+    return max_x - y / 1000 * (max_x - min_x), max_y - x / 1000 * (max_y - min_y)
+
+
+def nearest_mailbox(zinfo, mailboxes, zone_names, mid, points, faction=None):
+    """The mailbox nearest a loop (its stops, map 0-1000 in zone mid), as the crow flies: one in the
+    same zone if it has any, else anywhere on the continent; never one in the other faction's towns.
+    {map_id, zone, x, y, yards} or None when the zone's world position isn't known or no mailbox
+    is on its continent."""
+    other = {"alliance": "H", "horde": "A"}.get(faction)
+    z = (zinfo or {}).get(mid)
+    pts = [to_world(z, p[0], p[1]) for p in points or () if len(p) >= 2]
+    pts = [p for p in pts if p]
+    if not pts:
+        return None
+    ok = [m for m in mailboxes or () if m["cont"] == z.get("cont") and not (other and m.get("faction") == other)]
+    best, bd = None, None
+    for m in [m for m in ok if m["map"] == mid] or ok:
+        d = min(math.hypot(m["wx"] - px, m["wy"] - py) for px, py in pts)
+        if bd is None or d < bd:
+            best, bd = m, d
+    if not best:
+        return None
+    return {"map_id": best["map"], "zone": (zone_names or {}).get(best["map"]), "x": best["x"], "y": best["y"],
+            "yards": int(round(bd, -1))}
 
 
 def load_trainers(db):
