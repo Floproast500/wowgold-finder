@@ -196,7 +196,10 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
 
 **D. 1.13: bigger pieces**
 - ☐ D1 UI kit and the views rebuilt on it (steps 22, 24), app then addon.
-- ☐ D2 Quest times for unmeasured quests (#3); fishing pools (#8); travel times (#19).
+- ◐ D2 Quest times for unmeasured quests (#3); fishing pools (#8); travel times (#19).
+  *All built and tested (app and addon); waits for an in-game check: flight map names and known paths, the line to
+  the flight master and on after landing, quest stops moving on as objectives complete, pool loops. Quest estimates
+  run about 3.6× the 99 timed quests (those look overlevelled); portals and the hearthstone aren't counted.*
 
 **Later:** AH price notices, mailbox helper, level-up planner, food and drink vendors, class trainers, reputation items,
 `vend` replacing vendor_items.json, names in your language. **No:** exploration XP.

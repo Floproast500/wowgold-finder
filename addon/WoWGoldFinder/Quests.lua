@@ -811,6 +811,7 @@ local function refresh(page)
   local chosen, totals = ns.Plan(tasks, mode, {
     -- no 12-task cap (gold sat idle above ~20g): your gold decides how many fit, like the app's Plan
     budget = ns.Budget and ns.Budget() or GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 200,
+    travel = ns.TravelTo and ns.TravelTo(),
   })
   page.totals = totals
   if #chosen > 0 then

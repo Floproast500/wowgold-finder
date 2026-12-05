@@ -68,6 +68,9 @@
   },
   "fishing": {
     "_about": "Classic catch tables (Forever reportedly unchanged): the skill each zone needs to land fish without getaways, and the share of each catch. Pools/schools (Oily Blackmouth, Firefin, Stonescale Eel) are folded in at a small share.",
+    "_pools_about": "Pool routes (schools, floating wreckage; where they spawn and what they give come from forever-db): a pool gives about pool_catches catches before it's gone, and about pool_active_share of a zone's pool spots have a pool at a time (others fishing them take their share too). Estimates: Classic-style, Forever's exact numbers aren't published.",
+    "pool_catches": 4,
+    "pool_active_share": 0.25,
     "tiers": [
       {"skill": 25, "zones": ["Elwynn Forest", "Dun Morogh", "Tirisfal Glades", "Durotar", "Mulgore", "Teldrassil", "Zephras Isle"],
        "catch": [[6291, 0.55], [6303, 0.35], [6289, 0.10]]},

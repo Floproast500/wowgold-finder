@@ -47,7 +47,7 @@ class Extract(unittest.TestCase):
         # one line, $N / $C kept for whoever shows it; no objective, no text
         self.assertEqual(info[3000][2], "Kill 15 Defias Thugs for $N the $C. Then come back.")
         self.assertIsNone(info[3002][2])
-        self.assertNotIn(3001, info)  # a description but no objective
+        self.assertIsNone(info[3001][2])  # a description but no objective: the description isn't used
         # only the objectives are kept in memory while decoding
         self.assertEqual(self.t["qtext"], {"3000": "Kill 15 Defias Thugs for $N the $C.$B$BThen   come back."})
 
@@ -81,7 +81,7 @@ class Extract(unittest.TestCase):
         z = {r[0]: r for r in self.rows["zone_info"]}
         self.assertEqual(z[1429][1:4], ("A", 1, 10))
         self.assertEqual(z[1418][1:4], ("C", 35, 45))
-        self.assertEqual(z[1436][4:], (0, -2333, -3500, 0, 0))
+        self.assertEqual(z[1436][4:], (0, -11733.33, -483.33, -9400, 3016.67))
 
     def test_mailboxes(self):
         m = {r[0]: r for r in self.rows["mailboxes"]}

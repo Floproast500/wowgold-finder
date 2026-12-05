@@ -412,6 +412,15 @@ class Pipeline(unittest.TestCase):
             self.assertEqual((data["zinfo"][1418]["f"], data["zinfo"][1429]["lo"]), ("C", 1))
             self.assertEqual(len(data["mailboxes"]), 3)
             self.assertEqual(data["fdb"], {"build": "2026-12-01", "hash": "0123456789abcdef"})
+            # quest times nobody measured are estimated (Lua q[21]), with the objective areas (q[22])
+            self.assertTrue(any(r[20] for r in data["quests"]))
+            self.assertTrue(any(r[21] for r in data["quests"]))
+            self.assertIsNone(q["The Defias Brotherhood"][20])  # measured: no estimate needed
+            # the travel table: the Alliance's flight masters only
+            self.assertEqual(data["travel"]["faction"], "alliance")
+            fly = [n[0] for n in data["travel"]["nodes"] if n[4] == "fly"]
+            self.assertIn("Sentinel Hill, Westfall", fly)
+            self.assertNotIn("Orgrimmar, Durotar", fly)
             self.assertIsInstance(data["holidays"], list)
             self.assertTrue(data["charts"]["items"])
             first = next(iter(data["charts"]["items"].values()))
@@ -445,6 +454,9 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.app.db.kv_get("combat_stats")["kills"], 13)  # measured kill speed reached the app
             self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (1, 2))  # your class and race in game
             self.assertEqual(self.app.db.scalar("SELECT object_id FROM node_seen"), 1732)  # a node you mined
+            # the flight paths you know, read from your flight map
+            self.assertEqual(self.app.db.kv_get("flights"), {"Sentinel Hill, Westfall": True, "Stormwind, Elwynn": False,
+                                                             "Lakeshire, Redridge": True, "Darkshire, Duskwood": False})
             # settings and stars changed in game reach the app
             self.assertEqual((p["min_profit_gold"], p["min_roi"], p["own_value"]), (3, 0.25, "free"))
             self.assertIn("2770", p["watchlist"])

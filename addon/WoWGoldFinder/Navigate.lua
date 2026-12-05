@@ -639,11 +639,40 @@ function ns.WantTerrain(map)
   end
 end
 
+-- far away, the fastest way may start with a flight path, a boat or a zeppelin (Core.lua:
+-- ns.TravelPlan, your faction's flight masters only) -> {at = world point to walk to first,
+-- leg, text}, or nil when walking is fastest
+function ns.TravelRide(map, x, y)
+  if not ns.TravelFromHere then return nil end
+  local plan = ns.TravelFromHere(map, x, y)
+  for _, leg in ipairs(plan and plan.legs or {}) do
+    if leg["do"] ~= "walk" then
+      return { at = leg.at, dest = leg.dest, leg = leg, text = ns.TravelStepText(leg) .. string.format(", about %s in all", ns.Minutes and ns.Minutes(plan.s / 60) or (floor(plan.s / 60 + 0.5) .. " min")) }
+    end
+  end
+  return nil
+end
+
+local lastRide, lastRideAt = nil, 0
 function ns.NavigateTo(map, mx, my, label, quest)
   if ns.db and ns.db.settings.routeLine == false then return end
   local c, gx, gy = ns.MapToWorld(map, mx, my)
   if not c then ns.navState = nil return end
-  ns.navState = { cont = c, gx = gx, gy = gy, label = label, map = map, quest = quest }
+  local final = { map = map, mx = mx, my = my, label = label }
+  local ride = ns.TravelRide(map, mx * 1000, my * 1000)
+  if ride and ride.at then
+    -- first the flight master (or the dock): the line leads there, then on from where you land
+    ns.navState = { cont = tostring(ride.at.cont), gx = ride.at.x, gy = ride.at.y, label = ride.leg.from or label,
+                    map = map, quest = quest, final = final, ride = ride }
+    local now = GetTime and GetTime() or time()
+    if ride.text ~= lastRide or now - lastRideAt > 120 then
+      lastRide, lastRideAt = ride.text, now
+      ns.Print(ride.text .. ". The line leads to the " .. (ride.leg["do"] == "fly" and "flight master" or "dock") .. " first.")
+    end
+  else
+    ns.navState = { cont = c, gx = gx, gy = gy, label = label, map = map, quest = quest, final = final }
+  end
+  c = ns.navState.cont
   local pc, px, py = ns.PlayerWorld()
   if pc == c then reroute(ns.navState, px, py) end
   ns.WantTerrain(map)
@@ -799,6 +828,31 @@ function ns.UpdateNavLine()
   drawMinimap()
 end
 
+-- the flight paths you know, read from your flight map: travel times (here and in the app, after
+-- the next /reload) use only these on a continent whose flight map you've opened
+ns.On("TAXIMAP_OPENED", function()
+  local c = ns.Char and ns.Char()
+  if not c then return end
+  c.flights = c.flights or {}
+  if NumTaxiNodes and TaxiNodeName then
+    for i = 1, ns.Plain(NumTaxiNodes()) or 0 do
+      local name = ns.Plain(TaxiNodeName(i))
+      local kind = TaxiNodeGetType and ns.Plain(TaxiNodeGetType(i))
+      if type(name) == "string" and name ~= "" then c.flights[name] = kind ~= "NONE" end
+    end
+  elseif C_TaxiMap and C_TaxiMap.GetAllTaxiNodes and GetTaxiMapID then
+    -- the newer flight map API: state 2 (Enum.FlightPathState.Unreachable) is a path you don't know
+    local ok, nodes = pcall(C_TaxiMap.GetAllTaxiNodes, GetTaxiMapID())
+    for _, n in ipairs(ok and type(nodes) == "table" and nodes or {}) do
+      local name = ns.Plain(n.name)
+      if type(name) == "string" and name ~= "" then c.flights[name] = ns.Plain(n.state) ~= 2 end
+    end
+  else
+    return
+  end
+  ns.flightsVersion = (ns.flightsVersion or 0) + 1
+end)
+
 local function zoneHere()
   local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
   if map then ns.WantTerrain(map) end
@@ -811,6 +865,20 @@ ns.On("WGF_READY", function()
   ticker = C_Timer.NewTicker(0.5, function()
     local st = ns.navState
     if not st then return end
+    if st.ride then
+      -- on a flight: nothing to work out until you land
+      if UnitOnTaxi and ns.Plain(UnitOnTaxi("player")) then st.flying = true return end
+      local c, px, py = ns.PlayerWorld()
+      local a, b = st.ride.at, st.ride.dest
+      local away = c and c == tostring(a.cont) and (px - a.x) ^ 2 + (py - a.y) ^ 2 or math.huge
+      local near = c and b and c == tostring(b.cont) and (px - b.x) ^ 2 + (py - b.y) ^ 2 or math.huge
+      -- landed, or off the boat: on to the place itself (and the next ride, if any)
+      if st.flying or (c and c ~= st.cont) or (near < away and away > 200 * 200) then
+        local f = st.final
+        ns.NavigateTo(f.map, f.mx, f.my, f.label, st.quest)
+        return
+      end
+    end
     local c, px, py = ns.PlayerWorld()
     if c ~= st.cont then return end
     local now = GetTime and GetTime() or time()

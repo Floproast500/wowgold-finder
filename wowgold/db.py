@@ -182,6 +182,27 @@ CREATE TABLE IF NOT EXISTS trainers (npc_id INTEGER PRIMARY KEY, skill_line INTE
 CREATE TABLE IF NOT EXISTS holidays (id INTEGER PRIMARY KEY, name TEXT, hours TEXT, dates TEXT);
 -- moves the addon saw creatures cast (spellcast events; the combat log is off limits to addons)
 CREATE TABLE IF NOT EXISTS mob_spells (npc_id INTEGER, spell TEXT, n INTEGER, ts INTEGER, PRIMARY KEY (npc_id, spell));
+-- what a quest asks for (quest time estimates): enders and objectives ([kind c/o/i, id, count]) as
+-- JSON, objective spots {map: [[x, y]]}, the item the giver hands you (not an objective)
+CREATE TABLE IF NOT EXISTS quest_objectives (quest_id INTEGER PRIMARY KEY, enders TEXT, objectives TEXT, spots TEXT,
+    source_item INTEGER);
+-- where quest objective items come from: kind 'c' creature / 'o' object, chance 0 = rate unknown
+CREATE TABLE IF NOT EXISTS quest_items (item_id INTEGER, kind TEXT, source_id INTEGER, chance REAL);
+CREATE INDEX IF NOT EXISTS quest_items_item ON quest_items(item_id);
+-- objects quests use (givers, enders, objectives, item sources) and fishing pools, with spawn points
+CREATE TABLE IF NOT EXISTS objects (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE IF NOT EXISTS object_spawns (object_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);
+CREATE INDEX IF NOT EXISTS object_spawns_obj ON object_spawns(object_id);
+-- what a fishing pool gives per catch (1.12 loot tables; quest, test and never-implemented items left out)
+CREATE TABLE IF NOT EXISTS pool_loot (object_id INTEGER, item_id INTEGER, chance REAL);
+-- travel: world bounds of each map, flight masters and boat/zeppelin docks, and the links between
+-- them (flight paths with measured seconds, boats and zeppelins with their average wait)
+CREATE TABLE IF NOT EXISTS map_bounds (map_id INTEGER PRIMARY KEY, cont INTEGER, min_x REAL, min_y REAL,
+    max_x REAL, max_y REAL);
+CREATE TABLE IF NOT EXISTS travel_nodes (id INTEGER PRIMARY KEY, kind TEXT, name TEXT, cont INTEGER, x REAL, y REAL,
+    faction TEXT, class TEXT);
+CREATE TABLE IF NOT EXISTS travel_links (a INTEGER, b INTEGER, kind TEXT, seconds REAL, wait REAL, measured INTEGER,
+    faction TEXT);
 """
 
 
