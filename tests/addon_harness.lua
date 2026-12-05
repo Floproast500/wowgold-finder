@@ -2541,6 +2541,31 @@ step("what the game's windows show, and what enemies drop", function()
   NPC_GUID = nil
   local v = ns.db.vendors and ns.db.vendors[2007]
   if not v or #v.i ~= 2 or v.i[1][1] ~= 159 or v.i[1][2] ~= 25 or v.i[2][4] ~= 5 then error("merchant list not recorded") end
+  -- where each NPC stands: where you were when its window opened (the zone's map, 0-1000), the
+  -- newest place; none inside an instance, for an object or with the merchant switch off
+  local keepMap, keepX, keepY = MAP, PX, PY
+  if not (ns.db.npcAt and ns.db.npcAt[2007] and ns.db.npcAt[2008]) then error("the trainer and merchant weren't placed") end
+  MAP, PX, PY = 1436, 0.6104, 0.45
+  NPC_GUID = "Creature-0-1-2-3-2007-0001"
+  fire("GOSSIP_SHOW")
+  local at = ns.db.npcAt[2007]
+  if not (at[1] == 1436 and at[2] == 610 and at[3] == 450 and at[4] == NOW) then error("where an NPC stands wasn't noted") end
+  MAP, PX, PY = 1429, 0.47, 0.64
+  NPC_GUID = "Creature-0-1-2-3-2008-0001"
+  fire("QUEST_DETAIL")
+  at = ns.db.npcAt[2008]
+  if not (at[1] == 1429 and at[2] == 470 and at[3] == 640) then error("a quest giver's place wasn't noted") end
+  NPC_GUID, INSTANCE = "Creature-0-1-2-3-2009-0001", true
+  fire("GOSSIP_SHOW")
+  INSTANCE = false
+  NPC_GUID = "GameObject-0-1-2-3-1618-0001"
+  fire("QUEST_DETAIL")
+  ns.SetFeature("recordVendors", false)
+  NPC_GUID = "Creature-0-1-2-3-2009-0001"
+  fire("GOSSIP_SHOW")
+  ns.SetFeature("recordVendors", true)
+  if ns.db.npcAt[2009] or ns.db.npcAt[1618] then error("placed an NPC inside an instance, an object, or with the switch off") end
+  MAP, PX, PY, NPC_GUID = keepMap, keepX, keepY, nil
   -- three Young Wolves looted (one had only money), one skinned, one corpse opened twice
   ns.db.loot = nil
   local wolf = function(n) return "Creature-0-1-2-3-1000-000" .. n end
@@ -5275,19 +5300,21 @@ step("every switch in Settings turns its feature off and on again", function()
       return recorded
     end,
     recordTrainers = function()
-      local keep = ns.db.trainers
-      ns.db.trainers, NPC_GUID = nil, "Creature-0-1-2-3-2008-0001"
+      local keep, keepAt = ns.db.trainers, ns.db.npcAt
+      ns.db.trainers, ns.db.npcAt, NPC_GUID = nil, nil, "Creature-0-1-2-3-2008-0001"
       fire("TRAINER_SHOW")
       local recorded = ns.db.trainers ~= nil
-      ns.db.trainers, NPC_GUID = keep, nil
+      ns.db.trainers, ns.db.npcAt, NPC_GUID = keep, keepAt, nil
       return recorded
     end,
+    -- the merchant switch: the merchant's list and where the NPC stands, both or neither
     recordVendors = function()
-      local keep = ns.db.vendors
-      ns.db.vendors, NPC_GUID = nil, "Creature-0-1-2-3-2007-0001"
+      local keep, keepAt = ns.db.vendors, ns.db.npcAt
+      ns.db.vendors, ns.db.npcAt, NPC_GUID = nil, nil, "Creature-0-1-2-3-2007-0001"
       fire("MERCHANT_SHOW")
-      local recorded = ns.db.vendors ~= nil
-      ns.db.vendors, NPC_GUID = keep, nil
+      local recorded, placed = ns.db.vendors ~= nil, ns.db.npcAt ~= nil and ns.db.npcAt[2007] ~= nil
+      ns.db.vendors, ns.db.npcAt, NPC_GUID = keep, keepAt, nil
+      if recorded ~= placed then error("the merchant switch should start and stop both the list and where NPCs stand") end
       return recorded
     end,
     session = function()

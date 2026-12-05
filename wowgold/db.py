@@ -158,6 +158,10 @@ CREATE TABLE IF NOT EXISTS creatures (id INTEGER PRIMARY KEY, name TEXT, sub TEX
     gold_n INTEGER, kills INTEGER, respawn_s INTEGER, dungeon INTEGER, note TEXT);
 CREATE TABLE IF NOT EXISTS creature_spawns (npc_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);
 CREATE INDEX IF NOT EXISTS creature_spawns_npc ON creature_spawns(npc_id);
+-- the spots of friendly creatures (those with more than one) that the game server's own spawn table
+-- agrees with (forever-db's world spawn points): where such an NPC really stands (places.py)
+CREATE TABLE IF NOT EXISTS npc_homes (npc_id INTEGER, map_id INTEGER, x INTEGER, y INTEGER);
+CREATE INDEX IF NOT EXISTS npc_homes_npc ON npc_homes(npc_id);
 CREATE TABLE IF NOT EXISTS creature_drops (npc_id INTEGER, item_id INTEGER, chance REAL, src TEXT, n INTEGER,
     kills INTEGER);
 CREATE INDEX IF NOT EXISTS creature_drops_npc ON creature_drops(npc_id);
@@ -248,6 +252,9 @@ CREATE TABLE IF NOT EXISTS trainer_services (npc_id INTEGER, profession_id INTEG
     cost INTEGER, item_id INTEGER, ts INTEGER, PRIMARY KEY (npc_id, name));
 CREATE TABLE IF NOT EXISTS vendor_seen (npc_id INTEGER, item_id INTEGER, price INTEGER, stack INTEGER,
     limited INTEGER, ts INTEGER, PRIMARY KEY (npc_id, item_id));
+-- where you saw each NPC: the addon notes where you stand when you talk to one (map units 0-1000).
+-- It beats forever-db's spots for that NPC everywhere (places.py)
+CREATE TABLE IF NOT EXISTS npc_seen (npc_id INTEGER PRIMARY KEY, map_id INTEGER, x INTEGER, y INTEGER, ts INTEGER);
 """
 
 

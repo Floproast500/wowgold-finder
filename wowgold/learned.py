@@ -5,9 +5,13 @@ The addon records (each behind its own switch in the in-game Settings):
             gathering nodes): WoW: Forever's own creatures mostly have no loot in any database
   trainers  what a trainer teaches, the skill and the cost (the trainer window)
   vendors   what a merchant sells and for how much (the merchant window)
-The app keeps them in loot_seen, trainer_services and vendor_seen, which a forever-db download never
-wipes. Loot fills the creatures forever-db has no loot for (creature_drops with src 'own', and the
-Farming tab's mobs and mob_drops), again after every forever-db download.
+  npcAt     where an NPC stands: where you were when you talked to it (any merchant, trainer, flight
+            master, quest, gossip, bank or auction window; recordVendors' switch). It beats
+            forever-db's spots for that NPC everywhere (places.py)
+The app keeps them in loot_seen, trainer_services, vendor_seen and npc_seen, which a forever-db download
+never wipes. Loot fills the creatures forever-db has no loot for (creature_drops with src 'own', and the
+Farming tab's mobs and mob_drops), again after every forever-db download. Where you saw NPCs is yours
+alone: it never goes into the pack.
 
 The static pack (learned.json.gz, tools/build_learned_pack.py) carries the same facts from the
 maintainer's copy, without anything personal (no names, bags, gold, places or times), plus item facts
@@ -189,6 +193,20 @@ def import_saved(app, saved, mtime):
         if rows:
             db.many("INSERT OR REPLACE INTO vendor_seen VALUES (?,?,?,?,?,?)", rows)
             out["vendors"] = len(rows)
+    seen = saved.get("npcAt")  # {npc: {map, x, y (map units 0-1000), ts}}: where you talked to it
+    if isinstance(seen, dict):
+        rows = []
+        for nid, rec in list(seen.items())[:MAX_NPCS]:
+            if not _int(nid, 1) or not isinstance(rec, list) or len(rec) < 3:
+                continue
+            mid, x, y = _int(rec[0], 1, 10 ** 6), _int(rec[1], 0, 1000), _int(rec[2], 0, 1000)
+            if mid and x is not None and y is not None:
+                rows.append((nid, mid, x, y, (_int(rec[3], 1) if len(rec) > 3 else None) or mtime))
+        if rows:
+            # the newest sighting of each NPC stays
+            db.many("INSERT INTO npc_seen VALUES (?,?,?,?,?) ON CONFLICT(npc_id) DO UPDATE SET map_id=excluded.map_id, "
+                    "x=excluded.x, y=excluded.y, ts=excluded.ts WHERE excluded.ts >= npc_seen.ts", rows)
+            out["npcs_seen"] = len(rows)
     return out
 
 

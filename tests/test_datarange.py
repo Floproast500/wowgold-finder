@@ -190,6 +190,7 @@ class BundledSnapshot(unittest.TestCase):
         db.kv_set("prof_caps", {"caps": {"186": 150}})
         db.kv_set("party_roster_tried", {"ghostone stone": 1})          # other players' names
         db.x("INSERT INTO node_seen VALUES (1429, 10, 10, 1731, 1)")
+        db.x("INSERT INTO npc_seen VALUES (2007, 1436, 610, 450, 1)")  # where you talked to an NPC
         db.conn.close()
 
     def test_make_and_restore_round_trip_in_parts(self):
@@ -209,6 +210,7 @@ class BundledSnapshot(unittest.TestCase):
         self.assertEqual(db.kv_get("feed:us:113:commodities"), {"keep": 1})        # state kept
         self.assertEqual(db.scalar("SELECT COUNT(*) FROM profiles"), 0)            # nothing of yours
         self.assertEqual(db.scalar("SELECT COUNT(*) FROM node_seen"), 0)
+        self.assertEqual(db.scalar("SELECT COUNT(*) FROM npc_seen"), 0)
         for k in ("addon", "alert_state:local:a1", "xp_state", "update_check", "update_result", "flights", "prof_caps",
                   "party_roster_tried"):
             self.assertIsNone(db.kv_get(k), k)

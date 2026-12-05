@@ -30,13 +30,20 @@ def _num(*vs):
     return all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vs)
 
 
-def extract(t):
-    """Rows for map_bounds, travel_nodes and travel_links from decoded forever-db tables."""
-    spf = t.get("spf") or {}
+def map_bounds(t):
+    """{map: (map, continent, min x, min y, max x, max y)}: where each map sits in the world (yards),
+    from the game client's map assignments (forever-db's umaa)."""
     bounds = {}
     for v in (t.get("umaa") or {}).values():
         if isinstance(v, list) and len(v) >= 12 and _num(v[0], v[1], v[7], v[8], v[10], v[11]):
             bounds.setdefault(int(v[0]), (int(v[0]), int(v[1]), float(v[7]), float(v[8]), float(v[10]), float(v[11])))
+    return bounds
+
+
+def extract(t):
+    """Rows for map_bounds, travel_nodes and travel_links from decoded forever-db tables."""
+    spf = t.get("spf") or {}
+    bounds = map_bounds(t)
     nodes, links = [], []
     for k, v in (spf.get("TaxiNodes") or {}).items():
         if str(k).isdigit() and isinstance(v, dict) and _num(v.get("x"), v.get("y")) and isinstance(v.get("map"), int):
@@ -275,9 +282,12 @@ def steps_text(trip):
     return out
 
 
-def auction_houses(creatures, spawns, faction):
-    """Where the auctioneers stand (forever-db): Blackwater's (neutral) and your faction's, one
-    place per auctioneer and map -> ([(map, x, y)], [(map, x, y)])."""
+def auction_houses(creatures, spawns, faction, places=None):
+    """Where the auctioneers stand: Blackwater's (neutral) and your faction's, every place an
+    auctioneer really stands (places.Places.npc_spots: your sighting, else the spots the server
+    agrees with, else its best spot on each map) -> ([(map, x, y)], [(map, x, y)])."""
+    from .places import Places
+    places = places or Places(spawns, creatures)
     mine = {"horde": "H", "alliance": "A"}.get(faction)
     neutral, own = [], []
     for c in creatures.values():
@@ -286,9 +296,7 @@ def auction_houses(creatures, spawns, faction):
         into = neutral if c.get("fac") == "AH" else own if c.get("fac") == mine else None
         if into is None:
             continue
-        for mid, pts in (spawns.get(c["id"]) or {}).items():
-            if pts:
-                into.append((mid, pts[0][0], pts[0][1]))
+        into += places.npc_spots(c["id"])
     return sorted(set(neutral)), sorted(set(own))
 
 

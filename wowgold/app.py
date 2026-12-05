@@ -13,8 +13,8 @@ import traceback
 import urllib.parse
 
 from . import (addon, alerts, analysis, auctions, bestiary, charts, config, containers, farming, feed,
-               foreverdb, gathering, learned, papertrade, planner, questtime, service, snapshot, staticdata, terrain,
-               travel, trends, updater, world)
+               foreverdb, gathering, learned, papertrade, places, planner, questtime, service, snapshot, staticdata,
+               terrain, travel, trends, updater, world)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -726,6 +726,19 @@ class App:
     def run_vendor(self, p, house_label):
         return analysis.vendor_flips(self.market(p, house_label), self.items(), p)
 
+    def places(self):
+        """Where every NPC and object stands (places.Places): one of its own spots, your sightings
+        first. Cached per forever-db download and your sightings."""
+        def compute():
+            b, bounds = self.bestiary_data(), self.travel_data()["bounds"]
+            return places.Places(b["spawns"], b["creatures"], places.load_homes(self.db),
+                                 places.load_seen(self.db, bounds), bounds)
+        return self.cached(("places", self.places_key()), compute, keep=4)
+
+    def places_key(self):
+        """Cache key part for anything that says where an NPC stands: forever-db and your sightings."""
+        return json.dumps([self.db.kv_get("foreverdb_meta"), places.seen_stamp(self.db)])
+
     def vendor_places(self, faction):
         """{item_id: [{npc, name, sub, zone, map_id, x, y}]}: the vendors that sell each item
         (forever-db) and will trade with you (your faction's or everyone's), where they stand."""
@@ -736,26 +749,24 @@ class App:
             npcs = {}
             for nid, name, sub, fac in self.db.rows("SELECT id, name, sub, fac FROM creatures WHERE fac=? OR fac='AH'", (me,)):
                 npcs[nid] = {"npc": nid, "name": name, "sub": sub}
-            spots = {}
-            for nid, mid, n, x, y in self.db.rows("SELECT npc_id, map_id, COUNT(*), MIN(x), MIN(y) FROM creature_spawns "
-                                                   "GROUP BY npc_id, map_id"):
-                if nid in npcs and (nid not in spots or n > spots[nid][1]):
-                    spots[nid] = (mid, n, x, y)
+            pl, spots = self.places(), {}
             out = collections.defaultdict(list)
             for iid, nid in self.db.rows("SELECT item_id, npc_id FROM vendor_items"):
                 v = npcs.get(nid)
-                if v and nid in spots:
-                    mid, _n, x, y = spots[nid]
+                if v and nid not in spots:
+                    spots[nid] = pl.npc(nid)
+                if v and spots[nid]:
+                    mid, x, y = spots[nid]
                     out[iid].append(dict(v, map_id=mid, zone=zone_names.get(mid), x=x, y=y))
             return dict(out)
-        return self.cached(("vendor_places", faction, json.dumps(self.db.kv_get("foreverdb_meta"))), compute, keep=16)
+        return self.cached(("vendor_places", faction, self.places_key()), compute, keep=16)
 
     def run_vendor_buy(self, p, house_label):
         """Buy from an NPC vendor, sell on the auction house (proven sales only)."""
         m = self.market(p, house_label)
         bw = house_label == "blackwater"
         return self.cached(("vendor_buy", p["region"], house_label, m.ts, m.since, m.until, p["faction"],
-                            json.dumps(analysis._filters(p)), p["faction_cut"], p["blackwater_cut"]),
+                            json.dumps(analysis._filters(p)), p["faction_cut"], p["blackwater_cut"], self.places_key()),
                            lambda: analysis.vendor_buys(m, self.items(), p, self.vendor_places(p["faction"]),
                                                         p["blackwater_cut"] if bw else p["faction_cut"], bw))
 
@@ -1077,11 +1088,11 @@ class App:
         here = self.here(p, tr)
         if not here:
             return None
-        key = ("blackwater-trip", p["faction"], self.where_key(p), json.dumps(self.db.kv_get("foreverdb_meta")))
+        key = ("blackwater-trip", p["faction"], self.where_key(p), self.places_key())
 
         def compute():
             b = self.bestiary_data()
-            neutral, own = travel.auction_houses(b["creatures"], b["spawns"], p["faction"])
+            neutral, own = travel.auction_houses(b["creatures"], b["spawns"], p["faction"], self.places())
             to = tr.trips_from(here)
             best = None
             for m, x, y in neutral:
@@ -1134,29 +1145,30 @@ class App:
         combat = self.db.kv_get("combat_stats")
         key = ("quests", p["faction"], level, cls, race, sort, raw_text, every, json.dumps(xs, sort_keys=True), m.ts,
                p["region"], p["faction_cut"], self._fdb_key(), p["node_competition"],
-               json.dumps(combat, sort_keys=True), self.where_key(p))
+               json.dumps(combat, sort_keys=True), self.where_key(p), self.places_key())
 
         def compute():
             w = self.world_data()
             prices, facts = gathering.Prices(m, self.items(), p["faction_cut"]), self.item_facts()
-            qd, zone_names, bdata = self.quest_data(), self.zone_names(), self.bestiary_data()
+            qd, zone_names, bdata, pl = self.quest_data(), self.zone_names(), self.bestiary_data(), self.places()
             starts, qinfo = w.get("starter_sources") or {}, w.get("quest_info") or {}
 
             def ender_of(qid):  # a quest that hands out the starting item: whoever takes it back
-                return next((e for e in (world._npc_at(ref, bdata, zone_names, p["faction"])
+                return next((e for e in (world._npc_at(ref, bdata, zone_names, p["faction"], pl)
                                          for ref in (qinfo.get(qid) or {}).get("enders") or () if isinstance(ref, str))
                              if e and e.get("map")), None)
             more = {"rewards": w.get("quest_rewards"), "info": qinfo,
                     "starters": w.get("quest_starters"),
                     "starter_place": lambda iid: world.starter_place(
                         iid, starts.get(iid), bdata, zone_names, lambda i: (facts.get(i) or {}).get("name"),
-                        objects=lambda oid: (qd["objects"].get(oid), qd["object_spawns"].get(oid)), ender_of=ender_of),
+                        objects=lambda oid: (qd["objects"].get(oid), qd["object_spawns"].get(oid)), ender_of=ender_of,
+                        places=pl),
                     "value": lambda iid: world.item_value(prices, facts, iid),
                     "text": (lambda t: t) if raw_text else
                     (lambda t: world.quest_text(t, char.get("name"), world.CLASS_NAMES.get(cls), world.RACE_NAMES.get(race)))}
             zinfo = self.geo().get("zinfo")
-            rows = world.quests(w["quests"], self.bestiary_data(), self.zone_names(), p["faction"], level,
-                                w["quest_reqs"], cls, race, more=more, sort=sort, every=every)
+            rows = world.quests(w["quests"], bdata, zone_names, p["faction"], level,
+                                w["quest_reqs"], cls, race, more=more, sort=sort, every=every, places=pl)
             for r in rows:
                 for it in r["rewards"]:
                     it["name"] = (facts.get(it["item_id"]) or {}).get("name") or f"Item #{it['item_id']}"
@@ -1165,8 +1177,8 @@ class App:
                 if r["ender"] and r["ender"].get("map"):
                     r["ender"]["flag"] = world.zone_flag(zinfo, r["ender"]["map"], p["faction"])
             # quests no one has timed: estimated from their objectives, your kill speed and the way there
-            est = questtime.Estimator(self.quest_data(), self.bestiary_data(), self.geo(), self.traveler(p, level),
-                                      level, combat, p["node_competition"])
+            est = questtime.Estimator(qd, bdata, self.geo(), self.traveler(p, level),
+                                      level, combat, p["node_competition"], places=pl)
             questtime.add(rows, est, w["quests"])
             self.add_trips(p, rows)
             to_level = (xs["xp_max"] - xs["xp"]) if level == xs["level"] and xs.get("xp_max") and xs.get("xp") is not None else None
@@ -1177,13 +1189,12 @@ class App:
     def run_trainers(self, p):
         """Where to train each of your professions: friendly trainers, nearest zones first."""
         loc = (p.get("location") or {}).get("map_id")
-        key = ("trainers", p["faction"], loc, json.dumps([x["id"] for x in p["professions"]]),
-               json.dumps(self.db.kv_get("foreverdb_meta")))
+        key = ("trainers", p["faction"], loc, json.dumps([x["id"] for x in p["professions"]]), self.places_key())
 
         def compute():
             parents = {mid: z.get("parent") for mid, z in self.geo()["zones"].items()}
             return world.trainers(self.world_data()["trainers"], self.bestiary_data(), self.zone_names(), p["faction"],
-                                  {x["id"] for x in p["professions"]}, here=loc, parents=parents)
+                                  {x["id"] for x in p["professions"]}, here=loc, parents=parents, places=self.places())
         return self.cached(key, compute)
 
     def run_holidays(self):

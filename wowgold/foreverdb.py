@@ -27,7 +27,7 @@ from collections import defaultdict
 URL = os.environ.get("WOWGOLD_FOREVERDB_URL",
                      "https://github.com/Woulve/forever-db/releases/latest/download/forever.json.gz")
 REFRESH_DAYS = 7
-DATA_VERSION = 8  # bump when extract() keeps more: the next start downloads again
+DATA_VERSION = 9  # bump when extract() keeps more: the next start downloads again
 # 5: who can take a quest (qx), never-implemented quests (nyi), node loot chances (odrop)
 # 6: quest reward items (qrw, rew), quest enders and objectives (qe, qtext), container contents
 #    (idrop), zone faction and levels (area, spf Zones), mailboxes (spf), extra creature spots (spm),
@@ -39,10 +39,12 @@ DATA_VERSION = 8  # bump when extract() keeps more: the next start downloads aga
 #    items' sources from every known spot (spm too), zone levels from the creatures living there
 #    where Shortest Path Forever has none, quest objectives whole (were cut at 400 characters)
 # 8: where recipe items come from: rare drops (under MIN_DB_CHANCE) and chests (recipe_sources)
+# 9: the spots of friendly creatures the game server's spawn table agrees with (npc_homes, from spw)
 MIN_DB_CHANCE = 50  # 1.12 drop rates under 0.5% (per 10000) are left out: random world drops (recipe
                     # items keep theirs in recipe_sources: a rare pattern is still where you learn it)
 MIN_OPENS = 20      # container recordings replace the 1.12 rates from the first opening: trusted from 20
 SPOT_NEAR = 15      # extra creature spots (spm) closer than this to a known one (map units) add nothing
+HOME_YARDS = 12     # a friendly creature's spot this close to one of its own world spawn points is a home
 RETRY_HOURS = 24
 MAX_BYTES = 400 * 1024 * 1024
 
@@ -138,6 +140,10 @@ OPTIONAL = ("seen", "gold", "nfac", "spf", "walls", "zcross", "zcrossDel", "umaa
 SLIM = {"qtext": lambda v: {k: x["o"] for k, x in v.items() if isinstance(x, dict) and isinstance(x.get("o"), str)},
         "spw": lambda v: {k: sorted({p[0] for p in x if isinstance(p, list) and p and isinstance(p[0], int)})
                           for k, x in v.items() if k[:1] in ("c", "o") and isinstance(x, list)}}
+# ...and kept a second way first: the world spawn points of creatures friendly to someone (nfac, read
+# before spw), for the spots the game server agrees with (npc_homes)
+ALSO = {"spw": ("spw_at", lambda v, out: {k: x for k, x in v.items()
+                                          if k[:1] == "c" and k[1:] in (out.get("nfac") or {}) and isinstance(x, list)})}
 CONTINENTS = (0, 1)  # Eastern Kingdoms, Kalimdor: the open world (every other map is an instance)
 
 
@@ -160,6 +166,9 @@ def tables(raw, names=("item", "oskill", "obj", "spz", "umap", "zbord", "skin", 
                 out[name] = {}
                 continue
             raise ValueError(f"forever-db has no '{name}' table (format changed?)")
+        if name in ALSO:
+            also, keep = ALSO[name]
+            out[also] = keep(best, out)
         out[name] = SLIM[name](best) if name in SLIM else best
     return out
 
@@ -642,12 +651,43 @@ def extract_world(t):
             dates = [x for x in (v[7] if len(v) > 7 and isinstance(v[7], list) else []) if isinstance(x, int)]
             holidays.append((int(k), v[0], json.dumps(hours[:8]), json.dumps(dates[:16])))
     zones = zone_info(t)
-    return {"creatures": creatures, "creature_spawns": spawns, "creature_drops": creature_drops,
-            "world_drops": world, "quests": quests, "quest_reqs": quest_reqs, "vendor_items": vendors,
+    return {"creatures": creatures, "creature_spawns": spawns, "npc_homes": npc_homes(t, creatures, spawns),
+            "creature_drops": creature_drops, "world_drops": world, "quests": quests, "quest_reqs": quest_reqs, "vendor_items": vendors,
             "taxi_nodes": taxi, "dungeons": dungeons, "trainers": trainers, "holidays": holidays,
             "quest_rewards": quest_rewards, "quest_info": quest_info, "container_loot": container_loot(t),
             "zone_info": zones,
             "mailboxes": mailbox_towns(mailboxes(t, zones), spawns, {c[0]: c[6] for c in creatures}, zones)}
+
+
+def npc_homes(t, creatures, spawns):
+    """(npc, map, x, y): the spots of friendly creatures with more than one spot that sit on one of
+    the creature's own world spawn points (spw_at: the game server's spawn table, world yards), where
+    it really stands. forever-db's spots also hold places players recorded, and some are another
+    NPC's (Farmer Saldean listed at Goldshire and at Farmer Furlbrow's farm) or a point nobody stands
+    at (Nixxrax Fillamug across Booty Bay). places.py picks these first."""
+    from . import travel
+    world, bounds = t.get("spw_at") or {}, travel.map_bounds(t)
+    friendly = {c[0] for c in creatures if c[6]}
+    by = defaultdict(list)
+    for nid, mid, x, y in spawns:
+        if nid in friendly and f"c{nid}" in world:
+            by[nid].append((mid, x, y))
+    out = []
+    for nid, pts in by.items():
+        if len(pts) < 2:
+            continue
+        server = [(g[0], g[i], g[i + 1]) for g in world[f"c{nid}"] if isinstance(g, list) and g
+                  for i in range(1, len(g) - 1, 2) if _num(g[0], g[i], g[i + 1])]
+        for mid, x, y in pts:
+            b = bounds.get(mid)
+            if not b or not _num(x, y):
+                continue
+            _m, cont, min_x, min_y, max_x, max_y = b
+            wx, wy = max_x - y / 1000 * (max_x - min_x), max_y - x / 1000 * (max_y - min_y)
+            near = max(HOME_YARDS, 2 * max(max_x - min_x, max_y - min_y) / 1000)  # (map units are whole numbers)
+            if any(c == cont and (wx - a) ** 2 + (wy - b2) ** 2 <= near * near for c, a, b2 in server):
+                out.append((nid, mid, x, y))
+    return out
 
 
 def reward_rows(qid, qrw_row, recorded=None, nyi_items=()):
