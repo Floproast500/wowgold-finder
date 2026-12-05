@@ -322,3 +322,32 @@ ns.On("AUCTION_HOUSE_CLOSED", function()
   queue, busy = {}, false
   if scan and scan.state == "waiting" then scan = nil end
 end)
+
+-- Your own purchases, saved for the app (B9): units you bought vanish from the auction house like
+-- any sale, so the app would count your buying as other people's demand. It takes them back out.
+local pendingBuy, lastItemKey
+ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey) lastItemKey = itemKey end)
+if C_AuctionHouse and hooksecurefunc then
+  if C_AuctionHouse.ConfirmCommoditiesPurchase then
+    hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity)
+      if itemID and quantity then pendingBuy = { item = itemID, qty = quantity, house = ns.House(), ts = time() } end
+    end)
+  end
+  if C_AuctionHouse.PlaceBid then
+    hooksecurefunc(C_AuctionHouse, "PlaceBid", function()
+      local id = lastItemKey and lastItemKey.itemID
+      if id then pendingBuy = { item = id, qty = 1, house = ns.House(), ts = time() } end
+    end)
+  end
+end
+local function boughtIt()
+  if not pendingBuy then return end
+  ns.db.ahBuys = ns.db.ahBuys or {}
+  local b = ns.db.ahBuys
+  b[#b + 1] = pendingBuy
+  while #b > 200 do table.remove(b, 1) end
+  pendingBuy = nil
+end
+ns.On("COMMODITY_PURCHASE_SUCCEEDED", boughtIt)
+ns.On("AUCTION_HOUSE_PURCHASE_COMPLETED", boughtIt)
+ns.On("COMMODITY_PURCHASE_FAILED", function() pendingBuy = nil end)

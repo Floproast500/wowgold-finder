@@ -747,7 +747,7 @@ end
 
 local function taskTip(t, who, active)
   local lines = { t.title or "?" }
-  lines[#lines + 1] = string.format("|cff40ff40Expected profit: +%s|r%s", ns.Money(ns.Expected(t)),
+  lines[#lines + 1] = string.format("|cff40ff40Expected profit: +%s|r%s%s", ns.Money(ns.Expected(t)), ns.IfAllSells(t),
     t.verified and "" or "  |cffff9933(unproven: priced from asking prices)|r")
   if (t.cost or 0) > 0 then
     lines[#lines + 1] = "Costs: " .. ns.Money(t.cost) .. ((t.dep or 0) > 0 and ("  + " .. ns.Money(t.dep) .. " deposit (back when it sells)") or "")
@@ -812,8 +812,9 @@ local function refresh(page)
   })
   page.totals = totals
   if #chosen > 0 then
-    page.summary:SetText(string.format("Spend %s now, make about |cff40ff40+%s|r (%s within a day) in %s of play%s; %s left over",
-      ns.Money(totals.cost + (totals.deposits or 0)), ns.Money(totals.profit), ns.Money(totals.ev24 or 0), ns.Minutes(totals.play),
+    local all = (totals.promised or 0) > totals.profit + 0.5 and (", +" .. ns.Money(totals.promised) .. " if it all sells") or ""
+    page.summary:SetText(string.format("Spend %s now, make about |cff40ff40+%s|r (%s within a day%s) in %s of play%s; %s left over",
+      ns.Money(totals.cost + (totals.deposits or 0)), ns.Money(totals.profit), ns.Money(totals.ev24 or 0), all, ns.Minutes(totals.play),
       totals.slowest > 0 and (", all sold within " .. ns.Hours(totals.slowest)) or "", ns.Money(totals.left or 0)))
   else
     page.summary:SetText("Nothing worth doing right now with these choices.")

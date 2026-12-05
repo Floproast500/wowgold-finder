@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS alert_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, ts INTEGER, alert_id TEXT, item_key TEXT,
     house_id INTEGER, text TEXT, seen INTEGER);
 
+-- your own auction house purchases (saved by the addon): taken back out of the sales, since your
+-- buying isn't other people's demand. applied: 1 once the sales were corrected (or nothing to do)
+CREATE TABLE IF NOT EXISTS own_buys (
+    region TEXT, house_id INTEGER, item_id INTEGER, ts INTEGER, qty INTEGER, applied INTEGER DEFAULT 0,
+    PRIMARY KEY (region, house_id, item_id, ts));
+
 -- paper trading: each hour's Plan as if you had followed it, and (a day later) how it went
 CREATE TABLE IF NOT EXISTS plan_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, ts INTEGER, task_id TEXT, kind TEXT, region TEXT,
@@ -72,11 +78,13 @@ CREATE TABLE IF NOT EXISTS listings (
     item_key TEXT, quantity INTEGER, unit_price INTEGER, time_left TEXT);
 CREATE INDEX IF NOT EXISTS listings_house ON listings(region, house_id, feed);
 
+-- stored in (house, item, time) order: the table is its own per-item index (1.11.1: about a
+-- fifth of the database was a separate index holding the same thing)
 CREATE TABLE IF NOT EXISTS price_history (
     region TEXT, house_id INTEGER, item_key TEXT, ts INTEGER, min_price INTEGER,
-    market_value INTEGER, quantity INTEGER, num_auctions INTEGER);
+    market_value INTEGER, quantity INTEGER, num_auctions INTEGER,
+    PRIMARY KEY (region, house_id, item_key, ts)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS price_history_idx ON price_history(region, house_id, ts);
-CREATE INDEX IF NOT EXISTS price_history_key ON price_history(region, house_id, item_key, ts);
 
 -- one candle per item per UTC day, kept much longer than the hourly points
 CREATE TABLE IF NOT EXISTS price_daily (
@@ -206,6 +214,30 @@ class DB:
         if not conn.execute("SELECT 1 FROM kv WHERE key='daily_sold_recounted'").fetchone():
             self._recount_daily_sold()
             conn.execute("INSERT OR REPLACE INTO kv(key, value) VALUES ('daily_sold_recounted', 'true')")
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='price_history'").fetchone()
+        if sql and "WITHOUT ROWID" not in sql[0].upper():
+            self._compact_price_history()
+
+    def _compact_price_history(self):
+        """Once (1.11.1): price history in (house, item, time) order, without the separate
+        per-item index that held the same thing again. The same rows; the database gets smaller."""
+        conn = self.conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("DROP TABLE IF EXISTS price_history_new")
+            conn.execute("CREATE TABLE price_history_new (region TEXT, house_id INTEGER, item_key TEXT, ts INTEGER, "
+                         "min_price INTEGER, market_value INTEGER, quantity INTEGER, num_auctions INTEGER, "
+                         "PRIMARY KEY (region, house_id, item_key, ts)) WITHOUT ROWID")
+            conn.execute("INSERT OR REPLACE INTO price_history_new SELECT region, house_id, item_key, ts, min_price, "
+                         "market_value, quantity, num_auctions FROM price_history")
+            conn.execute("DROP TABLE price_history")   # and its two indexes
+            conn.execute("ALTER TABLE price_history_new RENAME TO price_history")
+            conn.execute("CREATE INDEX price_history_idx ON price_history(region, house_id, ts)")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+        conn.execute("VACUUM")  # hand the freed space back to the disk
 
     def _recount_daily_sold(self):
         """Once (1.10): the sales migration started the sales table fresh but left the daily

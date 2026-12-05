@@ -164,7 +164,14 @@ function IsAltKeyDown() return ALT end
 function IsControlKeyDown() return CTRL end
 function GetCursorPosition() return 100, 100 end
 local hooks = {}
-function hooksecurefunc(name, fn) hooks[name] = fn end
+function hooksecurefunc(a, b, c)
+  if type(a) == "table" then  -- hooksecurefunc(table, "name", fn): runs fn after the original
+    local orig = a[b]
+    a[b] = function(...) local r = orig(...) c(...) return r end
+  else
+    hooks[a] = b
+  end
+end
 function HandleModifiedItemClick() return false end
 function IsInRaid() return RAID end
 local chat = {}
@@ -242,6 +249,8 @@ C_AuctionHouse = {
   GetNumItemSearchResults = function() return 1 end,
   GetItemSearchResultInfo = function() return { buyoutAmount = 1, quantity = 1 } end,
   ReplicateItems = function() replicated = replicated + 1 end,
+  ConfirmCommoditiesPurchase = function() end,
+  PlaceBid = function() end,
   GetNumReplicateItems = function() return #REPL end,
   GetReplicateItemInfo = function(i)
     local a = REPL[i + 1] -- the game counts from 0
@@ -982,6 +991,11 @@ step("market tab", function()
   if not ns.TrackText("dip"):find("7 of 10") then error("track record text") end
   d.market.track.dip.tone = "buy"   -- buy patterns are judged on what real buyers paid
   if not ns.TrackText("dip"):find("resale to a buyer within a day %+4%.0%%") then error("buy track text: " .. ns.TrackText("dip")) end
+  -- expected profit always comes with "if it all sells" when some of it might not sell
+  if ns.IfAllSells({ profit = 1000, ev = 600 }) == "" or not ns.IfAllSells({ profit = 1000, ev = 600 }):find("if it all sells") then
+    error("if it all sells missing")
+  end
+  if ns.IfAllSells({ profit = 1000, ev = 1000 }) ~= "" then error("if it all sells shown when it all sells") end
   -- the Plan's paper-trading record, per hourly plan
   if ns.PaperText(nil) ~= nil or ns.PaperText({ trades = 0, waiting = 0 }) ~= nil then error("empty paper record shown") end
   if not ns.PaperText({ trades = 0, waiting = 7 }):find("7 planned trades are waiting") then error("paper waiting text") end
@@ -1600,6 +1614,22 @@ end)
 step("item names", function()
   fire("ITEM_DATA_LOAD_RESULT", 287013, true)
   runTickers(5)
+end)
+
+step("your own auction house buys are saved for the app (not demand)", function()
+  WoWGoldFinderDB.ahBuys = nil
+  C_AuctionHouse.ConfirmCommoditiesPurchase(2589, 20)
+  fire("COMMODITY_PURCHASE_SUCCEEDED")
+  C_AuctionHouse.ConfirmCommoditiesPurchase(2592, 5)
+  fire("COMMODITY_PURCHASE_FAILED")                  -- not bought: not saved
+  fire("COMMODITY_PURCHASE_SUCCEEDED")
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 15215 })
+  C_AuctionHouse.PlaceBid(77, 5000)
+  fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 77)
+  local b = WoWGoldFinderDB.ahBuys or {}
+  if #b ~= 2 then error("saved " .. #b .. " buys, wanted 2") end
+  if b[1].item ~= 2589 or b[1].qty ~= 20 or not b[1].ts or not b[1].house then error("commodity buy saved wrong") end
+  if b[2].item ~= 15215 or b[2].qty ~= 1 then error("gear buy saved wrong") end
 end)
 
 step("slash commands", function()

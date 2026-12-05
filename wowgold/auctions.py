@@ -402,7 +402,7 @@ def ingest(db, region, house, feed, ts, parsed, keep=()):
                 [(region, house, feed, a, i, k, q, p, t) for a, i, k, q, p, t in parsed])
         db.x("INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?,?,?,?)",
              (region, house, feed, ts, int(time.time()), len(parsed), coverage))
-        db.many("INSERT INTO price_history VALUES (?,?,?,?,?,?,?,?)", history)
+        db.many("INSERT OR REPLACE INTO price_history VALUES (?,?,?,?,?,?,?,?)", history)
         db.many("INSERT INTO sales VALUES (?,?,?,?,?,?,?,?)",
                 [(region, house, feed, k, ts, u, v, n) for k, (u, v, n) in sold.items()])
         db.many(DAILY_UPSERT, daily)
@@ -641,6 +641,42 @@ def listed_points(db, region, house, since, until, until_set=False):
                                   "AND ts<? GROUP BY item_key", (region, house, a, b)):
                 out[key] += n
     return out
+
+
+OWN_BUY_WINDOW = 2 * 3600   # your purchase shows up as a "sale" in the next snapshot or two
+
+
+def apply_own_buys(db, now=None):
+    """Take your own purchases (saved by the addon) back out of the inferred sales: they vanished
+    from the auction house like any sale, but they were your buying, not other people's demand."""
+    now = now or time.time()
+    done = 0
+    for region, house, iid, ts, qty in db.q("SELECT region, house_id, item_id, ts, qty FROM own_buys WHERE applied=0"):
+        rows = db.q("SELECT rowid, units, value, auctions FROM sales WHERE region=? AND house_id=? AND ts>? AND ts<=? "
+                    "AND (item_key=? OR item_key LIKE ?) ORDER BY ts", (region, house, ts, ts + OWN_BUY_WINDOW,
+                                                                       str(iid), f"{iid}:%"))
+        if not rows:
+            later = db.scalar("SELECT MAX(ts) FROM snapshots WHERE region=? AND house_id=?", (region, house), 0)
+            if later > ts + OWN_BUY_WINDOW or now - ts > 2 * 86400:
+                db.x("UPDATE own_buys SET applied=1 WHERE region=? AND house_id=? AND item_id=? AND ts=?",
+                     (region, house, iid, ts))  # nothing was counted as a sale: nothing to undo
+            continue
+        left = qty
+        with db.tx():
+            for rowid, u, v, a in rows:
+                if left <= 0:
+                    break
+                take = min(left, u or 0)
+                if take >= (u or 0):
+                    db.x("DELETE FROM sales WHERE rowid=?", (rowid,))
+                else:
+                    db.x("UPDATE sales SET units=?, value=?, auctions=? WHERE rowid=?",
+                         (u - take, (v or 0) - round((v or 0) * take / u), max(1, (a or 1) - round((a or 1) * take / u)), rowid))
+                left -= take
+            db.x("UPDATE own_buys SET applied=1 WHERE region=? AND house_id=? AND item_id=? AND ts=?",
+                 (region, house, iid, ts))
+        done += qty - left
+    return done
 
 
 class Market:

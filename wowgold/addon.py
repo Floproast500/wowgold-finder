@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import analysis, config, farming, gathering, luaparse, papertrade, planner, staticdata, trends, updater
+from . import analysis, auctions, config, farming, gathering, luaparse, papertrade, planner, staticdata, trends, updater
 
 NAME = "WoWGoldFinder"
 SOURCE = config.ROOT / "addon" / NAME
@@ -1397,6 +1397,15 @@ def import_saved(app, user="local", force=False):
         if up.get("action") == "install" and hasattr(app, "request_update"):
             app.request_update()
             summary["update"] = "requested"
+    buys = saved.get("ahBuys")  # your own auction house purchases: not other people's demand
+    if isinstance(buys, list):
+        houses = config.houses_for(p)
+        rows = [(p["region"], houses["blackwater" if b.get("house") == "blackwater" else "home"], b["item"], b["ts"],
+                 b["qty"]) for b in buys[-200:] if isinstance(b, dict) and isinstance(b.get("item"), int)
+                and isinstance(b.get("ts"), int) and isinstance(b.get("qty"), int) and 0 < b["qty"] < 100_000]
+        if rows:
+            app.db.many("INSERT OR IGNORE INTO own_buys(region, house_id, item_id, ts, qty) VALUES (?,?,?,?,?)", rows)
+            summary["own_buys"] = auctions.apply_own_buys(app.db)
     seen_ts = saved.get("alertSeenTs")
     if isinstance(seen_ts, int) and seen_ts > st.get("alert_seen_ts", 0):
         app.db.x("UPDATE alert_events SET seen=1 WHERE user=? AND ts<=?", (user, seen_ts))

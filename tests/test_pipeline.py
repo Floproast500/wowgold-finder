@@ -441,6 +441,8 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(tuple(self.app.db.one("SELECT spell, n FROM mob_spells WHERE npc_id=2000")), ("Fireball", 1))
             self.assertIn("424242", self.app.db.kv_get("chart_wanted"))
             self.assertIn(2770, self.app.db.kv_get("bag_items")["items"])
+            # your own auction house buys reached the app (they're taken out of the sales: not demand)
+            self.assertEqual(sorted(r[0] for r in self.app.db.q("SELECT item_id FROM own_buys")), [2589, 15215])
             # an alert set in game reached the app; the inbox was marked read
             mine = [a for a in p["alerts"] if a["kind"] == "above" and a["value"] == 25000]
             self.assertEqual(len(mine), 1)

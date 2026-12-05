@@ -27,7 +27,7 @@ CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_
 # yours, not the market's: your profile (character, gold, where you are, party), alerts, quest
 # results, kill speed, XP, bags, the spots you gathered and your Plan's paper trades. A fresh
 # install starts without them.
-PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan_log")
+PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan_log", "own_buys")
 PERSONAL_KV = ("addon", "alert_state:%", "alerts_stamp", "alerts_error", "quest_results", "combat_stats", "xp_state",
                "xp_calibration", "bag_items", "chart_wanted")
 

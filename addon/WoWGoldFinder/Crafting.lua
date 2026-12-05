@@ -161,8 +161,8 @@ local function craftTip(e, active)
       lines[#lines + 1] = "|cffff9933You don't know this recipe yet: learn it from your trainer.|r"
     end
   end
-  lines[#lines + 1] = string.format("|cff40ff40Expected profit: +%s|r for %d craft%s (%s each)%s", ns.Money(ns.Expected(t)),
-    t.crafts or 1, (t.crafts or 1) == 1 and "" or "s", ns.Money(t.each or 0),
+  lines[#lines + 1] = string.format("|cff40ff40Expected profit: +%s|r for %d craft%s (%s each)%s%s", ns.Money(ns.Expected(t)),
+    t.crafts or 1, (t.crafts or 1) == 1 and "" or "s", ns.Money(t.each or 0), ns.IfAllSells(t),
     t.verified and "" or "  |cffff9933(unproven: priced from asking prices)|r")
   if t.sell then
     lines[#lines + 1] = string.format("Sells for %s each%s", ns.Money(t.sell), t.spd and string.format(", about %g sold a day", t.spd) or "")

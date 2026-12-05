@@ -206,7 +206,9 @@ class BundledSnapshot(unittest.TestCase):
         self.assertEqual(db.scalar("SELECT COUNT(*) FROM node_seen"), 0)
         for k in ("addon", "alert_state:local:a1", "xp_state"):
             self.assertIsNone(db.kv_get(k))
-        self.assertIn("price_history_key", {r[0] for r in db.q("SELECT name FROM sqlite_master WHERE type='index'")})
+        self.assertIn("price_history_idx", {r[0] for r in db.q("SELECT name FROM sqlite_master WHERE type='index'")})
+        # price history keeps its (house, item, time) order: the table is its own per-item index
+        self.assertIn("WITHOUT ROWID", db.scalar("SELECT sql FROM sqlite_master WHERE name='price_history'").upper())
 
     def test_never_overwrites_and_rejects_damage(self):
         out = self.tmp / "snap"

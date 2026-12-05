@@ -303,6 +303,13 @@ function ns.Expected(t)
   return t.ev or (t.profit or 0) * (t.fill or 1)
 end
 
+-- "  (+1g 20s if it all sells)" when some of it might not sell (else "")
+function ns.IfAllSells(t)
+  local all = t and t.profit or 0
+  if all <= ns.Expected(t) + 0.5 then return "" end
+  return string.format("  |cffaaaaaa(+%s if it all sells)|r", ns.Money(all))
+end
+
 function ns.TaskScore(t, mode, ctx)
   local expected = ns.Expected(t)
   local play = t.play or 5
@@ -377,6 +384,7 @@ function ns.Plan(tasks, mode, ctx)
       totals.cost = totals.cost + (t.cost or 0)
       totals.deposits = totals.deposits + (t.dep or 0)
       totals.profit = totals.profit + ns.Expected(t)
+      totals.promised = (totals.promised or 0) + (t.profit or 0)
       totals.play = totals.play + (t.play or 0)
       totals.slowest = max(totals.slowest, t.sell_h or 0)
       totals.ev24 = totals.ev24 + (t.ev24 or 0)

@@ -227,6 +227,7 @@ class App:
         if staticdata.missing_item_ids(self.db, ids):
             staticdata.sync_items(client, self.db, ids, progress=self._progress("Looking up item names & vendor prices"))
         self.db.kv_set("last_refresh", int(time.time()))
+        auctions.apply_own_buys(self.db)  # your purchases the addon saved aren't other people's demand
         try:
             self.update_characters()
         except Exception:  # noqa: BLE001 - never let this stop price collection

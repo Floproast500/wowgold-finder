@@ -40,6 +40,45 @@ class WhatCountsAsASale(unittest.TestCase):
         now1 = now_rows(others + [(21, "700", 1, 50_000, "VERY_LONG")])
         self.assertEqual(auctions.infer_sales(prev1, now1, "items", 3600), {"700": [1, 50_000, 1]})
 
+    def test_price_history_compacted_once_with_every_row_kept(self):
+        import sqlite3
+        path = Path(tempfile.mkdtemp(prefix="wowgold-stats-")) / "old.db"
+        c = sqlite3.connect(str(path))
+        c.executescript("""CREATE TABLE price_history (region TEXT, house_id INTEGER, item_key TEXT, ts INTEGER,
+            min_price INTEGER, market_value INTEGER, quantity INTEGER, num_auctions INTEGER);
+            CREATE INDEX price_history_idx ON price_history(region, house_id, ts);
+            CREATE INDEX price_history_key ON price_history(region, house_id, item_key, ts);""")
+        rows = [("us", 113, str(k), 1_800_000_000 + h * 3600, 90, 100 + h, 50, 5) for k in range(50) for h in range(24)]
+        c.executemany("INSERT INTO price_history VALUES (?,?,?,?,?,?,?,?)", rows)
+        c.commit()
+        c.close()
+        db = DB(path)
+        self.assertIn("WITHOUT ROWID", db.scalar("SELECT sql FROM sqlite_master WHERE name='price_history'").upper())
+        self.assertIsNone(db.one("SELECT 1 FROM sqlite_master WHERE name='price_history_key'"))
+        self.assertIsNotNone(db.one("SELECT 1 FROM sqlite_master WHERE name='price_history_idx'"))
+        self.assertEqual(sorted(tuple(r) for r in db.q("SELECT * FROM price_history")), sorted(rows))
+        DB(path)  # opening again changes nothing
+        self.assertEqual(db.scalar("SELECT COUNT(*) FROM price_history"), len(rows))
+
+    def test_your_own_buys_are_not_demand(self):
+        db = temp_db()
+        t0 = 1_800_000_000
+        for h in range(4):
+            db.x("INSERT INTO snapshots(region, house_id, feed, ts, fetched_at, n_auctions, coverage) "
+                 "VALUES ('us', 113, 'commodities', ?, ?, 10, 3600)", (t0 + h * 3600, t0 + h * 3600))
+        db.x("INSERT INTO sales(region, house_id, feed, item_key, ts, units, value, auctions) "
+             "VALUES ('us', 113, 'commodities', '2589', ?, 25, 2500, 5)", (t0 + 3600,))
+        db.x("INSERT INTO sales(region, house_id, feed, item_key, ts, units, value, auctions) "
+             "VALUES ('us', 113, 'items', '15215:b1', ?, 1, 5000, 1)", (t0 + 3600,))
+        db.many("INSERT INTO own_buys(region, house_id, item_id, ts, qty) VALUES (?,?,?,?,?)",
+                [("us", 113, 2589, t0 + 600, 20), ("us", 113, 15215, t0 + 700, 1),
+                 ("us", 113, 2592, t0 + 800, 4)])          # bought, but nothing was counted as a sale
+        self.assertEqual(auctions.apply_own_buys(db, now=t0 + 4 * 3600), 21)
+        self.assertEqual(tuple(db.one("SELECT units, value, auctions FROM sales WHERE item_key='2589'")), (5, 500, 1))
+        self.assertIsNone(db.one("SELECT 1 FROM sales WHERE item_key='15215:b1'"))   # the one piece sold was yours
+        self.assertEqual(db.scalar("SELECT COUNT(*) FROM own_buys WHERE applied=0"), 0)
+        self.assertEqual(auctions.apply_own_buys(db, now=t0 + 4 * 3600), 0)          # only once
+
     def test_lone_gear_needs_an_anchor_or_a_sane_price(self):
         prev = [(1, "600", 1, 500_000, "VERY_LONG")]  # 50g lone listing, vendor price 1s
         vendor = {600: 100}
