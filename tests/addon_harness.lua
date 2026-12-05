@@ -2056,7 +2056,7 @@ local function leaves(r, out)
   for _, k in ipairs(rawget(r, "_kids") or {}) do
     if k.shown ~= false and not isHover(k) then
       -- (a list, or a scrolling text, is one area: what's in it scrolls)
-      if BUTTON[k.kind] or k.kind == "EditBox" or MODEL[k.kind] or isList(k) or k.scrolls or k.kind == "fs" then
+      if BUTTON[k.kind] or k.kind == "EditBox" or MODEL[k.kind] or isList(k) or k.scrolls or k.kind == "fs" or k.isPortrait then
         out[#out + 1] = k
       else
         leaves(k, out)
@@ -2181,6 +2181,7 @@ end
 
 -- the main window: the header and tabs stay in the window, a page's things stay in the page
 local scrollsChecked = 0
+local detailsChecked = 0  -- (detail views checked for the shared layout)
 local function checkMain(where)
   local f = ns.main
   local W, H = f:GetWidth(), f:GetHeight()
@@ -2552,6 +2553,21 @@ step("pages: 200 creatures, 80 a page; a filter goes back to page 1, a tab switc
   end)
 end)
 
+-- one detail layout (F9, F10): the shared header (the arrow back left of the title, no text Back),
+-- the portrait (an item's icon, a creature's model, an icon) shown, the facts beside it
+local function detailCheck(where, d, want)
+  local h = d.header
+  if not (h and h.isDetailHeader) then fail(where .. ": not built with the shared detail header") return end
+  if d.back ~= h.back or not h.back.isBack or h.back.action ~= "back" or h.back.shown == false then
+    fail(where .. ": the arrow back should be the header's")
+  end
+  local p = d.portrait
+  if not (p and p.isPortrait) or p.shown == false or not p.what then fail(where .. ": no portrait") return end
+  if want and p.what ~= want then fail(where .. ": the portrait should be a " .. want .. ", not " .. tostring(p.what)) end
+  if p.tex and p.tex.shown == false then fail(where .. ": the portrait has no picture") end
+  detailsChecked = detailsChecked + 1
+end
+
 local SIZES = { { 620, 480 }, { 800, 600 }, { 1000, 700 }, { 1400, 1100 }, { 1920, 1080, full = true }, { 2560, 1440, full = true } }
 
 -- sets the main window to a size (or fullscreen on a screen that size) and lays it out
@@ -2623,7 +2639,7 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
           local d = rawget(list.parent, "details")
           if d and d.shown ~= false then
             if page.shown ~= false then fail(tab.key .. ": the details should replace the list") end
-            if d.toolbar.items[1].widget ~= d.back then fail(tab.key .. ": Back should come first in the details") end
+            detailCheck(tab.key .. " details", d)
             checkMain(where .. " " .. tab.key .. " (details of " .. plainText(row.left.text):sub(1, 30) .. ")")
             states = states + 1
             d.back.scripts.OnClick(d.back)
@@ -2639,6 +2655,7 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
       bp.list.rows[1].scripts.OnClick(bp.list.rows[1], "LeftButton")
       if not bp.detailFrame.shown then error("creature view didn't open") end
       if bp.listView.shown ~= false then fail("the creature view should hide the list's controls") end
+      detailCheck("creature view", bp.detailFrame, "model")
       checkMain(where .. " bestiary creature view")
       states = states + 1
       bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
@@ -2715,6 +2732,7 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
         else
           if panel.body.shown ~= false then fail(where .. ": the details should replace the list") end
           states = states + 1
+          detailCheck(where .. " details", d)
           layoutCheck(where .. " (details)", panel, panel:GetWidth(), panel:GetHeight())
           d.back.scripts.OnClick(d.back)
           if panel.body.shown == false then fail(where .. ": Back should bring the list back") end
@@ -4004,6 +4022,41 @@ local function ser(v, ind)
   parts[#parts + 1] = string.rep("\t", ind) .. "}"
   return table.concat(parts)
 end
+step("one look per element: shared buttons, text boxes and detail headers; no text Back (F9)", function()
+  -- every button and text box in the main window and the auction house panel comes from a shared
+  -- helper (ns.Button, ns.IconButton, a choice, a tab, a list row, ns.TextBox)
+  local roots = { [_G.WoWGoldFinderMain or false] = "main window", [_G.WoWGoldFinderAH or false] = "auction house panel" }
+  local function rootOf(r)
+    local x = r
+    while x do
+      if roots[x] then return roots[x] end
+      x = x.parent
+    end
+  end
+  local own, checked = {}, 0
+  for _, fr in ipairs(frames) do
+    if BUTTON[fr.kind] or fr.kind == "EditBox" then
+      local where = rootOf(fr)
+      if where then
+        checked = checked + 1
+        if not fr.kit then own[#own + 1] = string.format("%s in the %s", name(fr), where) end
+        if BUTTON[fr.kind] and plainText(fr.text or (rawget(fr, "_fs") and fr._fs.text) or "") == "Back" then
+          own[#own + 1] = "a text Back button in the " .. where .. " (the arrow back is the header's)"
+        end
+      end
+    end
+  end
+  if checked < 100 then error("only " .. checked .. " buttons and text boxes checked") end
+  if #own > 0 then error(#own .. " made outside the shared helpers:\n  " .. table.concat(own, "\n  ")) end
+  -- every detail view that opened was checked for the shared header and portrait
+  if detailsChecked < 8 then error("only " .. detailsChecked .. " detail views checked for the shared layout") end
+  for key, page in pairs(ns.main.pages) do
+    local d = rawget(page, "details")
+    if d and not (d.header and d.header.isDetailHeader) then error(key .. "'s details don't use the shared header") end
+  end
+  if not ns.main.pages.bestiary.detailFrame.header.isDetailHeader then error("the creature view doesn't use the shared header") end
+end)
+
 step("text lint: no /reload, Setup ->, Settings ->, check back, restart WoW, later or yet (F4)", function()
   local BAD = { "/reload", "setup %->", "settings %->", "check back", "restart wow", "%f[%a]later%f[%A]", "%f[%a]yet%f[%A]" }
   -- allowed: the install note (new addon files need a restart), the tooltip's price-age line (block

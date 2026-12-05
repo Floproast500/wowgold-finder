@@ -79,7 +79,7 @@ local function showDetail(page, npc)
   page.hint:SetHint("Drag to turn the model, wheel to zoom.", { "Click a drop for its details and price chart." })
   local level = levelNow()
   local r = ns.MobRow(m, level, ns.Rested())
-  f.title:SetText(string.format("%s%s", m.name, m.sub and ("  |cffaaaaaa<" .. m.sub .. ">|r") or ""))
+  f.header:SetTitle(string.format("%s%s", m.name, m.sub and ("  |cffaaaaaa<" .. m.sub .. ">|r") or ""))
   local map, spots = ns.MobSpots(m)
   local lines = {}
   lines[#lines + 1] = string.format("Level %s %s%s%s.  %s", ns.MobLevelText(m), (ns.RANK_NAME[m.rank] or "Normal"):lower(),
@@ -118,6 +118,7 @@ local function showDetail(page, npc)
     lines[#lines + 1] = ns.Tone("neutral", "Moves seen: none (noted when you fight it).")
   end
   f.body:SetText(table.concat(lines, "\n"))
+  f:Layout(ns.PageWidth(page))
   local rows = {}
   for _, d in ipairs(ns.MobDrops(m)) do
     rows[#rows + 1] = {
@@ -219,18 +220,19 @@ local function build(page)
   page.pager = ns.Pager(lv, page.list, "enemies", MAX_ROWS)
   function page:Layout(w)
     ns.Stack(self.listView, self.toolbar:Layout(w), { self.detail }, self.list)
+    if self.detailFrame then self.detailFrame:Layout(w) end
   end
 
-  -- one creature: the whole page, with "Back · name · Farm it · Track" at the top
+  -- one creature: the whole page, in the shared detail layout: the header (arrow back, its name,
+  -- Farm it and Track), the model as its portrait, the facts beside it, then Drops
   local f = CreateFrame("Frame", nil, page)
   f:SetPoint("TOPLEFT", 0, 0)
   f:SetPoint("BOTTOMRIGHT", 0, 18)
   f:Hide()
-  f.back = ns.IconButton(f, "back", "Back to the list", function() f:Hide() lv:Show() ns.RefreshOpen() end, 24)
-  f.back:SetPoint("TOPLEFT", 0, 0)
+  f.header = ns.DetailHeader(f, function() f:Hide() lv:Show() ns.RefreshOpen() end)
+  f.back, f.title = f.header.back, f.header.title
   f.track = ns.IconButton(f, "track", { "Track in game", "A map pin and a line to its nearest spawn." },
     function() if page.current then ns.TrackCreature(page.current) end end, 24)
-  f.track:SetPoint("TOPRIGHT", -2, 0)
   local function farmQuest()
     local m = page.current and ns.Mob(page.current)
     if not m then return nil end
@@ -246,16 +248,9 @@ local function build(page)
     if not on and ns.db.quests[q.id] then ns.Finish(q.id, true) elseif on and q.map and #q.waypoints > 0 then ns.Accept(q) end
     showDetail(page, page.current)
   end, "Farm it as a quest: its spawn spots go on your map and a line leads you there. Click again to stop.")
-  f.farm:SetPoint("RIGHT", f.track, "LEFT", -6, 0)
-  f.title = ns.OneLine(ns.Text(f, "GameFontNormalLarge"))
-  f.title:SetPoint("LEFT", f.back, "RIGHT", 6, 0)
-  f.title:SetPoint("RIGHT", f.farm, "LEFT", -8, 0)
+  f.header:SetActions({ f.track, f.farm })
   f.model = CreateFrame("PlayerModel", nil, f)
-  f.model:SetSize(190, 200)
-  f.model:SetPoint("TOPLEFT", 4, -30)
-  f.model.bg = f.model:CreateTexture(nil, "BACKGROUND")
-  f.model.bg:SetAllPoints()
-  f.model.bg:SetColorTexture(1, 1, 1, 0.04)
+  f.portrait = ns.DetailPortrait(f, 190, 200, f.model)
   f.model:EnableMouse(true)
   if f.model.EnableMouseWheel then f.model:EnableMouseWheel(true) end
   f.model:SetScript("OnMouseDown", function(self) self.dragX = GetCursorPosition() end)
@@ -278,20 +273,28 @@ local function build(page)
     GameTooltip:Show()
   end)
   f.model:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  f.body = ns.Text(f, "GameFontHighlightSmall")
-  f.body:SetPoint("TOPLEFT", f.model, "TOPRIGHT", 10, 0)
-  f.body:SetPoint("TOPRIGHT", -4, -30)
-  f.body:SetSpacing(3)
-  f.dropsLabel = ns.Text(f, "GameFontNormal")
-  f.dropsLabel:SetPoint("TOPLEFT", f.model, "BOTTOMLEFT", 0, -8)
-  f.dropsLabel:SetText("Drops")
-  f.dropsHover = ns.HoverTip(f.dropsLabel, function()
+  f.body = ns.DetailFacts(f)
+  f.body:SetPoint("TOPLEFT", f.model, "TOPRIGHT", 12, 0)
+  f.body:SetPoint("RIGHT", f, "RIGHT", -4, 0)
+  f.dropsLabel = ns.DetailHeading(f, "Drops", function()
     return { "Drops", "Each drop's chance a kill (badge), and the gold an hour it makes at your kill speed (right).",
       "Recorded: from players' kills. Classic data: the game's loot tables.", "|cffaaaaaaAlt-click a drop: its price chart|r" }
   end)
+  f.dropsHover = f.dropsLabel.hover
   f.drops = ns.List(f, 34)
   f.drops:SetPoint("TOPLEFT", f.dropsLabel, "BOTTOMLEFT", -4, -4)
   f.drops:SetPoint("BOTTOMRIGHT", -24, 0)
+  function f:Layout(w)
+    local top = self.header:Layout(w)
+    self.model:ClearAllPoints()
+    self.model:SetPoint("TOPLEFT", 4, top - 4)
+    -- Drops under the model and the facts, whichever ends lower
+    self.body:SetWidth(math.max(60, w - 4 - 190 - 12 - 4))
+    local fh = self.body.GetStringHeight and self.body:GetStringHeight() or 0
+    self.dropsLabel:ClearAllPoints()
+    self.dropsLabel:SetPoint("TOPLEFT", 4, top - 4 - math.max(200, fh) - 10)
+    self.dropsLabel:SetWidth(math.max(60, w - 8))
+  end
   page.detailFrame = f
   page.hint = ns.Hint(page, "Click a creature for details. Shift-click: track it.", { "Tracking puts a map pin and a line to its nearest spawn." })
 end

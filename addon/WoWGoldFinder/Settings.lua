@@ -258,13 +258,9 @@ ns.On("WGF_READY", function()
 end)
 
 local function numberBox(page, label, x, y, width, get, set, tip)
-  local fs = ns.Text(page, "GameFontHighlight")
+  local box = ns.TextBox(page, label, width or 60, tip and { label, tip } or nil)
+  local fs = box.label
   fs:SetPoint("TOPLEFT", x, y)
-  fs:SetText(label)
-  local box = CreateFrame("EditBox", nil, page, "InputBoxTemplate")
-  box:SetSize(width or 60, 20)
-  box:SetPoint("LEFT", fs, "RIGHT", 10, 0)
-  box:SetAutoFocus(false)
   local function commit(self)
     local v = tonumber(self:GetText())
     if v then set(v) end
@@ -274,17 +270,7 @@ local function numberBox(page, label, x, y, width, get, set, tip)
   box:SetScript("OnEnterPressed", commit)
   box:SetScript("OnEditFocusLost", commit)
   box:SetScript("OnEscapePressed", function(self) self:SetText(tostring(get() or "")) self:ClearFocus() end)
-  if tip then
-    box:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:SetText(label, 1, 0.82, 0)
-      GameTooltip:AddLine(tip, 1, 1, 1, true)
-      GameTooltip:Show()
-    end)
-    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  end
   box.Update = function(self) if not self:HasFocus() then self:SetText(tostring(get() or "")) end end
-  box.label = fs
   box.isSearch = true  -- (a toolbar places it by its label)
   return box, fs
 end
@@ -498,22 +484,8 @@ local function buildAdvanced(page, add)
     "The app also reads the other faction's auction house (for price comparisons).")):SetPoint("TOPLEFT", 14, -186)
   heading(a, "Your own dates (for \"Prices from\")", -220)
   local function dateBox(label, x, key)
-    local fs = ns.Text(a, "GameFontHighlight")
-    fs:SetPoint("TOPLEFT", x, -242)
-    fs:SetText(label)
-    local box = CreateFrame("EditBox", nil, a, "InputBoxTemplate")
-    box:SetSize(110, 20)
-    box:SetPoint("LEFT", fs, "RIGHT", 10, 0)
-    box:SetAutoFocus(false)
-    box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-    box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-    box:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:SetText(label, 1, 0.82, 0)
-      GameTooltip:AddLine("A day like 3 Dec or 03/12, optionally with a time: 3 Dec 18:00. Leave empty for no limit.", 1, 1, 1, true)
-      GameTooltip:Show()
-    end)
-    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    local box = ns.TextBox(a, label, 110, { label, "A day like 3 Dec or 03/12, optionally with a time: 3 Dec 18:00. Leave empty for no limit." })
+    box.label:SetPoint("TOPLEFT", x, -242)
     box.Update = function(self)
       if self:HasFocus() then return end
       local v = appSettings()[key]
