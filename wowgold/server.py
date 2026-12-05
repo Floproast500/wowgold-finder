@@ -354,8 +354,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {**d, "data_range": app.provenance(p)})
 
             if route == ("GET", "/api/crafting"):
-                rows, meta = app.run_crafting(p)
-                return data({"rows": rows, "meta": meta})
+                if qs.get("view") == "soon":  # "Coming up": what your next skill points unlock
+                    rows, meta = app.run_crafting_soon(p)
+                else:
+                    rows, meta = app.run_crafting(p)
+                return data({"rows": rows, "meta": meta, "view": "soon" if qs.get("view") == "soon" else "now",
+                             "trainers": {str(k): v for k, v in app.run_trainers(p).items()},
+                             "training": {str(k): v for k, v in app.training(p).items()}})
             if route == ("GET", "/api/flips"):
                 return data({"rows": app.run_flips(p, self._house(qs))})
             if route == ("GET", "/api/vendor"):
@@ -401,6 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == ("GET", "/api/gathering"):
                 out = dict(app.run_gathering(p, party=qs.get("party") == "1"))
                 out["trainers"] = {str(k): v for k, v in app.run_trainers(p).items()}
+                out["training"] = {str(k): v for k, v in app.training(p).items()}
                 return data(out)
             if route == ("GET", "/api/plan"):
                 out = app.run_plan(p, qs.get("mode", "gold"), party=qs.get("party") == "1",

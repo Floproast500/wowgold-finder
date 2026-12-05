@@ -24,7 +24,7 @@ separate document.
 ## Status after 1.12 (the addon)
 
 Every addon story below now works, and each one has a step in `tests/addon_harness.lua` (the addon run in stubbed WoW,
-Lua 5.1, part of the test suite). The app's half of this review is tracked separately (BUILD_PLAN §5 C1–C3, D1).
+Lua 5.1, part of the test suite). The app's half is in the next section.
 
 | Story | Was | Now | Harness step |
 |---|---|---|---|
@@ -85,6 +85,41 @@ what scrolls (the switch lists, a row's details) inside its own box too.
 small); a row's title may end in "…" by design (its tooltip has it all); textures, the tracker, the
 minimap button and the world map line aren't checked; `GetUnboundedStringWidth`, `SetResizeBounds` and an empty
 text's height behave as in the stubs only if the client matches.
+
+## Status after 1.12 (the app)
+
+The app half of this review is built too (build plan §5 C1–C3 and D1, app side); the stories below are the app's.
+Checked with tests (`tests/test_web.py`, `test_pipeline.py`, `test_phase2.py`) and with screenshots of a scratch copy
+at 1440 and 390 px, with and without an API key.
+
+**Every table: glance, hover, click.** A cell shows its value: one or two numbers and at most one tag a row. Grey second
+lines, small notes, a second tag, the rest of a list and over-long text are in the cell's hover text. Clicking a row
+opens its drill-down with all of it, the columns a phone hides, and the row's actions (Track in game, Show giver in
+game, the creature's page, the item's chart). Market rows open the item. `test_web.py` checks this on Flips, Plan,
+Crafting and Farming.
+
+| Story | App now | Checked by |
+|-------|---------|------------|
+| 1.1 Trades that really make money | ✓ core columns; the rest in each row's drill-down (M1) | Flips in the glance test; screenshots of every Deals group |
+| 1.3 My plan for the gold I have | ✓ plan order (H1); Who only for a party, Left out folded, quest record in the Expected profit ⓘ, no empty Shopping list (M4); "if it all sells" kept; Return on gold by default, as the AH panel (H10, app side) | `test_plan_lists_tasks_in_plan_order`; screenshots |
+| 1.4 Alerts at my price | ✓ "5s", "1g 20s" typed like the game (L3); the bell lists your alerts, no "Mark all read" with nothing to mark (L13) | `test_money_typed_like_the_game`, `test_alerts_panel_…`; alert added, listed and removed on the scratch copy |
+| 1.5 Price history at a glance | ✓ one Houses toggle (H2), chart near the top (M19), "1 item" (L2), task titles link the item (L4); no stale numbers after a house or date switch | `test_item_drawer_…`, `test_drawer_houses_switch_…`, `test_time_of_day_plural`; screenshots |
+| 2.3 Next unlocks and where to train | ✓ Gathering lists gathering trainers, Crafting the rest, with Train now (M6) | `test_crafting_coming_up_and_train_now`, `test_coming_up_crafts_and_training` |
+| 2.5 Creatures worth the most gold | ✓ drop chances, never NaN% (H5) | `test_drop_chances_…`; screenshot |
+| 3.1 Crafts with profit I can sell | ✓ "Below your minimums" with the best one and a link to Assumptions; empty text by state (M13) | `test_crafting_empty_text_…`, `test_crafting_explains_rows_below_minimums`; screenshot |
+| 3.3 Own materials valued fairly | ✓ one Save bar for My Character; instant actions say "saves at once" (M5); Save always reaches the app | `test_settings_form_always_reaches_save`; Save on the scratch copy |
+| 3.4 Recipes I could learn next | ✓ Crafting → Coming up: crafts that turn profitable in your next 50 points (M17) | `test_coming_up_crafts_and_training`; screenshot |
+| 4.1 Most XP an hour | ✓ addon wording, "To level" hidden when unknown, kill time from each creature's own spawns (M15) | `test_farming_xp_wording_…`, `test_phase2` kill time; screenshot (39–43 kills an hour, not all the same) |
+| 4.2 Quests worth the most XP | ✓ "XP quests", Show giver in game, empty columns hidden (M8); quest gold and time from main | `test_farming_xp_wording_…`; screenshots |
+| 5.3 Add or forget people by name | ✓ (unchanged) | Add and remove on the scratch copy |
+| 7.1 Plan and prices from anywhere | ✓ data bar and one banner (H3), grouped tabs with More on a phone (M3), tables fit at 390 px, chart near the top; phones still can't open sensitive settings | screenshots at 390 px; a phone session simulated |
+| 8.3 Useful numbers on day one | ✓ the bundled history shows before a key, under the banner (H7) | `test_bundled_data_shows_without_a_key`; a no-key copy |
+| 8.4 Never stuck on an empty page | ✓ empty, filtered, loading and error states say why and offer the fix | `test_filter_that_hides_…`, `test_gathering_and_deals_show_…`, `test_empty_date_range_…` |
+| 9.2 Catch up by itself | ✓ the banner says why prices aren't live (no key, downloads failing, catching up, collector off, Blizzard late); "Live again" once | `test_not_live_banner_is_worded_by_its_cause` (Live again only in that test: the scratch copy can't download) |
+| 10.1 Health checks | ✓ key steps fold away once a key is saved (L10) | screenshot |
+
+**App findings done:** H1, H2, H3, H5, H6 (app names), H7, H8, H10 (app side), M1, M2, M3, M4, M5, M6, M8, M13, M15
+(app), M17, M19, L1, L2, L3, L4, L5 (app labels), L10, L11, L13.
 
 ---
 

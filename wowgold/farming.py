@@ -25,6 +25,10 @@ LOOT_SECONDS = 3
 SKIN_SECONDS = 2
 RUN_YARDS_S = 7.0                  # you walk between the creatures you fight
 REST_SHARE = 0.25                  # eating and drinking, until the addon has measured yours
+# the addon measures the time between your kills (looting, eating and drinking, and the walk to
+# the next creature where you fought): this much of it is taken as that walk, and each creature
+# adds its own walk instead, so dense spawns stay quicker than sparse ones
+MEASURED_WALK_S = 6.0
 FIGHT_BASE, FIGHT_PER_LEVEL = 12.0, 0.25   # seconds for a same-level creature: 12 + level / 4
 LEVEL_STEP = 1.12                  # each level above you: 12% longer fights (below: shorter)
 CELL_PERMILLE = 50                 # spawn clusters for the farming loop
@@ -44,6 +48,16 @@ def fight_seconds(mob_level, level, ratio=1.0):
     gap = max(-20, min(20, (mob_level or level) - level))  # forever-db has a few placeholder levels (9999)
     rel = min(2.5, max(0.4, LEVEL_STEP ** gap))
     return (FIGHT_BASE + FIGHT_PER_LEVEL * level) * rel * (ratio or 1.0)
+
+
+def kill_seconds(fight, handling, walk, measured=None):
+    """Seconds per kill: the fight, looting (and skinning), the walk to the next creature and rest.
+    measured: what the addon measured ({"downtime": seconds between your kills, ...}); without it,
+    REST_SHARE of your time goes on eating and drinking."""
+    if measured:
+        between = max(handling, (measured.get("downtime") or 0) - MEASURED_WALK_S)
+        return fight + between + walk
+    return (fight + handling + walk) / (1 - REST_SHARE)
 
 
 def load_world(db):
@@ -198,10 +212,7 @@ def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
         walk = _spacing(zone, len(route["waypoints"]), on_route) / RUN_YARDS_S
         fight = fight_seconds(lv, level, ratio)
         handling = LOOT_SECONDS + (SKIN_SECONDS if skin else 0)
-        if measured:
-            per_kill = fight + max(measured.get("downtime") or 0, handling + walk)
-        else:
-            per_kill = (fight + handling + walk) / (1 - REST_SHARE)
+        per_kill = kill_seconds(fight, handling, walk, measured)
         by_speed = 3600 / per_kill
         by_spawns = on_route * 3600 / RESPAWN_SECONDS * (1 - competition)
         kills_h = min(by_speed, by_spawns)

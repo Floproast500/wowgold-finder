@@ -108,8 +108,9 @@ class NetworkFaults(unittest.TestCase):
         self.assertIsNone(job["error"], job)  # the refresh itself finished
         self.assertEqual(self.app.db.scalar("SELECT COUNT(*) FROM snapshots WHERE house_id=111"), 2)
         self.assertEqual(self.app.db.scalar("SELECT COUNT(*) FROM snapshots WHERE house_id=117"), 0)
-        warnings = self.app.status("local")["warnings"]
-        self.assertTrue(any("blackwater auction house" in w and "failed" in w for w in warnings), warnings)
+        # the page's not-live banner names the house that fails (no raw "home"/"blackwater" labels)
+        errors = self.app.status("local")["download_errors"]
+        self.assertTrue(any(e["house"] == "Blackwater AH" and e["error"] for e in errors), errors)
         self.assertGreater(self.app.db.scalar("SELECT COUNT(*) FROM items"), 0)  # item names still synced
 
 
