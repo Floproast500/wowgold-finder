@@ -205,17 +205,20 @@ end
 local function ewma(old, new, w) if not old then return new end return old * (1 - w) + new * w end
 
 function ns.RecordFight(npc, seconds, mobLevel, gap)
-  local c = ns.db.combat or { kills = 0 }
-  ns.db.combat = c
-  c.kills = (c.kills or 0) + 1
-  c.ts = time()
-  local level = UnitLevel("player") or 1
-  if mobLevel and mobLevel > 0 and seconds > 1 and seconds < 180 then
-    local sample = math.min(5, math.max(0.2, seconds / ns.FightSeconds(mobLevel, level, 1)))
-    c.ratio = ewma(c.ratio, sample, 0.1)
-    c.fights = (c.fights or 0) + 1
+  -- your kill speed (Settings: Time your fights)
+  if ns.FeatureOn("killTiming") then
+    local c = ns.db.combat or { kills = 0 }
+    ns.db.combat = c
+    c.kills = (c.kills or 0) + 1
+    c.ts = time()
+    local level = UnitLevel("player") or 1
+    if mobLevel and mobLevel > 0 and seconds > 1 and seconds < 180 then
+      local sample = math.min(5, math.max(0.2, seconds / ns.FightSeconds(mobLevel, level, 1)))
+      c.ratio = ewma(c.ratio, sample, 0.1)
+      c.fights = (c.fights or 0) + 1
+    end
+    if gap and gap >= 0 and gap < 120 then c.downtime = ewma(c.downtime, gap, 0.1) end
   end
-  if gap and gap >= 0 and gap < 120 then c.downtime = ewma(c.downtime, gap, 0.1) end
   -- farming quests count their creature
   for _, q in pairs(ns.db.quests or {}) do
     if q.task.kind == "farm" and q.task.npc == npc then q.kills = (q.kills or 0) + 1 end
@@ -267,22 +270,31 @@ function ns.FarmQuest(e)
   }
 end
 
+-- the hint under the list says what a click does in each view (M8)
+local HINTS = {
+  gold = "Click a creature for gold details. Shift-click: post to party.",
+  xp = "Click a creature for XP details. Shift-click: post to party.",
+  quests = "Click a quest for details and where to go next.",
+}
+local HINTS_MORE = {
+  gold = { "Farm it as a quest from its details: its spawn spots go on your map and a line leads you there." },
+  xp = { "Farm it as a quest for XP from its details: its spawn spots go on your map." },
+  quests = { "Its details pin where to go next: who gives it, each place to do it, then the hand-in." },
+}
+
 local function build(page)
-  page.head = ns.OneLine(ns.Text(page, "GameFontHighlight"))
-  page.head:SetPoint("TOPLEFT", 2, -2)
-  page.head:SetPoint("TOPRIGHT", -300, -2)
-  page.goal = ns.Choice(page, "Goal:", {
+  -- row 1: the goal (no caption) on the left, At level on the right; then the head and speed lines
+  -- (hover the speed line for the details); then Show and Sort; then the list
+  page.goal = ns.Choice(page, nil, {
     { value = "gold", label = "Gold", tip = "The creatures that make the most gold an hour (from what they drop)." },
-    { value = "xp", label = "Experience", tip = "The creatures that give the most XP an hour at your level and kill speed, counting your rested XP." },
-    { value = "quests", label = "Quests", tip = "Quests worth the most XP at your level, for your faction (the ones you've done are hidden). Click one to pin who gives it." },
+    { value = "xp", label = "XP", tip = "The creatures that give the most XP an hour at your level and kill speed, counting your rested XP." },
+    { value = "quests", label = "XP quests", tip = "Quests worth the most XP at your level, for your faction (the ones you've done are hidden). Click one to pin where to go next." },
   }, function() return ns.db.settings.farmGoal or "gold" end,
-     function(v) ns.db.settings.farmGoal = v ns.RefreshOpen() end, 76)
-  page.goal:SetPoint("TOPRIGHT", -2, 2)
-  page.atLevel = ns.SearchBox(page, "At level", 28, function(text)
+     function(v) ns.db.settings.farmGoal = v ns.RefreshOpen() end)
+  page.atLevel = ns.SearchBox(page, "At level:", 28, function(text)
     ns.db.settings.farmLevel = text ~= "" and text or nil
     ns.RefreshOpen()
   end)
-  page.atLevel.label:SetPoint("TOPRIGHT", page, "TOPRIGHT", -40, -22)
   page.atLevel:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     GameTooltip:SetText("At level", 1, 0.82, 0)
@@ -291,49 +303,64 @@ local function build(page)
     GameTooltip:Show()
   end)
   page.atLevel:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  page.speed = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
-  page.speed:SetPoint("TOPLEFT", 2, -20)
-  page.speed:SetPoint("TOPRIGHT", -130, -20)
+  page.top = ns.Toolbar(page, 0)
+  page.top:Add(page.goal)
+  page.top:Add(page.atLevel, { right = true })
+  page.head = ns.Wrap(ns.Text(page, "GameFontHighlight"))
+  page.speed = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
+  page.speedHover = ns.HoverTip(page.speed, function()
+    if not page.speedLines or #page.speedLines == 0 then return nil end
+    return page.speedLines
+  end)
   page.band = ns.Choice(page, "Show:", {
     { value = "level", label = "My level", tip = "Creatures from 6 levels below you to 2 above: the most gold for the time." },
     { value = "easy", label = "Easy kills", tip = "Creatures 3 to 10 levels below you: quick, safe kills (no experience at the low end)." },
   }, function() return ns.db.settings.farmBand or "level" end,
-     function(v) ns.db.settings.farmBand = v ns.RefreshOpen() end, 92)
-  page.band:SetPoint("TOPLEFT", 2, -40)
-  page.sort = ns.Choice(page, "Sort by:", {
-    { value = "gold", label = "Gold/hour", tip = "Most gold an hour first (kills an hour x what a kill drops)." },
-    { value = "kill", label = "Per kill", tip = "Most gold for each kill first." },
-    { value = "sure", label = "Most recorded", tip = "Creatures with the most recorded kills first: the surest drop rates." },
+     function(v) ns.db.settings.farmBand = v ns.RefreshOpen() end)
+  page.sort = ns.Cycle(page, "Sort:", {
+    { value = "gold", label = "Gold an hour" },
+    { value = "kill", label = "Gold a kill" },
+    { value = "sure", label = "Most recorded" },
   }, function() return ns.db.settings.farmSort or "gold" end,
-     function(v) ns.db.settings.farmSort = v ns.RefreshOpen() end, 100)
-  page.sort:SetPoint("TOPLEFT", page.band, "TOPRIGHT", 18, 0)
-  page.xpSort = ns.Choice(page, "Sort by:", {
-    { value = "xp", label = "XP/hour", tip = "Most XP an hour first (counting your rested XP while it lasts)." },
-    { value = "kill", label = "XP a kill", tip = "Most XP for each kill first: fewer, harder kills." },
-    { value = "kills", label = "Kills/hour", tip = "Quickest kills first." },
-    { value = "gold", label = "Gold too", tip = "Most loot an hour first, among creatures that still give XP." },
+     function(v) ns.db.settings.farmSort = v ns.RefreshOpen() end)
+  page.xpSort = ns.Cycle(page, "Sort:", {
+    { value = "xp", label = "XP an hour" },
+    { value = "kill", label = "XP a kill" },
+    { value = "kills", label = "Kills an hour" },
+    { value = "gold", label = "Gold too" },
   }, function() return ns.db.settings.farmXpSort or "xp" end,
-     function(v) ns.db.settings.farmXpSort = v ns.RefreshOpen() end, 76)
-  page.xpSort:SetPoint("TOPLEFT", page.band, "TOPRIGHT", 18, 0)
+     function(v) ns.db.settings.farmXpSort = v ns.RefreshOpen() end)
   page.qSort = ns.Choice(page, "Sort by:", {
     { value = "xp", label = "Most XP", tip = "Most XP at your level first." },
     { value = "gold", label = "Most gold", tip = "Most gold first: money plus the reward items (vendor price, or what buyers pay on your auction house for ones you can sell; with a choice, the best one). An estimate." },
   }, function() return ns.db.settings.farmQuestSort or "xp" end,
-     function(v) ns.db.settings.farmQuestSort = v ns.RefreshOpen() end, 76)
-  page.qSort:SetPoint("TOPLEFT", 2, -40)
-  page.zones = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
-  page.zones:SetPoint("TOPLEFT", page.qSort, "TOPRIGHT", 18, -5)
-  page.zones:SetPoint("TOPRIGHT", -2, -45)
+     function(v) ns.db.settings.farmQuestSort = v ns.RefreshOpen() end)
+  page.top:Add(page.band, { newLine = true })
+  page.top:Add(page.sort)
+  page.top:Add(page.xpSort)
+  page.top:Add(page.qSort, { newLine = true })
+  page.zones = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"), 3)
+  page.zones:Hide()
   -- zones for the level, on every view: hover the heading
   page.zonesTip = ns.HoverTip(page.head, function()
     local text = ns.ZonesForLevelText(farmLevel(), 8)
     if not text then return nil end
-    return { page.head:GetText() or "", text, "|cffaaaaaaOrange: contested (on a PvP ruleset the other faction can attack you). Red: the other faction's land.|r" }
+    return { page.head:GetText() or "", text, ns.Tone("neutral", "Orange: contested (on a PvP ruleset the other faction can attack you). Red: the other faction's land.") }
   end)
   page.list = ns.List(page, 38)
-  page.list:SetPoint("TOPLEFT", 0, -68)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
-  page.hint = ns.Hint(page, "Click to start farming it as a quest: its spawn spots go on your map and a line leads you there.")
+  page.hint = ns.Hint(page, HINTS.gold, HINTS_MORE.gold)
+  function page:Layout(w)
+    local lines = { self.head, self.speed }
+    if self.zones:IsShown() then lines[#lines + 1] = self.zones end
+    ns.Stack(self, self.top:Layout(w), lines, self.list)
+  end
+end
+
+-- the speed line: a short line, the whole explanation in its hover
+local function setSpeed(page, short, lines)
+  page.speed:SetText(short)
+  page.speedLines = lines
 end
 
 local function farmTip(e, level)
@@ -356,19 +383,21 @@ local function farmTip(e, level)
   lines[#lines + 1] = string.format("A kill takes about %.0f s: %.0f s fighting%s, then looting and walking to the next one%s.",
     e.perKill, e.fight, c and " (measured from your fights)" or " (estimate for your level)", c and "" or ", plus resting")
   if e.limit == "respawns" then
-    lines[#lines + 1] = string.format("|cffff9933Limited by respawns: %d spawns on the loop, about %.0f kills an hour.|r", r.spawns or 0, r.cap or 0)
+    lines[#lines + 1] = ns.Tone("caution", string.format("Limited by respawns: %d spawns on the loop, about %.0f kills an hour.", r.spawns or 0, r.cap or 0))
   end
-  if (r.kills or 0) < 15 then lines[#lines + 1] = "|cffff9933Few recorded kills: the drop rates are rough.|r" end
+  if (r.kills or 0) < 15 then lines[#lines + 1] = ns.Tone("caution", "Few recorded kills: the drop rates are rough.") end
   local flag = ns.ZoneFlag(r.map)
-  if flag == "contested" then lines[#lines + 1] = "|cffff9933Contested zone: on a PvP ruleset the other faction can attack you here.|r"
-  elseif flag then lines[#lines + 1] = "|cffff4040" .. flag .. ": its guards attack you.|r" end
+  if flag == "contested" then lines[#lines + 1] = ns.Tone("caution", "Contested zone: on a PvP ruleset the other faction can attack you here.")
+  elseif flag then lines[#lines + 1] = ns.Tone("neg", flag .. ": its guards attack you.") end
   local mail = r.mail
   if mail then
     local mz = ((ns.Data() or {}).zinfo or {})[mail[1]]
-    lines[#lines + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies. Ctrl-click: pin it.",
+    lines[#lines + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies.",
       mz and mz.name or "?", mail[2] / 10, mail[3] / 10, mail[4] or 0)
   end
-  lines[#lines + 1] = string.format("|cffaaaaaa%s: %d spawn spots. Click: farm it as a quest (spots on your map, a line to follow).|r", r.zone or "?", r.spawns or 0)
+  lines[#lines + 1] = string.format("%s: %d spawn spots.", r.zone or "?", r.spawns or 0)
+  ns.TipFooter(lines, { click = "farm it as a quest (spots on your map, a line to follow)", shift = "post it to party chat",
+                        ctrl = mail and "pin the nearest mailbox" or nil })
   return lines
 end
 
@@ -376,17 +405,13 @@ end
 -- killing) by XP an hour, counting your rested XP and your measured kill speed
 local function xpRefresh(page)
   page.sort:Hide()
-  page.sort.caption:Hide()
-  page.qSort:Hide()
-  page.qSort.caption:Hide()
-  page.zones:Hide()
   page.xpSort:Show()
-  page.xpSort.caption:Show()
   page.xpSort:Update()
+  page:Layout(ns.PageWidth(page))
   local level, ahead = farmLevel()
   if not ns.Bestiary() then
     page.head:SetText("No creature data from the app yet.")
-    page.speed:SetText("In the app: Setup -> In-game addon -> Update, then restart WoW once (the encyclopedia is a new file).")
+    setSpeed(page, "In the app: Setup -> In-game addon -> Update, then restart WoW once (the encyclopedia is a new file).")
     page.list:Set({}, "Once the app has sent its encyclopedia, the creatures giving the most XP at your level appear here.")
     return
   end
@@ -400,12 +425,17 @@ local function xpRefresh(page)
   local rested = ns.Rested()
   local ratio, kills = ns.XPRatio()
   page.head:SetText(string.format("Most XP an hour at level %d%s", level, ahead and " |cffaaaaaa(planning ahead)|r" or ""))
-  page.speed:SetText(string.format("%s%s%s", toLevel and string.format("%d XP to level %d", toLevel, level + 1)
+  local full = string.format("%s%s%s", toLevel and string.format("%d XP to level %d", toLevel, level + 1)
       or (ahead and string.format("Worked out for level %d, not your own", level) or ""),
-    rested > 0 and string.format(", |cff9fd0ff%d rested XP|r (doubles kill XP)", rested) or ", not rested",
+    rested > 0 and string.format(", %d rested XP (doubles kill XP)", rested) or ", not rested",
     kills >= 10 and string.format(". Your kills give %.0f%% of the formula.", ratio * 100)
-      or string.format(". |cffaaaaaaXP per kill: the Classic formula until %d kills are measured (%d so far).|r", 10, kills)))
+      or string.format(". XP per kill: the Classic formula until %d kills are measured (%d so far).", 10, kills))
+  setSpeed(page, string.format("%s%s", toLevel and string.format("%d XP to level %d", toLevel, level + 1)
+      or (ahead and string.format("Worked out for level %d", level) or ""),
+    rested > 0 and (" - " .. ns.Tone("info", string.format("%d rested XP", rested))) or " - not rested"),
+    { "Your XP", full })
   local out = {}
+  local xpBy = ns.db.settings.farmXpSort or "xp"
   for i = 1, math.min(MAX_ROWS, #rows) do
     local r = rows[i]
     local m = r.m
@@ -414,20 +444,23 @@ local function xpRefresh(page)
     local col = ns.ConColor(m.max or m.min, level)
     local hours = toLevel and r.xpRested > 0 and toLevel / r.xpRested or nil
     out[#out + 1] = {
+      icon = "xp",
       left = string.format("|cff%02x%02x%02x[%s]|r %s", col[1] * 255, col[2] * 255, col[3] * 255, ns.MobLevelText(m), m.name),
-      right = string.format("|cff9fd0ff%d XP/h|r", r.xpRested),
-      badge = active and "|cff40ff40on it|r" or (hours and string.format("level in %s", ns.Hours(hours)) or nil),
+      right = ns.Tone("info", xpBy == "kill" and string.format("%d XP a kill", r.xp) or xpBy == "kills" and string.format("%.0f kills/h", r.kills)
+        or xpBy == "gold" and (ns.Money(r.gold) .. "/h") or string.format("%d XP/h", r.xpRested)),
+      badge = active and ns.Badge("active") or (hours and string.format("level in %s", ns.Hours(hours)) or nil),
       sub = string.format("%s%s  -  %.0f kills/h  -  %d XP a kill%s  -  %s/h in loot", m.zone or "?", ns.ZoneFlagText(m.map), r.kills, r.xp,
         toLevel and r.xp > 0 and string.format(" (%d kills to level)", math.ceil(toLevel / (r.xp * (rested > 0 and 2 or 1)))) or "",
         ns.Money(r.gold)),
-      tip = {
+      tip = ns.TipFooter({
         string.format("%s  (level %s)", m.name, ns.MobLevelText(m)),
         string.format("|cff9fd0ff%d XP a kill x %.0f kills an hour = %d XP an hour|r%s", r.xp, r.kills, r.xpH,
           rested > 0 and string.format(" (%d while your rested XP lasts)", r.xpRested) or ""),
         string.format("A kill takes about %.0f s (%.0f s fighting)%s.", r.perKill, r.fight, r.limit == "respawns" and ", limited by respawns" or ""),
         string.format("Loot on the way: %s an hour.", ns.Money(r.gold)),
-        string.format("|cffaaaaaa%s: %d spawn points. Click: farm it as a quest (spots on your map, a line to follow).|r", m.zone or "?", m.spawns or 0),
-      },
+        string.format("%s: %d spawn points.", m.zone or "?", m.spawns or 0),
+      }, { click = not active and "farm it as a quest (spots on your map, a line to follow)" or nil, shift = "post it to party chat" }),
+      share = q,
       onClick = function()
         if IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(q) elseif not active and q.map then ns.Accept(q) end
       end,
@@ -491,7 +524,7 @@ local function questTip(e, level)
   local gName, gx, gy, gZone, gMap = q[10], q[12], q[13], q[14], q[11]
   local tip = { string.format("%s  (level %d, from level %d)", name, qlevel or 0, need or 1),
     string.format("|cff9fd0ff%d XP at level %d|r%s", e.xp, level, e.xp < full and string.format(" (%d at its own level: you're over 5 levels above it)", full) or "") }
-  if (m.g or 0) > 0 then
+  if (m.g or 0) > 0 and ns.FeatureOn("tipReward") then
     tip[#tip + 1] = string.format("|cff40ff40Gold: about %s|r (%s money + %s in reward items, estimated)", ns.Money(e.gold), ns.Money(money or 0), ns.Money(m.g))
     for _, it in ipairs(m.r or {}) do
       tip[#tip + 1] = string.format("  %s: %s%s", ns.ItemName(it[1]), ns.Money(it[2] or 0), it[3] == 1 and "  |cffaaaaaa(a choice)|r" or "")
@@ -521,7 +554,8 @@ local function questTip(e, level)
   elseif en then
     tip[#tip + 1] = "Hand it in to the same NPC."
   end
-  tip[#tip + 1] = "|cffaaaaaaFrom forever-db's quest data. Click: pin where to go next (who gives it, each place to do it, then the hand-in).|r"
+  tip[#tip + 1] = "From forever-db's quest data."
+  ns.TipFooter(tip, { click = "pin where to go next (who gives it, each place to do it, then the hand-in)" })
   return tip
 end
 
@@ -537,47 +571,51 @@ local function questClick(e)
     local st = stops[k]
     ns.db.questStop[q[1]] = k
     ns.PinPlace(st[1], st[2], st[3], st[4])
-    ns.Print(string.format("Pinned for \"%s\": %s in %s (%.0f, %.0f).", name, st[4], st[5] or "?", (st[2] or 0) / 10, (st[3] or 0) / 10))
+    ns.Say("chatPins", string.format("Pinned for \"%s\": %s in %s (%.0f, %.0f).", name, st[4], st[5] or "?", (st[2] or 0) / 10, (st[3] or 0) / 10))
     if k == 1 then
-      if m.o then ns.Print("To do: " .. ns.QuestText(m.o)) end
+      if m.o then ns.Say("chatPins", "To do: " .. ns.QuestText(m.o)) end
       local h = type(q[23]) == "table" and q[23] or nil
-      if h then ns.Print(string.format("Hand it in to %s in %s.", h[1] or "?", h[5] or "?")) end
+      if h then ns.Say("chatPins", string.format("Hand it in to %s in %s.", h[1] or "?", h[5] or "?")) end
     end
     return
   end
   if en and en[3] and (ns.OnQuest(q[1]) or not gMap) then
     ns.PinPlace(en[3], en[4], en[5], en[2])
-    ns.Print(string.format("Pinned %s in %s: hand in \"%s\" there.", en[2] or "?", en[6] or "?", name))
+    ns.Say("chatPins", string.format("Pinned %s in %s: hand in \"%s\" there.", en[2] or "?", en[6] or "?", name))
     return
   end
   if not gMap then return end
   ns.PinPlace(gMap, gx, gy, gName)
-  ns.Print(string.format("Pinned %s in %s for \"%s\".", gName, gZone or "?", name))
-  if m.o then ns.Print("To do: " .. ns.QuestText(m.o)) end
+  ns.Say("chatPins", string.format("Pinned %s in %s for \"%s\".", gName, gZone or "?", name))
+  if m.o then ns.Say("chatPins", "To do: " .. ns.QuestText(m.o)) end
   if en and en[1] ~= gNpc then
-    ns.Print(string.format("You hand it in to %s in %s: click the quest again once you have it to pin them.", en[2] or "?", en[6] or "?"))
+    ns.Say("chatPins", string.format("You hand it in to %s in %s: click the quest again once you have it to pin them.", en[2] or "?", en[6] or "?"))
   end
 end
 
 local function questsRefresh(page)
-  for _, w in ipairs({ page.sort, page.xpSort, page.band }) do w:Hide() w.caption:Hide() end
+  for _, w in ipairs({ page.sort, page.xpSort, page.band }) do w:Hide() end
   page.qSort:Show()
-  page.qSort.caption:Show()
   page.qSort:Update()
   local level, ahead = farmLevel()
-  page.zones:SetText(ns.ZonesForLevelText(level, 6) or "")
-  page.zones:Show()
+  local zones = ns.ZonesForLevelText(level, 6)
+  page.zones:SetText(zones or "")
+  page.zones:SetShown(zones ~= nil)
+  page:Layout(ns.PageWidth(page))
   local qs = (ns.Data() or {}).quests
   if not qs then
     page.head:SetText("No quests from the app yet.")
-    page.speed:SetText("In the app: Setup -> In-game addon -> Update, then type /reload here.")
+    setSpeed(page, "In the app: Setup -> In-game addon -> Update, then type /reload here.")
     page.list:Set({}, "Once the app has sent its data, the quests worth the most XP at your level appear here.")
     return
   end
   local by = ns.db.settings.farmQuestSort or "xp"
   local list = ns.QuestRows(level, by)
   page.head:SetText(string.format("Quests for %s at level %d%s", by == "gold" and "gold" or "XP", level, ahead and " |cffaaaaaa(planning ahead)|r" or ""))
-  page.speed:SetText("|cffaaaaaaFor your faction, race and class; the ones you've done or can't take yet are hidden. Click: pin where to go next (who gives it, each place to do it, then the hand-in).|r")
+  setSpeed(page, ns.Tone("neutral", "For your faction, race and class (hover for more)"),
+    { "XP quests", "For your faction, race and class; the ones you've done or can't take yet are hidden.",
+      "XP at your level: full until you're more than 5 levels above the quest, then less.",
+      "Click a quest: pin where to go next (who gives it, each place to do it, then the hand-in).", "From forever-db's quest data." })
   local rows = {}
   ns.db.questStop = ns.db.questStop or {}
   for i = 1, math.min(MAX_ROWS, #list) do
@@ -590,9 +628,10 @@ local function questsRefresh(page)
     local col = ns.ConColor(qlevel, level)
     local items = (e.more.g or 0) > 0
     rows[#rows + 1] = {
+      icon = "quest",
       left = string.format("|cff%02x%02x%02x[%d]|r %s", col[1] * 255, col[2] * 255, col[3] * 255, qlevel or 0, name),
-      right = by == "gold" and string.format("|cff40ff40%s|r", ns.Money(e.gold)) or string.format("|cff9fd0ff%d XP|r", e.xp),
-      badge = e.later and string.format("|cffff9933at level %d|r", need) or (minutes and string.format("%s%s", est and "~" or "", ns.Minutes(minutes)) or nil),
+      right = by == "gold" and ns.Tone("pos", ns.Money(e.gold)) or ns.Tone("info", string.format("%d XP", e.xp)),
+      badge = e.later and ns.Badge("later", string.format("at level %d", need)) or (minutes and string.format("%s%s", est and "~" or "", ns.Minutes(minutes)) or nil),
       sub = string.format("%s%s%s%s", gName and string.format("%s - %s%s", gName, gZone or "?", ns.ZoneFlagText(gMap)) or "object or item",
         by == "gold" and string.format("  -  %d XP", e.xp)
           or ((e.gold or 0) > 0 and ("  -  " .. ns.Money(e.gold) .. (items and " (with items)" or "")) or ""),
@@ -613,30 +652,35 @@ local function refresh(page)
   page.sort:Update()
   page.goal:Update()
   if not page.atLevel:HasFocus() then page.atLevel:SetText(ns.db.settings.farmLevel or "") end
-  if (ns.db.settings.farmGoal or "gold") == "quests" then return questsRefresh(page) end
+  local goal = ns.db.settings.farmGoal or "gold"
+  page.hint:SetHint(HINTS[goal] or HINTS.gold, HINTS_MORE[goal] or HINTS_MORE.gold)
+  if goal == "quests" then return questsRefresh(page) end
   page.qSort:Hide()
-  page.qSort.caption:Hide()
   page.zones:Hide()
   page.band:Show()
-  page.band.caption:Show()
-  if (ns.db.settings.farmGoal or "gold") == "xp" then return xpRefresh(page) end
+  if goal == "xp" then return xpRefresh(page) end
   page.xpSort:Hide()
-  page.xpSort.caption:Hide()
   page.sort:Show()
-  page.sort.caption:Show()
+  page:Layout(ns.PageWidth(page))
   local f = farm()
   if not ns.HasData() or not f.rows then
     page.head:SetText("No farming data from the app yet.")
-    page.speed:SetText("In the app: Setup -> In-game addon -> Update, then type /reload here.")
+    setSpeed(page, "In the app: Setup -> In-game addon -> Update, then type /reload here.")
     page.list:Set({}, "Once the app has sent its data, the best creatures to farm at your level appear here.")
     return
   end
   local level, ahead = farmLevel()
   local c = ns.Combat()
   page.head:SetText(string.format("Best creatures to farm at level %d%s", level, ahead and " |cffaaaaaa(planning ahead)|r" or ""))
-  page.speed:SetText(c and string.format("|cff40ff40Kill speed measured from your last fights|r (%d kills): fights take %.0f%% of the usual time, %.0f s between kills.",
-      c.kills or 0, (c.ratio or 1) * 100, c.downtime or 0)
-    or string.format("|cffaaaaaaKill speed is an estimate until you've fought a bit (%d of %d kills measured).|r", (ns.db.combat or {}).kills or 0, MIN_KILLS_MEASURED))
+  if c then
+    setSpeed(page, ns.Tone("pos", string.format("Kill speed: measured (%d kills)", c.kills or 0)),
+      { "Kill speed", string.format("Measured from your last fights (%d kills): fights take %.0f%% of the usual time, %.0f s between kills.",
+        c.kills or 0, (c.ratio or 1) * 100, c.downtime or 0) })
+  else
+    local n = (ns.db.combat or {}).kills or 0
+    setSpeed(page, ns.Tone("neutral", string.format("Kill speed: estimate (%d of %d kills measured)", n, MIN_KILLS_MEASURED)),
+      { "Kill speed", string.format("An estimate for your level until you've fought a bit (%d of %d kills measured).", n, MIN_KILLS_MEASURED) })
+  end
   local list = ns.FarmRows(level, ns.db.settings.farmBand or "level")
   local by = ns.db.settings.farmSort or "gold"
   table.sort(list, function(a, b)
@@ -656,11 +700,15 @@ local function refresh(page)
       tops[#tops + 1] = string.format("%s %.0f%%", ns.ItemName(r.drops[k][1]), r.drops[k][2] * 100)
     end
     rows[#rows + 1] = {
+      icon = "farm",
       left = string.format("|cff%02x%02x%02x[%d]|r %s", col[1] * 255, col[2] * 255, col[3] * 255, r.max or r.min or 0, r.name),
-      right = "|cff40ff40" .. ns.Money(e.gold) .. "/h|r",
-      badge = active and "|cff40ff40on it|r" or ((r.kills or 0) < 15 and "|cffff9933few recorded|r") or ((r.proven or 0) < 0.5 and "|cffff9933unproven prices|r") or nil,
+      right = by == "kill" and ("|cff40ff40" .. ns.Money(r.value or 0) .. " a kill|r") or by == "sure" and string.format("%d kills", r.kills or 0)
+        or ("|cff40ff40" .. ns.Money(e.gold) .. "/h|r"),
+      badge = active and ns.Badge("active") or ((r.kills or 0) < 15 and ns.Badge("warn", "few recorded"))
+        or ((r.proven or 0) < 0.5 and ns.Badge("unproven", "unproven prices")) or nil,
       sub = string.format("%s%s  -  %.0f kills/h  -  %s a kill  -  %s", r.zone or "?", ns.ZoneFlagText(r.map), e.kills, ns.Money(r.value or 0), table.concat(tops, ", ")),
-      tip = farmTip(e, level),
+      tip = farmTip(e, level), share = q,
+      more = r.mail and { { "Pin the nearest mailbox", function() ns.PinMailbox(r.mail) end } } or nil,
       onClick = function()
         if IsControlKeyDown and IsControlKeyDown() and r.mail then ns.PinMailbox(r.mail)
         elseif IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(q) elseif not active then ns.Accept(q) end
@@ -685,7 +733,7 @@ ns.On("QUEST_ACCEPTED", function(a, b)
       break
     end
   end
-  ns.Print(string.format("You hand that quest in to %s in %s (%.0f, %.0f)%s. Farming -> Quests: click it to pin them.",
+  ns.Say("chatQuests", string.format("You hand that quest in to %s in %s (%.0f, %.0f)%s. Farming -> Quests: click it to pin them.",
     en[2] or "?", en[6] or "?", (en[4] or 0) / 10, (en[5] or 0) / 10, ns.ZoneFlagText(en[3])))
 end)
 ns.On("PLAYER_LEVEL_UP", function() ns.RefreshOpen() end)

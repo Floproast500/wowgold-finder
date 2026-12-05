@@ -6,14 +6,14 @@ if not CreateFrame then return end
 
 local VIEWS = {
   { value = "flips", label = "Flips", tip = "Buy below the usual price and relist on the same auction house." },
-  { value = "vendor", label = "Vendor", tip = "Buy on the auction house for less than a merchant pays, then sell to the merchant." },
   { value = "cross", label = "Cross-AH", tip = "Buy on one auction house (yours or Blackwater) and sell on the other." },
-  { value = "disenchant", label = "Disench.", tip = "Buy gear, disenchant it, sell the materials (needs Enchanting)." },
+  { value = "vendor", label = "Vendor", tip = "Buy on the auction house for less than a merchant pays, then sell to the merchant." },
   { value = "vendorbuy", label = "From vendor", tip = "Buy everyday goods from an NPC vendor and post them where buyers pay more (proven sales only)." },
+  { value = "disenchant", label = "Disenchant", tip = "Buy gear, disenchant it, sell the materials (needs Enchanting)." },
   { value = "crates", label = "Crates", tip = "The cheapest Merchant's Favor: what each Waylaid Crate costs to fill, per Favor point." },
   { value = "writs", label = "Writs", tip = "Craftsman's Writs on your auction house: what they cost and what they pay." },
 }
-local HOUSE_NAME = { home = "your faction AH", blackwater = "Blackwater" }
+local HOUSE_NAME = setmetatable({}, { __index = function(_, k) return ns.HouseName(k) end })
 
 local function deals(view)
   local d = ns.Data() or {}
@@ -45,7 +45,7 @@ local function dealLines(t, view)
       .. (t.paid and ("; buyers paid " .. ns.Money(t.paid) .. " on average") or "")
   end
   if t.share and t.share >= 0.3 then
-    out[#out + 1] = string.format("|cffff9933Buys %d%% of everything listed: you'd become the market.|r", math.floor(t.share * 100 + 0.5))
+    out[#out + 1] = ns.Tone("caution", string.format("Buys %d%% of everything listed: you'd become the market.", math.floor(t.share * 100 + 0.5)))
   end
   local p = ns.StillListed(t)
   if p then
@@ -64,44 +64,50 @@ local function dealLines(t, view)
 end
 
 local function build(page)
-  page.view = ns.Choice(page, "Show:", VIEWS, function() return ns.db.settings.dealView or "flips" end,
-    function(v) ns.db.settings.dealView = v ns.RefreshOpen() end, 76)
-  page.view:SetPoint("TOPLEFT", 2, -2)
-  page.search = ns.SearchBox(page, "Find:", 110, function(text) ns.db.settings.dealQuery = text ns.RefreshOpen() end)
-  page.search:ClearAllPoints()  -- it starts right of its label: the label moves to its left instead
-  page.search:SetPoint("TOPRIGHT", -4, -78)
-  page.search.label:ClearAllPoints()
-  page.search.label:SetPoint("RIGHT", page.search, "LEFT", -8, 0)
-  page.where = ns.Choice(page, "Where:", {
-    { value = "all", label = "Both AHs", tip = "Deals on your faction's auction house and on Blackwater." },
-    { value = "home", label = "My faction", tip = "Only your faction's auction house." },
+  -- row 1: which kind of deal (no caption); row 2: auction house, unproven, sort; Find on the right
+  page.view = ns.Choice(page, nil, VIEWS, function() return ns.db.settings.dealView or "flips" end,
+    function(v) ns.db.settings.dealView = v ns.RefreshOpen() end)
+  page.where = ns.Choice(page, "Auction house:", {
+    { value = "all", label = "Both", tip = "Deals on your faction's auction house and on Blackwater." },
+    { value = "home", label = ns.FactionAH(), tip = "Only your faction's auction house." },
     { value = "blackwater", label = "Blackwater", tip = "Only the Blackwater auction house (Booty Bay neighbourhood, everyone trades there)." },
   }, function() return ns.db.settings.dealWhere or "all" end,
-     function(v) ns.db.settings.dealWhere = v ns.RefreshOpen() end, 80)
-  page.where:SetPoint("TOPLEFT", 2, -28)
-  page.show = ns.Choice(page, "Prices:", {
-    { value = false, label = "Proven only", tip = "Only deals backed by real sales on that auction house." },
-    { value = true, label = "+ unproven", tip = "Also deals priced from what sellers ask. Riskier: nobody may buy at that price." },
-  }, function() return ns.db.settings.unproven and true or false end,
-     function(v) ns.db.settings.unproven = v ns.RefreshOpen() end, 88)
-  page.show:SetPoint("TOPLEFT", page.where, "TOPRIGHT", 18, 0)
-  page.sort = ns.Choice(page, "Sort by:", {
-    { value = "profit", label = "Profit", tip = "Biggest expected profit first." },
-    { value = "hour", label = "Per hour", tip = "Most profit for the time it takes first." },
-    { value = "cost", label = "Cheapest", tip = "Least gold needed first." },
-    { value = "soon", label = "Sells soonest", tip = "Gold back in your bags soonest first." },
-    { value = "roi", label = "Return", tip = "Most profit for each gold you spend first." },
-    { value = "rpd", label = "Return/day", tip = "Return on your gold per day it's tied up: quick, steady trades first." },
+     function(v) ns.db.settings.dealWhere = v ns.RefreshOpen() end)
+  page.show = ns.ToggleButton(page, "Include unproven", function() return ns.db.settings.unproven end,
+    function(v) ns.db.settings.unproven = v and true or false ns.RefreshOpen() end,
+    "Also deals priced from what sellers ask. Riskier: nobody may buy at that price.")
+  page.sort = ns.Cycle(page, "Sort:", {
+    { value = "profit", label = "Profit" },
+    { value = "hour", label = "Per hour" },
+    { value = "cost", label = "Cheapest" },
+    { value = "soon", label = "Sells soonest" },
+    { value = "roi", label = "Return" },
+    { value = "rpd", label = "Return per day" },
   }, function() return ns.db.settings.dealSort or "profit" end,
-     function(v) ns.db.settings.dealSort = v ns.RefreshOpen() end, 76)
-  page.sort:SetPoint("TOPLEFT", 2, -54)
-  page.detail = ns.OneLine(ns.Text(page, "GameFontHighlightSmall"))
-  page.detail:SetPoint("TOPLEFT", 2, -82)
-  page.detail:SetPoint("TOPRIGHT", -176, -82)
+     function(v) ns.db.settings.dealSort = v ns.RefreshOpen() end)
+  page.sort.tipTitle = "Sort the deals"
+  page.search = ns.SearchBox(page, "Find:", 110, function(text) ns.db.settings.dealQuery = text ns.RefreshOpen() end)
+  page.toolbar = ns.Toolbar(page, 0)
+  page.toolbar:Add(page.view)
+  page.toolbar:Add(page.where, { newLine = true })
+  page.toolbar:Add(page.show)
+  page.toolbar:Add(page.sort)
+  page.toolbar:Add(page.search, { right = true })
+  page.detail = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
+  page.detailHover = ns.HoverTip(page.detail, function()
+    local t = page.detail:GetText()
+    if not t or t == "" then return nil end
+    local out = { "About this list", t }
+    for _, l in ipairs(page.detailMore or {}) do out[#out + 1] = l end
+    return out
+  end)
   page.list = ns.List(page, 38)
-  page.list:SetPoint("TOPLEFT", 0, -98)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
-  page.hint = ns.Hint(page, "Click a deal to start it as a quest. Shift-click: post it to party chat. At an auction house, Refresh checks them live.")
+  page.hint = ns.Hint(page, "Click a deal for details. Shift-click: post to party.",
+    { "Start a deal as a quest from its details.", "At an auction house, Scan checks the deals live." })
+  function page:Layout(w)
+    ns.Stack(self, self.toolbar:Layout(w), { self.detail }, self.list)
+  end
 end
 
 local function dealSub(t, view)
@@ -114,7 +120,7 @@ local function dealSub(t, view)
   else
     sub[#sub + 1] = string.format("buy %d at %s or less, sell at %s", t.units or 0, ns.Money(buy or 0), ns.Money(t.sell or 0))
   end
-  if t.house then sub[#sub + 1] = view == "cross" and (HOUSE_NAME[t.house] .. " -> " .. (t.house == "home" and "Blackwater" or "your faction AH"))
+  if t.house then sub[#sub + 1] = view == "cross" and (HOUSE_NAME[t.house] .. " -> " .. (t.house == "home" and "Blackwater" or ns.FactionAH()))
     or HOUSE_NAME[t.house] end
   if t.spd then sub[#sub + 1] = string.format("%g sold/day", t.spd) end
   if t.roi then sub[#sub + 1] = string.format("%d%% return", math.floor(t.roi * 100 + 0.5)) end
@@ -156,9 +162,9 @@ local function taskRows(page, view)
   local parts = {}
   parts[#parts + 1] = #list > 0 and string.format("%d deal%s, the top 5 make about |cff40ff40+%s|r", #list, #list == 1 and "" or "s", ns.Money(total))
     or "No deals here right now"
-  if live > 0 then parts[#parts + 1] = string.format("|cff40ff40%d checked live|r", live) end
-  if gone > 0 then parts[#parts + 1] = string.format("|cffff6060%d gone (checked live)|r", gone) end
-  if view == "disenchant" and not (ns.Data().deals or {}).enchanter then parts[#parts + 1] = "|cffff9933needs Enchanting|r" end
+  if live > 0 then parts[#parts + 1] = ns.Tone("pos", string.format("%d checked live", live)) end
+  if gone > 0 then parts[#parts + 1] = ns.Tone("neg", string.format("%d gone (checked live)", gone)) end
+  if view == "disenchant" and not (ns.Data().deals or {}).enchanter then parts[#parts + 1] = ns.Badge("warn", "needs Enchanting") end
   page.detail:SetText(table.concat(parts, ".  ") .. ".")
   local rows = {}
   for i = 1, math.min(60, #list) do
@@ -167,28 +173,31 @@ local function taskRows(page, view)
     local tip = ns.TaskTip and ns.TaskTip(t, {}, active) or { t.title or "?" }
     local extra = dealLines(t, view)
     if #extra > 0 then
+      local actions, footerAt = tip.actions, tip.footerAt
       tip = { unpack(tip) }
       table.insert(tip, 2, " ")
       for k = #extra, 1, -1 do table.insert(tip, 2, extra[k]) end
+      tip.actions, tip.footerAt = actions, footerAt and (footerAt + #extra + 1)
     end
     local still = not t.live and ns.StillListed(t)
     rows[#rows + 1] = {
+      icon = view == "disenchant" and "disenchant" or view == "vendor" and "vendor" or "post",
       left = t.name or (t.item and ns.ItemName(t.item)) or t.title or "?",
-      right = "|cff40ff40+" .. ns.Money(ns.Expected(t)) .. "|r",
-      badge = active and "|cff40ff40on it|r" or (not t.verified and "|cffff9933unproven|r")
-        or (still and still < 0.5 and "|cffff9933likely gone|r")
-        or (t.share and t.share >= 0.3 and "|cffff9933big share|r")
-        or (t.partial and "|cffffd700fewer left|r") or (t.live and "|cff40ff40live|r") or nil,
+      right = ns.TaskNumber(t, ns.db.settings.dealSort or "profit"),
+      badge = active and ns.Badge("active") or (not t.verified and ns.Badge("unproven"))
+        or (still and still < 0.5 and ns.Badge("likely-gone"))
+        or (t.share and t.share >= 0.3 and ns.Badge("warn", "big share"))
+        or (t.partial and ns.Badge("kind", "fewer left")) or (t.live and ns.Badge("live")) or nil,
       sub = dealSub(t, view),
       color = active and { 0.6, 0.9, 0.6 } or nil,
-      tip = tip, chartItem = t.item,
+      tip = tip, chartItem = t.item, share = t,
       onClick = function()
         if IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
       end,
     }
   end
-  local empty = ns.db.settings.unproven and "Nothing here right now. Check back after the next auction snapshot."
-    or "No proven deals here right now. Try \"+ unproven\", or check back after the next auction snapshot."
+  local empty = ns.db.settings.unproven and { title = "Nothing here right now.", body = "Check back after the next auction snapshot." }
+    or { title = "No proven deals here right now.", body = "Try \"Include unproven\", or check back after the next auction snapshot." }
   return rows, empty
 end
 
@@ -231,8 +240,9 @@ local function crateRows(page)
           (o[3] or 0) > 0 and (ns.Money(o[3] * (o[2] or 0)) .. "  |cffaaaaaa(" .. (o[4] or "") .. ")|r") or "|cffaaaaaanot listed|r")
       end
     end
-    tip[#tip + 1] = "|cffaaaaaaClick (at an auction house): search for the crate.|r"
+    ns.TipFooter(tip, { click = "search for the crate (at an auction house)" })
     rows[#rows + 1] = {
+      icon = "buy",
       left = c.name or "?",
       right = perFavor(c.per) .. "/Favor",
       badge = c.tier,
@@ -245,7 +255,7 @@ local function crateRows(page)
   if #(d.favor_buys or {}) > 0 then
     local tip = { "What Merchant's Favor buys" }
     for _, f in ipairs(d.favor_buys) do tip[#tip + 1] = string.format("%s: %s Favor", f.what, f.favor) end
-    rows[#rows + 1] = { left = "|cffffd700What Favor buys|r", sub = "hover for the list", tip = tip }
+    rows[#rows + 1] = { header = "What Merchant's Favor buys (hover)", tip = tip }
   end
   return rows, "No Waylaid Crate prices yet."
 end
@@ -264,9 +274,10 @@ local function writRows(page)
     if w.item_cost then tip[#tip + 1] = string.format("The item it asks for: %s (%s).", ns.Money(w.item_cost), w.src or "?") end
     tip[#tip + 1] = string.format("Total to complete: %s.", ns.Money(total))
     if pouch then tip[#tip + 1] = string.format("Pays: a pouch worth about %s%s.", ns.Money(pouch), rep and string.format(" and %d reputation", rep) or "") end
-    tip[#tip + 1] = "|cffaaaaaaClick (at an auction house): search for it.|r"
+    ns.TipFooter(tip, { click = "search for it (at an auction house)" })
     local net = pouch and (pouch - total) or nil
     rows[#rows + 1] = {
+      icon = "buy",
       left = w.name or "?",
       right = net and ((net >= 0 and "|cff40ff40+" or "|cffff6060") .. ns.Money(math.abs(net)) .. "|r") or ns.Money(total),
       badge = w.tier,
@@ -284,7 +295,8 @@ local function vendorBuyRows(page)
   local d = ns.Data().deals or {}
   local where = ns.db.settings.dealWhere or "all"
   local q = (ns.db.settings.dealQuery or ""):lower()
-  page.detail:SetText("Everyday goods (3+ vendors stock them without a limit; no herbs, recipes or goods sold a few at a time) that buyers pay more for. About two days of demand each.")
+  page.detail:SetText("Everyday vendor goods that buyers pay more for.")
+  page.detailMore = { "Sold by 3+ vendors without a limit; no herbs, recipes or goods sold a few at a time.", "About two days of demand each." }
   local rows = {}
   for _, r in ipairs(d.vendor_buy or {}) do
     local name = r.name or ns.ItemName(r.item)
@@ -295,15 +307,16 @@ local function vendorBuyRows(page)
         string.format("About %g sold a day%s.", r.spd or 0, r.days and (", sells in ~" .. ns.Hours(r.days * 24)) or "") }
       tip[#tip + 1] = string.format("Sold by %d vendor%s, for example:", r.n or #(r.at or {}), (r.n or 0) == 1 and "" or "s")
       for _, v in ipairs(r.at or {}) do tip[#tip + 1] = string.format("  %s (%s)", v[1], v[2] ~= "" and v[2] or "?") end
-      tip[#tip + 1] = "|cffaaaaaaClick: a map pin at the first vendor.|r"
+      ns.TipFooter(tip, { click = "pin the first vendor on your map" })
       rows[#rows + 1] = {
-        left = name, right = "|cff40ff40+" .. ns.Money(r.profit or 0) .. "|r", badge = HOUSE_NAME[r.house],
+        icon = "vendor",
+        left = name, right = "|cff40ff40+" .. ns.Money(r.profit or 0) .. "|r", badge = ns.Badge("kind", HOUSE_NAME[r.house]),
         sub = string.format("vendor %s -> sells %s  -  %d units  -  %s%s", ns.Money(r.vendor), ns.Money(r.sell), r.units or 0,
           at and at[1] or "?", at and at[2] ~= "" and (", " .. at[2]) or ""),
         tip = tip, chartItem = r.item,
         onClick = function()
           if at and ns.PinPlace and ns.PinPlace(at[3], at[4], at[5], at[1]) then
-            ns.Print(string.format("Map pin on %s in %s: buy %d %s at %s each.", at[1], at[2], r.units or 0, name, ns.Money(r.vendor)))
+            ns.Say("chatPins", string.format("Map pin on %s in %s: buy %d %s at %s each.", at[1], at[2], r.units or 0, name, ns.Money(r.vendor)))
           end
         end,
       }
@@ -322,6 +335,8 @@ local function refresh(page)
   page.where:SetShown(view == "flips" or view == "vendor" or view == "vendorbuy")
   page.show:SetShown(taskView)
   page.sort:SetShown(taskView)
+  page.detailMore = nil
+  page:Layout(ns.PageWidth(page))
   if (page.search:GetText() or "") ~= (ns.db.settings.dealQuery or "") then page.search:SetText(ns.db.settings.dealQuery or "") end
   if not ns.HasData() or not ns.Data().deals then
     page.detail:SetText("No deals from the app yet: in the app, Setup -> In-game addon -> Update, then type /reload.")

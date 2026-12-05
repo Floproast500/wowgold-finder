@@ -388,7 +388,7 @@ class App:
                   "level": prof.get("level"), "professions": profs, "imported_at": int(time.time()), "source": "api"}
         party = [m for m in p["party"] if (m["name"].lower(), m["surname"].lower()) !=
                  (member["name"].lower(), member["surname"].lower())]
-        return self.save_profile(user, {"party": ([member] + party)[:4]})
+        return self.save_profile(user, {"party": ([member] + party)[:config.PARTY_MAX]})
 
     def remove_party_member(self, user, name, surname=""):
         p = self.profile(user)

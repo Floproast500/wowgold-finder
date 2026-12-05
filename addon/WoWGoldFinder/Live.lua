@@ -80,7 +80,7 @@ local function finishScan()
     end
   end
   ns.liveDone = time()
-  ns.Print(string.format("Scanned the whole auction house: %d auctions, %d items (%ds).", ns.scan.auctions, nitems, took))
+  ns.Say("chatScan", string.format("Scanned the whole auction house: %d auctions, %d items (%ds).", ns.scan.auctions, nitems, took))
   if #missing > 0 then ns.LiveCheck(missing) end
   ns.Fire("WGF_SCANNED")
   ns.Fire("WGF_LIVE")
@@ -98,7 +98,7 @@ function ns.FullScan()
   C_Timer.After(FULL_TIMEOUT, function()
     if scan == this and scan.state == "waiting" then
       scan = nil
-      ns.Print("The auction house didn't send a full scan (Blizzard allows one every 15 minutes). Checked your tasks' items instead.")
+      ns.Say("chatScan", "The auction house didn't send a full scan (Blizzard allows one every 15 minutes). Checked your tasks' items instead.")
       ns.LiveCheck(ns.LiveItems())
       ns.Fire("WGF_LIVE")
     end
@@ -258,7 +258,7 @@ function ns.Refresh()
     if not ns.FullScan() then
       local wait = ns.FullScanWait()
       if wait > 0 and not scan then
-        ns.Print(string.format("Full scan available again in %d min; checking your tasks' items now.", math.ceil(wait / 60)))
+        ns.Say("chatScan", string.format("Full scan available again in %d min; checking your tasks' items now.", math.ceil(wait / 60)))
       end
       if not scan then ns.LiveCheck(ns.LiveItems()) end
     end
@@ -317,7 +317,7 @@ ns.On("WGF_LIVE", function()
   ns.RefreshOpen()
   if ns.UpdateAHPanel then ns.UpdateAHPanel() end
 end)
-ns.On("AUCTION_HOUSE_SHOW", function() C_Timer.After(1, ns.AutoLiveCheck) end)
+ns.On("AUCTION_HOUSE_SHOW", function() if ns.FeatureOn("autoScan") then C_Timer.After(1, ns.AutoLiveCheck) end end)
 ns.On("AUCTION_HOUSE_CLOSED", function()
   queue, busy = {}, false
   if scan and scan.state == "waiting" then scan = nil end
