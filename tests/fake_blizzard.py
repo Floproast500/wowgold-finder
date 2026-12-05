@@ -50,6 +50,8 @@ ITEMS = {
     2075: ("Priest's Mace", "UNCOMMON", 600, 0, False),
 }
 MISSING_IN_FOREVER = {720}  # 404 in static-forever, found in static-classic1x
+# quests the API knows rewards for (forever-db lacks them): /data/wow/quest/<id>
+QUESTS = {7001: {"experience": 1250, "money": {"value": 900}, "items": {"items": [{"item": {"id": 2589}}]}}}
 
 # base price (copper), units posted per hour, pattern
 MARKET = {
@@ -461,6 +463,10 @@ class FakeHandler(BaseHTTPRequestHandler):
             if iid not in ITEMS or (iid in MISSING_IN_FOREVER and "forever" in ns):
                 return self._json({"code": 404}, 404)
             return self._json(item_json(iid))
+        m = re.fullmatch(r"/data/wow/quest/(\d+)", p)
+        if m:
+            qid = int(m.group(1))
+            return self._json({"id": qid, "rewards": QUESTS[qid]}) if qid in QUESTS else self._json({"code": 404}, 404)
         c = CHARACTER
         if p == f"/profile/wow/character/{c['slug']}":
             return self._json({"name": c["name"], "surname": c["surname"], "level": c["level"],

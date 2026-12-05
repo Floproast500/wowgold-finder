@@ -155,12 +155,14 @@ def _last_ts(db, region, house, feed):
                      (region, house, feed))
 
 
-def fetch_feed(client, db, region, ruleset, house, feed):
-    """Download one feed if it changed. Returns (ts, parsed rows) or None if unchanged."""
+def fetch_feed(client, db, region, ruleset, house, feed, last=None):
+    """Download one feed if it changed since the newest snapshot in db (or since `last` when
+    there's no db: the shared feed's collector). Returns (ts, parsed rows) or None if unchanged."""
     path = f"/data/wow/ruleset/{ruleset}/auctions/{house}"
     if feed == "commodities":
         path += "/commodities"
-    last = _last_ts(db, region, house, feed)
+    if db is not None:
+        last = _last_ts(db, region, house, feed)
     try:
         resp = client.get(path, "dynamic", if_modified_since=last)
     except ApiError as e:
@@ -359,13 +361,23 @@ def _anchor(db, region, house):
     return anchor
 
 
+def listings_key(region, house, feed):
+    """kv key: the snapshot time the stored listings belong to (written with them). Hours can
+    arrive from two places (your own checks and the shared feed), so the newest snapshot row
+    isn't always the one the listings came from."""
+    return f"listings_ts:{region}:{house}:{feed}"
+
+
 def ingest(db, region, house, feed, ts, parsed, keep=()):
     """Replace the stored listings for this feed, infer sales against the previous
-    snapshot and append price history."""
+    snapshot and append price history. Sales are only inferred when the stored listings are
+    the previous snapshot's: anything else (a gap, listings from another hour) is a fresh start,
+    and last hour's vanished lots go with it."""
     prev_ts = _last_ts(db, region, house, feed)
     sold = {}
     coverage = 0
-    if prev_ts and 0 < ts - prev_ts <= MAX_DIFF_GAP:
+    stored = db.kv_get(listings_key(region, house, feed))  # None: written before 1.12, by this function
+    if prev_ts and 0 < ts - prev_ts <= MAX_DIFF_GAP and stored in (None, prev_ts):
         coverage = ts - prev_ts
         prev = [tuple(r) for r in db.q(
             "SELECT auction_id, item_key, quantity, unit_price, time_left FROM listings "
@@ -380,6 +392,8 @@ def ingest(db, region, house, feed, ts, parsed, keep=()):
         db.kv_set(f"vanished:{region}:{house}:{feed}", lots[:5000])
     else:
         survival, retract = {}, {}
+        # a fresh start: lots booked against some older snapshot must not be matched next hour
+        db.x("DELETE FROM kv WHERE key=?", (f"vanished:{region}:{house}:{feed}",))
     sales = {k: v[0] for k, v in sold.items()}
 
     ladders = build_ladders((k, q, p) for _a, _i, k, q, p, _t in parsed)
@@ -400,6 +414,7 @@ def ingest(db, region, house, feed, ts, parsed, keep=()):
         db.x("DELETE FROM listings WHERE region=? AND house_id=? AND feed=?", (region, house, feed))
         db.many("INSERT INTO listings VALUES (?,?,?,?,?,?,?,?,?)",
                 [(region, house, feed, a, i, k, q, p, t) for a, i, k, q, p, t in parsed])
+        db.kv_set(listings_key(region, house, feed), ts)
         db.x("INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?,?,?,?)",
              (region, house, feed, ts, int(time.time()), len(parsed), coverage))
         db.many("INSERT OR REPLACE INTO price_history VALUES (?,?,?,?,?,?,?,?)", history)
@@ -580,6 +595,9 @@ def prune_untracked(db, tracked):
                 db.x(f"DELETE FROM {table} WHERE region=? AND house_id=?", (region, house))
             db.x("DELETE FROM price_daily WHERE region=? AND house_id=? AND item_key LIKE '%:%'",
                  (region, house))
+            for feed in FEEDS:
+                db.x("DELETE FROM kv WHERE key IN (?, ?)",
+                     (listings_key(region, house, feed), f"vanished:{region}:{house}:{feed}"))
 
 
 def refresh_house(client, db, region, ruleset, house, progress=None, keep=()):

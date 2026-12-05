@@ -4,6 +4,10 @@
 
 The database is opened read-only (safe while the app runs). The snapshot never includes
 data/config.json (your API key) - only the database. See wowgold/snapshot.py.
+
+No longer refreshed: new installs download the past 7 days of shared prices (wowgold/feed.py), and
+packages carry the feed's newest daily file for a first start without internet. snapshot/ stays in
+git as the last fallback (a git checkout's first start without internet).
 """
 import argparse
 import sys

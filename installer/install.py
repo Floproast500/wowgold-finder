@@ -218,6 +218,24 @@ def python_exe(prefix):
     return prefix / "python" / ("python.exe" if WIN else "bin/python3")
 
 
+def fetch_prices(prefix):
+    """A new install: the past 7 days of shared prices now, so the app has them on its first start
+    (it fetches them itself when this can't, e.g. without internet). -> True when it got them."""
+    py = python_exe(prefix)
+    py = py if py.exists() else Path(sys.executable)
+    print("Downloading the past 7 days of prices...", flush=True)
+    try:
+        r = subprocess.run([str(py), "-m", "wowgold.feed"], cwd=str(prefix), capture_output=True, text=True,
+                           timeout=15 * 60, **({"creationflags": 0x08000000} if WIN else {}))
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"Couldn't download them now ({e}): the app gets them when it starts.")
+        return False
+    out = (r.stdout or "").strip().splitlines()
+    if out:
+        print(out[-1])
+    return r.returncode == 0
+
+
 def make_shortcuts(prefix, desktop=True):
     made = []
     if WIN:
@@ -333,6 +351,8 @@ def install(args):
     upgrading = (prefix / "run.py").exists()
     was_running = running_from(prefix)
     copy_app(prefix)
+    if not args.no_prices and not (prefix / "data" / "wowgold.db").exists():
+        fetch_prices(prefix)
     shortcuts = make_shortcuts(prefix, desktop=not args.no_desktop)
     register_uninstaller(prefix)
     lines = [f"{APP} {version()} is installed in {prefix}" + (" (updated; your settings and price history are kept)" if upgrading else "")]
@@ -426,6 +446,7 @@ def main(argv=None):
     ap.add_argument("--no-addon", action="store_true", help="don't install the in-game addon")
     ap.add_argument("--no-desktop", action="store_true", help="no desktop shortcut (Windows)")
     ap.add_argument("--no-start", action="store_true", help="don't offer to start the app")
+    ap.add_argument("--no-prices", action="store_true", help="don't download the past 7 days of prices now")
     ap.add_argument("--yes", action="store_true", help="don't ask anything: use the defaults")
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--purge", action="store_true", help="with --uninstall: also delete your settings and history")

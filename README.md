@@ -57,6 +57,7 @@ The installer:
 - installs the app for your user (Windows: `%LOCALAPPDATA%\Programs\WoW Gold Finder`; Linux: `~/.local/share/wowgold-finder`). No admin rights are needed, and Python comes included.
 - adds shortcuts: the Start menu and the desktop on Windows; the app menu and a `wowgold-finder` command on Linux.
 - **installs the in-game addon**: it looks for WoW: Forever by itself (the Battle.net install location, the usual folders, and Wine/Proton/Lutris/Bottles prefixes on Linux). If it can't find it, or you say no, it asks for the folder: type or paste it, or pick it in a window. Choose the `_forever_` folder inside your World of Warcraft folder; the World of Warcraft folder itself works too. Leave it empty to skip the addon. Options for scripts: `--wow-dir DIR`, `--no-addon`, `--yes`.
+- **downloads the past 7 days of prices** (the shared prices), so the app has them on its first start (`--no-prices` skips it; the app then gets them itself).
 - adds an uninstaller: Windows Settings → Apps → WoW Gold Finder; on Linux `wowgold-finder-uninstall`.
 
 Prefer not to install? The Windows zip also runs straight from its folder (double-click **`WoWGold.bat`**), and so does the Linux `…-linux-x64.tar.gz` (run **`./WoWGold.sh`**). Keep the folder somewhere you can write to (not *Program Files*).
@@ -64,6 +65,8 @@ Prefer not to install? The Windows zip also runs straight from its folder (doubl
 The app opens in your web browser at `http://127.0.0.1:8650`. The browser tab is just the window: the app itself runs on your PC, and nobody else can open it.
 
 ### 2. Get a free Blizzard API key
+
+Playing on a US PvP realm? Then this step is optional: the app gets every hour's prices from the **shared prices** (see below) without a key. A key adds your own checks every hour, other rulesets and regions, and character import.
 
 The app reads auction data through Blizzard's official API, which needs a free key:
 
@@ -102,7 +105,8 @@ The app gets smarter the longer it watches the market (price history, trends, wh
 ## Using it
 
 - **Which days the numbers come from** is in the bar under the tabs: where the prices come from, the first and newest snapshot, and their age. It turns amber when the newest snapshot is over 2 hours old, so old data never looks live. **Date range** (All, 24h, 3 days, 7 days or your own dates) picks which snapshots every view uses.
-- **A fresh install isn't empty**: it comes with a few days of price history (the dates are shown in that bar), so sales rates and charts work from the start, in the app and in the addon. Until you pick your ruleset, the app uses the one that history is from. Your own collection carries on from there. It holds market data only: no API key, profile or character.
+- **A fresh install isn't empty**: it downloads the past 7 days of shared prices while installing (or on its first start), so sales rates and charts work from the start, in the app and in the addon. Until you pick your ruleset, the app uses the one those prices are from. Without internet on the first start it uses the older copy that comes with the app (dated, never shown as live). Market data only: no API key, profile or character.
+- **Shared prices**: the app's own collector saves every hourly snapshot of the US PvP auction houses from Blizzard's API to this repository (the `feed` release), keeping the past 7 days. At :13, :33 and :53 the app fills any hour of those 7 days it missed (PC off, asleep, no key), exactly as if it had checked itself. With a key, your own checks come first and the shared prices only fill gaps. It only downloads. Turn it off in **Setup** → **Shared prices**.
 - **Start with Plan, Deals and Crafting.** Rows marked **sales ✓** are backed by real sales on your auction house. Rows without proof are hidden until you click **Include unproven** (one switch for every tab).
 - **Click any item** for its chart, order book and alerts.
 - **Alerts** (🔔 in the top bar): from an item's chart panel, ask to be told when its cheapest listing drops to a price, its value rises to a price, a buy pattern appears, or supply runs low. Alerts are checked after every new snapshot and can show as desktop notifications.
@@ -249,7 +253,7 @@ WoW: Forever's API isn't officially documented yet. Which auction house ID belon
 
 ## Privacy and uninstalling
 
-- Everything stays on your PC. The app only talks to Blizzard's API, once a week to wago.tools (game-client data like recipe skill levels) and GitHub (forever-db community data: item names, gathering nodes and zones), and once a day to GitHub to see whether a new version of the app is out. Nothing about you or your characters is sent.
+- Everything stays on your PC. The app only talks to Blizzard's API, once a week to wago.tools (game-client data like recipe skill levels) and GitHub (forever-db community data: item names, gathering nodes and zones), three times an hour to GitHub for the shared prices, and once a day to GitHub to see whether a new version of the app is out. These are downloads only: nothing about you or your characters is sent. The sites see your IP address, like any download.
 - The addon only exchanges files with the app on your PC. Phone access goes through your own Tailscale network and needs your password.
 - Your API key is stored in `data/config.json` inside the app folder. Don't share that file.
 - **To uninstall:** Windows Settings → Apps → WoW Gold Finder, or `wowgold-finder-uninstall` on Linux. It turns off background collection, removes the shortcuts and the app, and offers to remove the addon. Your settings and price history stay in the `data` folder until you delete it (add `--purge` to remove them too). Turn off **Phone access** in Setup first if you used it. Running from a folder instead? Turn off background collection and phone access in Setup, click **Remove addon**, quit the app and delete the folder.
@@ -268,6 +272,7 @@ wowgold/                   the app, Python standard library only
   trends.py, alerts.py     indicators/patterns, alerts and the pattern track record
   papertrade.py            the Plan's hourly paper trades, judged a day later on real sales
   staticdata.py            items, professions, recipes, client data from wago.tools
+  feed.py                  the shared prices: hour files, filling gaps, a new install's 7 days
   app.py, server.py        jobs/caching and the local web server
   version.py               the version number (the app, the addon and the update check)
   updater.py               updates from GitHub: check, download, verify, try, swap, roll back
@@ -295,25 +300,31 @@ data/                      created on first run: wowgold.db, config.json, wowgol
 ```
 
 ```sh
-python3 -m unittest discover -s tests   # 327 tests: simulated market + fake API, the addon under
+python3 -m unittest discover -s tests   # 337 tests: simulated market + fake API, the addon under
                                         # Lua 5.1 with a stubbed WoW API (needs lua5.1/luac5.1)
 python3 tools/demo.py                   # the UI with 3 days of simulated data (no API key needed)
 python3 tools/coverage.py               # data audit: is every item, creature, quest, zone, path, node and
                                         # recipe complete, and does it reach the app and the addon
 python3 tools/build_portable.py         # build the Windows installer zip, the Linux .run installer,
                                         # the portable Linux tar.gz and the source zip into dist/
+python3 tools/collect_feed.py --out DIR # the shared prices' collector, into a folder (a dry run; the
+                                        # workflow .github/workflows/feed.yml runs it with --gh)
+python3 tools/feed_check.py check       # the newest shared hour against your own data (read-only)
+python3 tools/feed_check.py replay --db /tmp/scratch.db   # the past 7 days into a scratch database
 ```
+
+The shared prices: `.github/workflows/feed.yml` runs at :09, :29 and :49 with the repository secrets `BLIZZARD_CLIENT_ID` / `BLIZZARD_CLIENT_SECRET` and publishes to the prerelease tagged `feed` (never "latest", so updates ignore it). `FEED_RULESETS` in the workflow lists the shared rulesets (`us:1`; add one as `us:1 us:2`).
 
 Releases: `tools/build_portable.py` also builds `WoWGold-Finder-<version>-update.zip` (the app and the addon only) and `SHA256SUMS.txt`. Attach both, with the other packages, to a release on this repo tagged `v<version>`; installed copies find it within a day.
 
-Environment variables: `WOWGOLD_PORT` (default 8650), `WOWGOLD_DATA_DIR`, `WOWGOLD_REFRESH_MINUTES` (default 10, 0 = off), `BLIZZARD_CLIENT_ID` / `BLIZZARD_CLIENT_SECRET` (instead of the Setup page), `WOWGOLD_WOW_DIR` (the `_forever_` folder, if it isn't found), `WOWGOLD_FOREVERDB_URL` (empty = don't download community data), `WOWGOLD_UPDATE_REPO` / `WOWGOLD_UPDATE_API` (where updates come from).
+Environment variables: `WOWGOLD_PORT` (default 8650), `WOWGOLD_DATA_DIR`, `WOWGOLD_REFRESH_MINUTES` (default 10, 0 = off), `BLIZZARD_CLIENT_ID` / `BLIZZARD_CLIENT_SECRET` (instead of the Setup page), `WOWGOLD_WOW_DIR` (the `_forever_` folder, if it isn't found), `WOWGOLD_FOREVERDB_URL` (empty = don't download community data), `WOWGOLD_UPDATE_REPO` / `WOWGOLD_UPDATE_API` (where updates come from), `WOWGOLD_FEED_API` (the shared prices' release listing; empty = off).
 
 ## Data sources and licences
 
 - **forever-db** ([github.com/Woulve/forever-db](https://github.com/Woulve/forever-db), GPL-3.0): community-recorded WoW: Forever data: item names, gathering nodes and their spawn points, zones (whose land, levels), creatures, their drops and extra spots, quests (rewards, turn-ins, objectives), container contents, mailboxes, and the passes between zones (from Shortest Path Forever). Setup shows which build the app has. The app downloads it once a week; the bundled `snapshot/` and `wowgold/terrain_grids.json.gz` contain tables decoded from it. All node locations come from forever-db. Its source and licence are at the link above.
 - **cMaNGOS classic-db** ([github.com/cmangos/classic-db](https://github.com/cmangos/classic-db), GPL-3.0): which vendor goods come in limited stock (`wowgold/vendor_stock.json`, built from its database with `tools/build_vendor_stock.py`), so vendor flips stick to everyday goods; and each creature's 3D model (`wowgold/creature_displays.json.gz`, its model IDs checked against the WoW: Forever client's own table, built with `tools/build_creature_displays.py`), so the addon can show any creature.
 - **wago.tools**: game-client tables (recipes, skill levels, items' vendor prices, binding and locks, terrain heights, creature models) from the WoW: Forever client.
-- **Blizzard's API**: auction house snapshots, items, professions and recipes, and quest rewards (XP, money and items) for the quests forever-db has none for, under your own API key.
+- **Blizzard's API**: auction house snapshots, items, professions and recipes, and quest rewards (XP, money and items) for the quests forever-db has none for, under your own API key. The shared prices are the same auction snapshots (and that game data), collected with this project's key and kept for 7 days. Auction data: Blizzard Entertainment.
 - **Web UI libraries**: TradingView Lightweight Charts 4.2.3 (Apache 2.0) and qrcode-generator 1.4.4 (MIT).
 
 Not affiliated with Blizzard Entertainment. World of Warcraft is a trademark of Blizzard Entertainment.

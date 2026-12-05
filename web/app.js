@@ -459,7 +459,7 @@ function renderStatus() {
     $('#job-msg').textContent = job.message || job.name;
     $('#job-bar').style.width = job.total ? `${Math.round((100 * job.done) / job.total)}%` : '15%';
   }
-  $('#btn-refresh').disabled = !st.has_credentials;
+  $('#btn-refresh').disabled = !st.has_credentials && !(st.feed && st.feed.on);
   if (st.data_range) renderDataRange(st.data_range);
   else renderBanners();
   renderWarnings(st);
@@ -472,6 +472,7 @@ function renderStatus() {
     $('#key-steps').open = !st.has_credentials;
   }
   renderBackground(st.background);
+  renderFeed(st.mode === 'server' ? null : st.feed);
   renderAddon(st.addon);
   renderUpdate(st.update);
   document.body.classList.toggle('remote', !!st.remote_session);
@@ -490,6 +491,7 @@ function renderStatus() {
       <tr><td>Recipe skill data</td><td colspan="2">${thr ? `client build ${esc(thr.version)} (${num(thr.rows)} rows)` : 'not loaded'}</td></tr>
       <tr><td>Community game data (forever-db)</td><td colspan="2">${fdbText(st.foreverdb)}</td></tr>
       <tr><td>Auto refresh</td><td colspan="2">${st.refresh_minutes ? `checks about a minute after Blizzard publishes each auction house (and at least every ${st.refresh_minutes} min)${st.next_check_at ? `; next check ${fmtTime(st.next_check_at)}` : ''}` : 'off'}</td></tr>
+      ${st.feed && st.feed.available ? `<tr><td>Shared prices</td><td colspan="2">${feedLine(st.feed)}</td></tr>` : ''}
       <tr><td>Blizzard access token</td><td colspan="2">${st.token ? `renewed automatically ${ago(st.token.issued_at)}, valid until ${new Date(st.token.expires_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : 'requested on the next download'}</td></tr>
     </tbody></table></div>`;
 
@@ -659,6 +661,8 @@ function provenOnly(name, rows, searchText) {
 function noData() {
   const st = state.status;
   if (st.houses.home.last_ts) return null; // old or bundled data still shows, under the not-live banner
+  const fb = feedBanner(st);
+  if (fb) return stateBlock(fb.kind, fb.title, fb.body, fb.action);
   if (!st.has_credentials) {
     return stateBlock('setup', 'Add your Blizzard API key', `The app needs it to download auction snapshots (about 2 minutes to set up).${st.remote_session ? ' Add it in Setup on your PC.' : ''}`,
       st.remote_session ? null : { act: 'setup', label: 'Open Setup', icon: 'settings', primary: true });
@@ -1560,6 +1564,43 @@ function renderBackground(bg, note) {
   $('#bg-msg').innerHTML = (note ? note + ' ' : '') + msg;
 }
 
+// the shared prices (Settings): on or off, the newest hour, what went wrong
+function feedLine(f) {
+  if (!f.on) return 'off';
+  const next = f.next_at ? ` · next check ${fmtTime(f.next_at)}` : '';
+  if (f.error) return `can't reach them (${esc(f.error)})${next}`;
+  if (f.covered === false) return 'not shared for your ruleset yet';
+  if (f.newest) return `last hour ${fmtTime(f.newest)}${next}`;
+  if (f.waiting) return `waiting for ${esc(f.waiting)}${next}`;
+  return f.checked_at ? `nothing yet${next}` : 'checking in a moment';
+}
+function renderFeed(f, note) {
+  $('#feed-card').hidden = !(f && f.available);
+  if (!f || !f.available) return;
+  $('#f-feed').checked = !!f.on;
+  $('#feed-meta').innerHTML = f.on ? badge('live', `${icon('live')}on`) : badge('kind', 'off');
+  const line = feedLine(f);
+  let msg = f.on ? line.charAt(0).toUpperCase() + line.slice(1) : '<span class="muted">Only your own checks fill your prices.</span>';
+  if (f.on && f.filled && Date.now() / 1000 - f.filled.at < 86400) msg += `<br><span class="muted">Filled ${num(f.filled.snapshots)} snapshots ${ago(f.filled.at)}.</span>`;
+  $('#feed-msg').innerHTML = (note ? note + ' ' : '') + msg;
+}
+
+async function toggleFeed() {
+  const box = $('#f-feed');
+  box.disabled = true;
+  try {
+    const res = await api('feed', { on: box.checked });
+    state.status.feed = res.feed;
+    renderFeed(res.feed);
+    if (box.checked) poll(true);
+  } catch (err) {
+    box.checked = !box.checked;
+    renderFeed(state.status.feed, `<span class="error">${esc(err.message)}</span>`);
+  } finally {
+    box.disabled = false;
+  }
+}
+
 function renderUpdate(u) {
   $('#update-card').hidden = !u;
   $('#update-pill').hidden = !(u && u.available);
@@ -2178,6 +2219,7 @@ function wire() {
   $('#cred-form').onsubmit = saveCredentials;
   $('#f-region').onchange = saveRegion;
   $('#f-bg').onchange = toggleBackground;
+  $('#f-feed').onchange = toggleFeed;
 
   $('#d-close').onclick = closeDrawer;
   $('#c-close').onclick = closeCreature;
@@ -2332,7 +2374,8 @@ function rangeDetails(dr) {
     .map(([k, h]) => `<li>${houseSwatch(k)}${esc(houseName(k))}: ${num(h.snapshots)} snapshots${h.from ? `, ${fmtWhen(h.from)} → ${fmtWhen(h.to)}` : ''}</li>`).join('');
   return `<p>Prices are pulled from the ${esc(dr.source || 'Blizzard auction house API')}, one snapshot an hour per auction house.</p>`
     + (per ? `<ul>${per}</ul>` : '<p>No snapshots in your date range.</p>')
-    + (dr.newest ? `<p>Newest snapshot: ${fmtWhen(dr.newest)} (${ago(dr.newest)}). Prices count as live for 2 hours.</p>` : '');
+    + (dr.newest ? `<p>Newest snapshot: ${fmtWhen(dr.newest)} (${ago(dr.newest)}). Prices count as live for 2 hours.</p>` : '')
+    + (dr.shared ? `<p>Shared prices: last hour ${fmtTime(dr.shared)}. They fill the hours this PC missed.</p>` : '');
 }
 
 function rangeChip(dr) {
@@ -2342,20 +2385,39 @@ function rangeChip(dr) {
   return `${badge('warn', `Showing ${fmtDay(dr.from)} to ${fmtDay(dr.to)}, not today`, 'Your date range is on: every view uses only those snapshots.')} <button type="button" class="btn ghost small" data-act="all-dates">Show all dates</button>`;
 }
 
+// no key and no prices yet, with the shared prices on: what they are doing
+function feedBanner(st) {
+  const f = st.feed;
+  if (st.has_credentials || !f || !f.on || f.covered === false) return null;
+  const at = f.next_at ? fmtTime(f.next_at) : null;
+  if (st.job && st.job.running) return { kind: 'loading', title: 'Downloading the past 7 days of prices', body: esc(st.job.message || '') };
+  if (f.error) return { kind: 'stale', title: "Can't reach the shared prices", body: `Check your internet connection: the app tries again${at ? ` at ${at}` : ' soon'}.`, action: st.remote_session ? null : { act: 'refresh', label: 'Try again', icon: 'refresh' } };
+  return { kind: 'loading', title: 'Getting the shared prices', body: `The app checks${at && f.checked_at ? ` again at ${at}` : ' in a moment'}.` };
+}
+
 function bannerFor(st, dr) {
   const remote = !!st.remote_session;
   const setup = remote ? null : { act: 'setup', label: 'Open Setup', icon: 'settings', primary: true };
+  const shared = !st.has_credentials && st.feed && st.feed.on && st.feed.covered !== false;
   if (!dr || !dr.newest) {
+    if (st.houses && shared) return feedBanner(st);
     if (st.houses && !st.has_credentials) return { kind: 'setup', title: 'Add your Blizzard API key', body: `The app needs it to download auction snapshots (about 2 minutes to set up).${remote ? ' Add it in Setup on your PC.' : ''}`, action: setup };
     if (st.job && st.job.running) return { kind: 'loading', title: 'Downloading the first auction snapshot', body: `${esc(st.job.message || '')} The first one takes a few minutes.` };
     return null;
   }
   if (dr.live) {
-    if (!st.has_credentials) return { kind: 'setup', title: 'Add your Blizzard API key', body: `These prices come with the app and stop at ${fmtWhen(dr.newest)}: the app needs a key to download newer snapshots (about 2 minutes to set up).${remote ? ' Add it in Setup on your PC.' : ''}`, action: setup };
+    if (!st.has_credentials && !dr.shared) return { kind: 'setup', title: 'Add your Blizzard API key', body: `These prices come with the app and stop at ${fmtWhen(dr.newest)}: the app needs a key to download newer snapshots (about 2 minutes to set up).${remote ? ' Add it in Setup on your PC.' : ''}`, action: setup };
     return state.liveAgain ? { kind: 'live', title: 'Live again', body: `Prices are current: newest snapshot ${ago(dr.newest)}.`, close: 'live-ok' } : null;
   }
   // the dates are in the data bar above: the banner says why, in a few words
   const span = dr.from ? '' : 'Your date range has no snapshots in it.';
+  if (shared) {
+    const f = st.feed, at = f.next_at ? fmtTime(f.next_at) : null;
+    const title = `Not live: newest snapshot ${fmtWhen(dr.newest)} (${ago(dr.newest)})`;
+    if (st.job && st.job.running) return { kind: 'loading', title, body: `${span} Catching up now: ${esc(st.job.message || 'downloading')}.`.trim() };
+    if (f.error) return { kind: 'stale', title, body: `${span} Can't reach the shared prices; the app tries again${at ? ` at ${at}` : ' soon'}.`.trim() };
+    return { kind: 'stale', title, body: `${span} The shared prices have no newer hour yet; the app checks again${at ? ` at ${at}` : ' soon'}.`.trim() };
+  }
   if (!st.has_credentials) {
     return { kind: 'setup', title: 'Prices from the snapshot that came with the app', body: `${dr.from ? `From ${fmtDay(dr.from)} to ${fmtDay(dr.to)}, not today.` : 'Your date range has no snapshots in it.'} ${remote ? 'Add your API key in Setup on your PC for current prices.' : 'Add your API key for current prices.'}`, action: setup };
   }

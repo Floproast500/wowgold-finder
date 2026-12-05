@@ -11,6 +11,10 @@ Produces in dist/:
   WoWGold-Finder-<ver>-source.zip             no Python inside; needs Python 3.9+ installed
   WoWGold-Finder-<ver>-update.zip             what the in-app updater installs: the app and the addon
                                               (no Python, no bundled price history)
+
+The installer and the app's first start download the past 7 days of shared prices (wowgold/feed.py).
+For a first start without internet, the packages carry the newest daily file of the shared prices
+(snapshot/feed/); when GitHub can't be reached while building, the older snapshot/ ships instead.
   SHA256SUMS.txt                              checksums of all of the above (the updater checks them)
 
 Can be run on Linux or Windows; nothing is compiled. Downloads are cached in dist/.cache.
@@ -77,14 +81,44 @@ def sha256(path):
     return h.hexdigest()
 
 
+FEED_BASES = []  # [(path, "snapshot/feed/<name>")]: set by main() when GitHub could be reached
+
+
+def feed_bases(cache):
+    """The newest daily file of each shared ruleset, for a first start without internet. -> [(path,
+    relative path)], or [] when GitHub can't be reached (the older snapshot/ ships instead)."""
+    from wowgold import feed
+    try:
+        newest = {}
+        for a in feed.list_files(None):
+            kind, region, ruleset, ts = feed.parse(a["name"])
+            if kind == "base" and ts > newest.get((region, ruleset), (0, None))[0]:
+                newest[(region, ruleset)] = (ts, a)
+        out = []
+        for _ts, a in newest.values():
+            dest = cache / "feed" / a["name"]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not dest.exists() or (a.get("sha256") and sha256(dest) != a["sha256"]):
+                print(f"  downloading {a['name']}")
+                feed.download(a, dest.with_suffix(".part"), feed.MAX_BASE_FILE).replace(dest)
+            out.append((dest, f"snapshot/feed/{a['name']}"))
+        return out
+    except feed.FeedError as e:
+        print(f"  the shared prices can't be reached ({e}): shipping snapshot/ instead")
+        return []
+
+
 def app_files():
     """(source path, relative path) for every file that ships."""
     out = [(ROOT / f, f) for f in APP_FILES]
     for d in APP_DIRS:
         for p in sorted((ROOT / d).rglob("*")):
             if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".pyc", ".tmp"):
-                out.append((p, p.relative_to(ROOT).as_posix()))
-    return out
+                rel = p.relative_to(ROOT).as_posix()
+                if FEED_BASES and rel.startswith("snapshot/"):
+                    continue  # the shared prices' daily file replaces the older copy
+                out.append((p, rel))
+    return out + FEED_BASES
 
 
 def build_windows(dist, cache):
@@ -212,6 +246,9 @@ def main():
     dist.mkdir(parents=True, exist_ok=True)
     cache = dist / ".cache"
     print(f"WoW Gold Finder {VERSION}")
+    if "windows" in targets or "linux" in targets or "source" in targets:
+        print("Shared prices (for a first start without internet)")
+        FEED_BASES[:] = feed_bases(cache)
     if "windows" in targets:
         build_windows(dist, cache)
     if "linux" in targets:

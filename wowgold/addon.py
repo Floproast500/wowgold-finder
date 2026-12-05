@@ -946,7 +946,8 @@ def build_data(app, p, user="local"):
     return {
         "range": {"from": pr["from"], "to": pr["to"], "newest": pr["newest"], "preset": pr["filter"].get("preset"),
                   "custom": [pr["filter"].get("from"), pr["filter"].get("to")],
-                  "snaps": {h: v["snapshots"] for h, v in pr["houses"].items()}, "source": pr["source"]},
+                  "snaps": {h: v["snapshots"] for h, v in pr["houses"].items()}, "source": pr["source"],
+                  "shared": pr.get("shared")},
         "track": p.get("track"),
         "charts": charts,
         "version": DATA_VERSION, "generated": int(time.time()), "snapshot": home.ts or 0,
