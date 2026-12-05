@@ -3249,24 +3249,6 @@ step("every switch in Settings turns its feature off and on again", function()
       return said(n, "Alert:")
     end,
     hideMinimap = function() return ns.minimap.shown ~= false end,
-    syncGold = function()
-      local c = ns.Char()
-      c.money = nil
-      ns.SaveState("zone")
-      return c.money ~= nil
-    end,
-    syncBags = function()
-      local c = ns.Char()
-      c.bags = nil
-      ns.SaveState("bags")
-      return c.bags ~= nil
-    end,
-    syncBank = function()
-      local c = ns.Char()
-      c.bank = nil
-      fire("BANKFRAME_OPENED")
-      return c.bank ~= nil
-    end,
     tipBuyers = function() local t = tip(anyId) return t:find("Buyers pay") ~= nil or t:find("Asking price") ~= nil end,
     tipMarket = function() local t = tip(mvId) return t:find("Market value") ~= nil or t:find("Cheapest listed") ~= nil end,
     tipSold = function() return tip(spdId):find("Sells per day") ~= nil end,

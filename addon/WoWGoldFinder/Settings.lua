@@ -221,9 +221,6 @@ local INGAME_SWITCHES = {
     { "hideMinimap", "Minimap button", "The Gold Finder button on your minimap (/wgf opens the window too).",
       function() return not ns.db.settings.hideMinimap end,
       function(v) ns.db.settings.hideMinimap = not v if ns.minimap then ns.minimap:SetShown(v) end end },
-    feature("syncGold", "Send your gold to the app", "The app plans with the gold you have."),
-    feature("syncBags", "Send your bags to the app", "Materials in your bags count in the app's plans."),
-    feature("syncBank", "Send your bank to the app", "Materials in your bank count in the app's plans."),
   } },
 }
 local ADVANCED_SWITCHES = {
