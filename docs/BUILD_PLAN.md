@@ -518,7 +518,14 @@ model ID; Forever's own creatures load through the game and are learned as you m
   - The base was seeded with your own last 4 days of market tables (1 Dec 19:04 to 5 Dec 18:04 UTC), so new installs
     have history from the first day. It holds no personal tables. The collector's daily rebuild carries it forward;
     this was checked locally at its next due time.
-  - GitHub hadn't started the cron yet at 18:51 UTC (new schedules can take a while); manual runs work.
+  - **GitHub's scheduler never fired the cron.** Between 18:29 and 20:55 UTC, 8 slots in a row were missed, while
+    manual runs all worked (hours 18, 19 and 20 are on the feed).
+    - Tried: the workflow is active on main, GitHub shows Actions operational, it was switched off for 65 s and on
+      again, the file was touched and pushed, and it was run once by hand.
+    - Many 2026 GitHub Community threads report the same, often with no fix.
+    - Stopgap: this session triggers a run each hour at about :17.
+    - Durable options for you: an outside cron (e.g. cron-job.org) calling the API with a fine-grained token limited
+      to this repo (Actions: read and write), or a timer on your PC running `gh workflow run feed.yml`.
   Planned as: **1.12 (one release, 6 Dec overnight; you approved all best-practice calls):** E validated on GitHub, F, G, H,
   H5, I, J, K and L, merged and tested; `tools/release.py` bumps, checks, builds and publishes. AGENTS.md rechecked
   against what shipped (Settings name, first-start setup, the feed).
