@@ -1260,12 +1260,12 @@ async function loadFarming(force) {
   if (lvl) params.set('level', lvl);
   if (mode === 'quests' && qsort === 'gold') params.set('sort', 'gold');
   let paged = '';
-  if (mode === 'gold') {
-    // the server pages the gold list in the order picked; a new level or order starts at page 1
-    // (the page is kept across tab switches)
+  if (mode === 'gold' || mode === 'xp') {
+    // the server pages the gold and XP lists in the order picked; a new list, level or order starts
+    // at page 1 (the page is kept across tab switches)
     const s = state.sort.farming;
     if (s) { params.set('sort', s.k); params.set('asc', s.asc ? '1' : '0'); }
-    const sig = `gold:${params}`;
+    const sig = `${mode}:${params}`;
     if (state.pageSig.farming !== sig) { state.pageSig.farming = sig; state.page.farming = 0; }
     params.set('offset', state.page.farming || 0);
     paged = `:${params}`;
@@ -1309,7 +1309,14 @@ async function loadFarming(force) {
       ...(d.to_level ? [{ k: 'to_level', label: 'To level', minor: true, num: true, sortVal: (r) => (r.xp_h ? d.to_level / r.xp_h : null), fmt: (r) => (r.xp_h ? hoursText(d.to_level / r.xp_h) : '—') }] : []),
       { k: 'gold_h', label: 'Gold / hour too', num: true, minor: true, fmt: (r) => money(r.gold_h) },
       ...tripCols(d.rows),
-    ], { defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d), expand: (r) => `<p class="drill-actions">${creatureButton(r.npc_id, r.name)}${trackButton(r.npc_id, r.name)}</p>` });
+    ], {
+      defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d), expand: (r) => `<p class="drill-actions">${creatureButton(r.npc_id, r.name)}${trackButton(r.npc_id, r.name)}</p>`,
+      page: {
+        total: d.total ?? d.rows.length, offset: d.offset || 0, limit: d.limit || d.rows.length || 1, sorts: true,
+        note: d.top && d.total >= d.top ? `The app keeps the ${num(d.top)} creatures giving the most XP around your level; Enemies lists every one.` : '',
+        go: (o) => { state.page.farming = o; loadTab(); },
+      },
+    });
     return;
   }
   $('#farming-meta').innerHTML = `Level ${d.level} · ${d.combat && d.combat.kills ? `<span title="Measured by the addon over your last ${num(d.combat.kills)} fights">kill speed measured</span>` : '<span title="A level model until the addon has measured 10 of your fights">kill speed estimated</span>'} ${ahead}`;

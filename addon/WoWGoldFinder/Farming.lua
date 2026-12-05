@@ -411,9 +411,16 @@ local function build(page)
   end)
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
-  -- (the app sends its best creatures around your level: the hover says how many; Enemies has all)
+  -- (Gold: the app sends its best creatures around your level, Enemies has all; XP: every creature
+  -- from the encyclopedia, the app's loops for its best. The hover says how many the app sends.)
   page.pager = ns.Pager(page, page.list, "farming", MAX_ROWS, nil, { more = function()
-    if (ns.db.settings.farmGoal or "gold") == "quests" then return nil end
+    local goal = ns.db.settings.farmGoal or "gold"
+    if goal == "quests" then return nil end
+    if goal == "xp" then
+      local n = 0
+      for _ in pairs(farm().xp_routes or {}) do n = n + 1 end
+      return string.format("Every creature giving XP around your level. The app sends its routes for the best %d.", n)
+    end
     return string.format("The app sends its best %d creatures around your level; Enemies lists every one.", #(farm().rows or {}))
   end })
   page.hint = ns.Hint(page, HINTS.gold, HINTS_MORE.gold)

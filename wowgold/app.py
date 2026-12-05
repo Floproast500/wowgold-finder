@@ -999,17 +999,19 @@ class App:
         row["hostile"] = bestiary.hostile(c, p["faction"], bestiary.has_loot(data, c["id"]))
         return row
 
-    def run_xp(self, p, level=None):
+    def run_xp(self, p, level=None, top=bestiary.XP_TOP):
+        """The XP list: the `top` creatures giving the most XP an hour around your level."""
         xs = self.xp_state(p)
         level = int(level or xs["level"])
         combat = self.db.kv_get("combat_stats")
-        key = ("xp", p["region"], self.market(p, "home").ts, level, p["faction"], p["node_competition"],
+        key = ("xp", p["region"], self.market(p, "home").ts, level, top, p["faction"], p["node_competition"],
                json.dumps(combat, sort_keys=True), json.dumps(xs, sort_keys=True),
                json.dumps(self.db.kv_get("foreverdb_meta")), self.where_key(p))
 
         def compute():
             data = self.bestiary_data()
-            rows = bestiary.xp_farm(data, self._valuer(p), self.geo(), p, level, combat, xs["ratio"], xs["rested"])
+            rows = bestiary.xp_farm(data, self._valuer(p), self.geo(), p, level, combat, xs["ratio"], xs["rested"],
+                                    top=top)
             for r in rows:
                 self._zone_extras(r, p, self.geo())
             self.add_trips(p, rows)

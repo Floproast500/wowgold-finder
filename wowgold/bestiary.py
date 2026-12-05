@@ -30,6 +30,7 @@ DOUBT_KILLS = 20     # recorded kills enough to rule out a classic rate the item
 DOUBT_ODDS = 0.01    # ...when that rate would have dropped it at least once with 99% odds
 MIN_SPACING, MAX_SPACING = 15.0, 150.0  # yards between spawns you fight
 SORTS = ("ease", "gold_h", "xp_h", "level", "name", "value_kill")
+XP_TOP = 160         # the XP list: the app's best this many creatures around your level (the addon gets their loops)
 
 
 def zero_difference(level):
@@ -320,9 +321,9 @@ def browse(data, valuer, geo, p, level, q="", lo=None, hi=None, rank=None, zone=
     return {"rows": rows[:limit], "total": total, "level": level}
 
 
-def xp_farm(data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, top=30):
-    """The XP view (like the Gathering tab): normal creatures around your level by XP an hour,
-    each with a loop through its densest spawns to follow."""
+def xp_farm(data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, top=XP_TOP):
+    """The XP view (like the Gathering tab): the best `top` normal creatures around your level by
+    XP an hour, each with a loop through its densest spawns to follow."""
     rows = []
     for c in data["creatures"].values():
         lv = c["max"] or c["min"] or 0
