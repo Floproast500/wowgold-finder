@@ -68,6 +68,7 @@ local function build(page)
     function(v) ns.db.settings.dealView = v ns.RefreshOpen() end, 76)
   page.view:SetPoint("TOPLEFT", 2, -2)
   page.search = ns.SearchBox(page, "Find:", 110, function(text) ns.db.settings.dealQuery = text ns.RefreshOpen() end)
+  page.search:ClearAllPoints()  -- it starts right of its label: the label moves to its left instead
   page.search:SetPoint("TOPRIGHT", -4, -78)
   page.search.label:ClearAllPoints()
   page.search.label:SetPoint("RIGHT", page.search, "LEFT", -8, 0)

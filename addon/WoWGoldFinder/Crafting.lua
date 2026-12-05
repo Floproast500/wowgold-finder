@@ -97,6 +97,7 @@ end
 
 local function build(page)
   page.search = ns.SearchBox(page, "Find:", 140, function(text) ns.db.settings.craftQuery = text ns.RefreshOpen() end)
+  page.search:ClearAllPoints()  -- it starts right of its label: the label moves to its left instead
   page.search:SetPoint("TOPRIGHT", -4, 0)
   page.search.label:ClearAllPoints()
   page.search.label:SetPoint("RIGHT", page.search, "LEFT", -10, 0)

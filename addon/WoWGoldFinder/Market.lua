@@ -95,7 +95,8 @@ end
 local function profileLines()
   local pr = market().profile
   if not pr or not pr.hours then return nil end
-  local lo, hi, lov, hiv = ns.HourExtremes and ns.HourExtremes(pr.hours)
+  local lo, hi, lov, hiv
+  if ns.HourExtremes then lo, hi, lov, hiv = ns.HourExtremes(pr.hours) end
   if not lo then return nil end
   local lines = { "When is the auction house cheapest? (your local time)" }
   lines[#lines + 1] = pr.meaningful and string.format("Cheapest around %02d:00 (%+.1f%%), dearest around %02d:00 (%+.1f%%).", lo, lov / 10, hi, hiv / 10)
@@ -640,7 +641,8 @@ local function refresh(page)
   else
     list = chipRows(chip)
     local pr = market().profile
-    local lo, hi = pr and pr.meaningful and ns.HourExtremes and ns.HourExtremes(pr.hours)
+    local lo
+    if pr and pr.meaningful and ns.HourExtremes then lo = ns.HourExtremes(pr.hours) end
     local hol = ns.HolidaySoon()
     page.detail:SetText(string.format("%d item%s at %s. Prices from the app's data%s.%s%s", #list, #list == 1 and "" or "s",
       house() == "blackwater" and "Blackwater" or "your faction's AH",

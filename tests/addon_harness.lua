@@ -56,10 +56,24 @@ function Frame:GetWidth() return self._w or 400 end
 function Frame:GetHeight() return self._h or 300 end
 function Frame:GetPoint() return "CENTER", nil, "CENTER", 0, 0 end
 function Frame:ClearAllPoints() self._points = {} end
+-- does `region` hang off `target`, directly or through the regions it's anchored to?
+local function anchoredTo(region, target, seen)
+  if region == target then return true end
+  if type(region) ~= "table" or seen[region] then return false end
+  seen[region] = true
+  for _, p in pairs(rawget(region, "_points") or {}) do
+    if anchoredTo(p.rel, target, seen) then return true end
+  end
+  return false
+end
 function Frame:SetPoint(point, rel, relPoint, x, y)
   if type(rel) == "number" then rel, relPoint, x, y = nil, nil, rel, relPoint
   elseif type(relPoint) == "number" then relPoint, x, y = nil, relPoint, x end
   if type(rel) == "string" then rel = _G[rel] end
+  -- the game refuses an anchor loop (5 Dec: Deals' search box and its label; the window stayed blank)
+  if rel and anchoredTo(rel, self, {}) then
+    error("Action[SetPoint] failed because[Cannot anchor to a region dependent on it]", 2)
+  end
   self._points = self._points or {}
   self._points[point] = { rel = rel or self.parent, relPoint = relPoint or point, x = x or 0, y = y or 0 }
 end
@@ -647,6 +661,17 @@ step("route quest with waypoints", function()
     local t0 = textures
     ns.DrawRouteDots()
     if textures - t0 < #q.spots then error("route spots not drawn on the world map") end
+    -- looking at another map (the continent): each spot goes through its world position
+    local drawn, keptM, keptW = 0, ns.MapToWorld, ns.WorldToMap
+    ns.MapToWorld = function(_, mx, my) return "1", mx * 1000, my * 1000 end
+    ns.WorldToMap = function(_, x, y) return x / 1000, y / 1000, "1" end
+    Frame.SetColorTexture = function() drawn = drawn + 1 end
+    WorldMapFrame.GetMapID = function() return q.map + 100000 end
+    local ok, e = pcall(ns.DrawRouteDots)
+    Frame.SetColorTexture = nil
+    ns.MapToWorld, ns.WorldToMap = keptM, keptW
+    if not ok then error("route dots on another map: " .. tostring(e)) end
+    if drawn < #q.spots then error("route spots not drawn on another map: " .. drawn .. " of " .. #q.spots) end
     WorldMapFrame = nil
   end
   -- you mine a node: the addon notes where and which (from the loot window)
@@ -1027,6 +1052,29 @@ step("market tab", function()
   page.thin.scripts.OnClick(page.thin)
   page.detailHover.scripts.OnEnter(page.detailHover)
   if d.market.profile and not d.market.profile.hours then error("time-of-day profile malformed") end
+  -- once the time-of-day pattern is meaningful (3 days of real data did it): both ends, with percents
+  local kept, hours = d.market.profile, {}
+  for h = 1, 24 do hours[h] = (h - 12) * 3 end
+  d.market.profile = { meaningful = true, hours = hours, items = 40 }
+  ns.db.settings.marketChip = "signals"
+  ns.RefreshOpen()
+  GameTooltip.lines = {}
+  local ok, e = pcall(page.detailHover.scripts.OnEnter, page.detailHover)
+  d.market.profile = kept
+  if not ok then error("hovering the time-of-day line: " .. tostring(e)) end
+  local said = table.concat(GameTooltip.lines or {}, "\n")
+  if not said:find("Cheapest around 00:00 %(%-3%.3%%%), dearest around 23:00 %(%+3%.6%%%)") then
+    error("time-of-day line: " .. said)
+  end
+end)
+
+step("full scan: the quest board shows how far it got", function()
+  local kept = ns.FullScanState
+  ns.FullScanState = function() return "reading", 42 end
+  ns.ShowTab("quests")
+  local said = ns.main.pages.quests.detail:GetText() or ""
+  ns.FullScanState = kept
+  if not said:find("42%%") then error("scan percent not shown: " .. said) end
 end)
 
 step("settings tab", function()
