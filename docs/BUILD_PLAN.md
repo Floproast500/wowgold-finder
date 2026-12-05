@@ -510,7 +510,16 @@ model ID; Forever's own creatures load through the game and are learned as you m
   `CLAUDE.md` points Claude Code at it, and a test keeps its routes, options and commands in step with the code.
 
 **Releases:**
-- **1.12 (one release, 6 Dec overnight; you approved all best-practice calls):** E validated on GitHub, F, G, H,
+- ☑ **1.12.0 released 6 Dec 04:48** (418 tests; the service restarted into it at 04:49 and the addon followed).
+  E8 checks:
+  - The base and hour files are on the `feed` prerelease, and `releases/latest` is still the app.
+  - Hour 18 UTC matched your own checks 6 of 6.
+  - A fresh install from GitHub got 4 days in 10 s.
+  - The base was seeded with your own last 4 days of market tables (1 Dec 19:04 to 5 Dec 18:04 UTC), so new installs
+    have history from the first day. It holds no personal tables. The collector's daily rebuild carries it forward;
+    this was checked locally at its next due time.
+  - GitHub hadn't started the cron yet at 18:51 UTC (new schedules can take a while); manual runs work.
+  Planned as: **1.12 (one release, 6 Dec overnight; you approved all best-practice calls):** E validated on GitHub, F, G, H,
   H5, I, J, K and L, merged and tested; `tools/release.py` bumps, checks, builds and publishes. AGENTS.md rechecked
   against what shipped (Settings name, first-start setup, the feed).
   1. Bump the version.
