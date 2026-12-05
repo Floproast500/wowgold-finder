@@ -377,6 +377,44 @@ class FarmingTest(unittest.TestCase):
         self.assertTrue(r["waypoints"] and r["spots"])
         self.assertAlmostEqual(r["gold_h"], r["value_kill"] * r["kills_h"], delta=r["value_kill"])
 
+    def test_kill_time_follows_each_creatures_spawns(self):
+        """M15: Farming -> XP gave every creature of a level the same kill time (91.3 s, the same
+        XP an hour). Two causes: spawns were spread over a quarter of the whole zone, so nearly all
+        hit the 150-yard cap; and the addon's measured time between kills (which holds the walk
+        where you fought) replaced each creature's own walk. A dense camp is now quicker than
+        spawns spread over the zone, measured or not."""
+        zone = {"name": "Zone", "w": 3000, "h": 3000}
+        camp = [(100 + (i % 5) * 8, 100 + (i // 5) * 8) for i in range(40)]           # 2 map squares
+        spread = [(25 + (i % 8) * 120, 25 + (i // 8) * 190) for i in range(40)]        # 40 squares
+        geo = {"zones": {1: zone}}
+        data = {"drops": {}, "spawns": {1: {1: camp}, 2: {1: spread}}, "dungeons": {}, "zone_names": {}, "spells": {}}
+
+        class Valuer:
+            def loot(self, drops, lv):
+                return [], 0.0, 0.0
+
+            def money(self, c, lv):
+                return 100, False
+
+        def creature(nid):
+            return {"id": nid, "name": f"Mob {nid}", "sub": None, "min": 10, "max": 10, "rank": 0, "type": "Beast",
+                    "family": None, "dungeon": None, "respawn": None, "kills": 30, "fac": None}
+
+        p = profile(faction="horde", node_competition=0.0)
+        for combat in (None, {"ratio": 1.2, "downtime": 50, "kills": 100}):
+            dense, sparse = (bestiary.entry(creature(n), data, Valuer(), geo, p, 10, combat) for n in (1, 2))
+            self.assertEqual(dense["fight_s"], sparse["fight_s"])  # same level: same fight
+            self.assertLess(dense["walk_s"], sparse["walk_s"])
+            self.assertLess(dense["walk_s"] * farming.RUN_YARDS_S, bestiary.MAX_SPACING)  # not capped
+            self.assertLess(dense["kill_s"], sparse["kill_s"], combat)
+            self.assertGreater(dense["xp_h"], sparse["xp_h"])
+        # measured: the time between kills stands in for looting and rest, plus each creature's walk
+        m = {"downtime": 50, "kills": 100}
+        self.assertAlmostEqual(farming.kill_seconds(30, 3, 2, m), 30 + 50 - farming.MEASURED_WALK_S + 2)
+        self.assertAlmostEqual(farming.kill_seconds(30, 3, 9, m) - farming.kill_seconds(30, 3, 2, m), 7)
+        self.assertAlmostEqual(farming.kill_seconds(30, 3, 2, {"downtime": 1, "kills": 100}), 35)  # looting at least
+        self.assertAlmostEqual(farming.kill_seconds(30, 3, 2), 35 / (1 - farming.REST_SHARE))
+
 
 def nav_world():
     """Two zones side by side (A: y 0-1000, B: y 1000-2000), one crossing at (500, 1000) and a

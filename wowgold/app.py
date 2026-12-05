@@ -25,6 +25,7 @@ OVERDUE_WINDOW = 20 * 60  # ...for this long, then go back to the normal interva
 CHARACTER_REFRESH = 30 * 60    # re-read imported characters' professions this often
 PARTY_REFRESH = 6 * 3600       # ...and party members' (less often: they're someone else's)
 ADDON_CHECK_SECONDS = 60       # look for new addon SavedVariables this often
+RANK_NAMES = {150: "Journeyman", 225: "Expert", 300: "Artisan"}  # the rank that raises your maximum to this
 
 
 class Job:
@@ -642,6 +643,46 @@ class App:
         meta["professions_pending"] = [pid for pid in prof_ids if pid not in synced]
         meta["has_thresholds"] = bool(thresholds)
         return rows, meta
+
+    def run_crafting_soon(self, p):
+        """Crafts that unlock in your next addon.CRAFT_LOOKAHEAD skill points: the in-game Crafting
+        tab's "Coming up", for the app. Same rows as the Crafting list, each with the skill you have
+        (`have`) and the points to go (`away`)."""
+        rows, meta = self.run_crafting(addon.lookahead(p))
+        have = {x["id"]: x["skill"] for x in p["professions"]}
+        ids = {x["name"]: x["id"] for x in self.professions_by_id().values()}
+        out = []
+        for r in rows:
+            skill = have.get(ids.get(r.get("profession")))
+            need = r.get("required_skill") or 1
+            if skill is None or need <= skill:
+                continue  # craftable now: the main list has it
+            out.append(dict(r, have=skill, away=need - skill))
+        out.sort(key=lambda r: (r["away"], -(r.get("total_profit") or 0)))
+        return out, {"lookahead": addon.CRAFT_LOOKAHEAD, "professions_pending": meta.get("professions_pending"),
+                     "has_thresholds": meta.get("has_thresholds")}
+
+    def training(self, p):
+        """{profession id: the next rank you can train}: {"rank", "cap" (the new maximum), "skill"
+        and "level" it needs, "due" (skilled enough), "can" (level too: train now), "max_known"
+        (the game told us your current maximum; else the next Classic cap above your skill)}.
+        Professions already at Artisan aren't listed."""
+        caps = (self.db.kv_get("prof_caps") or {}).get("caps") or {}
+        level = self.xp_state(p)["level"]
+        out = {}
+        for x in p["professions"]:
+            known = caps.get(str(x["id"]))
+            nxt = world.next_rank(x["skill"], known)
+            if not nxt:
+                continue
+            cap, need_level = nxt
+            current = world.RANK_CAPS[world.RANK_CAPS.index(cap) - 1]
+            need_skill = current - 25  # Journeyman from 50, Expert from 125, Artisan from 200
+            due = x["skill"] >= need_skill
+            out[x["id"]] = {"rank": RANK_NAMES.get(cap, ""), "cap": cap, "skill": need_skill,
+                            "level": need_level, "due": due, "can": due and level >= (need_level or 0),
+                            "max_known": bool(known), "have": x["skill"], "your_level": level}
+        return out
 
     def run_forever(self, p):
         """Crates -> Merchant's Favor, disenchanting and Craftsman's Writs on your faction AH."""
@@ -1296,16 +1337,16 @@ class App:
         if char.get("faction") and char["faction"] != p["faction"]:
             warnings.append(f"Your imported character is {char['faction'].title()}, but the app is set to "
                             f"{p['faction'].title()}.")
+        # downloads that keep failing: the page's not-live banner gives the cause (with these as
+        # its details) instead of a second warning
+        download_errors = []
+        names = self.house_names(p)
         for label, hid in houses.items():
             for feed in auctions.FEEDS:
                 h = self.db.kv_get(f"feed:{p['region']}:{hid}:{feed}") or {}
                 if h.get("error") and (h.get("error_at", 0) > h.get("ok_at", 0)):
-                    warnings.append(f"Downloading {feed} from the {label} auction house (#{hid}) failed: "
-                                    f"{h['error']}. The app keeps retrying.")
-            last = self._snapshot_ts(p["region"], hid)
-            if last and time.time() - last > 3 * 3600 and cid:
-                warnings.append(f"The newest snapshot of the {label} auction house is {int((time.time() - last) // 3600)} "
-                                "hours old. Blizzard may be slow to publish, or downloads are failing.")
+                    download_errors.append({"house": names.get(label, label), "feed": feed, "error": str(h["error"]),
+                                            "at": h.get("error_at")})
         if p["ruleset"] not in live_ids:
             warnings.append(f"The {config.RULESETS.get(p['ruleset'], 'chosen')} ruleset isn't live in this "
                             "region, so its auction houses are empty. Pick another ruleset in My Character.")
@@ -1323,6 +1364,7 @@ class App:
             "houses": house_info,
             "job": self.job.snapshot(),
             "warnings": warnings,
+            "download_errors": download_errors,
             "professions": staticdata.professions(self.db),
             "items_cached": self.db.scalar("SELECT COUNT(*) FROM items", default=0),
             "thresholds": self.db.kv_get("thresholds_meta"),
