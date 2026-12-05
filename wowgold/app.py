@@ -833,13 +833,15 @@ class App:
         return out
 
     def run_forever(self, p):
-        """Crates -> Merchant's Favor, disenchanting and Craftsman's Writs on your faction AH."""
+        """Crates -> Merchant's Favor, disenchanting and Craftsman's Writs on your faction AH. Crafted
+        materials are priced through the recipes Crafting counts as craftable: one no one can learn
+        on WoW: Forever only if the character knows it."""
         m = self.market(p, "home")
         items = self.items()
         recipes = staticdata.load_recipes(self.db, [x["id"] for x in p["professions"]])
         meta_key = json.dumps(self.db.kv_get("thresholds_meta"))
         thresholds, rmeta = self.recipe_data()
-        craftable, _ = analysis.craftable_recipes(recipes, thresholds, p)
+        craftable, _ = analysis.craftable_recipes(recipes, thresholds, p, rmeta)
         model = analysis.CostModel(m, items, [r for r, _req, _k in craftable], p["faction"], rmeta,
                                    owned=p["own_materials"], own_value=p["own_value"], cut=p["faction_cut"])
         data = analysis.forever_data()

@@ -273,6 +273,39 @@ class Pipeline(unittest.TestCase):
         with_it, _ = self.app.run_crafting(config.for_tab(pp, "crafting"))
         self.assertIn(rid, {r["recipe_id"] for r in with_it})  # (learnable: there)
 
+    def test_crates_and_writs_leave_out_recipes_no_one_can_learn(self):
+        """1.12.2: Deals' crates and Craftsman's Writs price crafted materials only through recipes
+        the character could use: a "Not on Forever" recipe counts only if the character knows it
+        (as in Crafting, Coming up and the Plan), in the app and in what the addon gets."""
+        from unittest import mock
+        from wowgold import addon, staticdata
+        smelt = next(r for r in staticdata.load_recipes(self.app.db, [186]) if r["name"] == "Smelt Copper")
+        via = f"Craft ({smelt['name']})"
+        ingots, bar = 248703, smelt["crafted_item"]  # Waylaid Crate: Apprentice Ingots wants Copper Bars
+        base = config.validate_profile({**self.p, "professions": [{"id": 186, "skill": 150}], "own_materials": {}})
+
+        def seen(p):
+            """(the crate's source for the bars in the app, in the addon, the writs' source for one bar)"""
+            p = config.for_tab(p, "deals")
+            with mock.patch.object(analysis, "writs", wraps=analysis.writs) as writs:
+                crate = next(r for r in self.app.run_forever(p)["crates"] if r["item_id"] == ingots)
+                model = writs.call_args.args[3]
+            game = next(c for c in addon.deals_tab(self.app, p, {})["crates"] if c["item"] == ingots)
+            return ({o["item_id"]: o["source"] for o in crate["bundles"]}[bar],
+                    {b[0]: b[3] for b in game["bundles"]}[bar], model.unit_cost(bar)[1])
+
+        self.assertEqual(seen(base), (via, via, via))  # learnable: smelting is the cheapest way
+        thresholds, rmeta = self.app.recipe_data()
+        gone = dict(rmeta)
+        gone[smelt["id"]] = dict(gone.get(smelt["id"]) or {}, learn={"how": "missing", "items": [], "skill": None})
+        with mock.patch.object(self.app, "recipe_data", return_value=(thresholds, gone)):
+            app_src, game_src, writ_src = seen(base)
+            self.assertEqual((app_src, game_src, writ_src), ("AH", "AH", "AH"))
+            for only_known in (False, True):  # known: it counts again
+                char = {"name": "X", "surname": "Y", "professions": [186], "known_recipes": [smelt["id"]]}
+                pk = config.validate_profile({**base, "character": char, "use_known_recipes": only_known})
+                self.assertEqual(seen(pk), (via, via, via), only_known)
+
     def _lua_craft_rows(self, rows, only_known):
         """{row id: "now" | "soon"}: Crafting.lua's ns.CraftRows (Lua 5.1) on the rows the app sends,
         at the skill the app has for you, minimums 0 and unproven shown (None without lua5.1)."""
