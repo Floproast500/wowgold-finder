@@ -21,6 +21,51 @@ separate document.
 
 ---
 
+## Status after 1.12 (the addon)
+
+Every addon story below now works, and each one has a step in `tests/addon_harness.lua` (the addon run in stubbed WoW,
+Lua 5.1, part of the test suite). The app's half of this review is tracked separately (BUILD_PLAN §5 C1–C3, D1).
+
+| Story | Was | Now | Harness step |
+|---|---|---|---|
+| 1.1 Trades that really make money | ◐ | ✓ "Include unproven" on Plan, Deals and Crafting | "names (UX 1.1, 6.1, H6)…" |
+| 1.3 My plan for the gold I have | ✓ (H9, M18, H10 open) | ✓ Rank by · Plan for · Include unproven; Sort is a Cycle; the status line holds only the live check (the rest is in the summary's hover); Plan / Left out / Gone with counts; Return on gold is the default (a ranking you picked stays); AH Buy rows say "app plan (return on gold)" or "your quest" | "default ranking…", "Plan / Left out / Gone…", "the AH panel stays on your view…" |
+| 1.4 Alerts | ✓ (L7 open) | ✓ the alert editor is in the item view; the Alerts chip says "Set them from any item here or in the app" | "market tab" (editor in the item view), "names…" (L7) |
+| 1.5 Price history at a glance | ✓ (M9 open) | ✓ the chart window is the item view; Market rows open it; More numbers has the indicators | "market tab", "price chart" |
+| 4.2 Quests worth the most XP | ✓ (M8 open) | ✓ "XP quests"; a hint per Farming goal | "names…", "every hint has a hover…" |
+| 4.3 What a creature is before I pull it | ◐ | ✓ the creature view hides the list's controls (Back first); the enemy tooltip has "For you = Easy/Fair/Hard" and "Moves seen" | "layout: …" (creature view), "enemies: encyclopedia, tooltip, moves, XP" |
+| 5.2 Party loads without installing anything | ◐ | ✓ "Sync with app (reloads)"; step 2 of 2 counts down on the button and the line ("Reload now (step 2)"); said once in chat | "party sync: the button says it reloads…" |
+| 5.3 Add or forget people by name | ◐ | ✓ People / Shared quests (n); right-click forgets (Shift+click still does); With you / Remembered / Waiting | "party: remembered, forget, add by name" |
+| 5.4 Accept a quest the leader shares | ✓ | ✓ shared quests in their own section; click accepts, right-click dismisses | "party chat: 2-3 lines…" |
+| 5.5 Readable summary without the addon | ◐ | ✓ 2–3 plain lines: the summary, then the steps (or a route's first stops); raid chat and raid messages in a raid | "party chat: 2-3 lines…" |
+| 6.1 Every app feature in game | ◐ | ✓ names match the app: Plan, Enemies, Rank by, Include unproven, Patterns, XP quests | "names…" |
+| 6.2 How old the data is | ✓ (L8 open) | ✓ "Prices are over an hour old: Reload prices loads the app's newest." | "Plan / Left out / Gone…" |
+| 6.4 Stays out of my way | ✓ (M11, L6, L9, L12 open) | ✓ no overlaps or cut text at any size (below); every tab has a /wgf command and is in the help and the minimap tooltip; every hint has a hover; "Reload prices" away from the AH, "Scan" at it; fullscreen | "layout: …", "fullscreen…", "/wgf for every tab…", "every hint has a hover…", "Reload prices away from the AH…" |
+
+**Addon findings:** H4 ✓, H6 ✓ (addon side), H9 ✓, H10 ✓ (labels, and the same default ranking), M7 ✓, M8 ✓ (addon
+side), M9 ✓, M10 ✓ (the section switch is first on row 1, no caption, on every tab), M11 ✓, M12 ✓, M14 ✓, M16 ✓, M18 ✓,
+L5 ✓ (addon: "At level", "Include unproven"), L6 ✓, L7 ✓, L8 ✓, L9 ✓, L12 ✓. Also fixed: party messages use RAID in a
+raid, the app looks up a whole raid's roster (up to 39, not 4), and the Settings about line no longer runs off.
+
+**Layout at any size, and fullscreen.** Pages are laid out by construction: rows of controls wrap (`ns.Toolbar`), the
+lines under them chain one under the other and take a second line when they need it (`ns.Wrap`, `ns.Stack`), the list
+starts under the last of them, and a list row's amount column is as wide as its text. The fullscreen button next to
+Reload prices (and `/wgf full`) fills the screen and goes back to the window you had; it's remembered across reloads.
+The harness's layout sweep checks every tab in every state (each option of every choice, cycle, toggle and switch, the
+creature view, the party sync's step 2, no data from the app, the XP quests at a level with quests, the item view's
+ranges, houses and alert editor, the AH panel's views) at 620×480, 800×600, 1000×700, 1400×1100 and fullscreen on
+1920×1080 and 2560×1440. It fails on anything overlapping, anything outside its page or window, a one-line text cut
+short, a wrapped text over its lines, and a label or an amount that doesn't fit. It also hovers everything and fails
+on a tooltip wider or taller than a 1024×768 screen, including the quests' estimate, objective-area, hand-in and travel
+lines.
+
+**What the sweep can't see (check in game):** text widths are estimates (7.5 px a character for normal text, 6.2 for
+small); a row's title and second line may end in "…" by design (its tooltip has it all); textures, the tracker, the
+minimap button and the world map line aren't checked; `GetUnboundedStringWidth`, `SetResizeBounds` and an empty
+text's height behave as in the stubs only if the client matches.
+
+---
+
 ## 1. Top 10 fixes
 
 | # | Fix | Where | Tag |

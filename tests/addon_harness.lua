@@ -2382,6 +2382,16 @@ step("names (UX 1.1, 6.1, H6): Plan, Enemies, Rank by, Include unproven, Pattern
     if page.show.text ~= "Include unproven" then error(key .. ": the unproven switch reads " .. tostring(page.show.text)) end
   end
   if f.pages.market.chips.buttons[1].text ~= "Patterns" then error("Market's first chip: " .. tostring(f.pages.market.chips.buttons[1].text)) end
+  -- L7: alerts are set from any item here (the item view's alert editor) or in the app
+  for _, b in ipairs(f.pages.market.chips.buttons) do
+    if b.value == "alerts" then
+      GameTooltip.lines = {}
+      b.scripts.OnEnter(b)
+      if not table.concat(GameTooltip.lines, " "):find("Set them from any item here or in the app", 1, true) then
+        error("the Alerts chip tip: " .. table.concat(GameTooltip.lines, " "))
+      end
+    end
+  end
   local goals = {}
   for _, b in ipairs(f.pages.farming.goal.buttons) do goals[#goals + 1] = b.text end
   if table.concat(goals, ",") ~= "Gold,XP,XP quests" then error("Farming goals: " .. table.concat(goals, ",")) end
