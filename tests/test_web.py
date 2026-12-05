@@ -24,7 +24,7 @@ def js_function(name):
 def js_const(name):
     """The source of one top-level `const name = ...;` in app.js (it may span lines)."""
     src = APP_JS.read_text()
-    m = re.search(r"^const %s = .*?;$" % re.escape(name), src, re.S | re.M)
+    m = re.search(r"^(?:const|let) %s = .*?;$" % re.escape(name), src, re.S | re.M)
     if not m:
         raise AssertionError(f"const {name} not found in app.js")
     return m.group(0)
@@ -40,7 +40,9 @@ FAKE_DOM = r"""
 const els = {};
 function fakeEl(sel) {
   const set = new Set();
-  return { sel, innerHTML: '', textContent: '', hidden: false, className: '', dataset: {},
+  const attrs = {};
+  return { sel, innerHTML: '', textContent: '', hidden: false, className: '', dataset: {}, value: '', style: {},
+    setAttribute: (k, v) => { attrs[k] = String(v); }, getAttribute: (k) => (k in attrs ? attrs[k] : null),
     classList: { add: (c) => set.add(c), remove: (c) => set.delete(c), contains: (c) => set.has(c),
                  toggle: (c, on) => { if (on === undefined) on = !set.has(c); if (on) set.add(c); else set.delete(c); } } };
 }
@@ -50,6 +52,14 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 """
 
 
+# the kit (icons, badges, info popups, state panels) and the number formats most views use
+KIT = ("icon", "function iconButton", "function badge", "infoSeq", "function infoButton", "STATE_ICON",
+       "function stateBlock", "function facts")
+FORMAT = ("function money", "function moneyText", "function pct", "function num", "function perDay", "function days",
+          "function ago", "fmtWhen", "fmtDay", "fmtTime", "function houseName", "function houseSwatch")
+TABLE = ("function matchesFilter", "function table")
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class WebHelpers(unittest.TestCase):
     def run_js(self, code):
@@ -57,8 +67,14 @@ class WebHelpers(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         return out.stdout.strip()
 
+    def js(self, names, body, pre=""):
+        """Run `body` with the named app.js definitions on the fake page; body sets `out`."""
+        code = (FAKE_DOM + pre + "\nif (typeof store === 'undefined') globalThis.store = () => null;\n" + js_code(*names)
+                + "\nlet out = {};\n(async () => {\n" + body + "\nconsole.log(JSON.stringify(out));\n})();")
+        return json.loads(self.run_js(code))
+
     def test_drop_chances_show_for_farming_and_the_encyclopedia(self):
-        """Farming sends each drop's chance as `rate`, the encyclopedia as `chance`: both show
+        """Farming sends each drop's chance as `rate`, Enemies as `chance`: both show
         a percentage, never NaN%."""
         farming = {"drops": [{"name": "Linen Cloth", "rate": 0.25}, {"name": "Rare Ring", "rate": 0.004}]}
         bestiary = {"drops": [{"name": "Wool Cloth", "chance": 0.5, "quality": "COMMON"}]}
@@ -76,12 +92,15 @@ class WebHelpers(unittest.TestCase):
         now = 1_800_000_000
         dr = {"from": None, "to": None, "newest": now - 5 * 3600, "live": False, "houses": {},
               "filter": {"preset": "custom", "from": now - 30 * 86400, "to": now - 29 * 86400}}
-        code = (FAKE_DOM + "const state = { status: null };\n"
-                + js_code("function ago", "fmtWhen", "fmtDay", "function rangeSpan", "function rangeText", "function renderDataRange")
-                + f"\nrenderDataRange({json.dumps(dr)});"
-                + "\nconsole.log(JSON.stringify([$('#data-range-text').innerHTML, $('#stale-banner').innerHTML, $('#stale-banner').hidden,"
-                + f" rangeText({json.dumps(dr)}, true)]));")
-        bar, banner, hidden, short = json.loads(self.run_js(code))
+        status = {"has_credentials": True, "houses": {"home": {"last_ts": now - 5 * 3600}}, "job": {"running": False},
+                  "background": {"supported": True, "enabled": True}}
+        out = self.js(KIT + FORMAT + ("function rangeSpan", "function rangeText", "function rangeDetails", "function rangeChip",
+                                     "PRESET_LABEL", "function bannerFor", "function renderBanners", "function renderDataRange"),
+                      f"renderDataRange({json.dumps(dr)});"
+                      "\nout = [$('#data-range-text').innerHTML, $('#stale-banner').innerHTML, $('#stale-banner').hidden,"
+                      f" rangeText({json.dumps(dr)}, true)];",
+                      pre=f"const state = {{ status: {json.dumps(status)} }};")
+        bar, banner, hidden, short = out
         self.assertFalse(hidden)
         for text in (bar, banner, short):
             self.assertNotIn("1970", text)
@@ -92,123 +111,150 @@ class WebHelpers(unittest.TestCase):
         self.assertEqual(short, "No snapshots in your date range")
 
     def test_filter_that_hides_every_row_says_so(self):
-        """A filter box that hides every row shows 'Nothing matches "…"', not the view's
-        "nothing exists" text; the unproven count only counts rows the filter lets through."""
+        """A filter box that hides every row shows 'Nothing matches "…"' with a Clear button,
+        not the view's "nothing exists" text; the unproven count only counts rows the filter
+        lets through."""
         rows = [{"name": "Copper Ore", "key": "1", "verified": True}, {"name": "Tin Ore", "key": "2", "verified": True},
                 {"name": "Silk Cloth", "key": "3", "verified": False}, {"name": "Iron Ore", "key": "4", "verified": False}]
-        code = (FAKE_DOM
-                + "const state = { filters: {}, sort: {}, limit: {}, expanded: new Set(), showUnproven: false,"
-                + " status: { houses: { home: { snapshots: 50 } } } };\n"
-                + js_code("function matchesFilter", "function table", "function provenOnly")
-                + f"\nconst rows = {json.dumps(rows)};"
-                + "\nconst cols = [{ k: 'name', label: 'Item' }];"
-                + "\nconst out = {};"
-                + "\nstate.filters.flips = 'zzzzqq';"
-                + "\ntable('flips', rows.filter((r) => r.verified), cols, { empty: 'No proven flips right now.' });"
-                + "\nout.filtered = $('#flips-table').innerHTML;"
-                + "\nstate.filters.flips = '';"
-                + "\ntable('flips', [], cols, { empty: 'No proven flips right now.' });"
-                + "\nout.empty = $('#flips-table').innerHTML;"
-                + "\nstate.filters.market = 'zzzzqq';"
-                + "\ntable('market', [], cols, { serverFiltered: true, empty: 'No items match.' });"
-                + "\nout.server = $('#market-table').innerHTML;"
-                + "\nstate.filters.flips = 'ore';"
-                + "\nout.oreNote = provenOnly('flips', rows).note;"
-                + "\nstate.filters.flips = 'zzzzqq';"
-                + "\nout.noneNote = provenOnly('flips', rows).note;"
-                + "\nconsole.log(JSON.stringify(out));")
-        out = json.loads(self.run_js(code))
+        out = self.js(KIT + TABLE + ("function provenOnly",),
+                      f"const rows = {json.dumps(rows)};"
+                      "\nconst cols = [{ k: 'name', label: 'Item' }];"
+                      "\nstate.filters.flips = 'zzzzqq';"
+                      "\ntable('flips', rows.filter((r) => r.verified), cols, { empty: 'No proven flips right now.' });"
+                      "\nout.filtered = $('#flips-table').innerHTML;"
+                      "\nstate.filters.flips = '';"
+                      "\ntable('flips', [], cols, { empty: 'No proven flips right now.' });"
+                      "\nout.empty = $('#flips-table').innerHTML;"
+                      "\nstate.filters.market = 'zzzzqq';"
+                      "\ntable('market', [], cols, { serverFiltered: true, empty: 'No items match.' });"
+                      "\nout.server = $('#market-table').innerHTML;"
+                      "\nstate.filters.flips = 'ore';"
+                      "\nout.oreNote = provenOnly('flips', rows).note;"
+                      "\nout.oreHidden = provenOnly('flips', rows).hidden;"
+                      "\nstate.filters.flips = 'zzzzqq';"
+                      "\nout.noneNote = provenOnly('flips', rows).note;",
+                      pre="const state = { filters: {}, sort: {}, limit: {}, expanded: new Set(), showUnproven: false };")
         self.assertIn('Nothing matches "zzzzqq"', out["filtered"])
         self.assertIn("see all 2", out["filtered"])
+        self.assertIn('data-act="clear-filter" data-arg="flips"', out["filtered"])
         self.assertNotIn("No proven flips", out["filtered"])
         self.assertIn("No proven flips right now.", out["empty"])
         self.assertIn("No items match.", out["server"])
-        self.assertIn("<b>1</b> more opportunity is hidden", out["oreNote"])  # Iron Ore, not Silk Cloth
+        self.assertIn("<b>1</b> more hidden", out["oreNote"])  # Iron Ore, not Silk Cloth
+        self.assertEqual(out["oreHidden"], 1)
         self.assertEqual(out["noneNote"], "")
 
-    def test_gathering_and_forever_show_loading_and_errors(self):
-        """Gathering and Forever have no #<tab>-table: their spinner and errors go in the
-        routes and crates tables, and the cards under them hide while there's no data."""
-        code = (FAKE_DOM + "const state = { tab: 'gathering', data: {} };\n"
-                + "const loaders = { gathering: async () => { throw new Error('Server exploded'); } };\n"
-                + "let answer; const api = () => new Promise((r) => { answer = r; });\n"
-                + js_code("TAB_TABLE", "tabTable", "SUB_CARDS", "function hideSubCards", "function loadTab", "function cached")
-                + "\n(async () => {"
-                + "\n  await loadTab();"
-                + "\n  const out = { gathering: $('#routes-table').innerHTML, gatherCards: SUB_CARDS.gathering.map((s) => $(s).hidden) };"
-                + "\n  state.tab = 'forever';"
-                + "\n  const pending = cached('forever', 'forever', false);"
-                + "\n  out.forever = $('#crates-table').innerHTML;"
-                + "\n  out.foreverCards = SUB_CARDS.forever.map((s) => $(s).hidden);"
-                + "\n  out.wrong = ['#gathering-table', '#forever-table'].map((s) => $(s).innerHTML);"
-                + "\n  answer({ ok: 1 }); await pending;"
-                + "\n  console.log(JSON.stringify(out));"
-                + "\n})();")
-        out = json.loads(self.run_js(code))
+    def test_gathering_and_deals_show_loading_and_errors(self):
+        """Gathering and the Deals sections have no #<tab>-table: their spinner and errors go
+        in the routes table and the open deal kind's table, and the cards under them hide
+        while there's no data."""
+        out = self.js(KIT + ("DEALS", "TAB_TABLE", "tabTable", "SUB_CARDS", "AUCTION_TABS", "function tabBlocked",
+                             "function hideSubCards", "function loadTab", "function cached"),
+                      "await loadTab();"
+                      "\nout = { gathering: $('#routes-table').innerHTML, gatherCards: SUB_CARDS.gathering.map((s) => $(s).hidden) };"
+                      "\nstate.tab = 'deals'; state.opts.deal = 'crates';"
+                      "\nconst pending = cached('forever', 'forever', false);"
+                      "\nout.crates = $('#crates-table').innerHTML;"
+                      "\nout.dealCards = SUB_CARDS.deals.map((s) => $(s).hidden);"
+                      "\nout.wrong = ['#gathering-table', '#deals-table', '#forever-table'].map((s) => $(s).innerHTML);"
+                      "\nanswer({ ok: 1 }); await pending;",
+                      pre="const state = { tab: 'gathering', data: {}, opts: { deal: 'flips' } };\n"
+                          "const loaders = { gathering: async () => { throw new Error('Server exploded'); } };\n"
+                          "let answer; const api = () => new Promise((r) => { answer = r; });")
         self.assertIn("Server exploded", out["gathering"])
+        self.assertIn('data-act="reload-tab"', out["gathering"])
         self.assertTrue(all(out["gatherCards"]))
-        self.assertIn("spinner", out["forever"])
-        self.assertTrue(all(out["foreverCards"]))
-        self.assertEqual(out["wrong"], ["", ""])
+        self.assertIn("spinner", out["crates"])
+        self.assertTrue(all(out["dealCards"]))
+        self.assertEqual(out["wrong"], ["", "", ""])
 
     def test_item_drawer_never_shows_another_items_numbers(self):
         """Opening an item empties the drawer until its numbers arrive; a failed load says so
         and keeps nothing from before; a late answer for an item no longer open is dropped."""
-        code = (FAKE_DOM + "let chart = null; const TZ = 0; const store = () => null; const document = { body: { style: {} } };\n"
-                + "const state = { drawer: null };\n"
-                + "const rendered = []; function renderDrawer() { rendered.push([state.drawer.key, state.drawer.data.name]); }\n"
-                + "const answers = {}; const api = (path) => new Promise((ok, no) => { answers[path.split('&')[0]] = { ok, no }; });\n"
-                + js_code("function openItem", "function clearDrawer", "function loadDrawer")
-                + "\n(async () => {"
-                + "\n  $('#d-stats').innerHTML = 'Cheapest now 9g (the last item)';"
-                + "\n  const a = openItem('111');"
-                + "\n  const out = { loadingTitle: $('#d-name').textContent, loadingStats: $('#d-stats').innerHTML };"
-                + "\n  const b = openItem('222');"
-                + "\n  answers['item?key=222'].ok({ name: 'B' }); await b;"
-                + "\n  answers['item?key=111'].ok({ name: 'A' }); await a;"
-                + "\n  out.rendered = rendered;"
-                + "\n  $('#d-stats').innerHTML = 'Cheapest now 1g (item B)';"
-                + "\n  const c = openItem('333');"
-                + "\n  answers['item?key=333'].no(new Error('unknown item')); await c;"
-                + "\n  out.failTitle = $('#d-name').textContent; out.failSub = $('#d-sub').textContent; out.failStats = $('#d-stats').innerHTML;"
-                + "\n  console.log(JSON.stringify(out));"
-                + "\n})();")
-        out = json.loads(self.run_js(code))
+        out = self.js(("function openItem", "function clearDrawer", "function loadDrawer"),
+                      "$('#d-stats').innerHTML = 'Cheapest now 9g (the last item)';"
+                      "\nconst a = openItem('111');"
+                      "\nout = { loadingTitle: $('#d-name').textContent, loadingStats: $('#d-stats').innerHTML };"
+                      "\nconst b = openItem('222');"
+                      "\nanswers['item?key=222'].ok({ name: 'B' }); await b;"
+                      "\nanswers['item?key=111'].ok({ name: 'A' }); await a;"
+                      "\nout.rendered = rendered;"
+                      "\n$('#d-stats').innerHTML = 'Cheapest now 1g (item B)';"
+                      "\nconst c = openItem('333');"
+                      "\nanswers['item?key=333'].no(new Error('unknown item')); await c;"
+                      "\nout.failTitle = $('#d-name').textContent; out.failSub = $('#d-sub').textContent; out.failStats = $('#d-stats').innerHTML;",
+                      pre="let chart = null; const TZ = 0; const document = { body: { style: {} } };\n"
+                          "const state = { drawer: null };\n"
+                          "const rendered = []; function renderDrawer() { rendered.push([state.drawer.key, state.drawer.data.name]); }\n"
+                          "const answers = {}; const api = (path) => new Promise((ok, no) => { answers[path.split('&')[0]] = { ok, no }; });")
         self.assertEqual((out["loadingTitle"], out["loadingStats"]), ("Loading…", ""))
         self.assertEqual(out["rendered"], [["222", "B"]])  # item A's late answer never rendered
         self.assertEqual(out["failTitle"], "Couldn't load this item.")
         self.assertEqual(out["failSub"], "unknown item")
         self.assertEqual(out["failStats"], "")
 
+    def test_drawer_houses_switch_drops_old_numbers_and_late_answers(self):
+        """One Houses toggle row: the first house picked draws the candles and the numbers.
+        Making another house first empties the numbers at once and reloads; an answer for the
+        house shown before is dropped. Adding or removing a compare house doesn't reload."""
+        out = self.js(FORMAT + KIT + ("function clearDrawer", "function drawerLoading", "function loadDrawer",
+                                      "function renderHouseToggles", "function toggleDrawerHouse"),
+                      "state.drawer = { key: '2840', house: 'home', houses: ['home', 'blackwater'], bookHouse: 'home', data: { name: 'old', house_names: {} }, req: 0 };"
+                      "\n$('#d-price').innerHTML = '9g';"
+                      "\nconst first = loadDrawer();"
+                      "\ntoggleDrawerHouse('other');"
+                      "\nout.calls = calls.slice(); out.houses = state.drawer.houses.slice();"
+                      "\ntoggleDrawerHouse('home');"
+                      "\nout.after = { house: state.drawer.house, houses: state.drawer.houses.slice(), price: $('#d-price').innerHTML, data: state.drawer.data, calls: calls.slice() };"
+                      "\nout.toggles = $('#d-houses').innerHTML;"
+                      "\nanswers[0]({ name: 'home answer' }); answers[1]({ name: 'blackwater answer' }); await first; await new Promise((r) => setTimeout(r, 0));"
+                      "\nout.rendered = rendered;",
+                      pre="let chart = null; const TZ = 0;\n"
+                          "const state = { drawer: null, status: { profile: { faction: 'horde' } } };\n"
+                          "const rendered = []; function renderDrawer() { rendered.push(state.drawer.data.name); }\n"
+                          "function renderChart() {} function renderBookFor() {}\n"
+                          "const calls = [], answers = []; const api = (path) => { calls.push(path.split('&')[1]); return new Promise((ok) => answers.push(ok)); };")
+        self.assertEqual(out["calls"], ["house=home"])  # adding a compare house: no reload
+        self.assertEqual(out["houses"], ["home", "blackwater", "other"])
+        self.assertEqual(out["after"]["house"], "blackwater")
+        self.assertEqual(out["after"]["houses"], ["blackwater", "other"])
+        self.assertIn("Loading", out["after"]["price"])
+        self.assertIsNone(out["after"]["data"])
+        self.assertEqual(out["after"]["calls"], ["house=home", "house=blackwater"])
+        self.assertIn('data-dhouse="blackwater" aria-pressed="true"', out["toggles"])
+        self.assertIn('data-dhouse="home" aria-pressed="false"', out["toggles"])
+        self.assertEqual(out["rendered"], ["blackwater answer"])  # the home answer came too late
+
     def test_header_says_when_the_app_stops_answering(self):
-        """Two failed polls in a row: the header stops showing a frozen "Prices from 5 min ago"
-        and a warning says the app isn't answering; a sign-in prompt isn't a failure; the next
-        answer puts everything back."""
+        """Two failed polls in a row: the data bar says when the app was last heard from and a
+        banner says it isn't answering, with Try again; a sign-in prompt isn't a failure; the
+        next answer puts everything back."""
         status = {"houses": {"home": {"last_ts": 1}, "blackwater": {"last_ts": 1}}, "job": {"running": False, "finished_at": 0},
                   "items_cached": 1}
-        code = (FAKE_DOM + "const setTimeout = () => 0; const clearTimeout = () => {};\n"
-                + f"const state = {{ status: {json.dumps(status)}, data: {{}} }};\n"
-                + "let mode = 'up';\n"
-                + "async function api() { if (mode === 'down') throw new TypeError('Failed to fetch');"
-                + " if (mode === 'login') { const e = new Error('Sign in first.'); e.login = true; throw e; } return state.status; }\n"
-                + "function renderStatus() { $('#data-age').textContent = 'Prices from 5 min ago'; $('#warnings').innerHTML = ''; }\n"
-                + "function loadTab() {}\n"
-                + "let pollTimer = null, wasRunning = false, dataStamp = null;\n"
-                + js_code("function loadStatus", "function stampOf", "function poll", "function serverLost")
-                + "\n(async () => {"
-                + "\n  await loadStatus(); const out = {};"
-                + "\n  mode = 'down'; await poll(); out.one = [$('#data-age').textContent, $('#warnings').innerHTML];"
-                + "\n  await poll(); out.two = [$('#data-age').textContent, $('#warnings').innerHTML];"
-                + "\n  mode = 'up'; await poll(); out.back = [$('#data-age').textContent, $('#warnings').innerHTML];"
-                + "\n  mode = 'login'; await poll(); await poll(); out.login = [$('#data-age').textContent, $('#warnings').innerHTML];"
-                + "\n  console.log(JSON.stringify(out));"
-                + "\n})();")
-        out = json.loads(self.run_js(code))
-        self.assertEqual(out["one"], ["Prices from 5 min ago", ""])  # one miss can be a restart
-        self.assertTrue(out["two"][0].startswith("Last heard from the app at "), out["two"][0])
-        self.assertIn("Can't reach WoW Gold Finder", out["two"][1])
-        self.assertEqual(out["back"], ["Prices from 5 min ago", ""])
-        self.assertEqual(out["login"], ["Prices from 5 min ago", ""])
+        out = self.js(KIT + ("function loadStatus", "function stampOf", "function poll", "function serverLost"),
+                      "await loadStatus();"
+                      "\nconst seen = () => [$('#data-heard').hidden, $('#data-heard').textContent, $('#warnings').innerHTML];"
+                      "\nmode = 'down'; await poll(); out.one = seen();"
+                      "\nawait poll(); out.two = seen();"
+                      "\nmode = 'up'; await poll(); out.back = seen();"
+                      "\nmode = 'login'; await poll(); await poll(); out.login = seen();",
+                      pre="const setTimeout = () => 0; const clearTimeout = () => {};\n"
+                          f"const state = {{ status: {json.dumps(status)}, data: {{}} }};\n"
+                          "let mode = 'up';\n"
+                          "async function api() { if (mode === 'down') throw new TypeError('Failed to fetch');"
+                          " if (mode === 'login') { const e = new Error('Sign in first.'); e.login = true; throw e; } return state.status; }\n"
+                          "function renderStatus() { $('#data-heard').hidden = true; $('#warnings').innerHTML = ''; }\n"
+                          "function loadTab() {}\n"
+                          "let pollTimer = null, wasRunning = false, dataStamp = null;")
+        self.assertEqual(out["one"], [True, "", ""])  # one miss can be a restart
+        self.assertFalse(out["two"][0])
+        self.assertTrue(out["two"][1].startswith("Last heard from the app at "), out["two"][1])
+        self.assertIn("Can't reach WoW Gold Finder", out["two"][2])
+        self.assertIn('data-act="retry"', out["two"][2])
+        self.assertEqual(out["back"][0], True)
+        self.assertEqual(out["back"][2], "")
+        self.assertEqual(out["login"][0], True)
+        self.assertEqual(out["login"][2], "")
 
     def test_farming_empty_text_follows_has_data(self):
         """Gold and XP with no rows: "no creature data" only when there is none; otherwise
@@ -219,6 +265,291 @@ class WebHelpers(unittest.TestCase):
         self.assertIn("No creature data yet", none)
         self.assertNotIn("No creature data", empty)
         self.assertIn("level 80", empty)
+
+    def test_not_live_banner_is_worded_by_its_cause(self):
+        """One banner, worded by why prices aren't live (STATES.md STALE / SAMPLE_DATA): no key
+        (Open Setup; on a phone, "on your PC"), downloads failing (Details lists them), catching
+        up, only collecting while the app runs, Blizzard late. Live again says so once."""
+        now = 1_800_000_000
+        old = {"from": now - 3 * 86400, "to": now - 5 * 3600, "newest": now - 5 * 3600, "live": False, "filter": {"preset": "all"}}
+        base = {"has_credentials": True, "houses": {"home": {}}, "job": {"running": False}, "next_check_at": now + 600,
+                "background": {"supported": True, "enabled": True}, "last_refresh": now - 60}
+        cases = {
+            "nokey": dict(base, has_credentials=False),
+            "phone": dict(base, has_credentials=False, remote_session=True),
+            "failing": dict(base, download_errors=[{"house": "Blackwater AH", "feed": "auctions", "error": "HTTP 503", "at": now - 300}]),
+            "catching": dict(base, job={"running": True, "message": "Downloading Horde AH"}),
+            "bgoff": dict(base, background={"supported": True, "enabled": False}, last_refresh=now - 6 * 3600),
+            "late": base,
+        }
+        live = dict(old, live=True, newest=now - 600)
+        out = self.js(KIT + FORMAT + ("function bannerFor", "function renderBanners"),
+                      f"const cases = {json.dumps(cases)};"
+                      f"\nfor (const [k, st] of Object.entries(cases)) out[k] = bannerFor(st, {json.dumps(old)});"
+                      f"\nout.live = bannerFor(cases.late, {json.dumps(live)});"
+                      f"\nstate.status = cases.late; state.dataRange = {json.dumps(old)}; renderBanners();"
+                      f"\nstate.dataRange = {json.dumps(live)}; renderBanners(); out.again = $('#stale-banner').innerHTML;"
+                      "\nrenderBanners(); out.againStill = $('#stale-banner').innerHTML;"
+                      "\nstate.liveAgain = false; renderBanners(); out.dismissed = $('#stale-banner').hidden;",
+                      pre="const state = {}; const kv = {}; const store = (k, v) => { if (v === undefined) return kv[k] ?? null; kv[k] = v; return null; };")
+        self.assertEqual(out["nokey"]["title"], "Prices from the snapshot that came with the app")
+        self.assertIn("Add your API key for current prices.", out["nokey"]["body"])
+        self.assertEqual(out["nokey"]["action"]["act"], "setup")
+        self.assertIsNone(out["phone"]["action"])
+        self.assertIn("on your PC", out["phone"]["body"])
+        self.assertIn("Downloads from Blizzard are failing", out["failing"]["body"])
+        self.assertIn("Blackwater AH", out["failing"]["details"])
+        self.assertIn("HTTP 503", out["failing"]["details"])
+        self.assertIn("Catching up now", out["catching"]["body"])
+        self.assertIn("only collected while the app runs", out["bgoff"]["body"])
+        self.assertEqual(out["bgoff"]["action"]["act"], "setup")
+        self.assertIn("Blizzard hasn't published a newer snapshot", out["late"]["body"])
+        self.assertIn("checks again at", out["late"]["body"])
+        self.assertNotIn("Add your", out["late"]["body"])  # a saved key never gets "add your key"
+        for k in ("failing", "catching", "bgoff", "late"):
+            self.assertTrue(out[k]["title"].startswith("Not live: newest snapshot"), k)
+        self.assertIsNone(out["live"])
+        self.assertIn("Live again", out["again"])
+        self.assertIn("Live again", out["againStill"])
+        self.assertTrue(out["dismissed"])
+
+    def test_bundled_data_shows_without_a_key(self):
+        """H7: with no API key but snapshots on disk every tab shows them (the banner says
+        they aren't live); only with no data at all do the tabs ask for the key. The app
+        lands on Plan, or on Setup when there's no key and no data (L11)."""
+        st_data = {"has_credentials": False, "houses": {"home": {"last_ts": 1_700_000_000}}, "job": {"running": False}}
+        st_none = {"has_credentials": False, "houses": {"home": {"last_ts": None}}, "job": {"running": False}}
+        out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function noData", "AUCTION_TABS", "function tabBlocked",
+                             "TABS", "OLD_TABS", "function landingTab"),
+                      f"state.status = {json.dumps(st_data)};"
+                      "\nout.withData = ['plan', 'market', 'deals', 'farming'].map(tabBlocked);"
+                      "\nout.landData = landingTab(state.status, '');"
+                      f"\nstate.status = {json.dumps(st_none)};"
+                      "\nout.noData = tabBlocked('plan'); out.farmingNoData = tabBlocked('farming');"
+                      "\nout.landNone = landingTab(state.status, 'market');"
+                      f"\nout.stored = landingTab({json.dumps(dict(st_data, has_credentials=True))}, 'crafting');"
+                      f"\nout.old = landingTab({json.dumps(dict(st_data, has_credentials=True))}, 'trends');"
+                      f"\nout.junk = landingTab({json.dumps(dict(st_data, has_credentials=True))}, 'nonsense');",
+                      pre="const state = {};")
+        self.assertEqual(out["withData"], [None, None, None, None])
+        self.assertIn("Add your Blizzard API key", out["noData"])
+        self.assertIn('data-act="setup"', out["noData"])
+        self.assertIsNone(out["farmingNoData"])
+        self.assertEqual(out["landData"], "plan")
+        self.assertEqual(out["landNone"], "setup")
+        self.assertEqual(out["stored"], "crafting")
+        self.assertEqual(out["old"], "trends")  # showTab maps it to Patterns
+        self.assertEqual(out["junk"], "plan")
+
+    def test_old_tab_names_lead_to_the_new_tabs(self):
+        """Bookmarks and stored tabs from before the regrouping still work."""
+        out = self.js(("OLD_TABS",), "out = OLD_TABS;")
+        self.assertEqual(out["trends"], ["patterns"])
+        self.assertEqual(out["bestiary"], ["enemies"])
+        self.assertEqual(out["flips"], ["deals", "flips"])
+        self.assertEqual(out["arbitrage"], ["deals", "cross"])
+        self.assertEqual(out["vendor"], ["deals", "vendor"])
+        self.assertEqual(out["forever"], ["deals", "crates"])
+
+    def test_empty_date_range_shows_nothing_between_with_show_all_dates(self):
+        """A date range with no snapshots: every auction-data tab, Market included, says
+        "Nothing between {from} and {to}" with Show all dates, instead of loading."""
+        now = 1_800_000_000
+        dr = {"from": None, "to": None, "newest": now - 3600, "live": True,
+              "filter": {"preset": "custom", "from": now - 30 * 86400, "to": now - 29 * 86400}}
+        st = {"has_credentials": True, "houses": {"home": {"last_ts": now - 3600}}, "job": {"running": False}}
+        out = self.js(KIT + ("function rangeSpan", "fmtWhen", "function noData", "AUCTION_TABS", "function tabBlocked",
+                             "DEALS", "TAB_TABLE", "tabTable", "SUB_CARDS", "function hideSubCards", "function loadTab"),
+                      "await loadTab(); out.market = $('#market-table').innerHTML; out.called = called;"
+                      "\nout.blocked = AUCTION_TABS.map((t) => !!tabBlocked(t)); out.farming = tabBlocked('farming');",
+                      pre=f"const state = {{ tab: 'market', status: {json.dumps(st)}, dataRange: {json.dumps(dr)}, opts: {{ deal: 'flips' }} }};\n"
+                          "let called = false; const loaders = { market: async () => { called = true; } };\n"
+                          "function showDealKind() {}")
+        self.assertIn("Nothing between", out["market"])
+        self.assertIn('data-act="all-dates"', out["market"])
+        self.assertNotIn("1970", out["market"])
+        self.assertFalse(out["called"])
+        self.assertTrue(all(out["blocked"]))
+        self.assertIsNone(out["farming"])
+
+    def test_likely_gone_rows_sort_below_the_rest(self):
+        """M2: deals whose cheap listings are probably gone (by the measured gone rate and the
+        snapshot's age) are listed after the others, whatever column you sort by."""
+        now = 1_800_000_000
+        rows = [{"key": "1", "name": "Gone Big", "profit": 900, "gone_rate": 3.0},
+                {"key": "2", "name": "Stays Mid", "profit": 500, "gone_rate": 0.01},
+                {"key": "3", "name": "Stays Low", "profit": 100},
+                {"key": "4", "name": "Gone Small", "profit": 50, "gone_rate": 2.0}]
+        out = self.js(KIT + TABLE + ("function stillListed", "likelyGone"),
+                      f"const rows = {json.dumps(rows)};"
+                      "\nconst cols = [{ k: 'name', label: 'Item' }, { k: 'profit', label: 'Profit', num: true }];"
+                      "\nconst order = () => [...$('#flips-table').innerHTML.matchAll(/data-row=\"(\\d)\"/g)].map((m) => m[1]);"
+                      "\ntable('flips', rows, cols, { defaultSort: { k: 'profit', asc: false }, sinkLast: (r) => likelyGone(r) }); out.byProfit = order();"
+                      "\nstate.sort.flips = { k: 'profit', asc: true };"
+                      "\ntable('flips', rows, cols, { defaultSort: { k: 'profit', asc: false }, sinkLast: (r) => likelyGone(r) }); out.ascending = order();",
+                      pre=f"Date.now = () => {now * 1000};\n"
+                          f"const state = {{ filters: {{}}, sort: {{}}, limit: {{}}, expanded: new Set(), status: {{ houses: {{ home: {{ last_ts: {now - 2 * 3600} }} }} }} }};")
+        self.assertEqual(out["byProfit"], ["2", "3", "1", "4"])
+        self.assertEqual(out["ascending"], ["3", "2", "4", "1"])
+
+    def test_plan_lists_tasks_in_plan_order(self):
+        """H1/M4/L4: the Plan's table is in the order to do the tasks ("Order" 1, 2, 3) even when
+        a later task has a bigger profit; Who only shows in party mode; task titles link the
+        item; the Shopping list hides when empty; Left out is its own folded card; expected
+        profit keeps "if it all sells" next to it."""
+        d = {"mode": "gold", "budget": 5_000_000, "members": [{"name": "Me", "skills": {}}],
+             "totals": {"cost": 100000, "expected": 50000, "profit": 80000, "profit_24h": 40000, "play_minutes": 30,
+                        "slowest_hours": 5, "idle_gold": 0, "deposits": 0},
+             "available": {"tasks": 10, "verified": 7},
+             "tasks": [{"id": "a", "kind": "flip", "title": "Flip Copper Ore", "name": "Copper Ore", "key": "2770", "quality": "COMMON",
+                        "detail": "Buy 20", "expected": 1000, "profit": 1000, "fill": 1, "verified": True, "steps": [], "who": [{"member": "Me"}]},
+                       {"id": "b", "kind": "craft", "title": "Craft 2 × Bronze Bar", "name": "Bronze Bar", "key": "2841",
+                        "detail": "Smelt", "expected": 9000, "profit": 12000, "fill": 1, "verified": True, "steps": [], "who": []},
+                       {"id": "c", "kind": "gather", "title": "Mining loop in Durotar", "name": "Durotar", "key": "z",
+                        "detail": "Loop", "expected": 5000, "profit": 5000, "fill": 1, "verified": False, "steps": [], "who": []}],
+             "shopping": [], "skipped": [{"id": "x", "title": "Flip Silk Cloth", "why": "not enough gold left"}],
+             "quest_stats": {"flip": {"n": 4, "actual": 90, "estimated": 100}}, "paper": None}
+        names = KIT + FORMAT + TABLE + ("KIND", "function taskTitle", "function questRecord", "function paperText",
+                                        "function itemCell", "function minutesText", "function hoursText", "function membersText",
+                                        "function stepText", "function routeSvg", "function loadPlan")
+        body = ("await loadPlan(); out.solo = { table: $('#plan-table').innerHTML, summary: $('#plan-summary').innerHTML,"
+                " shopping: $('#shopping-card').hidden, left: $('#plan-left-out').hidden, leftTable: $('#leftout-table').innerHTML };"
+                "\nstate.opts.party = '1'; await loadPlan(); out.party = $('#plan-table').innerHTML;")
+        pre = (f"const D = {json.dumps(d)}; const cached = async () => D;\n"
+               "const state = { opts: { planMode: 'gold', party: '0' }, showUnproven: false, filters: {}, sort: {}, limit: {}, expanded: new Set(),"
+               " dataRange: { live: true }, status: { profile: { faction: 'horde' }, professions: [] } };")
+        out = self.js(names, body, pre=pre)
+        rows = re.findall(r'data-row="(\w)"', out["solo"]["table"])
+        self.assertEqual(rows, ["a", "b", "c"])  # plan order, not by profit (b first)
+        self.assertIn(">Order<", out["solo"]["table"])
+        self.assertNotIn(">Who<", out["solo"]["table"])
+        self.assertIn(">Who<", out["party"])
+        self.assertIn('data-item="2770"', out["solo"]["table"])  # Copper Ore is a link
+        self.assertNotIn('data-item="z"', out["solo"]["table"])  # a zone isn't an item
+        self.assertIn("if it all sells", out["solo"]["summary"])
+        self.assertIn("Your in-game quests so far", out["solo"]["summary"])  # in the Expected profit popup
+        self.assertTrue(out["solo"]["shopping"])
+        self.assertFalse(out["solo"]["left"])
+        self.assertIn("not enough gold left", out["solo"]["leftTable"])
+
+    def test_money_typed_like_the_game(self):
+        """L3: alert prices can be typed as 5s, 1g 20s, 35c or plain gold; nonsense is refused."""
+        out = self.js(("function parseMoney", "function moneyInput"),
+                      "out.parsed = ['5s', '1g 20s', '1g20s', '35c', '1.5', '2', ' 3G ', 'abc', '5x', '', '1g abc'].map(parseMoney);"
+                      "\nout.typed = [120000, 500, 35, 10000, 10035].map(moneyInput);")
+        self.assertEqual(out["parsed"], [500, 12000, 12000, 35, 15000, 20000, 30000, None, None, None, None])
+        self.assertEqual(out["typed"], ["12g", "5s", "35c", "1g", "1g"])
+
+    def test_alerts_panel_lists_your_alerts_and_hides_mark_read(self):
+        """L13: the bell's panel lists the alerts you set as well as those that went off, and
+        "Mark read" only shows when something is unread; while prices aren't live it says the
+        alerts are paused."""
+        prof = {"faction": "horde", "alerts": [{"id": "a1", "key": "2770", "house": "home", "kind": "below", "value": 500, "name": "Copper Ore"}]}
+        out = self.js(KIT + FORMAT + ("ALERT_LABEL", "function alertText", "function renderAlerts"),
+                      "renderAlerts([{ id: 1, seen: 1, item_key: '2770', text: 'Copper Ore is cheap', ts: 1 }]);"
+                      "\nout.read = { mark: $('#btn-alerts-read').hidden, count: $('#bell-count').hidden, mine: $('#alerts-mine').innerHTML, paused: $('#alerts-paused').innerHTML };"
+                      "\nrenderAlerts([{ id: 2, seen: 0, item_key: '2770', text: 'Copper Ore is cheap', ts: 1 }]);"
+                      "\nout.unread = { mark: $('#btn-alerts-read').hidden, count: $('#bell-count').textContent, list: $('#alerts-list').innerHTML };",
+                      pre=f"const state = {{ status: {{ profile: {json.dumps(prof)} }}, dataRange: {{ newest: 1700000000, live: false }} }};\n"
+                          "const window = {};")
+        self.assertTrue(out["read"]["mark"])
+        self.assertTrue(out["read"]["count"])
+        self.assertIn("Copper Ore", out["read"]["mine"])
+        self.assertIn("Cheapest at or below", out["read"]["mine"])
+        self.assertIn('data-alert-id="a1"', out["read"]["mine"])
+        self.assertIn("Paused", out["read"]["paused"])
+        self.assertFalse(out["unread"]["mark"])
+        self.assertEqual(out["unread"]["count"], 1)
+        self.assertIn("badge new", out["unread"]["list"])
+
+    def test_crafting_coming_up_and_train_now(self):
+        """M17/M6: Crafting's Coming up view lists crafts by the skill they need and how far
+        away it is; "Where to train" on Crafting shows the crafting professions with Train now,
+        Gathering's shows only gathering professions."""
+        d = {"rows": [{"recipe_id": 1, "key": "3385", "name": "Lesser Mana Potion", "recipe": "Lesser Mana Potion", "profession": "Alchemy",
+                       "required_skill": 120, "away": 20, "have": 100, "cost": 100, "sell_price": 300, "profit": 150, "total_profit": 1500,
+                       "verified": True, "reagents": [], "out_qty": 1, "limited_by": "demand"}],
+             "meta": {"lookahead": 50, "has_thresholds": True, "professions_pending": []},
+             "trainers": {"171": [{"name": "Yelmak", "zone": "Orgrimmar", "x": 560, "y": 330}]},
+             "training": {"171": {"rank": "Expert", "cap": 225, "skill": 125, "level": 20, "due": True, "can": True},
+                          "186": {"rank": "Journeyman", "cap": 150, "skill": 50, "level": 10, "due": True, "can": False}}}
+        st = {"profile": {"professions": [{"id": 171, "skill": 100}, {"id": 186, "skill": 60}], "faction": "horde", "own_value": "market"},
+              "professions": [{"id": 171, "name": "Alchemy"}, {"id": 186, "name": "Mining"}]}
+        names = KIT + FORMAT + TABLE + ("function provenOnly", "function itemCell", "function sellCell", "function depositCell",
+                                        "GATHER_IDS", "function trainList", "function craftReagents", "function craftExpand",
+                                        "function craftEmpty", "function hideSubCards", "SUB_CARDS", "function loadCrafting")
+        out = self.js(names,
+                      "await loadCrafting(); out.title = $('#crafting-title').textContent; out.table = $('#crafting-table').innerHTML;"
+                      "\nout.train = $('#craft-trainers').innerHTML; out.trainHidden = $('#craft-train').hidden; out.path = asked;"
+                      "\nout.gather = trainList(D, true);",
+                      pre=f"const D = {json.dumps(d)}; let asked = null; const cached = async (k, p) => {{ asked = p; return D; }};\n"
+                          f"const state = {{ opts: {{ craftView: 'soon' }}, showUnproven: false, filters: {{}}, sort: {{}}, limit: {{}}, expanded: new Set(), status: {json.dumps(st)} }};")
+        self.assertEqual(out["path"], "crafting?view=soon")
+        self.assertTrue(out["title"].startswith("Coming up"))
+        self.assertIn("~120", out["table"])
+        self.assertIn("+20 from 100", out["table"])
+        self.assertFalse(out["trainHidden"])
+        self.assertIn("Alchemy", out["train"])
+        self.assertIn("Train now", out["train"])
+        self.assertIn("Yelmak", out["train"])
+        self.assertNotIn("Mining", out["train"])  # gathering trainers stay on Gathering
+        self.assertIn("Mining", out["gather"])
+        self.assertNotIn("Alchemy", out["gather"])
+        self.assertNotIn("Train now", out["gather"])  # level 10 isn't enough yet: "at level"
+
+    def test_crafting_empty_text_follows_the_state(self):
+        """M13: an empty Crafting list says why and offers the fix: lower your minimums (opens
+        My Character → Assumptions), include unproven, or that prices aren't live."""
+        out = self.js(KIT + FORMAT + ("function craftEmpty",),
+                      "out.below = craftEmpty({ meta: { skipped: { 'below your minimums': 3 } } }, { hidden: 0 });"
+                      "\nout.unproven = craftEmpty({ meta: { skipped: {} } }, { hidden: 4 });"
+                      "\nstate.dataRange = { newest: 1700000000, live: false }; out.stale = craftEmpty({ meta: {} }, { hidden: 0 });"
+                      "\nstate.dataRange = { newest: 1700000000, live: true }; out.live = craftEmpty({ meta: {} }, { hidden: 0 });",
+                      pre="const state = {};")
+        self.assertIn('data-act="advanced"', out["below"])
+        self.assertIn("3 crafts are profitable", out["below"])
+        self.assertIn('data-act="unproven"', out["unproven"])
+        self.assertIn("in the snapshot from", out["stale"])
+        self.assertNotIn("check back after the next snapshot", out["stale"].lower())
+        self.assertIn("No profitable crafts right now", out["live"])
+
+    def test_farming_xp_wording_and_hidden_columns(self):
+        """M15/M8: XP state wording depends on whether the addon was ever heard from; "To level"
+        is hidden when the XP to the next level is unknown; quest columns with no values on any
+        row are hidden, and quest givers are shown with "Show giver in game"."""
+        xp = {"level": 37, "rows": [{"npc_id": 1, "name": "Boar", "zone": "Z", "spawns": 4, "min_level": 37, "max_level": 37, "xp": 300,
+                                     "kills_h": 40, "kill_s": 90, "xp_h": 12000, "gold_h": 100}], "to_level": None,
+              "xp_state": {"level": 37}, "combat": {"kills": 0}}
+        quests = {"level": 37, "has_data": True, "to_level": 5000, "xp_state": {"level": 37, "ts": 1},
+                  "rows": [{"id": 9, "name": "Kill boars", "level": 37, "min_level": 30, "xp": 2000, "xp_full": 2000,
+                            "giver": {"npc": 5, "name": "Grunt", "zone": "Z", "x": 100, "y": 200}}]}
+        names = KIT + FORMAT + TABLE + ("function addonHeard", "function xpStateText", "function xpInfo", "function trackButton",
+                                        "function farmEmpty", "function dropsText", "function hoursText", "function loadFarming")
+        out = self.js(names,
+                      "out.never = xpStateText({ level: 37 });"
+                      "\nstate.status.addon = { imported_at: 1, saved_at: 1 }; out.heard = xpStateText({ level: 37 });"
+                      "\nstate.opts.farmMode = 'xp'; await loadFarming(); out.xp = $('#farming-table').innerHTML;"
+                      "\nstate.opts.farmMode = 'quests'; await loadFarming(); out.quests = $('#farming-table').innerHTML;",
+                      pre=f"const DATA = {{ xp: {json.dumps(xp)}, quests: {json.dumps(quests)} }};\n"
+                          "const cached = async (k, path) => DATA[path.split('?')[0]];\n"
+                          "const state = { opts: {}, filters: {}, sort: {}, limit: {}, expanded: new Set(), status: { profile: {} } };")
+        self.assertIn("log in with it once", out["never"])
+        self.assertIn("hasn't sent your XP yet", out["heard"])
+        self.assertNotIn("To level", out["xp"])
+        self.assertIn("XP / hour", out["xp"])
+        self.assertNotIn(">Money<", out["quests"])
+        self.assertNotIn("Took players", out["quests"])
+        self.assertIn("Show giver in game", out["quests"])
+        self.assertNotIn("Track in game", out["quests"])
+
+    def test_time_of_day_plural(self):
+        """L2: "Based on 1 item that sells regularly", not "1 items"."""
+        out = self.js(FORMAT + ("function hourProfile",),
+                      "const p = (n) => ({ hours: Array.from({ length: 24 }, (_, h) => (h - 12) / 100), meaningful: true, items: n });"
+                      "\nhourProfile($('#a'), p(1), ''); out.one = $('#a').innerHTML;"
+                      "\nhourProfile($('#b'), p(5), ''); out.five = $('#b').innerHTML;")
+        self.assertIn("Based on 1 item that sells regularly", out["one"])
+        self.assertIn("Based on 5 items that sell regularly", out["five"])
 
 
 if __name__ == "__main__":
