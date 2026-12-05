@@ -3497,6 +3497,25 @@ step("guards (H4): an empty realm keeps your character's key; saved data too big
   end
 end)
 
+step("old prices: the header note says Update and one click loads the newest", function()
+  local f = _G.WoWGoldFinderMain
+  local keepSnap, keepShown = d.snapshot, AuctionHouseFrame.shown
+  AuctionHouseFrame.shown = false
+  d.snapshot = NOW - 6 * 3600
+  ns.ShowTab("market")
+  if not tostring(f.age.text):find("Update") then error("old prices but no Update in the note: " .. tostring(f.age.text)) end
+  local r0 = reloads
+  f.ageHover.scripts.OnMouseUp(f.ageHover)
+  if reloads ~= r0 + 1 then error("clicking the old-prices note didn't load the newest") end
+  d.snapshot = NOW - 600
+  ns.ShowTab("market")
+  if tostring(f.age.text):find("Update") then error("fresh prices still say Update") end
+  f.ageHover.scripts.OnMouseUp(f.ageHover)
+  if reloads ~= r0 + 1 then error("clicking a fresh note reloaded") end
+  d.snapshot, AuctionHouseFrame.shown = keepSnap, keepShown
+  ns.ShowTab("market")
+end)
+
 step("party sync: the button says it reloads; step 2 of 2 counts down (UX 5.2)", function()
   ns.ShowTab("party")
   local page = ns.main.pages.party

@@ -1902,6 +1902,9 @@ function ns.Main()
     GameTooltip:Show()
   end)
   f.ageHover:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  f.ageHover:SetScript("OnMouseUp", function()
+    if ns.PricesOld() and not (ns.AtAH and ns.AtAH()) and ns.Refresh then ns.Refresh() end
+  end)
   -- a thin line under the tabs
   f.tabLine = f:CreateTexture(nil, "ARTWORK")
   f.tabLine:SetHeight(1)
@@ -2012,7 +2015,9 @@ function ns.ShowTab(key)
   if not ns.HasData() then
     f.age:SetText("|cffff6060No data from the app|r")
   else
-    f.age:SetText(ns.RangeText() or "")
+    -- old prices: one click on the note loads the app's newest (the same as Reload prices)
+    local old = ns.PricesOld() and not (ns.AtAH and ns.AtAH())
+    f.age:SetText((ns.RangeText() or "") .. (old and "  |cff40ff40Update|r" or ""))
   end
   ns.UpdateRefreshButton()
   ns.db.settings.tab = key

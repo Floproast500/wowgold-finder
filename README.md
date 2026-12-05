@@ -74,7 +74,7 @@ The app reads auction data through Blizzard's official API, which needs a free k
    - **Service URL**: leave empty and tick **I do not have a service URL for this client**.
    - **Intended Use**: something like: *"Personal desktop app running on my own PC. Reads WoW auction house, item and recipe data with the Game Data API to find crafting and trading opportunities for my characters. Not a public website."*
 3. Click **Save**, then copy the **Client ID** and **Client Secret**.
-4. In the app, open **Setup**, paste both, and click **Save & test**.
+4. In the app, open **Settings**, paste both, and click **Save & test**.
 
 The first download takes a few minutes (it also looks up thousands of item names). After that, updates take seconds.
 
@@ -84,7 +84,7 @@ Open **My Character**:
 
 - **Easiest:** type your character's **name and surname** and click **Import**. That fills in your ruleset, faction, professions, skill levels and the exact recipes you know. (Characters show up in Blizzard's API from level 10, a while after you log out.)
 - **Or** pick your ruleset and faction and add your professions with their skill levels by hand.
-- Set **Gold you can spend**: recommendations are sized to it.
+- On the **Plan** tab, set **Spend**: recommendations are sized to it.
 
 ### 4. Optional: the in-game addon and phone access
 
@@ -92,7 +92,7 @@ See [The in-game addon](#the-in-game-addon) and [Phone access](#phone-access).
 
 ### 5. Optional: collect prices in the background
 
-The app gets smarter the longer it watches the market (price history, trends, which items really sell). In **Setup**, turn on **Collect prices in the background**: it then starts silently, with no window, whenever you log in to your PC, and saves every new hourly snapshot even when the page is closed. Open the app any time with `WoWGold.bat` / `WoWGold.sh`; it connects to the background copy instantly.
+The app gets smarter the longer it watches the market (price history, trends, which items really sell). In **Settings**, turn on **Collect prices in the background**: it then starts silently, with no window, whenever you log in to your PC, and saves every new hourly snapshot even when the page is closed. Open the app any time with `WoWGold.bat` / `WoWGold.sh`; it connects to the background copy instantly.
 
 - **Windows:** adds a "WoW Gold Finder" entry to your startup apps (no admin rights needed; you can see it in Task Manager → Startup apps).
 - **Linux:** installs a systemd *user* service (`systemctl --user status wowgold-finder`), or an autostart entry on systems without systemd.
@@ -107,8 +107,9 @@ The app gets smarter the longer it watches the market (price history, trends, wh
 - **Click any item** for its chart, order book and alerts.
 - **Alerts** (🔔 in the top bar): from an item's chart panel, ask to be told when its cheapest listing drops to a price, its value rises to a price, a buy pattern appears, or supply runs low. Alerts are checked after every new snapshot and can show as desktop notifications.
 - **Refresh** checks Blizzard for a new snapshot right away. Blizzard publishes one per auction house about once an hour; the app checks every 10 minutes by itself.
-- **Restart app / Quit app** are in **Setup** (handy when the app runs in the background with no window). When the app has been updated, a **Restart now** button appears at the top.
-- **Assumptions** (in **My Character**): auction house cut, deposit rates and your usual auction length, minimum profit and return, max crafts per recipe, whether to also watch the other faction's auction house (on by default; it makes Blackwater prices more reliable), and for gathering: the share of nodes other players take and how many creatures you kill an hour.
+- **Restart app / Quit app** are in **Settings** (handy when the app runs in the background with no window). When the app has been updated, a **Restart now** button appears at the top.
+- **Assumptions** (in **My Character**): auction house cut, deposit rates and your usual auction length, and whether to also watch the other faction's auction house (on by default; it makes Blackwater prices more reliable).
+- **Each tab has its own settings in its toolbar**, the same in the app and the addon, and a change shows at once: **Min profit** and **Min return** on Crafting, Deals and the Plan (each tab its own; 1g and 15% to start); **Max crafts**, **Own materials** and **Known recipes only** on Crafting; **Spend** on the Plan; **Competition** (the share of nodes or spawns other players get to first, 50% to start) on Gathering, Farming and Enemies; **Kills an hour** on Gathering's Skinning list, timed from your own fights unless you set it. Long lists come in pages (◀ 81–160 of 6,011 ▶).
 - **Materials you have** (in **My Character**): ore, herbs and leather you gathered. Crafting uses them first and values them at what selling them raw would net you, so a craft only looks profitable if it beats selling the materials as they are (or choose "nothing" to count them as free). Each craft also shows how much it adds over selling the materials raw. The addon fills this in from your bags and bank.
 - **Party** (in **My Character**): add the characters you play with by name and surname (read from Blizzard's API, level 10 and up). The addon adds whoever you group with automatically.
 - **Your character stays current**: an imported character's skills and known recipes are read again every 30 minutes (Blizzard updates them when you log out), and the addon sends your live skills, zone and gold whenever you /reload or log out.
@@ -119,9 +120,9 @@ The app gets smarter the longer it watches the market (price history, trends, wh
 
 The addon brings the app into WoW. Addons can't use the internet, so the two talk through files: the app writes fresh prices into the addon after every snapshot, and the addon saves your skills, zone, gold, materials, party and quest results for the app whenever you `/reload` or log out.
 
-1. In the app, open **Setup → In-game addon**. It finds WoW: Forever by itself (or enter the `_forever_` folder inside your World of Warcraft folder) and click **Install addon**.
+1. In the app, open **Settings → In-game addon**. It finds WoW: Forever by itself (or enter the `_forever_` folder inside your World of Warcraft folder) and click **Install addon**.
 2. **Restart WoW** once (new addons only load when the game starts). On the character screen, check **AddOns** → "WoW Gold Finder" is ticked.
-3. Type `/reload` in game whenever you want the newest prices (the app updates the addon every hour).
+3. That's it: when you're away (AFK), out of combat and outside instances, the addon reloads by itself to load the app's newest prices and send it your changes (the app updates the addon every hour). **Reload prices** in its window does it at once; **Reload by itself when away** in its Settings turns it off.
 
 **Updating to 1.10:** the addon has new files (the encyclopedia, the chart window), so restart WoW once after updating; `/reload` alone doesn't load new files.
 
@@ -132,7 +133,7 @@ In game:
 - **Enemy tooltips**: hover a creature for what it drops (and how often), what that's worth, gold and XP an hour at your level, how hard it is for you, and the moves it has been seen using. The **Enemies** tab is the whole encyclopedia: search, filter by kind, type, level and drops, sort by ease, gold or XP; click one for its 3D model, drops, zones and moves; track it (a pin and a line to its nearest spawn) or farm it as a quest. Creatures that live inside a dungeon are listed with it and pinned at its entrance. For WoW: Forever's own creatures no source describes, the addon notes the level and elite or rare mark when you see them (Settings → Record enemy levels).
 - **Tooltips** show what buyers pay, the market value, how many sell a day, the Blackwater price, the profit if you can craft it, and your plan's buy limit; on clams, trunks and lockboxes, whether to open or sell them.
 - **The auction house panel** (next to the auction house window): **Buy** lists your plan's shopping list and accepted quests (click a row for its details, Shift-click to search), **Sell** shows what in your bags is worth posting at what price (or vendoring instead), **Deals** highlights listings under your price limit, or 20%+ under market value, as you search. The panel stays on the view you pick; **Deals (3)** counts what it found. Each Buy row says where it comes from: the app's plan (ranked by return on gold) or your quest. A row's details have a **Buy** button (commodities: **Buy 20**, then **Confirm: 20 for 4g 10s**; gear: one click buys the cheapest listing at or under your limit) or a **Post** button (**Post 12 at 35s**, the deposit in its hover). Each click makes at most one purchase or post, never above your plan's price limit; a price over it, over your gold, or no price at all is refused and cancelled. The Plan's and Deals' details get the same Buy for a task's next purchase. The buttons work only at an auction house. `/wgf ah` turns the panel on or off.
-- **Plan** (`/wgf` or `/wgf plan`, or the coin on the minimap): the best tasks for the gold in your bags, your live skills, where you are and who you're with. **Rank by** return on gold (the default), profit per hour or quickest gold; **Plan for** just you or your party; **Include unproven** adds tasks priced from asking prices. **Plan**, **Left out** (and why) and **Gone** (cheap listings gone at the auction house) each show a count. Accept one and it shows in a tracker with live progress: buying is counted from your bags, gathering routes place waypoints (TomTom's if you use it) and move to the next stop as you arrive. Click a step you did by hand (posted, crafted) to tick it off; right-click a quest to abandon it. When you finish, the app records how it actually went and uses that to make future estimates more realistic.
+- **Plan** (`/wgf` or `/wgf plan`, or the coin on the minimap): the best tasks for the gold in your bags, your live skills, where you are and who you're with. **Rank by** return on gold (the default), profit per hour or quickest gold; **Plan for** just you or your party; **Include unproven** adds tasks priced from asking prices. **Plan**, **Left out** (and why) and **Gone** (cheap listings gone at the auction house) each show a count. Accept one and it shows in a tracker with live progress: buying is counted from your bags, gathering routes place waypoints (TomTom's if you use it) and move to the next stop as you arrive. Posting, crafting and selling to a vendor tick their steps off by themselves (a click ticks one off by hand); right-click a quest to abandon it. When you finish, the app records how it actually went and uses that to make future estimates more realistic.
 - **Gathering** (`/wgf gather`): your live skills, what you can gather where you are, the best zones for you right now (click one for its route, and start it as a quest) and the next unlock. Every stop on a route is a real spawn spot, the world map shows a dot for every spot a node can spawn on the route, and arriving at a stop tells you what to look for and moves the pin on. Fishing shows pool loops too (click one to fish it as a route), and a zone's tooltip says how long it takes to get there.
 - **A line to follow**: whenever the addon points you somewhere, a dotted line on your minimap and world map shows the walk there from where you stand, over ground you can actually walk: the app ships a map of every zone's walkable ground, read from the game's own terrain (every 4 yards: gentle enough to walk, water you can swim, or a cliff). Between zones it goes through the passes. It finds a new line if you wander off. Bridges, lifts and buildings aren't part of the terrain: a spot only reachable that way (the Freewind Post mesa) gets a line as close as the ground allows, and the rest is orange. Settings → Line to follow turns it off.
 - **Crafting**: profitable crafts for your live profession skill, what unlocks in your next 50 points, skill-up colours, recipes you'd still need to learn; click one for its details and start it as a quest.
@@ -143,9 +144,9 @@ In game:
 - **Market**: search any item by name, patterns (dips, swings, breakouts), gainers, losers, best sellers, the most listed, your watchlist (shift-click to star; it syncs with the app) and price alerts; click an item for its item view. Set and remove **alerts** in game too (the app checks them every hour; the ones that went off show in **Went off**). Holidays coming up (from the game's calendar) show on this tab.
 - **Plan extras**: profit within a day, gold left over, how your past quests went against their estimates (hover the summary), and the tasks the plan left out with why.
 - **Live prices**: the button in the title bar reads **Reload prices** away from an auction house (it reloads your interface to load the app's newest prices) and **Scan** at one: it scans the whole auction house (Blizzard allows one full scan every 15 minutes; otherwise it checks just your tasks' items). Tasks whose cheap listings are gone drop out, and tooltips show the live price.
-- **Settings**: **General** has how much the Plan may spend, and the app's own settings (minimum profit and return, most crafts, how to value your materials, known recipes only, which days prices come from), sent to the app with **Send to the app (reloads)**. **In game** has the price chart key and a switch for every feature: tooltips (prices, enemies, list rows, travel times), the auction house (the panel, scanning when it opens, deal highlighting, the Buy and Post buttons), quests and the map (the tracker, the next stop by itself, map pins, the line to follow, route dots, flight paths), chat (quest and pin messages, posting quests to your party and receiving theirs) and the rest (price alerts, the minimap button). Your gold, bags and bank always go to the app. **Advanced** has the auction house cuts and deposits, your usual auction length, history days, kill rate, whether to watch the other faction's auction house, your own dates, and the rest of the switches: each tooltip line, the panel's Buy and Sell, quests finishing by themselves, TomTom, sounds, the other chat messages and what the addon records. Every switch is on until you turn it off; hover one for what it does.
+- **Settings** (only what every tab shares; what one tab uses is on that tab): **General** has which days prices come from, **Send to the app now** (the addon also sends your changes by itself when you're away) and updates. **In game** has the price chart key and a switch for every feature: tooltips (prices, enemies, list rows, travel times), the auction house (the panel, scanning when it opens, deal highlighting, the Buy and Post buttons), quests and the map (the tracker, steps ticking themselves as you post, craft and sell to a vendor, the next stop by itself, map pins, the line to follow, route dots, flight paths), chat (quest and pin messages, posting quests to your party and receiving theirs) and the rest (price alerts, reloading by itself when you're away, the minimap button). Your gold, bags and bank always go to the app. **Advanced** has the auction house cuts and deposits, your usual auction length, history days, whether to watch the other faction's auction house, your own dates, and the rest of the switches: each tooltip line, the panel's Buy and Sell, quests finishing by themselves, TomTom, sounds, the other chat messages and what the addon records. Every switch is on until you turn it off; hover one for what it does.
 - The main window resizes: drag its bottom-right corner (right-click the corner for the normal size). The **fullscreen** button next to Reload prices (or `/wgf full`) fills the screen and goes back to the window you had; it's remembered across reloads. Every tab lays itself out for the size: rows of controls wrap and nothing overlaps.
-- **Party mode** (`/wgf party`): only you need the app and the addon. Your party's names go to the app, which looks up their professions through Blizzard's API; after **Sync with app (reloads)** and a second reload about 30 seconds later (the button counts down: **Reload now (step 2)**), quests and routes use everyone's professions and show who does what. In a raid, the whole raid counts. **Shift-click** a quest to post it to party chat (or raid chat): its summary and its steps in 2 or 3 lines; party members who also run the addon can accept it under **Shared quests**. **People** lists who's with you, the people the app remembers and the ones waiting to be looked up; add someone by name and surname, and right-click (or Shift+click) someone to forget them.
+- **Party mode** (`/wgf party`): only you need the app and the addon. Your party's names go to the app, which looks up their professions through Blizzard's API; after **Sync with app (reloads)**, the addon loads their professions by itself about 30 seconds later (the button counts down), and quests and routes use everyone's professions and show who does what. In a raid, the whole raid counts. **Shift-click** a quest to post it to party chat (or raid chat): its summary and its steps in 2 or 3 lines; party members who also run the addon can accept it under **Shared quests**. **People** lists who's with you, the people the app remembers and the ones waiting to be looked up; add someone by name and surname, and right-click (or Shift+click) someone to forget them.
 - `/wgf help` lists every command; every tab has its own (`/wgf plan`, `deals`, `crafting`, `gather`, `farming`, `enemies`, `market`, `party`, `settings`, or their first letter). `/wgf sync` saves everything for the app and reloads.
 
 ---
@@ -155,11 +156,11 @@ In game:
 Check prices and your plan from your phone, anywhere, with **Tailscale** (free). Tailscale connects your phone to your PC privately over HTTPS: nobody else can reach the app, no router settings change, and the app still only listens on your PC itself.
 
 1. Install Tailscale on your PC and your phone (tailscale.com/download) and sign in to the **same account** on both.
-2. In the app: **Setup → Phone access**, choose a password (8+ characters) and turn the switch on.
+2. In the app: **Settings → Phone access**, choose a password (8+ characters) and turn the switch on.
 3. On the PC, run once in a terminal: `tailscale serve --bg 8650` (it keeps working after restarts).
-4. On your phone, open the address Setup shows (or scan its QR code), e.g. `https://your-pc.your-tailnet.ts.net`, and sign in.
+4. On your phone, open the address Settings shows (or scan its QR code), e.g. `https://your-pc.your-tailnet.ts.net`, and sign in.
 
-Phones stay signed in for 30 days (**Sign out all phones** in Setup ends that; a new password does too). From a phone you can use everything except settings that change the PC: the API key, background collection, the addon, phone access, restart and quit. Background collection should be on, so the app is running while you're away.
+Phones stay signed in for 30 days (**Sign out all phones** in Settings ends that; a new password does too). From a phone you can use everything except settings that change the PC: the API key, background collection, the addon, phone access, restart and quit. Background collection should be on, so the app is running while you're away.
 
 ---
 
@@ -173,7 +174,7 @@ Each person creates their own free API key (step 2 above). It takes two minutes 
 
 ## Updating
 
-- **From the app (easiest):** when a new version is out, an **Update 1.x.y** button appears at the top of the app, and the addon says so in chat. Click it (or **Setup → Updates → Update now**, or in game **/wgf → Settings → Update app + addon**). Either one updates both the app and the addon:
+- **From the app (easiest):** when a new version is out, an **Update 1.x.y** button appears at the top of the app, and the addon says so in chat. Click it (or **Settings → Updates → Update now**, or in game **/wgf → Settings → Update app + addon**). Either one updates both the app and the addon:
   1. downloads the new version and checks it isn't damaged,
   2. starts it on the side to make sure it works, and stops if it doesn't (nothing is changed),
   3. swaps it in, installs the new addon into WoW and restarts.
@@ -186,7 +187,7 @@ Each person creates their own free API key (step 2 above). It takes two minutes 
 
 ## How the numbers work
 
-- **Auction houses.** Forever has no realms. Your shard or layer doesn't matter: every shard on your ruleset (Normal, PvP, Roleplay, Roleplay PvP) shares one Alliance, one Horde and one neutral Blackwater auction house. *Account region* (in Setup) is just your Battle.net region; importing a character sets it.
+- **Auction houses.** Forever has no realms. Your shard or layer doesn't matter: every shard on your ruleset (Normal, PvP, Roleplay, Roleplay PvP) shares one Alliance, one Horde and one neutral Blackwater auction house. *Account region* (in Settings) is just your Battle.net region; importing a character sets it.
 - **Snapshots.** Blizzard publishes each auction house about once an hour. The app keeps hourly history for 14 days and daily candles for a year.
 - **Market value** is the typical cheapest price: the average of the cheapest 15-30% of listed units, ignoring outliers.
 - **Proven sales.** Blizzard doesn't publish sales, so the app infers them by comparing hourly snapshots. An auction that disappears only counts as sold if it really looks bought:
@@ -231,7 +232,7 @@ WoW: Forever's API isn't officially documented yet. Which auction house ID belon
 | **Creating the API client says 500 INTERNAL_SERVER_ERROR** | The client name is taken. Choose a more unusual one. |
 | **Windows: "Windows protected your PC"** | Click **More info → Run anyway**. The launcher is a plain script; Windows warns about files downloaded from the internet. |
 | **Linux: double-clicking the `.run` file does nothing** | Run it from a terminal: `sh WoWGold-Finder-…-linux-installer.run`. |
-| **The installer can't find WoW: Forever** | Give it the `_forever_` folder inside your World of Warcraft folder (or run it with `--wow-dir "…/World of Warcraft/_forever_"`). You can also install the addon later from the app: Setup → In-game addon. |
+| **The installer can't find WoW: Forever** | Give it the `_forever_` folder inside your World of Warcraft folder (or run it with `--wow-dir "…/World of Warcraft/_forever_"`). You can also install the addon later from the app: Settings → In-game addon. |
 | **Windows: "Python was not found"** | You opened the *source* zip. Download the **windows-installer** zip, which includes Python. |
 | **Linux: double-clicking `WoWGold.bat` shows an error** | That's the Windows launcher. On Linux run `./WoWGold.sh` (in a terminal: `cd` into the folder, then `./WoWGold.sh`). |
 | **Linux: "Permission denied"** | `chmod +x WoWGold.sh python/bin/python3` then try again. |
@@ -239,11 +240,11 @@ WoW: Forever's API isn't officially documented yet. Which auction house ID belon
 | **Everything is "unproven"** | Normal for the first hours: the app needs a few hourly snapshots to see what sells. Leave it running (or turn on background collection). |
 | **"The newest snapshot is N hours old"** | Blizzard is slow to publish, or your internet was down. The app keeps retrying. |
 | **The page says it can't reach the app** | The app isn't running. Start it again with `WoWGold.bat` / `WoWGold.sh`. |
-| **The addon doesn't show in game** | Restart WoW after the first install (a /reload isn't enough for a new addon), and tick "WoW Gold Finder" under AddOns on the character screen. If Setup can't find WoW, enter the `_forever_` folder inside your World of Warcraft folder. |
-| **"prices N h old" in game** | Type `/reload`: WoW only reads the addon's price file at login and reload. |
-| **Party members show "professions not known yet"** | They need to be level 10+ and to have logged out once since. Click **Sync with app** in `/wgf party`, wait about 30 seconds, `/reload`. Or add them by name in My Character → Party. |
-| **Phone shows "Sign in first" or can't connect** | Check Setup → Phone access: every step needs a ✓ (Tailscale on both devices, same account, `tailscale serve --bg 8650` run once on the PC). |
-| **Something else** | Look at `data/wowgold.log` (written by the background copy), or restart the app from **Setup**. |
+| **The addon doesn't show in game** | Restart WoW after the first install (a /reload isn't enough for a new addon), and tick "WoW Gold Finder" under AddOns on the character screen. If Settings can't find WoW, enter the `_forever_` folder inside your World of Warcraft folder. |
+| **"prices N h old" in game** | Click **Reload prices** in the addon's window (WoW only reads the addon's price file at login and reload). When you're away, the addon does it by itself. |
+| **Party members show "professions not known yet"** | They need to be level 10+ and to have logged out once since. Click **Sync with app** in `/wgf party`; about 30 seconds later the addon loads them by itself. Or add them by name in My Character → Party. |
+| **Phone shows "Sign in first" or can't connect** | Check Settings → Phone access: every step needs a ✓ (Tailscale on both devices, same account, `tailscale serve --bg 8650` run once on the PC). |
+| **Something else** | Look at `data/wowgold.log` (written by the background copy), or restart the app from **Settings**. |
 
 ---
 
@@ -252,7 +253,7 @@ WoW: Forever's API isn't officially documented yet. Which auction house ID belon
 - Everything stays on your PC. The app only talks to Blizzard's API, once a week to wago.tools (game-client data like recipe skill levels) and GitHub (forever-db community data: item names, gathering nodes and zones), and once a day to GitHub to see whether a new version of the app is out. Nothing about you or your characters is sent.
 - The addon only exchanges files with the app on your PC. Phone access goes through your own Tailscale network and needs your password.
 - Your API key is stored in `data/config.json` inside the app folder. Don't share that file.
-- **To uninstall:** Windows Settings → Apps → WoW Gold Finder, or `wowgold-finder-uninstall` on Linux. It turns off background collection, removes the shortcuts and the app, and offers to remove the addon. Your settings and price history stay in the `data` folder until you delete it (add `--purge` to remove them too). Turn off **Phone access** in Setup first if you used it. Running from a folder instead? Turn off background collection and phone access in Setup, click **Remove addon**, quit the app and delete the folder.
+- **To uninstall:** Windows Settings → Apps → WoW Gold Finder, or `wowgold-finder-uninstall` on Linux. It turns off background collection, removes the shortcuts and the app, and offers to remove the addon. Your settings and price history stay in the `data` folder until you delete it (add `--purge` to remove them too). Turn off **Phone access** in Settings first if you used it. Running from a folder instead? Turn off background collection and phone access in Settings, click **Remove addon**, quit the app and delete the folder.
 
 ---
 
@@ -306,11 +307,11 @@ python3 tools/build_portable.py         # build the Windows installer zip, the L
 
 Releases: `tools/build_portable.py` also builds `WoWGold-Finder-<version>-update.zip` (the app and the addon only) and `SHA256SUMS.txt`. Attach both, with the other packages, to a release on this repo tagged `v<version>`; installed copies find it within a day.
 
-Environment variables: `WOWGOLD_PORT` (default 8650), `WOWGOLD_DATA_DIR`, `WOWGOLD_REFRESH_MINUTES` (default 10, 0 = off), `BLIZZARD_CLIENT_ID` / `BLIZZARD_CLIENT_SECRET` (instead of the Setup page), `WOWGOLD_WOW_DIR` (the `_forever_` folder, if it isn't found), `WOWGOLD_FOREVERDB_URL` (empty = don't download community data), `WOWGOLD_UPDATE_REPO` / `WOWGOLD_UPDATE_API` (where updates come from).
+Environment variables: `WOWGOLD_PORT` (default 8650), `WOWGOLD_DATA_DIR`, `WOWGOLD_REFRESH_MINUTES` (default 10, 0 = off), `BLIZZARD_CLIENT_ID` / `BLIZZARD_CLIENT_SECRET` (instead of the Settings page), `WOWGOLD_WOW_DIR` (the `_forever_` folder, if it isn't found), `WOWGOLD_FOREVERDB_URL` (empty = don't download community data), `WOWGOLD_UPDATE_REPO` / `WOWGOLD_UPDATE_API` (where updates come from).
 
 ## Data sources and licences
 
-- **forever-db** ([github.com/Woulve/forever-db](https://github.com/Woulve/forever-db), GPL-3.0): community-recorded WoW: Forever data: item names, gathering nodes and their spawn points, zones (whose land, levels), creatures, their drops and extra spots, quests (rewards, turn-ins, objectives), container contents, mailboxes, and the passes between zones (from Shortest Path Forever). Setup shows which build the app has. The app downloads it once a week; the bundled `snapshot/` and `wowgold/terrain_grids.json.gz` contain tables decoded from it. All node locations come from forever-db. Its source and licence are at the link above.
+- **forever-db** ([github.com/Woulve/forever-db](https://github.com/Woulve/forever-db), GPL-3.0): community-recorded WoW: Forever data: item names, gathering nodes and their spawn points, zones (whose land, levels), creatures, their drops and extra spots, quests (rewards, turn-ins, objectives), container contents, mailboxes, and the passes between zones (from Shortest Path Forever). Settings shows which build the app has. The app downloads it once a week; the bundled `snapshot/` and `wowgold/terrain_grids.json.gz` contain tables decoded from it. All node locations come from forever-db. Its source and licence are at the link above.
 - **cMaNGOS classic-db** ([github.com/cmangos/classic-db](https://github.com/cmangos/classic-db), GPL-3.0): which vendor goods come in limited stock (`wowgold/vendor_stock.json`, built from its database with `tools/build_vendor_stock.py`), so vendor flips stick to everyday goods.
 - **wago.tools**: game-client tables (recipes, skill levels, items' vendor prices, binding and locks, terrain heights) from the WoW: Forever client.
 - **Blizzard's API**: auction house snapshots, items, professions and recipes, and quest rewards (XP, money and items) for the quests forever-db has none for, under your own API key.

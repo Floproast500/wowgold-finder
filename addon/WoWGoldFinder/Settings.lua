@@ -351,6 +351,7 @@ local INGAME_SWITCHES = {
   } },
   { "Other", {
     feature("alerts", "Price alerts", "Says in chat when one of your price alerts goes off."),
+    feature("autoReload", "Reload by itself when away", "When you're away and it's safe, reloads to send your changes and load newer prices."),
     { "hideMinimap", "Minimap button", "The Gold Finder button on your minimap (/wgf opens the window too).",
       function() return not ns.db.settings.hideMinimap end,
       function(v) ns.db.settings.hideMinimap = not v if ns.minimap then ns.minimap:SetShown(v) end end },
@@ -385,7 +386,6 @@ local ADVANCED_SWITCHES = {
     feature("chatScan", "Scan messages", "What an auction house scan found."),
     feature("chatParty", "Party messages", "Party sync steps and quests shared with you."),
     feature("chatUpdates", "Update notices", "Says when a new version is out or was installed."),
-    feature("autoReload", "Reload by itself when away", "When you're away and it's safe, reloads to send your changes and load newer prices."),
     own("share", "Party addons can accept", "Posting a quest also sends it to party members' addons, so they can accept it."),
   } },
   { "What the addon records", {

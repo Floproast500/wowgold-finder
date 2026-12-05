@@ -97,7 +97,10 @@ function ns.RangeLines(now)
   now = now or time()
   local d = WoWGoldFinderData or {}
   local r = d.range
-  if not r or not r.to then return { "Prices", "From the app's data, written " .. ns.Hours(((now - (d.generated or now)) / 3600)) .. " ago." } end
+  if not r or not r.to then
+    return { "Prices", "From the app's data, written " .. ns.Hours(((now - (d.generated or now)) / 3600)) .. " ago.",
+      ns.PricesOld(now) and "|cffff9933Old prices.|r Click to load the app's newest." or nil }
+  end
   local labels = (d.charts and d.charts.labels) or { home = "Your faction's AH", other = "The other faction's AH", blackwater = "Blackwater AH" }
   local lines = { "Where these prices come from" }
   lines[#lines + 1] = string.format("%s: hourly snapshots from %s to %s.", r.source or "Blizzard auction house API",
