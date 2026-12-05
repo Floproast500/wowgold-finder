@@ -30,11 +30,13 @@ LEVEL_STEP = 1.12                  # each level above you: 12% longer fights (be
 CELL_PERMILLE = 50                 # spawn clusters for the farming loop
 MAX_STOPS = 10
 NORMAL_RANKS = (0, None)           # elites (1, 2), bosses (3) and rares (4) are left out
-# random green+ gear and recipes are world drops: a creature's recorded rate for one specific
-# piece says nothing, so they count at the vendor price (or half of what buyers really paid)
-WORLD_DROP_CLASSES = {"Armor", "Weapon", "Recipe"}
-WORLD_DROP_QUALITY = {"UNCOMMON", "RARE", "EPIC"}
+# world drops (forever-db's list: items in the loot tables many creatures share) are random: a
+# creature's recorded rate for one specific piece says nothing, so they count at the vendor
+# price (or half of what buyers really paid), pooled over every kill at that level. A creature's
+# own drops (a named mob's or a boss's gear) keep their recorded rate.
 WORLD_DROP_HAIRCUT = 0.5
+# quest items (and quest-only drops) aren't loot you can sell: never listed as drops
+QUEST_ITEMS = "SELECT id FROM fdb_items WHERE class_id=12 UNION SELECT id FROM items WHERE item_class='Quest'"
 
 
 def fight_seconds(mob_level, level, ratio=1.0):
@@ -44,20 +46,26 @@ def fight_seconds(mob_level, level, ratio=1.0):
     return (FIGHT_BASE + FIGHT_PER_LEVEL * level) * rel * (ratio or 1.0)
 
 
+def load_world(db):
+    """{item: lowest creature level} for forever-db's world drops."""
+    return dict(db.q("SELECT item_id, min_level FROM world_drops"))
+
+
 def load(db):
-    """Creatures with recorded loot: {id: mob}, drops {id: [(item, count, kills)]},
-    spawns {id: {map: [(x, y)]}}."""
+    """Creatures with recorded loot: {id: mob}, drops {id: [(item, count, kills)]} (no quest
+    items), spawns {id: {map: [(x, y)]}}, world drops {item: lowest level}."""
     mobs = {}
     for r in db.q("SELECT id, name, min_lv, max_lv, rank, fac, gold_avg, gold_min, gold_max, gold_n, kills FROM mobs"):
         mobs[r[0]] = {"id": r[0], "name": r[1], "min": r[2], "max": r[3], "rank": r[4], "fac": r[5],
                       "gold": r[6], "gold_min": r[7], "gold_max": r[8], "gold_n": r[9], "kills": r[10] or 0}
     drops = defaultdict(list)
-    for nid, iid, count, kills in db.q("SELECT npc_id, item_id, count, kills FROM mob_drops"):
+    for nid, iid, count, kills in db.q("SELECT npc_id, item_id, count, kills FROM mob_drops "
+                                       "WHERE item_id NOT IN (" + QUEST_ITEMS + ")"):
         drops[nid].append((iid, count, kills))
     spawns = defaultdict(lambda: defaultdict(list))
     for nid, mid, x, y in db.rows("SELECT npc_id, map_id, x, y FROM mob_spawns"):
         spawns[nid][mid].append((x, y))
-    return {"mobs": mobs, "drops": drops, "spawns": spawns}
+    return {"mobs": mobs, "drops": drops, "spawns": spawns, "world": load_world(db)}
 
 
 def _friendly(fac, faction):
@@ -81,14 +89,14 @@ def _money_by_level(mobs):
     return out
 
 
-def _unit(prices, items, iid):
-    """(value of one, proven, kind): kind "grey" (a merchant buys it), "world" (random gear or
-    recipe: level-based world drop) or "goods"."""
+def _unit(prices, items, iid, world=()):
+    """(value of one, proven, kind): kind "grey" (a merchant buys it), "world" (in forever-db's
+    world drops: random, level-based) or "goods"."""
     it = items.get(iid) or {}
     vendor = it.get("sell_price") or 0
     if it.get("quality") == "POOR":
         return vendor, True, "grey"
-    if it.get("item_class") in WORLD_DROP_CLASSES and it.get("quality") in WORLD_DROP_QUALITY:
+    if iid in world:
         sale, sold = prices.unit(iid)
         return (max(vendor, sale * WORLD_DROP_HAIRCUT) if sold else vendor), True, "world"
     unit, proven = prices.unit(iid)
@@ -96,8 +104,8 @@ def _unit(prices, items, iid):
 
 
 def _world_by_level(data, prices, items):
-    """Random gear and recipes per kill, pooled over every recorded kill of normal creatures
-    within 2 levels (one creature's few kills can't tell which random piece it drops)."""
+    """World drops per kill, pooled over every recorded kill of normal creatures within 2 levels
+    (one creature's few kills can't tell which random piece it drops)."""
     value, kills = defaultdict(float), defaultdict(int)
     for nid, mob in data["mobs"].items():
         lv = mob["max"] or mob["min"]
@@ -105,7 +113,7 @@ def _world_by_level(data, prices, items):
             continue
         kills[lv] += mob["kills"]
         for iid, count, _k in data["drops"].get(nid, ()):
-            unit, _p, kind = _unit(prices, items, iid)
+            unit, _p, kind = _unit(prices, items, iid, data.get("world") or ())
             if kind == "world":
                 value[lv] += count * unit
     out = {}
@@ -148,7 +156,7 @@ def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
         # items: recorded drops, shrunk toward zero
         loot, world_seen = [], []
         for iid, count, k in data["drops"].get(nid, ()):
-            unit, proven, kind = _unit(prices, items, iid)
+            unit, proven, kind = _unit(prices, items, iid, data.get("world") or ())
             it = items.get(iid) or {}
             if kind == "world":
                 world_seen.append(it.get("name") or f"Item #{iid}")

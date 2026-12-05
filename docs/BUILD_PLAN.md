@@ -104,8 +104,9 @@ The tables already in the weekly download, and what they can power (☑ built, �
 - ☑ **Rare-spawn hunting** (`rare`, rank 4 npcs, their drops, spawn points, respawn). Rares worth checking, with value per kill. *Built: Encyclopedia → Rare / Rare elite, sorted by value.*
 - ☑ **Vendor → auction house flips** (`vend`, `vendx` prices, limited stock, `vp`). Items a vendor sells for less than
   they sell for on the auction house (limited-supply recipes, reagents), with the path to the vendor. *Built: Deals → From
-  vendor (everyday goods only: 3+ vendors stock them; herbs and recipes come a few at a time). `vendx`/`vp` aren't decoded,
-  and forever-db drops the stock limit, so the 3+ vendors rule stands in for it.*
+  vendor (everyday goods only: 3+ vendors stock them without a limit; herbs and recipes come a few at a time). forever-db
+  drops the stock limit (`vp`/`vendx` have none), so it comes from cMaNGOS classic-db's 1.12 vendor tables
+  (`wowgold/vendor_stock.json`).*
 - ☑ **Cheaper reagents from vendors** in crafting costs and shopping lists, with where to buy them.
 - ☐ **Travel times** (`taxi`, `fcost`, `spf` flight paths, boats, portals). Farther quest stops get realistic
   travel time; "fly to X" steps.
@@ -113,8 +114,9 @@ The tables already in the weekly download, and what they can power (☑ built, �
   and the nearest food/water vendor on farming routes. *Built: Gathering → Coming up → Where to train (app and addon:
   "train now" once you're skilled enough for the next rank, click to pin the trainer).*
 - ☑ **Dungeon creatures** (`ind`, `dng`). The encyclopedia says "inside Deadmines" and paths to the entrance.
-- ◐ **World drops by level** (`world`). Which valuable BoE world drops your farming level can produce. *Stored but not
-  read yet (5 Dec gap review): farming tells world drops apart by class and quality instead.*
+- ☑ **World drops by level** (`world`). Which valuable BoE world drops your farming level can produce. *Built: farming
+  and the encyclopedia pool exactly these over every kill at that level; everything else a creature drops keeps its own
+  rate.*
 - ☑ **Holiday calendar** (`hol`). Upcoming events that move prices (holiday reagents, costumes). *Built: a "coming up" line on
   the Market tab (app and addon), from the game's own calendar data.*
 - ☐ **Exploration XP** (`area` exploration levels, `explore`). Undiscovered areas worth XP on the way.
@@ -169,8 +171,9 @@ Worked top to bottom; each block ends with a release. ☐ to do, ◐ in progress
 - ☐ B6 Audit items: "sales ✓" with no sale in 24 h capped at market value and unmarked; bait-listing cap (3× cheapest)
   and Gainers need sales; positions sized to the 48-hour horizon; buy signals scored on real sales, "supply drop"
   dropped; smaller database.
-- ☐ B7 forever-db fixes: quests you can't take (#1), world-drop rates from `world` (#2), Demonsage/Marefoil (#4), node
+- ◐ B7 forever-db fixes: quests you can't take (#1), world-drop rates from `world` (#2), Demonsage/Marefoil (#4), node
   chances from `odrop` and the Pristine double count (#5), limited-stock vendor items (#6), quest items as drops (#10).
+  *All built except #4: neither forever-db nor the client tables say what Herbalism skill Demonsage and Marefoil need.*
 - ☐ B8 Review bugs: STATES D2–D10, UI D2–D5.
 - ☐ B9 Your own auction-house buys don't count as demand; "if it all sells" next to expected profit everywhere.
 

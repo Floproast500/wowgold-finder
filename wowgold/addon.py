@@ -814,7 +814,7 @@ def build_data(app, p, user="local"):
                     zc[geo["nodes"][oid]["name"]] = zc.get(geo["nodes"][oid]["name"], 0) + share
         for oid in {o for o, _x, _y in pts}:
             node = geo["nodes"][oid]
-            fam = gathering.family(node["name"])
+            fam = gathering.family(node["name"], (geo.get("loot") or {}).get(node["name"]))
             if not fam:
                 continue
             if node["name"] not in families:
@@ -902,13 +902,16 @@ def build_data(app, p, user="local"):
 
 def quests_export(app, p):
     """Quests worth XP around your level, for your faction: [id, name, level, min level, full XP,
-    money, measured minutes, runs, giver npc, giver name, map, x, y, zone]. The addon works out the
-    XP at your live level and hides the quests you've done."""
+    money, measured minutes, runs, giver npc, giver name, map, x, y, zone, races, classes,
+    {any-of earlier quests}, {all-of earlier quests}, {quests that shut it out}, breadcrumb for].
+    races / classes: the race and class bits (id - 1) it's limited to, 0 = anyone. The addon works
+    out the XP at your live level and hides the quests you've done and the ones you can't take."""
     out = []
     for r in app.run_quests(p)["rows"]:
         g = r["giver"] or {}
         out.append([r["id"], r["name"], r["level"], r["min_level"], r["xp_full"], r["money"], r["minutes"], r["runs"],
-                    g.get("npc"), g.get("name"), g.get("map"), g.get("x"), g.get("y"), g.get("zone")])
+                    g.get("npc"), g.get("name"), g.get("map"), g.get("x"), g.get("y"), g.get("zone"),
+                    r["races"], r["classes"], r["pre"], r["pre_all"], r["exclusive"], r["breadcrumb"]])
     return out
 
 
@@ -1059,7 +1062,7 @@ def bestiary_lua(app, p):
     names = {}
     comp = p.get("node_competition", 0.5)
     for c in data["creatures"].values():
-        if not bestiary.hostile(c, p["faction"], bool(data["drops"].get(c["id"]))):
+        if not bestiary.hostile(c, p["faction"], bestiary.has_loot(data, c["id"])):
             continue
         e = bestiary.entry(c, data, valuer, geo, p, level, None, 1.0, 0, full=False)
         loot, _total, _world = valuer.loot(data["drops"].get(c["id"], ()), max(1, min(c["max"] or c["min"] or 1, 83)))
@@ -1179,6 +1182,13 @@ def import_saved(app, user="local", force=False):
         if char and newer and isinstance(c.get("level"), int):
             char["level"] = c["level"]
             changes["character"] = char
+        # your class and race (which quests you can take): only from the character you imported
+        if char and str(c.get("name") or "").lower() == str(char.get("name") or "").lower():
+            ids = {k: c.get(src) for k, src in (("class_id", "class"), ("race_id", "race"))
+                   if isinstance(c.get(src), int) and c.get(src) != char.get(k)}
+            if ids:
+                char.update(ids)
+                changes["character"] = char
         z = c.get("zone")
         if isinstance(z, dict) and isinstance(z.get("map"), int):
             changes["location"] = {"map_id": z["map"], "zone": str(z.get("name") or ""),

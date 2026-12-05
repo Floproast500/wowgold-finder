@@ -98,7 +98,7 @@ local function showDetail(page, npc)
     ns.Money(m.items), r.limit == "respawns" and ", |cffff9933limited by respawns|r" or "")
   if (m.kills or 0) > 0 or (m.world or 0) > 0 then
     lines[#lines + 1] = string.format("|cffaaaaaa%d kills recorded by players%s.|r", m.kills or 0,
-      (m.world or 0) > 0 and string.format("; plus random green+ world drops worth about %s a kill", ns.Money(m.world)) or "")
+      (m.world or 0) > 0 and string.format("; plus random world drops worth about %s a kill", ns.Money(m.world)) or "")
   end
   if r.xp > 0 then
     local ratio, kills = ns.XPRatio()

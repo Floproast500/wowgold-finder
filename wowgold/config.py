@@ -19,6 +19,7 @@ DB_PATH = DATA_DIR / "wowgold.db"
 CONFIG_PATH = Path(os.environ.get("WOWGOLD_CONFIG", DATA_DIR / "config.json"))
 WEB_DIR = ROOT / "web"
 VENDOR_ITEMS_PATH = ROOT / "wowgold" / "vendor_items.json"
+VENDOR_STOCK_PATH = ROOT / "wowgold" / "vendor_stock.json"
 FOREVER_DATA_PATH = ROOT / "wowgold" / "forever_data.json"
 
 MODE = os.environ.get("WOWGOLD_MODE", "local").lower()          # local | server
@@ -61,7 +62,8 @@ PROFILE_DEFAULTS = {
     "gold": 100,
     # [{"id": 171, "skill": 150}] - profession ids are Blizzard skill-line ids
     "professions": [],
-    # Filled by "Import character": {"name","surname","level","known_recipes":[ids],"professions":[ids]}
+    # Filled by "Import character": {"name","surname","level","known_recipes":[ids],"professions":[ids],
+    # "class_id","race_id"} (class and race also from the in-game addon)
     "character": None,
     "use_known_recipes": True,
     "faction_cut": 0.05,
@@ -206,6 +208,9 @@ def validate_profile(p):
             "ruleset": c.get("ruleset") if c.get("ruleset") in HOUSES else None,
             "ruleset_name": str(c.get("ruleset_name") or "")[:40] or None,
             "faction": c.get("faction") if c.get("faction") in FACTIONS else None,
+            # class and race ids (the game's): which quests you can take
+            "class_id": c.get("class_id") if isinstance(c.get("class_id"), int) and 0 < c["class_id"] < 128 else None,
+            "race_id": c.get("race_id") if isinstance(c.get("race_id"), int) and 0 < c["race_id"] < 128 else None,
         }
     t = s.get("track")
     s["track"] = ({"kind": "creature", "id": int(t["id"]), "name": str(t.get("name") or "")[:60],

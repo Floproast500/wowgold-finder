@@ -756,7 +756,7 @@ async function loadVendor(force) {
 // goods an NPC vendor sells that buyers here pay more for (forever-db's vendor lists, proven sales only)
 async function loadVendorBuy(house, force) {
   $('#vendor-intro').textContent = 'Goods an NPC vendor sells that buyers on this auction house have paid more for. '
-    + 'Buy from the vendor, post at what buyers paid. Only everyday goods (3+ vendors stock them, no herbs or recipes: those come a few at a time), proven sales, about two days of demand.';
+    + 'Buy from the vendor, post at what buyers paid. Only everyday goods (3+ vendors stock them without a limit; no herbs, recipes or goods sold a few at a time), proven sales, about two days of demand.';
   const d = await cached(`vendorbuy:${house}`, `vendor?dir=buy&house=${house}`, force);
   const where = (r) => (r.vendors || []).map((v) => `${esc(v.name)}${v.sub ? ` &lt;${esc(v.sub)}&gt;` : ''}, ${esc(v.zone || '?')}`
     ).slice(0, 2).join('<br>') + (r.vendor_count > 2 ? `<br><span class="muted small">+${r.vendor_count - 2} more vendors</span>` : '');
@@ -819,7 +819,7 @@ async function loadFarming(force) {
   const d = await cached(`farming:${mode}:${lvl}`, (mode === 'xp' ? 'xp' : mode === 'quests' ? 'quests' : 'farming') + q, force);
   if (!$('#farm-level').value && d.level) $('#farm-level').placeholder = d.level;
   if (mode === 'quests') {
-    $('#farming-meta').innerHTML = `${xpStateText(d.xp_state)}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} · <span class="muted">Quests for your faction from forever-db; the addon hides the ones you've done. XP at your level: full until you're 6 levels above a quest, then less.</span>`;
+    $('#farming-meta').innerHTML = `${xpStateText(d.xp_state)}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} · <span class="muted">Quests you can take, from forever-db: your faction's (your class's and race's once the character import or the addon has told the app), none whose earlier quests you can't have done yet; the addon also hides the ones you've done. XP at your level: full until you're 6 levels above a quest, then less.</span>`;
     table('farming', d.rows, [
       { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? ` <span class="tag warn">at level ${r.min_level}</span>` : ''}<div class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${(r.giver.x / 10).toFixed(0)}, ${(r.giver.y / 10).toFixed(0)})` : 'started from an object or item'}</div>` },
       { k: 'level', label: 'Level', num: true, fmt: (r) => `${r.level}<div class="sub">from ${r.min_level}</div>` },
@@ -828,7 +828,7 @@ async function loadFarming(force) {
       { k: 'minutes', label: 'Took players', num: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? `${r.minutes} min<div class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</div>` : '<span class="muted">not measured</span>' },
       { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => r.xp_h ? num(r.xp_h) : '—' },
       { k: 'track', label: '', fmt: (r) => r.giver ? trackButton(r.giver.npc, r.giver.name) : '' },
-    ], { defaultSort: { k: 'xp', asc: false }, rowId: (r) => r.id, empty: d.has_data ? 'No quests for your faction around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
+    ], { defaultSort: { k: 'xp', asc: false }, rowId: (r) => r.id, empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data yet (forever-db downloads on the next refresh).' });
     return;
   }
   if (mode === 'xp') {
@@ -908,7 +908,7 @@ async function loadCreature(id) {
       <p>${trackButton(c.npc_id, c.name)} <a class="btn ghost" href="https://www.wowhead.com/classic/npc=${c.npc_id}" target="_blank" rel="noopener noreferrer" title="Opens Wowhead's page (3D model viewer) in your browser">Wowhead ↗</a> <span class="muted small">Rotatable 3D model: the addon's Encyclopedia tab.</span></p>
     </div>
     <div><table class="small"><thead><tr><th>Drop</th><th class="num">Chance</th><th>Source</th><th class="num">Each</th><th class="num">Per kill</th><th class="num">Per hour</th></tr></thead><tbody>${drops || '<tr><td colspan="6" class="muted">No drop data.</td></tr>'}</tbody></table>
-    ${c.world_value ? `<p class="muted small">Plus random green+ world drops worth about ${money(c.world_value)} a kill at this level (pooled over every recorded kill nearby).</p>` : ''}</div>
+    ${c.world_value ? `<p class="muted small">Plus random world drops worth about ${money(c.world_value)} a kill at this level (pooled over every recorded kill nearby).</p>` : ''}</div>
   </div>`;
 }
 

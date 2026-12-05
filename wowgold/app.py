@@ -327,6 +327,7 @@ class App:
             "ruleset": rs if rs in config.HOUSES else None,
             "ruleset_name": (profile.get("ruleset") or {}).get("name"),
             "faction": faction if faction in config.FACTIONS else None,
+            "class_id": (profile.get("character_class") or {}).get("id"), "race_id": (profile.get("race") or {}).get("id"),
         }
         saved = self.save_profile(user, new)
         self.request_refresh()
@@ -351,7 +352,9 @@ class App:
                     api_ids = {x["id"] for x in profs}
                     mine = [x for x in p["professions"] if x["id"] not in api_ids and x["id"] not in set(c["professions"])]
                     c = dict(c, level=prof.get("level") or c.get("level"), known_recipes=known,
-                             professions=sorted(api_ids), imported_at=int(now))
+                             professions=sorted(api_ids), imported_at=int(now),
+                             class_id=(prof.get("character_class") or {}).get("id") or c.get("class_id"),
+                             race_id=(prof.get("race") or {}).get("id") or c.get("race_id"))
                     changes.update(professions=profs + mine, character=c)
             party, touched = [], False
             for mem in p["party"]:
@@ -748,7 +751,7 @@ class App:
         row = bestiary.entry(c, data, self._valuer(p), self.geo(), p, level, self.db.kv_get("combat_stats"),
                              xs["ratio"], xs["rested"], full=True)
         row["xp_state"] = xs
-        row["hostile"] = bestiary.hostile(c, p["faction"], bool(data["drops"].get(c["id"])))
+        row["hostile"] = bestiary.hostile(c, p["faction"], bestiary.has_loot(data, c["id"]))
         return row
 
     def run_xp(self, p, level=None):
@@ -770,6 +773,7 @@ class App:
         """Quests, profession trainers and holidays (forever-db): loaded once per download."""
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))
         return self.cached(("world", meta), lambda: {"quests": world.load_quests(self.db),
+                                                     "quest_reqs": world.load_quest_reqs(self.db),
                                                      "trainers": world.load_trainers(self.db),
                                                      "holidays": world.load_holidays(self.db)}, keep=4)
 
@@ -777,14 +781,19 @@ class App:
         return {mid: z["name"] for mid, z in self.geo()["zones"].items()}
 
     def run_quests(self, p, level=None):
-        """Quests worth the most XP at your level (or `level`), for your faction."""
+        """Quests worth the most XP at your level (or `level`) that you can take: your faction's,
+        and your class's and race's once the character import or the addon has told us them."""
         xs = self.xp_state(p)
         level = int(level or xs["level"])
-        key = ("quests", p["faction"], level, json.dumps(xs, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")))
+        char = p.get("character") or {}
+        cls, race = char.get("class_id"), char.get("race_id")
+        key = ("quests", p["faction"], level, cls, race, json.dumps(xs, sort_keys=True),
+               json.dumps(self.db.kv_get("foreverdb_meta")))
 
         def compute():
             w = self.world_data()
-            rows = world.quests(w["quests"], self.bestiary_data(), self.zone_names(), p["faction"], level)
+            rows = world.quests(w["quests"], self.bestiary_data(), self.zone_names(), p["faction"], level,
+                                w["quest_reqs"], cls, race)
             to_level = (xs["xp_max"] - xs["xp"]) if level == xs["level"] and xs.get("xp_max") and xs.get("xp") is not None else None
             return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level, "has_data": bool(w["quests"])}
         return self.cached(key, compute)

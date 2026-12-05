@@ -102,6 +102,9 @@ function GetMoney() return MONEY end
 PLAYER_LEVEL = 34
 function UnitLevel(u) if u == "player" then return PLAYER_LEVEL end if u == "target" then return TARGET_LEVEL or 30 end return 30 end
 function UnitFactionGroup() return "Horde" end
+PLAYER_CLASS, PLAYER_RACE = 1, 2  -- a Warrior, an Orc
+function UnitClass(u) if u == "player" then return "Warrior", "WARRIOR", PLAYER_CLASS end end
+function UnitRace(u) if u == "player" then return "Orc", "Orc", PLAYER_RACE end end
 function UnitName(u)
   if u == "player" then return "Brumboldt" end
   if u == "party1" then return "Tessa" end
@@ -1273,6 +1276,31 @@ step("quests, trainers, holidays (forever-db)", function()
     if r.shown and (r.left.text or ""):find("Defias Brotherhood") then error("done quest still listed") end
   end
   DONE_QUESTS = {}
+  -- quests you can't take are hidden: another class's or race's, earlier quests not done, shut out
+  local function listed(name)
+    for _, e in ipairs(ns.QuestRows(10)) do if e.q[2] == name then return true end end
+    return false
+  end
+  if not listed("The Defias Brotherhood") then error("an open quest is hidden") end
+  if listed("Call of Fire") then error("a Shaman quest listed for a Warrior") end
+  PLAYER_CLASS = 7
+  if not listed("Call of Fire") then error("a Shaman quest hidden from a Shaman") end
+  PLAYER_CLASS = 1
+  if listed("Night Elf Errand") then error("a Night Elf quest listed for an Orc") end
+  PLAYER_RACE = 4
+  if not listed("Night Elf Errand") then error("a Night Elf quest hidden from a Night Elf") end
+  PLAYER_RACE = 2
+  if listed("After the Defias") then error("listed before its earlier quest is done") end
+  if not listed("Breadcrumb to the Defias") then error("breadcrumb hidden before the quest it leads to is done") end
+  DONE_QUESTS = { [3000] = true }
+  if not listed("After the Defias") then error("hidden after its earlier quest is done") end
+  if listed("Breadcrumb to the Defias") then error("breadcrumb listed after the quest it leads to is done") end
+  DONE_QUESTS = { [3000] = true, [3001] = true }
+  if listed("After the Defias") then error("listed after a quest that shuts it out") end
+  local api = C_QuestLog
+  C_QuestLog, DONE_QUESTS = nil, {}
+  if not listed("After the Defias") then error("without the quest log API nothing can be checked: keep it") end
+  C_QuestLog = api
   ns.db.settings.farmLevel = nil
   ns.RefreshOpen()
   if shownRows(fp.list) ~= 0 then error("level 34 should have no quests from a level-10 export") end

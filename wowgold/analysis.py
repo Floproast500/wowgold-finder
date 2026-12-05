@@ -245,24 +245,31 @@ def flips(m, items, s, cut, blackwater=False):
 VENDOR_BUY_DAYS = 2  # buy what sells in about two days (cautious rate), then go back for more
 # forever-db lists who sells what, but not the price in tokens or the stock: goods only one or
 # two vendors carry are often special (Darkmoon Faire stalls, token vendors, limited recipes).
-# Goods three or more vendors carry are ordinary, unlimited, for the gold price the game lists.
-# Herbs and recipes are the exception: vendors that carry them sell a few at a time.
+# Goods three or more vendors carry in everyday stock are ordinary, unlimited, for the gold price
+# the game lists. Limited stock (a few at a time: Bronze Tube, Strange Dust, vendor greens and
+# potions) comes from the 1.12 server data (vendor_stock.json); herbs and recipes are always
+# treated as limited.
 MIN_VENDORS = 3
 LIMITED_SUPPLY = {("Trade Goods", "Herb"), ("Recipe", None)}
 
 
-def vendor_buys(m, items, s, vendors, cut, blackwater=False):
+def vendor_buys(m, items, s, vendors, cut, blackwater=False, stock=None):
     """Items an NPC vendor sells (forever-db) that buyers on this auction house pay more for:
     buy from the vendor, post at what buyers have actually paid (proven sales only), after the
     cut and the deposit. vendors: {item_id: [vendor places friendly to you]}. Only goods that at
-    least MIN_VENDORS vendors carry (ordinary stock at the listed gold price), not herbs or
-    recipes (limited supply) and not goods that cost under a copper each."""
+    least MIN_VENDORS vendors carry in everyday stock (ordinary stock at the listed gold price),
+    not limited stock, herbs or recipes, and not goods that cost under a copper each.
+    stock: (limited items, {item: vendors that limit it}), default staticdata.vendor_stock()."""
     budget, min_profit, min_roi = _filters(s)
+    limited, limited_at = stock if stock is not None else staticdata.vendor_stock()
     out = []
     for iid, places in vendors.items():
         it = items.get(iid) or {}
         pp = it.get("purchase_price")
         key = str(iid)
+        if iid in limited:
+            continue
+        places = [v for v in places if v.get("npc") not in limited_at.get(iid, ())]
         if (not pp or len(places) < MIN_VENDORS or m.evidence(key) != "sold"
                 or (it.get("item_class"), it.get("item_subclass")) in LIMITED_SUPPLY
                 or (it.get("item_class"), None) in LIMITED_SUPPLY):
