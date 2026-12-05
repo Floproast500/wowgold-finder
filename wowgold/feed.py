@@ -51,7 +51,7 @@ USER_AGENT = "wowgold-finder-feed"
 LOCAL_HOSTS = ("127.0.0.1", "localhost")    # plain http only for these (tests)
 
 KEEP_HOURS = 7 * 24        # hour files on GitHub: 7 days, never more
-BASE_DAYS = 6              # a base made on day D starts at D-6 00:00 UTC: never 7 days old while it's the newest
+BASE_DAYS = 6              # base-...-D starts at D-6 00:00 UTC; made when the one before turns 7 days old
 SLOTS = (13, 33, 53)       # minutes past the hour the app looks for new hours
 STATIC_EVERY = 7 * 86400   # copies without a key take the game data from a newer base this often
 MAX_HOUR_FILE = 64 * 1024 * 1024
@@ -470,7 +470,7 @@ def _fill(db, region, houses, g, files, keep, has_key, now, say):
             files.forget(asset)
             if fresh:
                 added += _prefix(db, region, fresh, raw, hours, lo, files, keep, say)
-                merge_base(db, raw, region, fresh)
+                added += merge_base(db, raw, region, fresh)
             merge_static(db, raw)
             db.kv_set(K_STATIC, {"day": base_day, "at": now})
         finally:
@@ -611,6 +611,12 @@ def _rebuild(db, region, houses, chains, holes, hours, local, files, lacks, keep
                 db.kv_set(auctions.listings_key(region, house, feed), sec[0])
             else:  # nothing to compare the first replayed hour with: it starts fresh
                 db.kv_set(auctions.listings_key(region, house, feed), -1)
+    # your own hours' daily candles go back in at their place in the day (the hour after them may
+    # change the close); their snapshot rows only after the replay, so the next hour's sales are still
+    # counted against the hour before
+    kept_daily = {}
+    for r, h, k, ts, mn, mv, qty, _n in kept_hist:
+        kept_daily.setdefault(ts - ts % 3600, []).append((r, h, k, ts - ts % 86400, mv, mv, mv, mv, mn, qty, 1, 0))
     added = 0
     last = {c: 0 for c in chains}
     todo = [hr for hr in span if hr >= start]
@@ -622,8 +628,13 @@ def _rebuild(db, region, houses, chains, holes, hours, local, files, lacks, keep
                 last[(house, feed)] = ts
                 added += 1
         files.forget(hours[hr])
+        if hr in kept_daily:
+            with db.tx():
+                db.many(auctions.DAILY_UPSERT, kept_daily.pop(hr))
     if kept:  # (their sales are counted in the next hour's)
         with db.tx():
+            for rows in kept_daily.values():
+                db.many(auctions.DAILY_UPSERT, rows)
             db.many("INSERT OR IGNORE INTO snapshots VALUES (?,?,?,?,?,?,0)", kept)
             db.many("INSERT OR IGNORE INTO price_history VALUES (?,?,?,?,?,?,?,?)", kept_hist)
     return added, None
@@ -666,14 +677,15 @@ def _with_base(db, path, fn):
 def merge_base(db, path, region, houses):
     """Market rows from a base, for houses with nothing recent here: only snapshots newer than the
     newest you have (never in between your own), with their sales; daily candles and survival for the
-    days after it; and the base's current listings, with the lots that go with them."""
+    days after it; and the base's current listings, with the lots that go with them. -> snapshots added."""
     def run(con):
+        added = 0
         for house in houses:
             newest = {f: _newest(db, region, house, f) or 0 for f in auctions.FEEDS}
             got = {}
             for f in auctions.FEEDS:
                 args = (region, house, f, newest[f])
-                _copy(con, "snapshots", "WHERE region=? AND house_id=? AND feed=? AND ts>?", args, "INSERT")
+                added += max(0, _copy(con, "snapshots", "WHERE region=? AND house_id=? AND feed=? AND ts>?", args, "INSERT"))
                 _copy(con, "sales", "WHERE region=? AND house_id=? AND feed=? AND ts>?", args, "INSERT")
                 got[f] = con.execute("SELECT MAX(ts) FROM base.snapshots WHERE region=? AND house_id=? AND feed=?",
                                      (region, house, f)).fetchone()[0]
@@ -690,7 +702,8 @@ def merge_base(db, path, region, houses):
                 for key in (auctions.listings_key(region, house, f), f"vanished:{region}:{house}:{f}"):
                     con.execute("DELETE FROM main.kv WHERE key=?", (key,))
                     _copy(con, "kv", "WHERE key=?", (key,))
-    _with_base(db, path, run)
+        return added
+    return _with_base(db, path, run)
 
 
 def merge_static(db, path):
@@ -777,7 +790,7 @@ def _legacy_snapshot(db, say):
     tmp = Path(tempfile.mkdtemp(prefix="wowgold-feed-"))
     try:
         path = tmp / "wowgold.db"
-        if not snapshot.restore_if_missing(path, log=say):
+        if not snapshot.restore_if_missing(path, os.environ.get("WOWGOLD_SNAPSHOT_DIR") or None, log=say):
             return 0
 
         def run(con):

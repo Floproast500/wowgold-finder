@@ -5,10 +5,11 @@ Each run, for each shared ruleset (FEED_RULESETS, default "us:1": us ruleset 1, 
   2. asks Blizzard for every house's two feeds with If-Modified-Since = the newest snapshot already
      published, so a run with nothing new downloads nothing;
   3. adds each new snapshot, unchanged, to its hour's file (ah-us-r1-YYYYMMDDHH.tsv.xz) and uploads it;
-  4. deletes hour files that would turn 7 days old before the next run;
-  5. once a day, replays the hours into the last base (or a new one), looks up vendor prices of new
-     items and, once a week, the game data (every profession's recipes, quest rewards), keeps the
-     market from 6 days back, and uploads base-us-r1-YYYYMMDD.db.xz in place of the old one.
+  4. once a day, when the base is about to turn 7 days old (or there is none): replays the newer hours
+     into it, looks up vendor prices of new items and, once a week, the game data (every profession's
+     recipes, quest rewards), keeps the market from the next midnight on, and uploads it as
+     base-us-r1-YYYYMMDD.db.xz (the day it is for: its market starts 6 days before) in place of the old one;
+  5. deletes hour files and the base that would turn 7 days old before the next run.
 
     python3 tools/collect_feed.py --out DIR          a dry run: DIR stands in for the release
     python3 tools/collect_feed.py --gh OWNER/REPO    the real release (gh, with GH_TOKEN)
@@ -304,17 +305,23 @@ def sync_static(db, client, work, snapshot_dir, deadline, houses, region, now):
         log("game data refreshed (professions, recipes, quest rewards)")
 
 
+# besides feed.BASE_KV: when the game data was last synced, and the marks that the database is at
+# today's schema (without them, opening the next day's copy with DB() would start sales over)
+COLLECTOR_KV = ("feed_static_at", "daily_sold_recounted")
+
+
 def export_base(src, dest):
     """Only the allowlisted tables: the market and the game data. No profiles, settings or keys."""
     dest = Path(dest)
     dest.unlink(missing_ok=True)
     con = sqlite3.connect(str(dest))
     con.execute("ATTACH DATABASE ? AS src", (str(src),))
+    con.execute(f"PRAGMA main.user_version={int(con.execute('PRAGMA src.user_version').fetchone()[0])}")
     sql = dict(con.execute("SELECT name, sql FROM src.sqlite_master WHERE type='table'").fetchall())
     for t in feed.MARKET_TABLES + tuple(feed.STATIC_TABLES) + ("kv",):
         con.execute(sql[t])
         if t == "kv":
-            for pat in feed.BASE_KV + ("feed_static_at",):
+            for pat in feed.BASE_KV + COLLECTOR_KV:
                 con.execute("INSERT OR REPLACE INTO kv SELECT * FROM src.kv WHERE key LIKE ?", (pat,))
         else:
             con.execute(f"INSERT INTO main.{t} SELECT * FROM src.{t}")
@@ -325,10 +332,24 @@ def export_base(src, dest):
     return dest
 
 
+def base_start(now):
+    """Where a base made now starts: the first midnight that stays within 7 days until the next run."""
+    limit = now - feed.KEEP_HOURS * 3600 + PRUNE_MARGIN
+    return -(-limit // 86400) * 86400
+
+
+def base_due(assets, region, ruleset, now):
+    """No base, or the newest would turn 7 days old before the next run (it is deleted this run)."""
+    bases = _group(assets, "base", region, ruleset)
+    return not bases or max(bases) - feed.BASE_DAYS * 86400 < now - feed.KEEP_HOURS * 3600 + PRUNE_MARGIN
+
+
 def build_base(store, assets, region, ruleset, client, now, work, snapshot_dir, deadline):
-    """Yesterday's base + the hours since, trimmed to the past 6 days, plus the game data."""
+    """The last base + the hours since, from the next midnight within 7 days on, plus the game data.
+    Built from the last one (before it is deleted), so its first hour's sales are counted too."""
     houses = sorted(config.HOUSES[ruleset].values())
-    today = now - now % 86400
+    start = base_start(now)
+    day = start + feed.BASE_DAYS * 86400
     bases = _group(assets, "base", region, ruleset)
     path = work / f"base-{region}-{ruleset}.db"
     path.unlink(missing_ok=True)
@@ -340,7 +361,6 @@ def build_base(store, assets, region, ruleset, client, now, work, snapshot_dir, 
     db = DB(path)
     if not db.scalar("SELECT COUNT(*) FROM items", default=0):
         _seed_from_snapshot(db, snapshot_dir, work, tuple(feed.STATIC_TABLES))
-    start = today - feed.BASE_DAYS * 86400
     hours = _group(assets, "ah", region, ruleset)
     replayed = 0
     for hour in sorted(hours):
@@ -366,7 +386,7 @@ def build_base(store, assets, region, ruleset, client, now, work, snapshot_dir, 
             db.x(f"DELETE FROM {t} WHERE day<?", (start,))
     db.conn.close()
     out = export_base(path, work / "base-export.db")
-    name = feed.base_name(region, ruleset, today)
+    name = feed.base_name(region, ruleset, day)
     packed = work / name
     with open(out, "rb") as f, open(packed, "wb") as w:
         comp = lzma.LZMACompressor(preset=6)
@@ -376,8 +396,8 @@ def build_base(store, assets, region, ruleset, client, now, work, snapshot_dir, 
     store.put(packed)
     log(f"{name}: {replayed} snapshots replayed, {out.stat().st_size / 1e6:.0f} MB, "
         f"{packed.stat().st_size / 1e6:.1f} MB packed")
-    for day, a in bases.items():
-        if day != today:
+    for d, a in bases.items():
+        if d != day:
             store.delete(a["name"])
     for p in (path, out, packed):
         p.unlink(missing_ok=True)
@@ -413,18 +433,13 @@ def run(store, rulesets, now=None, work=None, base="auto", snapshot_dir=None, cl
             client = clients.get(region) or clients.setdefault(region, make_client(region))
             out["uploaded"] += collect_hours(store, assets, region, rs, client, now, work)
         assets = store.list()
-        out["deleted"] = prune(store, assets, now)
-        assets = [a for a in assets if a["name"] not in out["deleted"]]
-        today = now - now % 86400
-        for region, rs in rulesets:
-            # (not in the last half hour of the day: that base would be too old by the next run)
-            due = today not in _group(assets, "base", region, rs) and \
-                today - feed.BASE_DAYS * 86400 >= now - feed.KEEP_HOURS * 3600 + PRUNE_MARGIN
-            if base == "force" or (base == "auto" and due):
+        for region, rs in rulesets:  # before the prune: a new base is built on the one it replaces
+            if base == "force" or (base == "auto" and base_due(assets, region, rs, now)):
                 if not _group(assets, "ah", region, rs):
                     continue
                 out["bases"].append(build_base(store, assets, region, rs, clients[region], now, work,
                                                snapshot_dir or snapshot.SNAPSHOT_DIR, deadline))
+        out["deleted"] = prune(store, store.list(), now)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return out
