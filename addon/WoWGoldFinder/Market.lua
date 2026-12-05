@@ -503,7 +503,8 @@ local function build(page)
   function page:Layout(w)
     ns.Stack(self, self.toolbar:Layout(w), { self.detail }, self.list)
   end
-  page.hint = ns.Hint(page, "Click an item: its price chart, patterns, watch and alerts. Shift-click: add it to (or remove it from) your watchlist.")
+  page.hint = ns.Hint(page, "Click an item for its chart. Shift-click: watch it.",
+    { "An item's view has its price chart, patterns, watch and alerts.", "Shift-click a watched item to stop watching it." })
 end
 
 local function refresh(page)
@@ -571,6 +572,7 @@ local function refresh(page)
     local r = list[i]
     if r.alert or r.event then
       rows[#rows + 1] = { icon = r.icon, left = r.left, right = r.right, badge = r.badge, sub = r.sub, tip = r.tip or r.item, color = r.color,
+        opens = r.item and true or nil,
         onClick = function(_, button)
           if button == "RightButton" and r.alertRef then ns.RemoveAlert(r.alertRef)
           elseif r.item then openItem({ item = r.item, key = r.key, name = (r.alertRef and r.alertRef.name) or ns.ItemName(r.item) },
@@ -596,7 +598,8 @@ local function refresh(page)
         right = now.min and ns.Money(now.min) or (r.price and ns.Money(r.price)) or "-",
         badge = now.live and ns.Badge("live") or (now.proven and ns.Badge("proven", "sales seen") or nil),
         sub = table.concat(sub, "  -  "),
-        tip = r.item,
+        tip = r.item, opens = true,
+        actions = { click = "its item view (chart, numbers, alerts)", shift = watched and "stop watching it" or "watch it" },
         onClick = function()
           if IsShiftKeyDown() then ns.ToggleWatch(r.key or tostring(r.item))
           else openItem(r) end

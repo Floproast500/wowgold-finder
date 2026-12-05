@@ -428,6 +428,21 @@ function ns.TaskSorter(by)
   end
 end
 
+-- the one number a task's row shows: the one its list is sorted by
+function ns.TaskNumber(t, by)
+  local profit = ns.Expected(t)
+  if by == "hour" then return "|cff40ff40+" .. ns.Money(profit * 60 / math.max(t.play or 5, 1)) .. "/h|r" end
+  if by == "cost" then
+    local c = (t.cost or 0) + (t.dep or 0)
+    return c > 0 and ns.Money(c) or "free"
+  end
+  if by == "soon" then return (t.sell_h and t.sell_h <= 0) and "instant" or ns.Hours(t.sell_h) end
+  if by == "roi" and t.roi then return string.format("%d%%", math.floor(t.roi * 100 + 0.5)) end
+  if by == "rpd" and t.rpd then return string.format("%.1f%%/day", t.rpd * 100) end
+  if by == "each" and t.each then return ns.Money(t.each) .. " each" end
+  return "|cff40ff40+" .. ns.Money(profit) .. "|r"
+end
+
 -------------------------------------------------------------------------------
 -- party: who's here and what they can do
 -------------------------------------------------------------------------------

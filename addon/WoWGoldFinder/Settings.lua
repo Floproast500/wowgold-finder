@@ -306,6 +306,13 @@ local function build(page)
     { value = false, label = "All I could learn", tip = "Also recipes you could learn (from a trainer or a recipe on the auction house)." },
   }, function() return appSettings().use_known_recipes ~= false end, function(v) setApp("use_known_recipes", v) end)):SetPoint("TOPLEFT", 14, -208)
   page.status = ns.Wrap(ns.Text(page, "GameFontHighlightSmall"))
+  local status = page.status
+  status.hover = ns.HoverTip(status, function()
+    if not status.more then return nil end
+    local out = { "Your settings", status:GetText() or "" }
+    for _, l in ipairs(status.more) do out[#out + 1] = l end
+    return out
+  end)
   page.reload = ns.Button(page, "Send to the app (reloads)", nil, function() ReloadUI() end, { kind = "primary", tip = {
     "Send to the app (reloads)", "Reloads your interface so the app reads your changes. About a minute later, Reload prices "
     .. "loads its lists with the new settings." } })
@@ -402,11 +409,12 @@ local function refresh(page)
   page.fixed.label:SetShown(fixed)
   page.budgetNow:SetText(string.format("Plans with %s of your %s.", ns.Money(ns.Budget()), ns.Money(GetMoney())))
   page:Layout(ns.PageWidth(page))
+  page.status.more = nil
   if not ns.HasData() then
     page.status:SetText(ns.Tone("caution", "No data from the app yet: these settings reach the app once it's connected (Setup -> In-game addon)."))
   elseif pending() then
-    page.status:SetText(ns.Tone("accent", "Changed here: click \"Send to the app\" (it reloads your interface). About a minute later, "
-      .. "Reload prices gets the app's lists with the new settings."))
+    page.status:SetText(ns.Tone("accent", "Changed here: click \"Send to the app\"."))
+    page.status.more = { "It reloads your interface. About a minute later, Reload prices gets the app's lists with the new settings." }
   else
     page.status:SetText(ns.Tone("neutral", "These match the app. Change one, then click \"Send to the app\"."))
   end

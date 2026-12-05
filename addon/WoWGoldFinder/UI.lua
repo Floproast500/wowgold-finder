@@ -301,11 +301,14 @@ end
 
 -- the click lines at the end of a row's tooltip, always in this order and wording (UI_REVIEW 4.12)
 function ns.TipFooter(lines, o)
+  lines.actions = o
+  lines.footerAt = #lines + 1
   local grey = "|cffaaaaaa"
   if o.click then lines[#lines + 1] = grey .. "Click: " .. o.click .. "|r" end
   if o.alt ~= false and (o.alt or o.item) then lines[#lines + 1] = grey .. "Alt-click: " .. (o.alt or "price chart") .. "|r" end
   if o.shift then lines[#lines + 1] = grey .. "Shift-click: " .. o.shift .. "|r" end
   if o.right then lines[#lines + 1] = grey .. "Right-click: " .. o.right .. "|r" end
+  if o.ctrl then lines[#lines + 1] = grey .. "Ctrl-click: " .. o.ctrl .. "|r" end
   return lines
 end
 
@@ -567,13 +570,231 @@ ns.OneLine = oneLine
 local AMOUNT_W = 96 -- the right-hand column (gold amounts)
 local HEADER_H = 22 -- a section header row inside a list
 
--- A scrolling list. list:Set(rows, emptyText) with rows like
---   {left = "title", right = "+1g 20s", badge = "unproven", sub = "details", icon = "quest" (a kit icon or a file id),
---    tip = {"Title", "line", ...} or an item id, onClick = fn, color = {r, g, b}}
+-- A scrolling list: one line a row, to glance at. list:Set(rows, emptyText) with rows like
+--   {left = "title", right = "+1g 20s", badge = ns.Badge("unproven"), sub = "buy 2 at 1g  -  3 sold/day",
+--    icon = "quest" (a kit icon or a file id), tip = {"Title", "line", ...} or an item id, onClick = fn,
+--    share = task (Shift-click and the details' "Post to party chat"), opens = true (the click opens the
+--    page's own view: the item view, a creature), action = "label" (the details' button), more = {{label, fn}},
+--    color = {r, g, b}}
 -- or a section header row: {header = "Left out", right = "3"}.
--- Every row is exactly two lines tall; nothing ever wraps into the next row.
+-- Glance: the row shows the title, the one number and at most one short coloured tag (the badge).
+-- Hover: the tooltip has what used to be the grey second line (sub, one fact a line), the tag explained
+-- and the tooltip's first block. Click: the row's details (all of it) with its actions as buttons.
+local ROW_H = 24
+local TAG_HELP = {
+  ["unproven"] = "priced from what sellers ask: nobody may buy at that price",
+  ["likely gone"] = "the cheap listings have probably sold since the app's data",
+  ["gone"] = "the cheap listings are gone (checked live)",
+  ["on it"] = "you're on this quest",
+  ["live"] = "checked live at the auction house just now",
+  ["big share"] = "you'd buy a big share of what sells",
+  ["fewer left"] = "fewer cheap units left than planned (checked live)",
+  ["few recorded"] = "few recorded kills: the drop rates are rough",
+  ["unproven prices"] = "most of its loot is priced from what sellers ask",
+  ["left out"] = "the plan left it out (why: below)",
+  ["proven"] = "backed by real sales",
+  ["accept"] = "shared with you: accept it as your quest",
+  ["vendor it"] = "a vendor pays more than the auction house nets",
+  ["new"] = "new since the app's last data",
+  ["waiting"] = "the app looks them up at your next sync",
+  ["not looked up"] = "their professions aren't known yet: Sync with app",
+}
+local function colored(s) return type(s) == "string" and s:find("|c%x%x%x%x%x%x%x%x") ~= nil end
+local function plain(s) return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|A.-|a", "")) end
+local function capFirst(s) return (tostring(s or ""):gsub("^(%l)", string.upper)) end
+-- "start this as a quest (with waypoints)" -> "Start this as a quest"
+local function actionLabel(s) return capFirst((tostring(s or ""):gsub("%s*%(.-%)", ""))) end
+local function isMoney(s)
+  local p = plain(s)
+  return p:find("%d[gsc]$") ~= nil or p:find("%d[gsc][%s/]") ~= nil
+end
+
+-- the row's tag (its first badge, when it's a short coloured one) and the rest of its badges
+local function rowTags(it)
+  local tags = {}
+  if it.badges then
+    for _, bd in ipairs(it.badges) do tags[#tags + 1] = type(bd) == "table" and ns.Badge(bd[1], bd[2]) or ns.Badge(bd) end
+  elseif it.badge and it.badge ~= "" then
+    tags[1] = it.badge
+  end
+  local tag
+  if tags[1] and colored(tags[1]) and not isMoney(tags[1]) and #plain(tags[1]) <= 18 then tag = table.remove(tags, 1) end
+  return tag, tags
+end
+
+-- what used to be the row's grey second line, one fact a line, then its other badges and its tag explained
+local function rowFacts(it)
+  local out = {}
+  local sub = it.sub
+  if sub and sub ~= "" then
+    for part in (sub .. "  -  "):gmatch("(.-)  %-  ") do
+      if part:match("%S") then out[#out + 1] = capFirst(part) end
+    end
+  end
+  local tag, rest = rowTags(it)
+  for _, b in ipairs(rest) do if plain(b) ~= "" then out[#out + 1] = capFirst(b) end end
+  if tag then
+    local help = TAG_HELP[plain(tag)]
+    out[#out + 1] = tag .. (help and (": " .. help) or "")
+  end
+  return out
+end
+
+-- the row's tooltip lines: {title, body lines (no title, no click lines), the click actions, an item id}
+local function tipParts(it)
+  local tip = it.tip
+  if type(tip) == "function" then tip = tip() end
+  if type(tip) == "number" then return it.left or "", {}, it.actions or {}, tip end
+  local lines = type(tip) == "table" and tip or {}
+  local stop = (lines.footerAt or (#lines + 1)) - 1
+  local body = {}
+  for k = 2, stop do body[#body + 1] = lines[k] end
+  return lines[1] or it.header or it.left or "", body, it.actions or lines.actions or {}, nil
+end
+
+local function chartOf(it)
+  return it.chartItem or it.item or (type(it.tip) == "number" and it.tip) or nil
+end
+
+-- the click lines under a row's tooltip
+local function clickLines(out, it, actions)
+  local grey = "|cffaaaaaa"
+  if not it.opens then
+    out[#out + 1] = grey .. "Click: details" .. ((it.onClick or it.share) and " and actions" or "") .. "|r"
+  elseif actions.click then
+    out[#out + 1] = grey .. "Click: " .. actions.click .. "|r"
+  end
+  if chartOf(it) and ns.OpenChart and actions.alt ~= false then out[#out + 1] = grey .. "Alt-click: " .. (actions.alt or "price chart") .. "|r" end
+  if it.share then
+    out[#out + 1] = grey .. "Shift-click: post it to party chat|r"
+  elseif actions.shift then
+    out[#out + 1] = grey .. "Shift-click: " .. actions.shift .. "|r"
+  elseif it.onClick and actions.click and not it.opens then
+    out[#out + 1] = grey .. "Shift-click: " .. actions.click .. " now|r"
+  end
+  if actions.right and it.onClick then out[#out + 1] = grey .. "Right-click: " .. actions.right .. "|r" end
+  if actions.ctrl and it.onClick then out[#out + 1] = grey .. "Ctrl-click: " .. actions.ctrl .. "|r" end
+end
+
+-- hover: the title, the facts, the tooltip's first block (up to its first empty line), the click lines
+function ns.RowTip(it)
+  local title, body, actions, item = tipParts(it)
+  local out = { title }
+  for _, l in ipairs(rowFacts(it)) do out[#out + 1] = l end
+  for _, l in ipairs(body) do
+    if not l:match("%S") then break end
+    out[#out + 1] = l
+  end
+  clickLines(out, it, actions)
+  return out, item
+end
+
+-- the details (click): every line the row has, and its actions as buttons
+local function detailsFor(page)
+  if page.details then return page.details end
+  local d = CreateFrame("Frame", nil, page:GetParent())
+  local inset = page.detailsInset or 0
+  d:SetPoint("TOPLEFT", page, "TOPLEFT", inset, 0)
+  d:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -inset, inset)
+  d:Hide()
+  d.toolbar = ns.Toolbar(d, 0)
+  d.back = ns.Button(d, "Back", nil, function() d:Close() end, { tip = { "Back", "Back to the list." } })
+  d.toolbar:Add(d.back)
+  d.actions = {}
+  for k = 1, 5 do
+    local b = ns.Button(d, "", nil, nil, k == 1 and "primary" or "secondary")
+    b:Hide()
+    d.actions[k] = b
+    d.toolbar:Add(b)
+  end
+  d.title = ns.Wrap(ns.Text(d, "GameFontNormalLarge"), 2)
+  d.scroll = CreateFrame("ScrollFrame", nil, d, "UIPanelScrollFrameTemplate")
+  d.scroll.scrolls = true
+  d.scroll:SetPoint("BOTTOMRIGHT", -24, 4)
+  d.body = CreateFrame("Frame", nil, d.scroll)
+  d.body:SetSize(10, 10)
+  d.scroll:SetScrollChild(d.body)
+  d.text = d.body:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  d.text:SetPoint("TOPLEFT", 2, 0)
+  d.text:SetJustifyH("LEFT")
+  d.text:SetJustifyV("TOP")
+  if d.text.SetWordWrap then d.text:SetWordWrap(true) end
+  if d.text.SetSpacing then d.text:SetSpacing(2) end
+  function d:Layout(w)
+    w = (w or ns.PageWidth(page)) - 2 * inset
+    local last = ns.Stack(self, self.toolbar:Layout(w), { self.title })
+    self.scroll:SetPoint("TOPLEFT", last, "BOTTOMLEFT", -2, -8)
+    local tw = math.max(100, w - 34)
+    self.body:SetWidth(tw)
+    self.text:SetWidth(tw - 4)
+    self.body:SetHeight(math.max(10, (self.text.GetStringHeight and self.text:GetStringHeight() or 0) + 8))
+  end
+  function d:Close()
+    self:Hide()
+    page:Show()
+    ns.RefreshOpen()
+    if ns.UpdateAHPanel then ns.UpdateAHPanel() end
+  end
+  page.details = d
+  return d
+end
+
+function ns.OpenDetails(list, it, row)
+  local page = list:GetParent()
+  local d = detailsFor(page)
+  local title, body, actions, item = tipParts(it)
+  d.item, d.row = it, row
+  d.title:SetText(it.left and plain(title) == "" and it.left or title)
+  local lines = rowFacts(it)
+  if item then lines[#lines + 1] = "Hover the item's name in game for its own tooltip." end
+  if #lines > 0 and #body > 0 then lines[#lines + 1] = " " end
+  for _, l in ipairs(body) do lines[#lines + 1] = l end
+  if #lines == 0 then lines[1] = "Nothing more to show." end
+  d.text:SetText(table.concat(lines, "\n"))
+  -- the actions: the click's own (primary), post to party, the right-click's, more, the price chart
+  local acts = {}
+  local label = it.action or (actions.click and actionLabel(actions.click))
+  if it.onClick and label then
+    acts[#acts + 1] = { label, function()
+      it.onClick(row, "LeftButton")
+      d:Close()
+    end }
+  end
+  if it.share and ns.ShareQuest then acts[#acts + 1] = { "Post to party chat", function() ns.ShareQuest(it.share) end } end
+  if actions.right and it.onClick then
+    acts[#acts + 1] = { actionLabel(actions.right), function()
+      it.onClick(row, "RightButton")
+      d:Close()
+    end }
+  end
+  for _, m in ipairs(it.more or {}) do acts[#acts + 1] = { m[1], m[2] } end
+  local chartId = chartOf(it)
+  if chartId and ns.OpenChart then acts[#acts + 1] = { "Price chart", function() ns.OpenChart(ns.ChartKey(chartId)) end } end
+  for k, b in ipairs(d.actions) do
+    local a = acts[k]
+    b:SetShown(a ~= nil)
+    if a then
+      b:SetLabel(a[1])
+      b:SetScript("OnClick", a[2])
+    end
+  end
+  d.acts = acts
+  page:Hide()
+  d:Show()
+  d:Layout(ns.PageWidth(page))
+  return d
+end
+
+-- the details of every page are closed when another tab opens
+function ns.CloseDetails(page)
+  if page and page.details and page.details:IsShown() then
+    page.details:Hide()
+    page:Show()
+    return true
+  end
+end
+
 function ns.List(parent, rowHeight)
-  rowHeight = rowHeight or 38
   local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
   local content = CreateFrame("Frame", nil, scroll)
   content:SetSize(10, 10)
@@ -591,6 +812,32 @@ function ns.List(parent, rowHeight)
     if e.body and e.body ~= "" then t = t .. "\n|cffcccccc" .. e.body .. "|r" end
     return t
   end
+  local function onClick(row, button)
+    local it = row.data
+    if not it or it.header then return end
+    button = button or "LeftButton"
+    local chartId = chartOf(it)
+    if chartId and ns.OpenChart and ns.ChartModifierDown and ns.ChartModifierDown() then ns.OpenChart(ns.ChartKey(chartId)) return end
+    local shift = IsShiftKeyDown and IsShiftKeyDown()
+    if shift and button ~= "RightButton" and it.share and ns.ShareQuest then ns.ShareQuest(it.share) return end
+    local plainClick = button ~= "RightButton" and not shift and not (IsControlKeyDown and IsControlKeyDown())
+    if plainClick and not it.opens then ns.OpenDetails(scroll, it, row) return end
+    if it.onClick then it.onClick(row, button) end
+  end
+  local function onEnter(r)
+    local it = r.data
+    if not it or it.header then return end
+    local lines, item = ns.RowTip(it)
+    GameTooltip:SetOwner(r, "ANCHOR_RIGHT")
+    if item then
+      GameTooltip:SetItemByID(item)
+      for k = 2, #lines do GameTooltip:AddLine(lines[k], 1, 1, 1, true) end
+    else
+      GameTooltip:SetText(lines[1] or "", 1, 0.82, 0, 1, true)
+      for k = 2, #lines do GameTooltip:AddLine(lines[k], 1, 1, 1, true) end
+    end
+    GameTooltip:Show()
+  end
   function scroll:Set(items, emptyText)
     local w = math.max(200, self:GetWidth() - 4)
     content:SetWidth(w)
@@ -601,7 +848,7 @@ function ns.List(parent, rowHeight)
       local row = self.rows[i]
       if not row then
         row = CreateFrame("Button", nil, content)
-        row:SetHeight(rowHeight)
+        row:SetHeight(ROW_H)
         row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         row.hl = row:CreateTexture(nil, "HIGHLIGHT")
         row.hl:SetAllPoints()
@@ -610,45 +857,33 @@ function ns.List(parent, rowHeight)
         row.stripe:SetAllPoints()
         row.icon = row:CreateTexture(nil, "ARTWORK")
         row.icon:SetSize(16, 16)
-        row.icon:SetPoint("TOPLEFT", 6, -3)
+        row.icon:SetPoint("LEFT", 6, 0)
         row.left = oneLine(row:CreateFontString(nil, "OVERLAY", "GameFontHighlight"))
         row.left:SetJustifyH("LEFT")
         row.right = oneLine(row:CreateFontString(nil, "OVERLAY", "GameFontHighlight"))
-        row.right:SetPoint("TOPRIGHT", -6, -4)
+        row.right:SetPoint("RIGHT", -6, 0)
         row.right:SetJustifyH("RIGHT")
         row.badge = oneLine(row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"))
-        row.badge:SetPoint("TOPRIGHT", row.right, "BOTTOMRIGHT", 0, -3)
+        row.badge:SetPoint("RIGHT", row.right, "LEFT", -8, 0)
         row.badge:SetJustifyH("RIGHT")
-        row.sub = oneLine(row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"))
-        row.sub:SetPoint("TOPLEFT", row.left, "BOTTOMLEFT", 0, -4)
-        row.sub:SetJustifyH("LEFT")
         row.line = row:CreateTexture(nil, "ARTWORK")
         row.line:SetHeight(1)
         row.line:SetPoint("BOTTOMLEFT", 4, 2)
         row.line:SetPoint("BOTTOMRIGHT", -4, 2)
         row.line:SetColorTexture(0.3, 0.3, 0.35, 1)
-        row:SetScript("OnEnter", function(r)
-          local tip = r.tip
-          if type(tip) == "function" then tip = tip() end
-          if not tip then return end
-          GameTooltip:SetOwner(r, "ANCHOR_RIGHT")
-          if type(tip) == "number" then
-            GameTooltip:SetItemByID(tip)
-          else
-            GameTooltip:SetText(tip[1] or "", 1, 0.82, 0, 1, true)
-            for k = 2, #tip do GameTooltip:AddLine(tip[k], 1, 1, 1, true) end
-          end
-          GameTooltip:Show()
-        end)
+        row:SetScript("OnEnter", onEnter)
         row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        row:SetScript("OnClick", onClick)
         self.rows[i] = row
       end
-      local h = it.header and HEADER_H or rowHeight
+      local h = it.header and HEADER_H or ROW_H
       row:ClearAllPoints()
       row:SetPoint("TOPLEFT", 0, -y)
       row:SetWidth(w)
       row:SetHeight(h)
       y = y + h
+      row.data = it
+      row.tip = it.tip
       row.isHeader = it.header and true or false
       local hasIcon = false
       if it.icon and not it.header then
@@ -664,53 +899,31 @@ function ns.List(parent, rowHeight)
         row.icon:Hide()
       end
       row.left:ClearAllPoints()
-      row.left:SetPoint("TOPLEFT", hasIcon and 26 or 6, it.header and -6 or -4)
+      row.left:SetPoint("LEFT", hasIcon and 26 or 6, 0)
       row.left:SetFontObject(it.header and "GameFontNormal" or "GameFontHighlight")
       row.line:SetShown(it.header and true or false)
       row.hl:SetShown(not it.header)
       row.stripe:SetColorTexture(1, 1, 1, (not it.header and i % 2 == 0) and 0.03 or 0)
-      -- the right-hand column is as wide as its amount (and the badges under it), at least AMOUNT_W
-      -- and at most a third of the row; the title and the second line get the rest
-      local function column(fs, text)
-        fs:SetWidth(AMOUNT_W)
+      -- the number is as wide as it is (at least AMOUNT_W, at most a third of the row), the tag as
+      -- wide as it is (at most a quarter); the title gets the rest and ends in "..." when it's longer
+      local function column(fs, text, least, most)
+        fs:SetWidth(math.max(least, 1))
         fs:SetText(text)
-        return math.floor(math.min(math.max(AMOUNT_W, stringWidth(fs) + 2), math.max(AMOUNT_W, w / 3)))
+        if text == "" then return 0 end
+        return math.floor(math.min(math.max(least, stringWidth(fs) + 2), math.max(least, most)))
       end
-      local rw = column(row.right, it.right or "")
-      row.right:SetWidth(rw)
-      local lw = w - rw - 18 - (hasIcon and 20 or 0)
+      local rw = column(row.right, it.right or "", AMOUNT_W, w / 3)
+      row.right:SetWidth(math.max(rw, 1))
+      local tag = not it.header and rowTags(it) or nil
+      local tw = column(row.badge, tag or "", 0, w / 4)
+      row.badge:SetWidth(math.max(tw, 1))
+      row.badge:SetShown(tw > 0)
+      local lw = w - rw - (tw > 0 and tw + 8 or 0) - 18 - (hasIcon and 20 or 0)
       row.left:SetWidth(lw)
       row.left:SetText(it.header or it.left or "")
-      local badge = it.badge
-      if it.badges then
-        local shown = {}
-        for k = 1, math.min(2, #it.badges) do
-          local bd = it.badges[k]
-          shown[#shown + 1] = type(bd) == "table" and ns.Badge(bd[1], bd[2]) or ns.Badge(bd)
-        end
-        badge = table.concat(shown, " ")
-      end
-      local bw = column(row.badge, it.header and "" or (badge or ""))
-      row.badge:SetWidth(bw)
-      row.sub:SetWidth(w - bw - 18 - (hasIcon and 20 or 0))
-      row.sub:SetText(it.header and "" or (it.sub or ""))
       local c = it.color
       if it.header then row.left:SetTextColor(1, 0.82, 0)
       elseif c then row.left:SetTextColor(c[1], c[2], c[3]) else row.left:SetTextColor(1, 1, 1) end
-      row.tip = it.tip
-      -- Alt-click (or your chart key) on any row about an item: its price chart
-      local chartId = it.chartItem or it.item or (type(it.tip) == "number" and it.tip) or nil
-      if it.header then
-        row:SetScript("OnClick", nil)
-      elseif chartId and ns.OpenChart then
-        local click = it.onClick
-        row:SetScript("OnClick", function(...)
-          if ns.ChartModifierDown and ns.ChartModifierDown() then ns.OpenChart(ns.ChartKey(chartId)) return end
-          if click then click(...) end
-        end)
-      else
-        row:SetScript("OnClick", it.onClick)
-      end
       row:Show()
     end
     for i = #items + 1, #self.rows do self.rows[i]:Hide() end
@@ -978,11 +1191,19 @@ function ns.Hint(parent, text, more)
   fs:SetPoint("BOTTOMRIGHT", -10, 0)  -- (clear of the window's resize grip)
   fs:SetJustifyH("LEFT")
   fs:SetText(text or "")
+  fs.more = more
   fs.hover = ns.HoverTip(fs, function()
     local out = { "How this tab works", fs:GetText() or "" }
-    for _, l in ipairs(more and more() or {}) do out[#out + 1] = l end
+    local m = fs.more
+    if type(m) == "function" then m = m() end
+    for _, l in ipairs(m or {}) do out[#out + 1] = l end
     return out
   end)
+  -- a short hint, and what its hover adds
+  function fs:SetHint(t, m)
+    self:SetText(t or "")
+    self.more = m
+  end
   return fs
 end
 
@@ -1320,6 +1541,7 @@ function ns.Main()
       page.pw = pw
       page.ph = self:GetHeight() - 74
       if page.Layout then page:Layout(pw) end
+      if page.details and page.details:IsShown() then page.details:Layout(pw) end
     end
   end
   ns.Resizable(f, "main", 620, 480, MAX_W, MAX_H)
@@ -1373,6 +1595,7 @@ ns.On("UI_SCALE_CHANGED", refit)
 
 function ns.ShowTab(key)
   local f = ns.Main()
+  for _, tab in ipairs(ns.tabs) do ns.CloseDetails(f.pages[tab.key]) end
   for _, tab in ipairs(ns.tabs) do
     local on = tab.key == key
     f.pages[tab.key]:SetShown(on)

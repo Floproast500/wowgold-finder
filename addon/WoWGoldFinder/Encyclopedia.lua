@@ -76,7 +76,7 @@ local function showDetail(page, npc)
   local f = page.detailFrame
   f:Show()
   page.listView:Hide()
-  page.hint:SetText("Drag the model to turn it, mouse wheel to zoom. Alt-click a drop: its price chart.")
+  page.hint:SetHint("Drag to turn the model, wheel to zoom.", { "Click a drop for its details and price chart." })
   local level = levelNow()
   local r = ns.MobRow(m, level, ns.Rested())
   f.title:SetText(string.format("%s%s", m.name, m.sub and ("  |cffaaaaaa<" .. m.sub .. ">|r") or ""))
@@ -127,7 +127,6 @@ local function showDetail(page, npc)
       sub = string.format("%s each%s  -  %s%s", d.unit > 0 and ns.Money(d.unit) or "no price", d.grey and " (vendor)" or "",
         SRC[d.src] or d.src or "", (d.of or 0) > 0 and string.format(" (%d of %d kills)", d.seen or 0, d.of) or ""),
       tip = d.item,
-      onClick = function() if IsAltKeyDown() and ns.OpenChart then ns.OpenChart(tostring(d.item)) end end,
     }
   end
   f.drops:Set(rows, "No item drops recorded.")
@@ -291,7 +290,7 @@ local function build(page)
   f.drops:SetPoint("TOPLEFT", f.dropsLabel, "BOTTOMLEFT", -4, -4)
   f.drops:SetPoint("BOTTOMRIGHT", -24, 0)
   page.detailFrame = f
-  page.hint = ns.Hint(page, "Click a creature for its details. Shift-click: track it (map pin and a line to its nearest spawn).")
+  page.hint = ns.Hint(page, "Click a creature for details. Shift-click: track it.", { "Tracking puts a map pin and a line to its nearest spawn." })
 end
 
 local function refresh(page)
@@ -312,7 +311,7 @@ local function refresh(page)
   if not page.search:HasFocus() then page.search:SetText(settings().mobQuery or "") end
   if page.detailFrame:IsShown() and page.current then showDetail(page, page.current) return end
   page.listView:Show()
-  page.hint:SetText("Click a creature for its details. Shift-click: track it (map pin and a line to its nearest spawn).")
+  page.hint:SetHint("Click a creature for details. Shift-click: track it.", { "Tracking puts a map pin and a line to its nearest spawn." })
   if not ns.Bestiary() then
     page.detail:SetText("No creature data from the app yet: in the app, Setup -> In-game addon -> Update, then type /reload.")
     page.list:Set({}, "Once the app has sent its encyclopedia (a new file: restart WoW once after updating the addon), every enemy appears here.")
@@ -341,7 +340,7 @@ local function refresh(page)
       badge = string.format("|cff%s%s|r", ns.EASE_COLOR[r.easeLabel] or "ffffff", r.easeLabel),
       sub = string.format("%s  -  %.0f kills/h  -  %s a kill  -  %s%s", m.zone or "?", r.kills, ns.Money(m.value),
         r.xp > 0 and (r.xp .. " XP") or "no XP", #tops > 0 and ("  -  " .. table.concat(tops, ", ")) or ""),
-      tip = mobTip(r, level),
+      tip = mobTip(r, level), opens = true,
       onClick = function()
         if IsShiftKeyDown() then ns.TrackCreature(m.npc) else showDetail(page, m.npc) end
       end,

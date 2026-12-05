@@ -218,8 +218,12 @@ local VIEWS = {
   { value = "shared", label = "Shared quests", tip = "Quests your party shared with you: click one to accept it." },
 }
 local HINTS = {
-  people = "Only you need the app and this addon; party members don't need anything installed. Right-click someone to forget them.",
-  shared = "Quests your party shared with you. Click one to accept it as your quest; right-click to dismiss it.",
+  people = "Right-click someone to forget them.",
+  shared = "Click a quest for details. Right-click: dismiss it.",
+}
+local HINTS_MORE = {
+  people = { "Only you need the app and this addon; party members don't need anything installed." },
+  shared = { "Quests your party shared with you. Accept one from its details." },
 }
 
 local function view() return ns.db.settings.partyView == "shared" and "shared" or "people" end
@@ -288,7 +292,7 @@ local function build(page)
   page.add:SetPoint("LEFT", page.addSurname, "RIGHT", 10, 0)
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
-  page.hint = ns.Hint(page, HINTS.people)
+  page.hint = ns.Hint(page, HINTS.people, HINTS_MORE.people)
   function page:Layout(w)
     local people = view() == "people"
     for _, r in ipairs({ self.addName, self.addName.label, self.addSurname, self.addSurname.label, self.add }) do r:SetShown(people) end
@@ -391,7 +395,7 @@ local function peopleRows(members)
   for _, n in ipairs((ns.Data() or {}).party_failed or {}) do failed[n:lower()] = true end
   for name, o in pairs(pending) do
     if o.op == "add" then
-      waiting[#waiting + 1] = { icon = "time", left = ns.Tone("accent", name .. " " .. o.surname), right = ns.Tone("neutral", "waiting for the app"),
+      waiting[#waiting + 1] = { icon = "time", left = ns.Tone("accent", name .. " " .. o.surname), badge = ns.Badge("later", "waiting"),
                                 sub = "Looked up by the app at your next sync (Sync with app), then reload once more.",
                                 tip = { name .. " " .. o.surname, "Added here. The app reads their professions from Blizzard at your next sync." } }
     end
@@ -461,7 +465,7 @@ local function refresh(page)
   else
     page.list:Set(rows)
   end
-  page.hint:SetText(HINTS[view()])
+  page.hint:SetHint(HINTS[view()], HINTS_MORE[view()])
   page:syncShow()
   startSyncTicker()
 end

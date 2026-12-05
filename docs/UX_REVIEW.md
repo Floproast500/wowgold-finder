@@ -59,8 +59,21 @@ short, a wrapped text over its lines, and a label or an amount that doesn't fit.
 on a tooltip wider or taller than a 1024×768 screen, including the quests' estimate, objective-area, hand-in and travel
 lines.
 
+**Glance, hover, click.** Every list row is one line: its name, the number its list is sorted by (Plan, Deals,
+Crafting and Farming show the sorted-by number: profit, per hour, cost, sells in, return, return per day, per craft,
+gold a kill, kills recorded, XP a kill, kills an hour) and at most one short coloured tag (never an amount). Its hover
+has what the grey second line used to say, one fact a line, the tag explained and the click lines. A click opens the
+row's details in place of the list: Back first, then its actions as buttons (Start as a quest, Post to party chat,
+Price chart, Pin the nearest mailbox, Forget, Search for it), then every line it has. Shift-click still does the
+quick action. Market items and creatures open their own view (the item view, the creature view). The AH panel works
+the same way inside its frame. Hints are a few words with the rest in their hover; long lines on a page (Deals → From
+vendor, Settings' status) moved to hovers; the tracker lost its grey "(click when done)", "(click to skip)" and "(drag
+to move)" asides (their hovers say them). The harness's glance check runs with the sweep: no second line in a row,
+title/number/tag within 60/16/18 characters, every row has a tooltip, a click opens the details (or the row's own
+view) with a named button for what the click used to do, hints within 64 characters and other page texts within 140.
+
 **What the sweep can't see (check in game):** text widths are estimates (7.5 px a character for normal text, 6.2 for
-small); a row's title and second line may end in "…" by design (its tooltip has it all); textures, the tracker, the
+small); a row's title may end in "…" by design (its tooltip has it all); textures, the tracker, the
 minimap button and the world map line aren't checked; `GetUnboundedStringWidth`, `SetResizeBounds` and an empty
 text's height behave as in the stubs only if the client matches.
 

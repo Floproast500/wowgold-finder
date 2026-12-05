@@ -468,8 +468,7 @@ local function stepLine(q, i)
   local color = p >= 1 and "|cff40ff40" or "|cffffffff"
   local suffix = ""
   if p < 1 then
-    if prog then suffix = "  |cffaaaaaa" .. prog .. "|r"
-    elseif MANUAL[st["do"]] then suffix = "  |cffaaaaaa(click when done)|r" end
+    if prog then suffix = "  |cffaaaaaa" .. prog .. "|r" end
   end
   return color .. "- " .. what .. "|r" .. suffix, p, what
 end
@@ -485,7 +484,14 @@ function ns.UpdateTracker()
     tracker.head:SetPoint("TOPLEFT", 10, -7)
     tracker.head:SetPoint("TOPRIGHT", -10, -7)
     tracker.head:SetJustifyH("LEFT")
-    tracker.head:SetText("|cffffd700Gold Finder quests|r  |cff888888(drag to move)|r")
+    tracker.head:SetText("|cffffd700Gold Finder quests|r")
+    tracker:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+      GameTooltip:SetText("Gold Finder quests", 1, 0.82, 0)
+      GameTooltip:AddLine("Drag to move. Hover a line for what a click does.", 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    tracker:SetScript("OnLeave", function() GameTooltip:Hide() end)
     tracker.lines = {}
   end
   local n, y = 0, -22
@@ -580,9 +586,9 @@ function ns.UpdateTracker()
       l:SetPoint("TOPRIGHT", -10, y)
       if q.task.dynamic then
         local d = distanceTo(q, i)
-        l.text:SetText(string.format("  Next: %s spot%s (click to skip)", w[4] or "node", d and string.format(", %d yards", d) or ""))
+        l.text:SetText(string.format("  Next: %s spot%s", w[4] or "node", d and string.format(", %d yards", d) or ""))
       else
-        l.text:SetText(string.format("  Stop %d of %d at %.0f, %.0f%s (click to skip)", i, #q.task.waypoints, w[1] / 10, w[2] / 10,
+        l.text:SetText(string.format("  Stop %d of %d at %.0f, %.0f%s", i, #q.task.waypoints, w[1] / 10, w[2] / 10,
           w[3] and (": " .. stopText(w)) or ""))
       end
       l:SetScript("OnEnter", function(self)
@@ -766,7 +772,8 @@ local function build(page)
   page.status = ns.Wrap(ns.Text(page, "GameFontDisableSmall"))
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
-  page.hint = ns.Hint(page, "Click a task to start it as a quest (it appears in your tracker). Shift-click: post it to party chat.")
+  page.hint = ns.Hint(page, "Click a task for details. Shift-click: post to party.",
+    { "A task's details have its steps and a button to start it as a quest (it shows in your tracker)." })
   function page:Layout(w)
     ns.Stack(self, self.toolbar:Layout(w), { self.summary, self.status }, self.list)
   end
@@ -905,7 +912,7 @@ local function refresh(page)
         badge = ns.Badge("later", "left out"),
         sub = "left out: " .. sk.why,
         color = { 0.75, 0.75, 0.75 },
-        tip = taskTip(t, {}, ns.db.quests[t.id]),
+        tip = taskTip(t, {}, ns.db.quests[t.id]), share = t,
         onClick = function()
           if IsShiftKeyDown() then ns.ShareQuest(t) elseif not ns.db.quests[t.id] then ns.Accept(t) end
         end,
@@ -949,11 +956,11 @@ local function refresh(page)
     rows[#rows + 1] = {
       icon = "quest",
       left = t.title or "?",
-      right = "|cff40ff40+" .. ns.Money(ns.Expected(t)) .. "|r",
+      right = ns.TaskNumber(t, ns.db.settings.sort or "profit"),
       badge = active and ns.Badge("active") or (not t.verified and ns.Badge("unproven") or nil),
       sub = table.concat(sub, "  -  "),
       color = active and { 0.6, 0.9, 0.6 } or nil,
-      tip = taskTip(t, by, active),
+      tip = taskTip(t, by, active), share = t,
       onClick = function()
         if IsShiftKeyDown() then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
       end,

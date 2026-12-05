@@ -137,7 +137,9 @@ local function build(page)
   function page:Layout(w)
     ns.Stack(self, self.toolbar:Layout(w), { self.skills, self.detail }, self.list)
   end
-  page.hint = ns.Hint(page, "Click a craft to start it as a quest: buy the materials, craft, post. Colours: skill-up chance.")
+  page.hint = ns.Hint(page, "Click a craft for details. Colours: skill-up chance.",
+    { "Start a craft as a quest from its details: buy the materials, craft, post.", "Shift-click: post it to party chat.",
+      "Orange: always a skill point. Yellow: usually. Green: sometimes. Grey: none." })
 end
 
 local function craftTip(e, active)
@@ -312,12 +314,12 @@ local function refresh(page)
     if t.station then sub[#sub + 1] = "needs " .. t.station end
     rows[#rows + 1] = {
       icon = "craft",
-      left = colorize(t.recipe or t.title or "?", e.color) .. (t.prof and ("  |cff888888" .. t.prof .. "|r") or ""),
-      right = "|cff40ff40+" .. ns.Money(ns.Expected(t)) .. "|r",
+      left = colorize(t.recipe or t.title or "?", e.color),
+      right = (by == "unlock" and e.away > 0) and ns.Tone("neutral", string.format("in %d points", e.away)) or ns.TaskNumber(t, by),
       badge = active and ns.Badge("active") or (not t.verified and ns.Badge("unproven"))
         or (t.known == false and ns.Badge("later", "learn it first")) or (t.partial and ns.Badge("kind", "fewer left")) or nil,
       sub = table.concat(sub, "  -  "),
-      tip = craftTip(e, active),
+      tip = craftTip(e, active), share = t,
       onClick = function()
         if IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(t)
         elseif not active and e.away <= 0 then ns.Accept(t) end

@@ -128,10 +128,11 @@ local function build(page)
     ns.Stack(self, self.toolbar:Layout(w), { self.skills, self.here, self.next }, self.list)
   end
   -- the hint's hover also says what the estimates assume
-  page.hint = ns.Hint(page, "Click a zone to start its gathering route as a quest, with waypoints on your map.", function()
+  page.hint = ns.Hint(page, "Click a zone for its route and details.", function()
     local a = ((ns.Data() or {}).gather or {}).assume
-    if not a then return {} end
-    return { " ", "Estimates, best used to compare zones:",
+    local out = { "Start a route as a quest from its details, with waypoints on your map." }
+    if not a then return out end
+    return { out[1], " ", "Estimates, best used to compare zones:",
       string.format("%d%% of nodes taken by other players, travelling at %s yards a second, %ss a node, %d kills an hour, %d casts an hour.",
         math.floor((a.taken or 0) * 100 + 0.5), tostring(a.speed or "?"), tostring(a.per_node or "?"), a.kills_h or 0, a.casts_h or 0),
       "Change them in the app (My Character -> Advanced) or in Settings here.",
@@ -172,7 +173,7 @@ local function routeTip(z)
     local mail = r.mail
     if mail then
       local mz = ((ns.Data() or {}).zinfo or {})[mail[1]]
-      tip[#tip + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies. Ctrl-click: pin it.",
+      tip[#tip + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies.",
         mz and mz.name or "?", mail[2] / 10, mail[3] / 10, mail[4] or 0)
     end
   end
@@ -245,8 +246,8 @@ local function otherViewRows(view, skills)
           rows[#rows + 1] = {
             left = string.format("%s: %s", prof, x[1]), right = string.format("+%.0f/h", x[3]), badge = ns.Money(x[4]) .. "/h",
             sub = string.format("%s #%d: about %.0f skill points an hour, %s an hour in gold", prof, i, x[3], ns.Money(x[4])),
-            tip = { prof .. " in " .. x[1], "About " .. string.format("%.0f", x[3]) .. " skill points an hour on the app's loop.",
-              "|cffaaaaaaClick: start the loop as a quest.|r" },
+            tip = ns.TipFooter({ prof .. " in " .. x[1], "About " .. string.format("%.0f", x[3]) .. " skill points an hour on the app's loop." },
+              { click = "start the loop as a quest" }),
             sortKey = prof .. string.format("%03d", i),
             onClick = function()
               for _, z in ipairs(ns.RankZones(skills)) do if z.map == x[2] then ns.Accept(ns.RouteQuest(z)) return end end
@@ -292,7 +293,7 @@ local function otherViewRows(view, skills)
         local m = z.mobs[k]
         tip[#tip + 1] = string.format("  %s (level %d): %d spawns, %s a skin", m.name, m.level or 0, m.spawns or 0, ns.Money(m.value))
       end
-      tip[#tip + 1] = "|cffaaaaaaClick: farm the first creature as a quest (kill, skin, loot).|r"
+      ns.TipFooter(tip, { click = "farm the first creature as a quest (kill, skin, loot)" })
       rows[#rows + 1] = {
         left = z.zone .. ns.ZoneFlagText(z.map), right = "|cff40ff40" .. ns.Money(z.gold_h) .. "/h|r", badge = ns.Money(z.per) .. " a skin",
         sub = table.concat(names, ", "), tip = tip,
@@ -322,7 +323,7 @@ local function otherViewRows(view, skills)
         tip = { "Fishing pools in " .. z.zone, string.format("A loop through %s: about %.0f pools an hour, about %s a catch.", table.concat(z.names, ", "), z.pools_h or 0, ns.Money(z.per or 0)),
           string.format("Fishing skill %d zone: you land about %d%% at your skill.", z.skill, math.floor(z.land * 100 + 0.5)),
           ns.TravelTip and ns.TravelTip(z.map, (z.pool.waypoints or {})[1] and z.pool.waypoints[1][1], (z.pool.waypoints or {})[1] and z.pool.waypoints[1][2]) or "",
-          "|cffaaaaaaAn estimate (how many pools are up isn't published). Click: start the loop as a quest.|r" },
+          "|cffaaaaaaAn estimate (how many pools are up isn't published).|r", actions = { click = "start the loop as a quest" } },
         onClick = function() ns.Accept(ns.PoolQuest(z)) end,
       }
     end
@@ -377,7 +378,7 @@ local function refresh(page)
     for k = 1, math.min(3, #z.nodes) do names[k] = colored(z.nodes[k].name, z.nodes[k].color) end
     local tip = routeTip(z)
     tip[#tip + 1] = "|cffaaaaaaOrange: always gives a skill point. Yellow: usually. Green: sometimes. Grey: never.|r"
-    tip[#tip + 1] = "|cffaaaaaaClick: start this route as a quest with waypoints.|r"
+    ns.TipFooter(tip, { click = "start this route as a quest (with waypoints)", ctrl = z.route and z.route.mail and "pin the nearest mailbox" or nil })
     rows[#rows + 1] = {
       icon = "gather",
       left = (z.map == map and "|cff40ff40You are here: |r" or "") .. z.name .. ns.ZoneFlagText(z.map),
@@ -385,6 +386,7 @@ local function refresh(page)
       badge = z.route and "" or "per node",
       sub = table.concat(names, ", "),
       tip = tip,
+      more = z.route and z.route.mail and { { "Pin the nearest mailbox", function() ns.PinMailbox(z.route.mail) end } } or nil,
       onClick = function()
         if IsControlKeyDown and IsControlKeyDown() and z.route and z.route.mail then ns.PinMailbox(z.route.mail)
         elseif ns.Accept then ns.Accept(ns.RouteQuest(z)) end

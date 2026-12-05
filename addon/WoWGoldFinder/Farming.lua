@@ -269,9 +269,14 @@ end
 
 -- the hint under the list says what a click does in each view (M8)
 local HINTS = {
-  gold = "Click: farm it as a quest (its spawn spots go on your map and a line leads you there). Shift-click: post it to party chat.",
-  xp = "Click: farm it as a quest for XP (its spawn spots go on your map). Shift-click: post it to party chat.",
-  quests = "Click: pin where to go next (who gives it, each place to do it, then the hand-in).",
+  gold = "Click a creature for gold details. Shift-click: post to party.",
+  xp = "Click a creature for XP details. Shift-click: post to party.",
+  quests = "Click a quest for details and where to go next.",
+}
+local HINTS_MORE = {
+  gold = { "Farm it as a quest from its details: its spawn spots go on your map and a line leads you there." },
+  xp = { "Farm it as a quest for XP from its details: its spawn spots go on your map." },
+  quests = { "Its details pin where to go next: who gives it, each place to do it, then the hand-in." },
 }
 
 local function build(page)
@@ -341,7 +346,7 @@ local function build(page)
   end)
   page.list = ns.List(page, 38)
   page.list:SetPoint("BOTTOMRIGHT", -24, 18)
-  page.hint = ns.Hint(page, HINTS.gold)
+  page.hint = ns.Hint(page, HINTS.gold, HINTS_MORE.gold)
   function page:Layout(w)
     local lines = { self.head, self.speed }
     if self.zones:IsShown() then lines[#lines + 1] = self.zones end
@@ -384,11 +389,12 @@ local function farmTip(e, level)
   local mail = r.mail
   if mail then
     local mz = ((ns.Data() or {}).zinfo or {})[mail[1]]
-    lines[#lines + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies. Ctrl-click: pin it.",
+    lines[#lines + 1] = string.format("Nearest mailbox: %s (%.0f, %.0f), about %d yards from the loop as the crow flies.",
       mz and mz.name or "?", mail[2] / 10, mail[3] / 10, mail[4] or 0)
   end
   lines[#lines + 1] = string.format("%s: %d spawn spots.", r.zone or "?", r.spawns or 0)
-  ns.TipFooter(lines, { click = "farm it as a quest (spots on your map, a line to follow)", shift = "post it to party chat" })
+  ns.TipFooter(lines, { click = "farm it as a quest (spots on your map, a line to follow)", shift = "post it to party chat",
+                        ctrl = mail and "pin the nearest mailbox" or nil })
   return lines
 end
 
@@ -426,6 +432,7 @@ local function xpRefresh(page)
     rested > 0 and (" - " .. ns.Tone("info", string.format("%d rested XP", rested))) or " - not rested"),
     { "Your XP", full })
   local out = {}
+  local xpBy = ns.db.settings.farmXpSort or "xp"
   for i = 1, math.min(MAX_ROWS, #rows) do
     local r = rows[i]
     local m = r.m
@@ -436,21 +443,21 @@ local function xpRefresh(page)
     out[#out + 1] = {
       icon = "xp",
       left = string.format("|cff%02x%02x%02x[%s]|r %s", col[1] * 255, col[2] * 255, col[3] * 255, ns.MobLevelText(m), m.name),
-      right = ns.Tone("info", string.format("%d XP/h", r.xpRested)),
+      right = ns.Tone("info", xpBy == "kill" and string.format("%d XP a kill", r.xp) or xpBy == "kills" and string.format("%.0f kills/h", r.kills)
+        or xpBy == "gold" and (ns.Money(r.gold) .. "/h") or string.format("%d XP/h", r.xpRested)),
       badge = active and ns.Badge("active") or (hours and string.format("level in %s", ns.Hours(hours)) or nil),
       sub = string.format("%s%s  -  %.0f kills/h  -  %d XP a kill%s  -  %s/h in loot", m.zone or "?", ns.ZoneFlagText(m.map), r.kills, r.xp,
         toLevel and r.xp > 0 and string.format(" (%d kills to level)", math.ceil(toLevel / (r.xp * (rested > 0 and 2 or 1)))) or "",
         ns.Money(r.gold)),
-      tip = {
+      tip = ns.TipFooter({
         string.format("%s  (level %s)", m.name, ns.MobLevelText(m)),
         string.format("|cff9fd0ff%d XP a kill x %.0f kills an hour = %d XP an hour|r%s", r.xp, r.kills, r.xpH,
           rested > 0 and string.format(" (%d while your rested XP lasts)", r.xpRested) or ""),
         string.format("A kill takes about %.0f s (%.0f s fighting)%s.", r.perKill, r.fight, r.limit == "respawns" and ", limited by respawns" or ""),
         string.format("Loot on the way: %s an hour.", ns.Money(r.gold)),
         string.format("%s: %d spawn points.", m.zone or "?", m.spawns or 0),
-        "|cffaaaaaaClick: farm it as a quest (spots on your map, a line to follow)|r",
-        "|cffaaaaaaShift-click: post it to party chat|r",
-      },
+      }, { click = not active and "farm it as a quest (spots on your map, a line to follow)" or nil, shift = "post it to party chat" }),
+      share = q,
       onClick = function()
         if IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(q) elseif not active and q.map then ns.Accept(q) end
       end,
@@ -643,7 +650,7 @@ local function refresh(page)
   page.goal:Update()
   if not page.atLevel:HasFocus() then page.atLevel:SetText(ns.db.settings.farmLevel or "") end
   local goal = ns.db.settings.farmGoal or "gold"
-  page.hint:SetText(HINTS[goal] or HINTS.gold)
+  page.hint:SetHint(HINTS[goal] or HINTS.gold, HINTS_MORE[goal] or HINTS_MORE.gold)
   if goal == "quests" then return questsRefresh(page) end
   page.qSort:Hide()
   page.zones:Hide()
@@ -692,11 +699,13 @@ local function refresh(page)
     rows[#rows + 1] = {
       icon = "farm",
       left = string.format("|cff%02x%02x%02x[%d]|r %s", col[1] * 255, col[2] * 255, col[3] * 255, r.max or r.min or 0, r.name),
-      right = "|cff40ff40" .. ns.Money(e.gold) .. "/h|r",
+      right = by == "kill" and ("|cff40ff40" .. ns.Money(r.value or 0) .. " a kill|r") or by == "sure" and string.format("%d kills", r.kills or 0)
+        or ("|cff40ff40" .. ns.Money(e.gold) .. "/h|r"),
       badge = active and ns.Badge("active") or ((r.kills or 0) < 15 and ns.Badge("warn", "few recorded"))
         or ((r.proven or 0) < 0.5 and ns.Badge("unproven", "unproven prices")) or nil,
       sub = string.format("%s%s  -  %.0f kills/h  -  %s a kill  -  %s", r.zone or "?", ns.ZoneFlagText(r.map), e.kills, ns.Money(r.value or 0), table.concat(tops, ", ")),
-      tip = farmTip(e, level),
+      tip = farmTip(e, level), share = q,
+      more = r.mail and { { "Pin the nearest mailbox", function() ns.PinMailbox(r.mail) end } } or nil,
       onClick = function()
         if IsControlKeyDown and IsControlKeyDown() and r.mail then ns.PinMailbox(r.mail)
         elseif IsShiftKeyDown() and ns.ShareQuest then ns.ShareQuest(q) elseif not active then ns.Accept(q) end

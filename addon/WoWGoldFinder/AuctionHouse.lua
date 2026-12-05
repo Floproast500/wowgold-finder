@@ -49,8 +49,8 @@ local function buyRows()
         local _, prog = ns.StepProgress(q, i, ns.Count)
         -- where the row comes from (H10): a quest you accepted, or the app's plan
         local live = liveText(st.item, house)
-        rows[#rows + 1] = { icon = "buy", left = ns.ItemName(st.item), right = ns.Money(st.max), badge = "max each",
-                            sub = string.format("your quest: %s bought", prog or "0") .. (live and ("  " .. live) or ""),
+        rows[#rows + 1] = { icon = "buy", left = ns.ItemName(st.item), right = ns.Money(st.max),
+                            sub = string.format("at most %s each  -  your quest: %s bought", ns.Money(st.max), prog or "0") .. (live and ("  -  " .. live) or ""),
                             tip = ns.TipFooter({ ns.ItemName(st.item), string.format("Buy %d for %s or less each.", st.qty or 0, ns.Money(st.max)),
                                     "For your quest: " .. (q.task.title or "") }, { click = "search for it", item = true }),
                             color = { 1, 0.82, 0 }, item = st.item, onClick = function() search(st.item) end }
@@ -65,8 +65,8 @@ local function buyRows()
       if ns.PlanMode and ns.PlanMode() ~= "gold" then
         tip[#tip + 1] = ns.Tone("caution", "Your quest board ranks differently, so it may not pick this task.")
       end
-      rows[#rows + 1] = { icon = "buy", left = ns.ItemName(s.item), right = ns.Money(s.max), badge = "max each",
-                          sub = string.format("app plan (return on gold): buy %d", s.qty) .. (live and ("  " .. live) or ""),
+      rows[#rows + 1] = { icon = "buy", left = ns.ItemName(s.item), right = ns.Money(s.max),
+                          sub = string.format("at most %s each  -  app plan (return on gold): buy %d", ns.Money(s.max), s.qty) .. (live and ("  -  " .. live) or ""),
                           tip = ns.TipFooter(tip, { click = "search for it", item = true }),
                           item = s.item, onClick = function() search(s.item) end }
     end
@@ -110,16 +110,16 @@ local function sellRows()
           icon = better and "post" or "vendor", item = id,
           left = string.format("%s x%d", ns.ItemName(id), n),
           right = better and ns.Money(ah) or ns.Money(vendor),
-          badge = better and "post each at" or ns.Badge("kind", "vendor it"),
-          sub = better and string.format("about %s after the cut%s%s", ns.Money(value),
+          badge = not better and ns.Badge("kind", "vendor it") or nil,
+          sub = better and string.format("post each at %s  -  about %s after the cut%s%s", ns.Money(ah), ns.Money(value),
             p and p.spd and p.spd > 0 and string.format(", ~%.0f sell a day", p.spd) or "",
             p and not p.proven and " (asking price, unproven)" or "")
             or string.format("a vendor pays more than the auction house nets (%s)", ns.Money(net)),
-          tip = { ns.ItemName(id) .. " x" .. n,
+          tip = ns.TipFooter({ ns.ItemName(id) .. " x" .. n,
                   better and string.format("Post at %s each; about %s for all after the auction house cut.", ns.Money(ah), ns.Money(value))
                     or string.format("A vendor pays %s each, more than the auction house would net you.", ns.Money(vendor)),
-                  p and (p.proven and "Price backed by real sales." or ns.Tone("caution", "Price is what sellers ask: nobody may buy at it.")) or "",
-                  "|cffaaaaaaClick: search for it and see the competition.|r", "|cffaaaaaaAlt-click: price chart|r" },
+                  p and (p.proven and "Price backed by real sales." or ns.Tone("caution", "Price is what sellers ask: nobody may buy at it.")) or "" },
+                  { click = "search for it (and see the competition)", item = true }),
           value = value, onClick = function() search(id) end,
           color = better and { 0.4, 1, 0.4 } or { 0.7, 0.7, 0.7 },
         }
@@ -209,19 +209,25 @@ local function build()
   panel.check:SetScript("OnLeave", function() GameTooltip:Hide() end)
   panel.age = ns.OneLine(ns.Text(panel, "GameFontDisableSmall"))
   panel.age:SetPoint("TOPLEFT", 12, -26)
-  panel.views = ns.Choice(panel, "", {
+  panel.body = CreateFrame("Frame", nil, panel)
+  panel.body:SetPoint("TOPLEFT", 0, -38)
+  panel.body:SetPoint("BOTTOMRIGHT", 0, 0)
+  panel.body.detailsInset = 10
+  panel.views = ns.Choice(panel.body, "", {
     { value = "buy", label = "Buy", tip = "Your plan's shopping list and the quests you've accepted." },
     { value = "sell", label = "Sell", tip = "Items in your bags worth selling, and at what price." },
     { value = "deals", label = "Deals", tip = "Listings under your price limit (or well under market value) as you search." },
   }, function() return view end, function(v) view = v ns.UpdateAHPanel() end)
-  panel.views:SetPoint("TOPLEFT", 10, -40)
-  panel.caption = ns.Wrap(ns.Text(panel, "GameFontDisableSmall"), 2)
-  panel.caption:SetPoint("TOPLEFT", 12, -66)
-  panel.caption:SetPoint("TOPRIGHT", -12, -66)
-  panel.list = ns.List(panel, 38)
+  panel.views:SetPoint("TOPLEFT", 10, -2)
+  panel.caption = ns.Wrap(ns.Text(panel.body, "GameFontDisableSmall"), 2)
+  panel.caption:SetPoint("TOPLEFT", 12, -28)
+  panel.caption:SetPoint("TOPRIGHT", -12, -28)
+  panel.list = ns.List(panel.body, 38)
   panel.list:SetPoint("TOPLEFT", panel.caption, "BOTTOMLEFT", -4, -4)
   panel.list:SetPoint("BOTTOMRIGHT", -28, 22)
-  panel.hint = ns.Hint(panel, "Buying and posting stay your own clicks.")
+  panel.hint = ns.Hint(panel.body, "Click a row for details. Shift-click: search.",
+    { "Buying and posting stay your own clicks." })
+  panel.body.hint = panel.hint
   panel.hint:ClearAllPoints()
   panel.hint:SetPoint("BOTTOMLEFT", 12, 8)
   panel.hint:SetPoint("BOTTOMRIGHT", -12, 8)
@@ -229,6 +235,7 @@ end
 
 local function onOpen()
   build()
+  if panel then ns.CloseDetails(panel.body) end
   deals = {}
   ns.UpdateAHPanel()
 end
@@ -261,12 +268,12 @@ local function recordDeal(id, units, cheapest, limit, why)
   if units <= 0 then deals[id] = nil return end
   deals[id] = {
     left = string.format("%s: %d under %s", ns.ItemName(id), units, ns.Money(limit)),
-    right = ns.Money(cheapest), badge = "cheapest",
-    sub = why == "market" and "20%+ under market value" or ("within your " .. why .. "'s limit"),
+    right = ns.Money(cheapest),
+    sub = "cheapest " .. ns.Money(cheapest) .. "  -  " .. (why == "market" and "20%+ under market value" or ("within your " .. why .. "'s limit")),
     saving = units * (limit - cheapest), color = { 0.4, 1, 0.4 },
-    tip = { ns.ItemName(id), string.format("%d listed at or under %s (cheapest %s).", units, ns.Money(limit), ns.Money(cheapest)),
+    tip = ns.TipFooter({ ns.ItemName(id), string.format("%d listed at or under %s (cheapest %s).", units, ns.Money(limit), ns.Money(cheapest)),
             why == "market" and "That's 20%+ under market value." or ("Within your " .. why .. "'s price limit."),
-            "Buy with Blizzard's Buy button.", "|cffaaaaaaClick: search for it again.|r", "|cffaaaaaaAlt-click: price chart|r" },
+            "Buy with Blizzard's Buy button." }, { click = "search for it again", item = true }),
     icon = "gold", item = id,
     onClick = function() search(id) end,
   }
