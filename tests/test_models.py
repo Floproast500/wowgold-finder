@@ -31,7 +31,8 @@ CREATE TABLE `creature_template` (
   PRIMARY KEY (`Entry`)
 ) ENGINE=MyISAM;
 INSERT INTO `creature_template` VALUES (100,'Kobold, the (Vermin)',500,0,0,0),(101,'Twin',600,601,600,0),\
-(102,'Gone',900,0,0,0),(103,'Half Gone',900,700,0,0),(104,'Nothing',0,0,0,0);
+(102,'Gone',900,0,0,0),(103,'Half Gone',900,700,0,0),(104,'Nothing',0,0,0,0),(105,'Twin',600,0,0,0),\
+(106,'Murloc',500,0,0,0),(107,'Murloc',700,0,0,0),(108,'Gnoll\\'s Pup',601,0,0,0),(109,'Unseen',900,0,0,0);
 CREATE TABLE `npc_vendor` (
   `entry` mediumint unsigned NOT NULL DEFAULT '0'
 ) ENGINE=MyISAM;
@@ -39,6 +40,11 @@ INSERT INTO `npc_vendor` VALUES (1);
 """
 # the client's CreatureDisplayInfo: 900 isn't in it
 CDI = "ID,ModelID,SoundID\n500,1,0\n600,2,0\n601,3,0\n700,4,0\n"
+# forever-db's creatures: WoW: Forever's own (from 200000) named like classic ones, and a classic one
+FDB = {"npc": {"105": ["Twin", None, 1, 1, 0], "200000": ["Twin", None, 1, 1, 0],
+               "200001": ["Murloc", None, 1, 1, 0], "200002": ["Gnoll's Pup", "Pet", 1, 1, 0],
+               "200003": ["Unseen", None, 1, 1, 0], "200004": ["Somebody New", None, 1, 1, 0],
+               "200005": ["Kobold, the (Vermin)", None, 1, 1, 0]}}
 
 
 class BuilderTest(unittest.TestCase):
@@ -49,12 +55,18 @@ class BuilderTest(unittest.TestCase):
             d = Path(d)
             (d / "dump.sql.gz").write_bytes(gzip.compress(DUMP.encode()))
             (d / "cdi.csv").write_text(CDI)
+            (d / "fdb.json.gz").write_bytes(gzip.compress(json.dumps(FDB, separators=(",", ":")).encode()))
             out = d / "out.json.gz"
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(builder.main(["--dump", str(d / "dump.sql.gz"), "--displays", str(d / "cdi.csv"),
-                                               "--build", "1.60.1.71309", "--out", str(out)]), 0)
+                                               "--build", "1.60.1.71309", "--fdb", str(d / "fdb.json.gz"),
+                                               "--out", str(out)]), 0)
             data = json.loads(gzip.decompress(out.read_bytes()))
-        self.assertEqual(data["displays"], {"100": 500, "101": [600, 601], "103": 700})
+        self.assertEqual(data["displays"], {"100": 500, "101": [600, 601], "103": 700, "105": 600, "106": 500,
+                                            "107": 700, "108": 601})
+        # look-alikes: only WoW: Forever's own, named like classic creatures that all start with the same
+        # model (both Twins start with 600; the two Murlocs differ; Unseen has none the client has)
+        self.assertEqual(data["lookalikes"], {"200000": 600, "200002": 601, "200005": 500})
         self.assertEqual(data["client"], "1.60.1.71309")
         self.assertIn("classic-db", data["source"])
         self.assertIn("GPL-3.0", data["_about"])
@@ -66,20 +78,25 @@ class BuilderTest(unittest.TestCase):
         self.assertNotIn(104, found)
 
     def test_loader_reads_the_table_and_survives_a_broken_file(self):
-        keep_path, keep = config.CREATURE_DISPLAYS_PATH, staticdata._DISPLAYS
+        keep_path, keep, keep_alike = config.CREATURE_DISPLAYS_PATH, staticdata._DISPLAYS, staticdata._LOOKALIKES
         try:
             with tempfile.TemporaryDirectory() as d:
                 f = Path(d) / "t.json.gz"
-                f.write_bytes(gzip.compress(json.dumps({"displays": {"7": 70, "8": [80, 81]}}).encode()))
-                config.CREATURE_DISPLAYS_PATH, staticdata._DISPLAYS = f, None
+                f.write_bytes(gzip.compress(json.dumps({"displays": {"7": 70, "8": [80, 81]},
+                                                        "lookalikes": {"200001": 70}}).encode()))
+                config.CREATURE_DISPLAYS_PATH, staticdata._DISPLAYS, staticdata._LOOKALIKES = f, None, None
                 self.assertEqual(staticdata.creature_displays(), {7: [70], 8: [80, 81]})
+                self.assertEqual(staticdata.creature_lookalikes(), {200001: 70})
+                f.write_bytes(gzip.compress(json.dumps({"displays": {"7": 70}}).encode()))  # (an older table)
+                staticdata._DISPLAYS, staticdata._LOOKALIKES = None, None
+                self.assertEqual((staticdata.creature_lookalikes(), staticdata.creature_displays()), ({}, {7: [70]}))
                 f.write_bytes(b"not gzip")
-                staticdata._DISPLAYS = None
-                self.assertEqual(staticdata.creature_displays(), {})
+                staticdata._DISPLAYS, staticdata._LOOKALIKES = None, None
+                self.assertEqual((staticdata.creature_displays(), staticdata.creature_lookalikes()), ({}, {}))
                 config.CREATURE_DISPLAYS_PATH, staticdata._DISPLAYS = Path(d) / "missing.json.gz", None
                 self.assertEqual(staticdata.creature_displays(), {})
         finally:
-            config.CREATURE_DISPLAYS_PATH, staticdata._DISPLAYS = keep_path, keep
+            config.CREATURE_DISPLAYS_PATH, staticdata._DISPLAYS, staticdata._LOOKALIKES = keep_path, keep, keep_alike
 
 
 class ShippedTableTest(unittest.TestCase):
@@ -91,17 +108,22 @@ class ShippedTableTest(unittest.TestCase):
         data = json.loads(gzip.decompress(path.read_bytes()))
         self.assertIn("classic-db", data["source"])
         self.assertTrue(data["client"].startswith("1."))
-        keep = staticdata._DISPLAYS
-        staticdata._DISPLAYS = None
+        keep, keep_alike = staticdata._DISPLAYS, staticdata._LOOKALIKES
+        staticdata._DISPLAYS, staticdata._LOOKALIKES = None, None
         try:
-            table = staticdata.creature_displays()
+            table, alike = staticdata.creature_displays(), staticdata.creature_lookalikes()
         finally:
-            staticdata._DISPLAYS = keep
+            staticdata._DISPLAYS, staticdata._LOOKALIKES = keep, keep_alike
         self.assertGreater(len(table), 10_000)
         for npc, ids in table.items():
-            self.assertTrue(0 < npc < 200_000, npc)  # (Forever's own creatures are learned in game)
+            self.assertTrue(0 < npc < config.FOREVER_CREATURES, npc)  # (Forever's own creatures are learned in game)
             self.assertTrue(ids and all(isinstance(i, int) and i > 0 for i in ids), npc)
             self.assertEqual(len(ids), len(set(ids)), npc)
+        # the look-alikes: Forever's own creatures only, each a model some classic creature has
+        self.assertGreater(len(alike), 100)
+        shipped = {i for ids in table.values() for i in ids}
+        for npc, d in alike.items():
+            self.assertTrue(npc >= config.FOREVER_CREATURES and d in shipped, npc)
 
 
 class ExportTest(unittest.TestCase):

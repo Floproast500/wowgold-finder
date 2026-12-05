@@ -158,21 +158,29 @@ function ns.MobMoves(m)
   return out
 end
 
--- its 3D models (display IDs, for SetDisplayInfo): the one the addon saw in game first, then the
--- app's (the last field of its packed string, read without decoding the rest; an older Bestiary.lua
--- has none there)
+-- the app's models in a packed creature string (its last field, "id.id...~look-alike"): the IDs, and
+-- the look-alike's; nil for an older Bestiary.lua, which has none there
+local function packedModels(s)
+  if type(s) ~= "string" then return nil end
+  local ids, alike = s:match("|([%d%.]*)~?(%d*)$")
+  return ids, alike
+end
+ns.PackedModels = packedModels
+
+-- its 3D models (display IDs, for SetDisplayInfo): {the one the addon saw in game, then the app's},
+-- and the model of the classic creature a WoW: Forever creature is named after (or nil): the last
+-- resort when the game draws nothing for it. Read without decoding the rest of the creature.
 function ns.MobDisplays(npc)
   local out = {}
   local seen = ns.db and ns.db.mobModels and ns.db.mobModels[npc]
   if type(seen) == "number" and seen > 0 then out[1] = seen end
   local b = ns.Bestiary()
-  local s = b and b.mobs[npc]
-  local ids = type(s) == "string" and s:match("|([%d%.]*)$") or nil
+  local ids, alike = packedModels(b and b.mobs[npc])
   for id in (ids or ""):gmatch("%d+") do
     id = tonumber(id)
     if id ~= out[1] then out[#out + 1] = id end
   end
-  return out
+  return out, tonumber(alike or "")
 end
 
 function ns.MobLevelText(m)
@@ -649,7 +657,7 @@ local function learnModel(unit)
     for k in pairs(all) do
       local s = b.mobs[k]
       -- the app has it now: no need to keep it
-      if type(s) == "string" and s:match("|[%d%.]*%d$") then all[k] = nil else mobModelCount = mobModelCount + 1 end
+      if (packedModels(s) or "") ~= "" then all[k] = nil else mobModelCount = mobModelCount + 1 end
     end
   end
   if mobModelCount >= MAX_MOB_MODELS then return end
@@ -669,8 +677,9 @@ ns.On("UPDATE_MOUSEOVER_UNIT", function() learnModel("mouseover") end)
 -- a creature's 3D model in a box (drag to turn it, wheel to zoom). Drawn by its display ID
 -- (SetDisplayInfo, as Blizzard's own UI does: any creature, seen nearby or not), the next ID when
 -- one doesn't draw. With none known, the game is asked about the creature (a tooltip query) and
--- SetCreature tried again until it draws. A spinner shows while it loads; if nothing has loaded
--- after a few seconds, the box says so: never an empty box.
+-- SetCreature tried again until it draws. A spinner shows while it loads. If nothing has loaded
+-- after a few seconds, a WoW: Forever creature named after a classic one gets that one's model
+-- (its hover says so); otherwise the box says there's no model: never an empty box.
 -------------------------------------------------------------------------------
 local MODEL_WAIT = 5        -- seconds before the box says there's no model
 local DISPLAY_WAIT = 1.5    -- seconds a display ID gets before the next one is tried
@@ -727,9 +736,11 @@ local function settle(m, state)
   end
 end
 
--- the current try: a display ID while any is left, then the creature itself
+-- the current try: a display ID while any is left, then the creature itself, then (last) the classic
+-- creature it's named after
 local function request(m)
-  if m.which <= #m.ids then pcall(m.SetDisplayInfo, m, m.ids[m.which])
+  if m.classic then pcall(m.SetDisplayInfo, m, m.alike)
+  elseif m.which <= #m.ids then pcall(m.SetDisplayInfo, m, m.ids[m.which])
   else pcall(m.SetCreature, m, m.npc) end
   pcall(m.SetFacing, m, m.facing or 0)
 end
@@ -738,25 +749,34 @@ end
 local function loadTick(m, elapsed)
   m.waited, m.since = m.waited + elapsed, m.since + elapsed
   if hasModel(m) then settle(m, "shown") return end
-  if m.waited >= MODEL_WAIT then settle(m, "none") return end
-  if m.which <= #m.ids then
-    if m.since >= DISPLAY_WAIT then
-      m.which, m.since = m.which + 1, 0
-      if m.which > #m.ids then askGame(m.npc) end
-      request(m)
-    end
+  if m.classic then
+    -- the look-alike had its time too: the box says there's no model
+    if m.since >= DISPLAY_WAIT then settle(m, "none") end
+    return
+  end
+  if m.waited >= MODEL_WAIT then
+    if not m.alike then settle(m, "none") return end
+    -- nothing of its own drew: the model of the classic creature it's named after (its hover says so)
+    m.classic, m.since = true, 0
+  elseif m.which <= #m.ids then
+    if m.since < DISPLAY_WAIT then return end
+    m.which, m.since = m.which + 1, 0
+    if m.which > #m.ids then askGame(m.npc) end
   elseif m.since >= MODEL_RETRY then
     m.since = 0
-    request(m)
+  else
+    return
   end
+  request(m)
   if hasModel(m) then settle(m, "shown") end
 end
 
 -- show a creature in the box (the same creature again keeps it as it is)
 function ns.ShowCreatureModel(m, npc)
   if not npc or (m.npc == npc and m.state) then return end
-  m.npc, m.state, m.waited, m.since, m.facing = npc, "loading", 0, 0, 0
-  m.ids, m.which = ns.MobDisplays(npc), 1
+  m.npc, m.state, m.waited, m.since, m.facing, m.classic = npc, "loading", 0, 0, 0, nil
+  local ids, alike = ns.MobDisplays(npc)
+  m.ids, m.which, m.alike = ids, 1, alike
   pcall(m.ClearModel, m)
   m.note:Hide()
   m.spinner:Show()
@@ -803,6 +823,8 @@ function ns.CreatureModel(parent)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetText("Model", 1, 0.82, 0)
     GameTooltip:AddLine("Drag to turn it, mouse wheel to zoom.", 1, 1, 1, true)
+    local mob = self.classic and self.state == "shown" and self.npc and ns.Mob(self.npc)
+    if mob then GameTooltip:AddLine("Model of the classic " .. mob.name .. ".", 1, 1, 1, true) end
     GameTooltip:Show()
   end)
   m:SetScript("OnLeave", function() GameTooltip:Hide() end)

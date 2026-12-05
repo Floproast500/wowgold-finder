@@ -392,11 +392,13 @@ class Pipeline(unittest.TestCase):
         lua = shutil.which("lua5.1")
         if not lua:
             self.skipTest("lua5.1 not installed")
-        # the shipped model table: two display IDs for the Defias Thug, none for the rest (the harness
-        # checks SetDisplayInfo, the next ID, and SetCreature for creatures without one)
-        keep_displays = staticdata._DISPLAYS
-        staticdata._DISPLAYS = {2000: [4500, 4501]}
+        # the shipped model table: two display IDs for the Defias Thug, none for the rest, and a classic
+        # look-alike for the Harvest Golem (the harness checks SetDisplayInfo, the next ID, SetCreature for
+        # creatures without one, and the look-alike last of all)
+        keep_displays, keep_alike = staticdata._DISPLAYS, staticdata._LOOKALIKES
+        staticdata._DISPLAYS, staticdata._LOOKALIKES = {2000: [4500, 4501]}, {2001: 7700}
         self.addCleanup(setattr, staticdata, "_DISPLAYS", keep_displays)
+        self.addCleanup(setattr, staticdata, "_LOOKALIKES", keep_alike)
         if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):
             foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
             self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
@@ -529,6 +531,7 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(summary["models"], 1)
             mobs = addon.bestiary_lua(self.app, p)["mobs"]
             self.assertTrue(mobs[bare].endswith("|6100") and mobs[2000].endswith("|4500.4501"))
+            self.assertTrue(mobs[2001].endswith("|~7700"))  # no models of its own, the classic look-alike
             self.assertIn(2770, self.app.db.kv_get("bag_items")["items"])
             # your own auction house buys reached the app (they're taken out of the sales: not demand)
             self.assertEqual(sorted(r[0] for r in self.app.db.q("SELECT item_id FROM own_buys")), [2589, 15215])
@@ -567,9 +570,11 @@ class Pipeline(unittest.TestCase):
         """Models the addon saw in game (mobModels) reach the app's table, bad entries left out, and
         the encyclopedia is written again with them first."""
         from wowgold import addon, staticdata
-        keep_displays = staticdata._DISPLAYS
-        staticdata._DISPLAYS = {}  # (no shipped models: the fixture's creatures are WoW: Forever's own here)
+        keep_displays, keep_alike = staticdata._DISPLAYS, staticdata._LOOKALIKES
+        # (no shipped models: the fixture's creatures are WoW: Forever's own here)
+        staticdata._DISPLAYS, staticdata._LOOKALIKES = {}, {}
         self.addCleanup(setattr, staticdata, "_DISPLAYS", keep_displays)
+        self.addCleanup(setattr, staticdata, "_LOOKALIKES", keep_alike)
         import fdb_fixture
         from wowgold import foreverdb
         if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):

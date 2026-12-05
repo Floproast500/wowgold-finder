@@ -33,6 +33,7 @@ API_BASE = os.environ.get("WOWGOLD_API_BASE")  # default: https://{region}.api.b
 OAUTH_URL = os.environ.get("WOWGOLD_OAUTH_URL", "https://oauth.battle.net/token")
 WAGO_BASE = os.environ.get("WOWGOLD_WAGO_BASE", "https://wago.tools")
 WAGO_PRODUCT = "wowf"  # wago.tools product name for the WoW: Forever client
+FOREVER_CREATURES = 200_000  # WoW: Forever's own creatures have ids from here (no classic data on them)
 
 # Forever has no realms: each Battle.net region runs one world per ruleset, split into
 # shards/layers that all share that ruleset's auction houses. The region only decides

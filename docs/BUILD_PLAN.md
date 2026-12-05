@@ -472,6 +472,11 @@ model ID; Forever's own creatures load through the game and are learned as you m
   - With no ID known: `SetCreature` after asking the game to load the creature, with retries.
 - L2 A loading spinner (the game's own `LoadingSpinnerTemplate`) shows until the model has loaded. If none can load,
   the box says so in a few words: never an empty box.
+- L3 ☑ done 6 Dec: a last resort for Forever's own creatures named like classic creatures that all share one model
+  (665 ship; 146 in a Horde encyclopedia). Order: learned ID, then `SetCreature` with the query and retries, and only
+  if nothing has drawn by the timeout, that classic model instead of the "No model" note. Its hover says "Model of
+  the classic <name>". `tools/coverage.py` has a "no 3D model" line: 1,203 of 6,011 (1,158 Forever's own, 45 later
+  creatures classic-db lacks), until the addon learns them in game.
 
 **J. Bug batch**
 - J1 One "prices are old" rule (2 h) for the tooltip, Mobs and Core.

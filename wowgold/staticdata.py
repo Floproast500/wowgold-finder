@@ -274,20 +274,40 @@ def vendor_stock():
 
 
 _DISPLAYS = None
+_LOOKALIKES = None
+
+
+def _creature_models():
+    """The shipped model table (creature_displays.json.gz, built by tools/build_creature_displays.py):
+    (displays, lookalikes); both empty when the file can't be read."""
+    global _DISPLAYS, _LOOKALIKES
+    try:
+        d = json.loads(gzip.decompress(config.CREATURE_DISPLAYS_PATH.read_bytes()))
+        displays = {int(k): [v] if isinstance(v, int) else [int(x) for x in v]
+                    for k, v in (d.get("displays") or {}).items()}
+        alike = {int(k): int(v) for k, v in (d.get("lookalikes") or {}).items()}
+    except (OSError, EOFError, zlib.error, ValueError, TypeError, AttributeError):
+        displays, alike = {}, {}
+    if _DISPLAYS is None:
+        _DISPLAYS = displays
+    if _LOOKALIKES is None:
+        _LOOKALIKES = alike
 
 
 def creature_displays():
-    """{creature: [display IDs]} for the addon's 3D models, from creature_displays.json.gz (cMaNGOS
-    classic-db's model IDs that the WoW: Forever client has, built by tools/build_creature_displays.py)."""
-    global _DISPLAYS
+    """{creature: [display IDs]} for the addon's 3D models: cMaNGOS classic-db's model IDs that the
+    WoW: Forever client has."""
     if _DISPLAYS is None:
-        try:
-            d = json.loads(gzip.decompress(config.CREATURE_DISPLAYS_PATH.read_bytes()))
-            _DISPLAYS = {int(k): [v] if isinstance(v, int) else [int(x) for x in v]
-                         for k, v in (d.get("displays") or {}).items()}
-        except (OSError, EOFError, zlib.error, ValueError, TypeError, AttributeError):
-            _DISPLAYS = {}
+        _creature_models()
     return _DISPLAYS
+
+
+def creature_lookalikes():
+    """{WoW: Forever creature: display ID} of the classic creature it's named after (every classic
+    creature of that name with the same first model): the addon's last resort for its model."""
+    if _LOOKALIKES is None:
+        _creature_models()
+    return _LOOKALIKES
 
 
 # ---- professions & recipes --------------------------------------------------------
