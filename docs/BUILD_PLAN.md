@@ -610,9 +610,13 @@ test fails if two places disagree. Notes per area: `scratchpad/consistency/findi
     is the baseline times a Forever factor, set from the max HP the addon records (one factor, per type if they differ);
   - the hand check against your 77-105 damage at 1.90 speed gives about 90 s a kill (the tooltip says 97 s).
   Still unknown: whether the values are hidden mid-fight. The addon reads them before the pull and on the corpse.
-- ☐ D6 Required skill: the game's trainer lists, then the Forever client, then classic only up to Forever's yellow.
+- ☑ D6 Required skill: the game's trainer lists, then the Forever client, then classic only up to Forever's yellow.
   Today 13 recipes you know at 109 read 110-130, and 358 item views disagree with Crafting.
-- ☐ D7 Own materials: use what you own first, buy the rest. Batch size: the one with the best total.
+  Built: item views now agree with Crafting (0 of 8 disagree on live data), and known recipes above your skill
+  went from 14 to 8. The other 7 (Bronze Warhammer, Heavy Bronze Mace...) correct themselves once you open the
+  Blacksmithing trainer, which records its list. Proposal, not built: a recipe you know never needs more than
+  your current skill.
+- ☑ D7 Own materials: use what you own first, buy the rest. Batch size: the one with the best total.
 - ☑ D8 Gathering:
   - the calibration counts minutes played, skips idle quests and runs per profession (today x0.31 makes the
     Alterac loop about 1g/h in the Plan against 3g 26s on the Gathering tab);
@@ -625,7 +629,7 @@ test fails if two places disagree. Notes per area: `scratchpad/consistency/findi
   - no estimate for escort or dungeon quests;
   - the addon saves completed quests so the app hides them too.
 - ☐ D10 Party: one party skinning rule everywhere; party crafts skip materials another task already buys; a recipe
-  counts if any member knows it.
+  counts if any member knows it. (☑ the crafting half: party crafts and known recipes; skinning is still open.)
 - ☑ D11 Character: the newest wins per field, so skills and level never go down. Today the hourly Blizzard check
   turns Mining 183 into 175 until /reload. XP and kill speed are kept per character.
 - ☑ D12 Materials you add by hand in My Character stay until the addon sees that item in your bags.
@@ -649,7 +653,7 @@ D9; the rest come with their builders):
   - the cross minimum return is checked on the final row;
   - "(big deposits)" only where it's true;
   - raw step names gone.
-- Crafting:
+- ☑ Crafting (merged 6 Dec):
   - Coming up isn't emptied by "Known recipes only";
   - Max crafts in game uses the same deposit risk as the app;
   - tooltip craft lines follow the Crafting tab's minimums;
