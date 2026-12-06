@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -310,7 +311,6 @@ class Pipeline(unittest.TestCase):
         needs (a stale saved skill showed known recipes under Coming up), in the app's Crafting,
         its Coming up and the addon's rows alike. A recipe no one can learn on WoW: Forever ("Not
         on Forever") is left out of Crafting, Coming up and the Plan unless the character knows it."""
-        from unittest import mock
         from wowgold import addon
         base = {**self.p, "crafting_min_profit": 0.01, "professions": [{"id": 171, "skill": 30}]}
         p = config.for_tab(config.validate_profile(base), "crafting")
@@ -441,7 +441,6 @@ class Pipeline(unittest.TestCase):
         """1.12.2: Deals' crates and Craftsman's Writs price crafted materials only through recipes
         the character could use: a "Not on Forever" recipe counts only if the character knows it
         (as in Crafting, Coming up and the Plan), in the app and in what the addon gets."""
-        from unittest import mock
         from wowgold import addon, staticdata
         smelt = next(r for r in staticdata.load_recipes(self.app.db, [186]) if r["name"] == "Smelt Copper")
         via = f"Craft ({smelt['name']})"
@@ -474,7 +473,6 @@ class Pipeline(unittest.TestCase):
         """1.12.2: the item index's crafting source (the addon's tooltips and item view, the web's
         item drawer) leaves out a "Not on Forever" recipe unless the character knows it, as
         Crafting, crates and writs do."""
-        from unittest import mock
         from wowgold import addon, staticdata
         smelt = next(r for r in staticdata.load_recipes(self.app.db, [186]) if r["name"] == "Smelt Copper")
         bar = smelt["crafted_item"]  # Copper Bar: only Smelt Copper makes it
@@ -1175,6 +1173,9 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             ours, bp = bestiary_file.read_text(), self.app.profile(user)
             self.assertIsNone(addon.write_bestiary(self.app, bp))  # nothing changed: not written again
+            with mock.patch.object(addon, "code_mark", return_value="a-new-build"):  # an update: written again
+                self.assertTrue(addon.write_bestiary(self.app, bp))
+            self.assertTrue(addon.write_bestiary(self.app, bp))  # (and back)
             bestiary_file.write_text("WoWGoldFinderBestiary = nil\n")  # replaced by something else
             self.assertTrue(addon.write_bestiary(self.app, bp))
             def same(text):  # the contents, not when it was written ("made": a second later is fine)
@@ -1187,7 +1188,6 @@ class Pipeline(unittest.TestCase):
             # D1/D3, one number everywhere: what the app's API gives (each Deals row's expected profit,
             # the party Plan for your gold), for the harness to find in game (its 4th argument). At one
             # moment: the odds that cheap listings are still there change by the second.
-            from unittest import mock
             with mock.patch("time.time", return_value=time.time()):
                 addon.write_data(self.app, user)
                 expect_file = wow.parent / "expect.lua"

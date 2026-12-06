@@ -9,6 +9,8 @@ TradeSkillMaster's desktop app does:
                 names of items the app doesn't know, and how your quests went.
 """
 import collections
+import functools
+import hashlib
 import json
 import math
 import os
@@ -1752,8 +1754,18 @@ def creature_models(db):
     return out
 
 
+@functools.lru_cache(maxsize=None)
+def code_mark():
+    """A short fingerprint of the app's own code and shipped tables: a new version or build changes it."""
+    h = hashlib.sha256()
+    for f in sorted(Path(__file__).parent.iterdir()):
+        if f.is_file() and f.suffix in (".py", ".json", ".gz"):
+            h.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
 def write_bestiary(app, p, force=False):
-    """Bestiary.lua: rewritten when the creatures, prices, your level or your competition change."""
+    """Bestiary.lua: rewritten when the creatures, prices, your level or your competition change, or the app's code."""
     root = wow_dir(app.db)
     if not root or not addon_dir(root).is_dir():
         return None
@@ -1761,7 +1773,8 @@ def write_bestiary(app, p, force=False):
     m = app.market(p, "home")
     models = app.db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(display_id), 0) FROM creature_models", default=0)
     xs = app.xp_state(p)
-    stamp = (f"{(app.db.kv_get('foreverdb_meta') or {}).get('fetched_at')}|{m.ts}|{xs['level']}|{xs['ratio']}|"
+    stamp = (f"{updater.VERSION}:{code_mark()}|"  # (an update or a new build changes what's written)
+             f"{(app.db.kv_get('foreverdb_meta') or {}).get('fetched_at')}|{m.ts}|{xs['level']}|{xs['ratio']}|"
              f"{app.db.scalar('SELECT COUNT(*) || COALESCE(SUM(n), 0) FROM mob_spells', default=0)}|{p['faction']}|"
              f"{p['enemies_competition']}|"
              f"{len(staticdata.creature_displays())}.{len(staticdata.creature_lookalikes())}.{models}|"
