@@ -66,10 +66,20 @@ function ns.DateSpan(a, b)
   return string.format("%d %s - %d %s", da, ma, dbb, mb)
 end
 
+-- how old the prices are, in seconds (nil: no data). One rule everywhere, the app's too
+-- (app.provenance): your faction's house's newest snapshot, the one every price is read from
+function ns.PriceAgeSeconds(now)
+  local d = WoWGoldFinderData
+  if not d then return nil end
+  local newest = (d.range and d.range.newest) or d.snapshot
+  if not newest or newest <= 0 then return nil end
+  return (now or time()) - newest
+end
+
+-- live: under LIVE_SECONDS old (the app's config.LIVE_SECONDS)
 function ns.IsLive(now)
-  local r = WoWGoldFinderData and WoWGoldFinderData.range
-  local newest = r and (r.newest or r.to) or (WoWGoldFinderData and WoWGoldFinderData.snapshot)
-  return newest ~= nil and newest > 0 and ((now or time()) - newest) <= LIVE_SECONDS
+  local age = ns.PriceAgeSeconds(now)
+  return age ~= nil and age < LIVE_SECONDS
 end
 
 -- one line for the window header: "prices 2-5 Dec, newest 40 min ago" or, when old, "not live"
@@ -83,10 +93,10 @@ function ns.RangeText(now)
     if ns.PricesOld(now) then return string.format("|cffff9933prices %s old|r", ns.Hours(age)) end
     return string.format("prices from %s ago", age < 1 and "under an hour" or (ns.Hours(age):gsub("~", "")))
   end
-  local age = now - (r.newest or r.to)
+  local age = ns.PriceAgeSeconds(now) or (now - r.to)
   local filt = PRESET_TEXT[r.preset or "all"]
   local text = string.format("prices %s%s", ns.DateSpan(r.from, r.to), filt and (" (" .. filt .. ")") or "")
-  if age > LIVE_SECONDS then
+  if not ns.IsLive(now) then
     return string.format("|cffff9933%s: not live, newest %s old|r", text, (ns.Hours(age / 3600):gsub("~", "")))
   end
   return string.format("%s, newest %s ago", text, age < 3600 and "under an hour" or (ns.Hours(age / 3600):gsub("~", "")))
@@ -112,25 +122,24 @@ function ns.RangeLines(now)
   if PRESET_TEXT[r.preset or "all"] then
     lines[#lines + 1] = string.format("History limited to %s (Prices from, in Settings).", PRESET_TEXT[r.preset])
   end
-  if (now - (r.newest or r.to)) > LIVE_SECONDS then
+  if not ns.IsLive(now) then
     lines[#lines + 1] = string.format("|cffff9933Not live: the newest snapshot is %s old.|r Click to load the app's newest.",
-      (ns.Hours((now - (r.newest or r.to)) / 3600):gsub("~", "")))
+      (ns.Hours((ns.PriceAgeSeconds(now) or (now - r.to)) / 3600):gsub("~", "")))
   end
   lines[#lines + 1] = "What's listed right now always comes from the newest snapshot (or your last scan at an auction house)."
   return lines
 end
 
 function ns.DataAgeHours(now)
-  local d = WoWGoldFinderData
-  if not d or not d.snapshot or d.snapshot == 0 then return nil end
-  return ((now or time()) - d.snapshot) / 3600
+  local age = ns.PriceAgeSeconds(now)
+  return age and age / 3600
 end
 
--- are the app's prices old? One rule everywhere (the header, the tooltips, creature values):
--- older than LIVE_SECONDS (2 hours, the app's config.LIVE_SECONDS). -> their age in hours, or nil
+-- are the app's prices old? One rule everywhere (the header, the tooltips, creature values, the
+-- app): not live (ns.IsLive). -> their age in hours, or nil
 function ns.PricesOld(now)
   local age = ns.DataAgeHours(now)
-  if age and age * 3600 > LIVE_SECONDS then return age end
+  if age and not ns.IsLive(now) then return age end
   return nil
 end
 
@@ -203,19 +212,23 @@ function ns.ParseMoney(text)
   return floor(total + 0.5)
 end
 
--- "5 min ago", "3h ago", "2 days ago"
+-- how long and how long ago: one format with the app's (wowgold/timefmt.py) and the web page's
+-- "just now", "5 min ago", "3h ago", "2 days ago" (whole minutes, hours, days gone by)
 function ns.Ago(ts, now)
   if not ts then return "" end
   local s = math.max(0, (now or time()) - ts)
+  if s < 60 then return "just now" end
   if s < 3600 then return string.format("%d min ago", floor(s / 60)) end
   if s < 2 * 86400 then return string.format("%dh ago", floor(s / 3600)) end
   return string.format("%d days ago", floor(s / 86400))
 end
 
+-- "45 min", "1h 12m": rounded to the minute first (59.6 is "1h 0m", never "1h 60m")
 function ns.Minutes(m)
   if not m then return "-" end
-  if m < 60 then return string.format("%d min", floor(m + 0.5)) end
-  return string.format("%dh %dm", floor(m / 60), floor(m % 60 + 0.5))
+  local t = floor(max(0, m) + 0.5)
+  if t < 60 then return string.format("%d min", t) end
+  return string.format("%dh %dm", floor(t / 60), t % 60)
 end
 
 function ns.Hours(h)
@@ -311,7 +324,6 @@ end
 -------------------------------------------------------------------------------
 ns.MODES = { "gold", "hour", "quick" }
 ns.MODE_LABEL = { gold = "Return on gold", hour = "Profit per hour", quick = "Quickest gold" }
-local ZONE_TRAVEL = 10 -- extra minutes to reach a task in another zone
 
 local function satisfied(t, skills)
   for _, prof in ipairs(t.needs or {}) do
@@ -334,14 +346,22 @@ function ns.IfAllSells(t)
   return string.format("  |cffaaaaaa(+%s if it all sells)|r", ns.Money(all))
 end
 
+-- the minutes a Plan task takes you (the app's play_minutes): its own time and, for gathering, the
+-- way to the route's first stop from where you are now (flight paths, boats; ctx.travel), in the
+-- same zone too; nothing when the way isn't known, as the app
+function ns.TaskPlay(t, ctx)
+  local play = t.play or 5
+  if t.kind == "gather" and t.map and ctx and ctx.travel then
+    local wp = t.waypoints and t.waypoints[1]
+    local trip = ctx.travel(t.map, wp and wp[1] or 500, wp and wp[2] or 500)
+    if trip then play = play + floor(trip * 10 + 0.5) / 10 end
+  end
+  return play
+end
+
 function ns.TaskScore(t, mode, ctx)
   local expected = ns.Expected(t)
-  local play = t.play or 5
-  if t.map and ctx and ctx.map and t.map ~= ctx.map then
-    -- the way there from where you are (flight paths, boats), else a flat guess
-    local wp = t.waypoints and t.waypoints[1]
-    play = play + (ctx.travel and ctx.travel(t.map, wp and wp[1] or 500, wp and wp[2] or 500) or ZONE_TRAVEL)
-  end
+  local play = ns.TaskPlay(t, ctx)
   if mode == "gold" then
     local need = (t.cost or 0) + (t.dep or 0)
     if need <= 0 then return nil end
@@ -373,7 +393,8 @@ function ns.PaperText(pp)
 end
 
 -- ctx: {budget = copper, skills = {prof = skill} of everyone present, map = current map,
---       unproven = bool, max = n}. -> chosen tasks, totals
+--       unproven = bool, max = n, travel = ns.TravelTo()}. -> chosen tasks, totals (play: the
+--       chosen tasks' minutes, plays = {task = its minutes}: ns.TaskPlay, for rows and hovers)
 function ns.Plan(tasks, mode, ctx)
   ctx = ctx or {}
   local pool = {}
@@ -387,7 +408,8 @@ function ns.Plan(tasks, mode, ctx)
   table.sort(pool, function(a, b) if a.s ~= b.s then return a.s > b.s end return a.tie > b.tie end)
   local budget = ctx.budget or 0
   local chosen, used, left = {}, {}, budget
-  local totals = { cost = 0, profit = 0, play = 0, slowest = 0, deposits = 0, ev24 = 0, skipped = {} }
+  local totals = { cost = 0, profit = 0, play = 0, slowest = 0, deposits = 0, ev24 = 0, skipped = {}, plays = {} }
+  for _, e in ipairs(pool) do totals.plays[e.t] = ns.TaskPlay(e.t, ctx) end
   for _, e in ipairs(pool) do
     local t = e.t
     if #chosen >= (ctx.max or 10) then
@@ -413,7 +435,7 @@ function ns.Plan(tasks, mode, ctx)
       totals.deposits = totals.deposits + (t.dep or 0)
       totals.profit = totals.profit + ns.Expected(t)
       totals.promised = (totals.promised or 0) + (t.profit or 0)
-      totals.play = totals.play + (t.play or 0)
+      totals.play = totals.play + totals.plays[t]
       totals.slowest = max(totals.slowest, t.sell_h or 0)
       totals.ev24 = totals.ev24 + (t.ev24 or 0)
     end
@@ -422,17 +444,55 @@ function ns.Plan(tasks, mode, ctx)
   return chosen, totals
 end
 
--- how your finished quests went, per kind: {kind = {n, est, actual}} (the app adjusts its
--- estimates by these after 3 of a kind)
+-- how your finished quests went, per kind: {kind = {n, est, actual, cal_n, cal_est, cal_actual,
+-- measured}}, counted like the app's (addon.quest_stats): cal_* are the quests of quest_cal.minutes
+-- or more, and only the measured kinds (gathering, farming) adjust its estimates
+local function questCal()
+  local c = (WoWGoldFinderData or {}).quest_cal or {}
+  local kinds = {}
+  for _, k in ipairs(c.kinds or { "gather", "farm" }) do kinds[k] = true end
+  return kinds, c.minutes or 5, c.n or 3
+end
+
 function ns.QuestRecord(results)
+  local kinds, long = questCal()
   local out = {}
   for _, r in ipairs(results or {}) do
     local k = r.kind or "?"
-    local x = out[k] or { n = 0, est = 0, actual = 0 }
+    local x = out[k] or { n = 0, est = 0, actual = 0, cal_n = 0, cal_est = 0, cal_actual = 0, measured = kinds[k] == true }
     x.n, x.est, x.actual = x.n + 1, x.est + (r.est or 0), x.actual + (r.actual or 0)
+    if (r.minutes or 0) >= long then
+      x.cal_n, x.cal_est, x.cal_actual = x.cal_n + 1, x.cal_est + (r.est or 0), x.cal_actual + (r.actual or 0)
+    end
     out[k] = x
   end
   return out
+end
+
+-- the record in words (the web page's questRecord says the same): what each kind made against its
+-- estimate where the app uses it, then what it uses. -> {line, line} or nil
+local KIND_NAME = { cross = "cross-AH" }
+function ns.QuestRecordLines(results)
+  local _, long, need = questCal()
+  local parts = {}
+  for k, x in pairs(ns.QuestRecord(results)) do
+    local text = string.format("%d %s", x.n, KIND_NAME[k] or k)
+    if x.measured and x.cal_n == 0 then
+      text = text .. " (none long enough)"
+    elseif x.measured then
+      local pct = x.cal_est > 0 and floor(x.cal_actual / x.cal_est * 100 + 0.5) or 0
+      text = text .. (x.cal_n < x.n and string.format(" (%d long enough: %d%% of the estimate)", x.cal_n, pct)
+        or string.format(" (%d%% of the estimate)", pct))
+    end
+    parts[#parts + 1] = { KIND_NAME[k] or k, text }
+  end
+  if #parts == 0 then return nil end
+  table.sort(parts, function(a, b) return a[1] < b[1] end)
+  local texts = {}
+  for i, p in ipairs(parts) do texts[i] = p[2] end
+  return { "Your quests so far: " .. table.concat(texts, ", ") .. ".",
+    string.format("After %d of a kind that ran %d minutes or more, gathering and farming estimates follow how yours went; "
+      .. "trades aren't adjusted (their money comes in after the quest).", need, long) }
 end
 
 -- how to order the quest board's list: profit (default), per hour, cheapest, sells soonest
@@ -974,14 +1034,14 @@ local function short(name) return (name or "?"):match("^[^,]*") end
 -- "Fly from Orgrimmar to Gadgetzan (about 5 min)" / "Take the zeppelin from Orgrimmar to Grom'gol
 -- (about 2 min, plus up to 5 min waiting)" (the app's travel.steps_text)
 function ns.TravelStepText(leg)
-  local ride = max(1, floor((leg.ride or leg.s or 0) / 60 + 0.5))
+  local ride = ns.Minutes(max(1, (leg.ride or leg.s or 0) / 60))
   if leg["do"] == "fly" then
-    return string.format("Fly from %s to %s (about %d min)", short(leg.from), short(leg.to), ride)
+    return string.format("Fly from %s to %s (about %s)", short(leg.from), short(leg.to), ride)
   elseif leg["do"] == "walk" then
-    return string.format("Walk %s(about %d min)", leg.to and ("to " .. leg.to .. " ") or "there ", max(1, floor(leg.s / 60 + 0.5)))
+    return string.format("Walk %s(about %s)", leg.to and ("to " .. leg.to .. " ") or "there ", ns.Minutes(max(1, leg.s / 60)))
   end
-  return string.format("Take the %s from %s to %s (about %d min, plus up to %d min waiting)", leg["do"], short(leg.from),
-    short(leg.to), ride, max(1, floor(2 * (leg.wait or 0) / 60 + 0.5)))
+  return string.format("Take the %s from %s to %s (about %s, plus up to %s waiting)", leg["do"], short(leg.from),
+    short(leg.to), ride, ns.Minutes(max(1, 2 * (leg.wait or 0) / 60)))
 end
 
 -- "fly Orgrimmar -> Gadgetzan" for the rides of a plan ("" when you just walk)

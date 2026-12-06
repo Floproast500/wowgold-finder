@@ -46,14 +46,14 @@ PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan
                    "loot_seen", "trainer_services", "vendor_seen", "sessions", "my_auctions", "npc_seen")
 PERSONAL_KV = ("addon", "alert_state:%", "alerts_stamp", "alerts_error", "quest_results", "combat_stats", "xp_state",
                "xp_calibration", "bag_items", "chart_wanted", "update_check", "update_result", "flights", "prof_caps",
-               "party_roster_tried", "my_auctions_ids:%", "records_off")
+               "party_roster_tried", "my_auctions_ids:%", "records_off", "quests_done")
 
 
 def _summary(conn):
     """Which days of the market the database covers, per auction house."""
     houses = {}
     for region, hid, lo, hi, n in conn.execute(
-            "SELECT region, house_id, MIN(ts), MAX(ts), COUNT(DISTINCT ts) FROM snapshots GROUP BY region, house_id"):
+            "SELECT region, house_id, MIN(ts), MAX(ts), COUNT(DISTINCT ts / 3600) FROM snapshots GROUP BY region, house_id"):
         houses[f"{region}:{hid}"] = {"from": lo, "to": hi, "snapshots": n}
     lo = min((h["from"] for h in houses.values()), default=None)
     hi = max((h["to"] for h in houses.values()), default=None)

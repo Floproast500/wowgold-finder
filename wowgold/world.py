@@ -20,6 +20,7 @@ QUEST_HARDER = 4   # ...and none more than 4 levels above you (level-60 holiday 
 RANK_CAPS = (75, 150, 225, 300)   # Apprentice, Journeyman, Expert, Artisan
 TRAIN_LEVEL = {150: 10, 225: 20, 300: 35}  # character level each rank needs
 HOLIDAY_DAYS = 60  # holidays starting within this many days (or on now)
+MEASURED_RUNS = 3  # forever-db's time for a quest counts from this many players' runs (one run can be 30 s)
 
 
 def friendly(fac, faction):
@@ -280,6 +281,21 @@ def prereq_check(by_id, reqs, faction, cls=None, race=None):
     return pre
 
 
+def quest_open(r, done):
+    """A quest you can take, by the quests you've done (the addon's ns.QuestOpen, Farming.lua): not
+    done, one of its any-of earlier quests done (r["pre"]), all of its all-of ones (r["pre_all"]),
+    none that shuts it out (r["exclusive"]) and, for a breadcrumb, the quest it leads to not done yet."""
+    if r["id"] in done:
+        return False
+    if r.get("pre") and not any(q in done for q in r["pre"]):
+        return False
+    if any(q not in done for q in r.get("pre_all") or ()):
+        return False
+    if any(q in done for q in r.get("exclusive") or ()):
+        return False
+    return not (r.get("breadcrumb") and r["breadcrumb"] in done)
+
+
 def _npc_at(ref, data, zone_names, faction, places=None):
     """{npc, name, map, x, y, zone} for a quest giver or ender ("c123") friendly to you with a known
     place; {"object": id} for an object ("o45"); None otherwise."""
@@ -353,7 +369,9 @@ def quests(qs, data, zone_names, faction, level, reqs=None, cls=None, race=None,
         if not usable:
             continue  # only the other faction gives it (or nothing and nobody starts it)
         xp = quest_xp(q["xp"], q["level"], level)
-        minutes = round(q["seconds"] / 60, 1) if q["seconds"] else None
+        # players' measured time: from MEASURED_RUNS runs (questtime.add also keeps it no shorter than
+        # the fights the quest needs; otherwise it gets an estimate)
+        minutes = round(q["seconds"] / 60, 1) if q["seconds"] and (q["runs"] or 0) >= MEASURED_RUNS else None
         items_value, items = reward_value(rewards.get(q["id"]), value_of) if value_of else (0, [])
         gold = (q["money"] or 0) + items_value
         qi = info.get(q["id"]) or {}

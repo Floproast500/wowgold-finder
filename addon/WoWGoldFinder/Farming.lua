@@ -70,9 +70,19 @@ function ns.QuestOpen(q)
   return true
 end
 
--- quests from the app at a level: {q = raw, xp, later, gold, more} (done ones and ones you can't
--- take left out), most XP first (by = "gold": most gold, money plus reward items). more: the
--- app's reward items (g = their value, r = {{item, value, choice}}), turn-in (e) and objective (o)
+-- a quest row's XP an hour: its XP and the XP of the kills it needs over the time it takes (the
+-- app's questtime.add: measured, else the estimate) -> XP an hour, minutes, estimate?; nil untimed
+function ns.QuestXPH(e)
+  local minutes, est = e.q[7], nil
+  if not minutes and e.q[21] then minutes, est = e.q[21], true end
+  if not minutes or minutes <= 0 then return nil end
+  return math.floor((e.xp + e.killXp) * 60 / minutes), minutes, est
+end
+
+-- quests from the app at a level: {q = raw, xp, killXp (the XP of its kills), later, gold, more}
+-- (done ones and ones you can't take left out), most XP first (by = "gold": most gold, money plus
+-- reward items). more: the app's reward items (g = their value, r = {{item, value, choice}}),
+-- turn-in (e) and objective (o)
 function ns.QuestRows(level, by)
   local out = {}
   local more = (ns.Data() or {}).quest_more or {}
@@ -83,7 +93,10 @@ function ns.QuestRows(level, by)
     if (full > 0 or by == "gold") and need <= level + 2 and qlevel >= level - 9 and qlevel <= level + 4
         and not questDone(id) and ns.QuestOpen(q) then
       local m = more[id] or {}
-      out[#out + 1] = { q = q, xp = ns.QuestXP(full, qlevel, level), later = need > level,
+      local xp = ns.QuestXP(full, qlevel, level)
+      local killXp = 0
+      if xp > 0 then killXp = ns.QuestKillXP(q[24], level) end
+      out[#out + 1] = { q = q, xp = xp, killXp = killXp, later = need > level,
                         gold = (q[6] or 0) + (m.g or 0), more = m }
     end
   end
@@ -108,7 +121,7 @@ ns.XP_SORTS = {
 -- kill speed: the model, and what your fights say
 -------------------------------------------------------------------------------
 function ns.Combat()
-  local c = ns.db and ns.db.combat
+  local c = ns.Mine("combat")
   if c and (c.kills or 0) >= MIN_KILLS_MEASURED then return c end
   return nil
 end
@@ -263,8 +276,9 @@ local function ewma(old, new, w) if not old then return new end return old * (1 
 function ns.RecordFight(npc, seconds, mobLevel, gap)
   -- your kill speed (Settings: Time your fights)
   if ns.FeatureOn("killTiming") then
-    local c = ns.db.combat or { kills = 0 }
-    ns.db.combat = c
+    local me = ns.Char()
+    local c = me and me.combat or { kills = 0 }
+    if me then me.combat = c end
     c.kills = (c.kills or 0) + 1
     c.ts = time()
     local level = UnitLevel("player") or 1
@@ -718,14 +732,16 @@ local function questTip(e, level)
   elseif (money or 0) > 0 then
     tip[#tip + 1] = "Money: " .. ns.Money(money)
   end
-  if minutes then
-    tip[#tip + 1] = string.format("Took players about %s (%d run%s measured): %d XP an hour%s.", ns.Minutes(minutes), runs or 0, runs == 1 and "" or "s",
-      e.xp * 60 / minutes, e.gold > 0 and (", " .. ns.Money(e.gold * 60 / minutes) .. " an hour") or "")
-  end
-  local est = not minutes and q[21] or nil
-  if est then
+  local xpH, took, est = ns.QuestXPH(e)
+  if xpH and not est then
+    tip[#tip + 1] = string.format("Took players about %s (%d runs measured): %d XP an hour%s.", ns.Minutes(took), runs or 0,
+      xpH, e.gold > 0 and (", " .. ns.Money(e.gold * 60 / took) .. " an hour") or "")
+  elseif xpH then
     tip[#tip + 1] = string.format("About %s (an estimate: what it asks for, your kill speed and the way there and back): about %d XP an hour.",
-      ns.Minutes(est), e.xp * 60 / est)
+      ns.Minutes(took), xpH)
+  end
+  if xpH and e.killXp > 0 then
+    tip[#tip + 1] = string.format("Its kills give about %d XP more (in its XP an hour).", e.killXp)
   end
   if m.o then tip[#tip + 1] = "To do: " .. ns.QuestText(m.o) end
   tip[#tip + 1] = gName and string.format("Given by %s in %s (%.0f, %.0f)%s.", gName, gZone or "?", (gx or 0) / 10, (gy or 0) / 10, ns.ZoneFlagText(gMap))
@@ -802,6 +818,7 @@ local function questsRefresh(page)
   setSpeed(page, ns.Tone("neutral", "For your faction, race and class (hover for more)"),
     { "XP quests", "For your faction, race and class; the ones you've done or can't take are hidden.",
       "XP at your level: full until you're more than 5 levels above the quest, then less.",
+      "XP an hour: its XP and the XP of the kills it needs, over the time players took (3 runs or more), else an estimate.",
       "Click a quest: pin where to go next (who gives it, each place to do it, then the hand-in).", "From forever-db's quest data." })
   local rows = {}
   ns.db.questStop = ns.db.questStop or {}
@@ -809,10 +826,10 @@ local function questsRefresh(page)
   for i = first, last do
     local e = list[i]
     local q = e.q
-    local name, qlevel, need, money, minutes = q[2], q[3], q[4], q[6], q[7]
+    local name, qlevel, need = q[2], q[3], q[4]
     local gName, gMap, gZone = q[10], q[11], q[14]
-    local est = not minutes and q[21] or nil  -- no one has timed it: the app's estimate
-    minutes = minutes or est
+    -- measured, else the app's estimate (est): its XP and its kills' XP an hour
+    local xpH, minutes, est = ns.QuestXPH(e)
     local col = ns.ConColor(qlevel, level)
     local items = (e.more.g or 0) > 0
     rows[#rows + 1] = {
@@ -823,7 +840,7 @@ local function questsRefresh(page)
       sub = "level " .. (qlevel or 0) .. "  -  " .. string.format("%s%s%s%s", gName and string.format("%s - %s%s", gName, gZone or "?", ns.ZoneFlagText(gMap)) or "object or item",
         by == "gold" and string.format("  -  %d XP", e.xp)
           or ((e.gold or 0) > 0 and ("  -  " .. ns.Money(e.gold) .. (items and " (with items)" or "")) or ""),
-        minutes and string.format("  -  about %d XP/h%s", e.xp * 60 / minutes, est and " (estimate)" or "") or "",
+        xpH and string.format("  -  about %d XP/h%s", xpH, est and " (estimate)" or "") or "",
         e.more.e and e.more.e[1] ~= q[9] and "  -  turn in elsewhere" or ""),
       tip = questTip(e, level),
       onClick = (gMap or (e.more.e and e.more.e[3]) or #ns.QuestStops(q) > 0) and function() questClick(e) end or nil,
@@ -868,7 +885,7 @@ local function refresh(page)
       { "Kill speed", string.format("Measured from your last fights (%d kills): fights take %.0f%% of the usual time, %.0f s between kills.",
         c.kills or 0, (c.ratio or 1) * 100, c.downtime or 0) })
   else
-    local n = (ns.db.combat or {}).kills or 0
+    local n = (ns.Mine("combat") or {}).kills or 0
     setSpeed(page, ns.Tone("neutral", string.format("Kill speed: estimate (%d of %d kills measured)", n, MIN_KILLS_MEASURED)),
       { "Kill speed", string.format("An estimate for your level until you've fought a bit (%d of %d kills measured).", n, MIN_KILLS_MEASURED) })
   end

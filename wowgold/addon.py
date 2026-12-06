@@ -1103,7 +1103,7 @@ def build_data(app, p, user="local"):
         "update": update_export(app.db),
         "faction": p["faction"], "ruleset": config.RULESETS.get(p["ruleset"]),
         "home": index.get(houses["home"]) or "your faction's auction house",
-        "character": char.get("name"), "budget": int(p["gold"] * analysis.COPPER_PER_GOLD),
+        "character": char.get("name"), "budget": analysis.gold_copper(p),
         "cut": p["faction_cut"], "bw_cut": p["blackwater_cut"],
         "prices": prices, "bw": price_table(bw, None),
         "tasks": [_compact_task(t) for t in pick.values()],
@@ -1121,6 +1121,7 @@ def build_data(app, p, user="local"):
                    "unlocks": g["unlocks"], **gather_extras(solo, geo, gathering.Prices(home, items, p["faction_cut"]), p),
                    "trainers": trainers_export(app, p)},
         "quests": quests, "quest_more": quest_more, "holidays": app.run_holidays(), "travel": travel_export(app, p),
+        "quest_cal": quest_cal(),
         "containers": containers, **world_export(app, p),
         "party": party, "party_failed": ((app.db.kv_get("addon") or {}).get("last_import") or {}).get("party_failed") or [],
         "unknown": unknown,
@@ -1137,12 +1138,20 @@ def travel_export(app, p):
     return travel.data_lua(data, p["faction"], (p.get("character") or {}).get("class_id"), app.db.kv_get("flights") or {})
 
 
+def quest_cal():
+    """Which finished quests adjust the app's estimates (quest_stats, planner.calibration): their
+    kinds, from how many minutes, after how many. The addon's and the web's quest record say so."""
+    return {"kinds": list(planner.MEASURED_KINDS), "minutes": planner.CALIBRATE_MIN_MINUTES, "n": planner.CALIBRATE_MIN}
+
+
 def quests_export(app, p, names=None):
     """Every quest your faction can take, at every level: [id,
     name, level, min level, full XP, money, measured minutes, runs, giver npc, giver name, map, x, y,
     zone, races, classes, {any-of earlier quests}, {all-of earlier quests}, {quests that shut it
     out}, breadcrumb for, estimated minutes (when no one has timed it), {objective areas: [map, x,
-    y, what to do, zone]}, who takes it back [name, map, x, y, zone] (when not the giver)]. races / classes: the race and class bits (id - 1) it's limited to, 0 =
+    y, what to do, zone]}, who takes it back [name, map, x, y, zone] (when not the giver), {the
+    kills it needs: [level, rank, kills]} (their XP counts in its XP an hour: ns.QuestKillXP at your
+    live level, the app's questtime.kill_xp)]. races / classes: the race and class bits (id - 1) it's limited to, 0 =
     anyone. The addon works out the XP at your live level and hides the quests you've done and the
     ones you can't take. -> (rows, {quest: more}) with more = {g = reward items' value, r = {{item,
     value, choice}}, e = {npc, name, map, x, y, zone} who you hand it in to, o = objective}."""
@@ -1164,7 +1173,7 @@ def quests_export(app, p, names=None):
                     None if r.get("est") else r["minutes"], r["runs"],
                     g.get("npc"), g.get("name"), g.get("map"), g.get("x"), g.get("y"), g.get("zone"),
                     r["races"], r["classes"], r["pre"], r["pre_all"], r["exclusive"], r["breadcrumb"],
-                    r["minutes"] if r.get("est") else None, stops, hand_in])
+                    r["minutes"] if r.get("est") else None, stops, hand_in, r.get("kills") or None])
     return out, more
 
 
@@ -1660,7 +1669,10 @@ def import_saved(app, user="local", force=False):
                 char["faction"] = faction
                 if faction != p["faction"]:
                     changes["faction"] = faction
-        newer = seen > (char.get("imported_at") or 0)
+        # the newest wins: the addon's read is newer than Blizzard's copy of your character when it saw
+        # you after that copy's login (app.merge_api; profiles imported before 1.13: the import time)
+        asof = char.get("api_asof") if char.get("api_asof") is not None else (char.get("imported_at") or 0)
+        newer = seen > asof
         profs, caps = [], {}
         for x in c.get("profs") or []:
             if isinstance(x, dict) and isinstance(x.get("id"), int) and isinstance(x.get("skill"), int):
@@ -1675,9 +1687,11 @@ def import_saved(app, user="local", force=False):
                     and not switched]
             changes["professions"] = profs + keep
             summary["professions"] = len(profs)
-        if char and newer and isinstance(c.get("level"), int):
-            char["level"] = c["level"]
         same = str(c.get("name") or "").lower() == str(char.get("name") or "").lower()
+        if char and same and isinstance(c.get("level"), int):
+            char["level"] = config.newest_level(c["level"], char.get("level"))  # a level never goes down
+        if char and same and seen > (char.get("seen") or 0):
+            char["seen"] = seen
         # your class and race (which quests you can take): only from the character you imported (or play)
         if char and same:
             char.update({k: c.get(src) for k, src in (("class_id", "class"), ("race_id", "race"))
@@ -1707,7 +1721,7 @@ def import_saved(app, user="local", force=False):
         # no money) says nothing about your gold or materials: keep what we have
         blank = not c.get("profs") and not c.get("bags") and not c.get("money")
         if st.get("sync_gold", True) and isinstance(c.get("money"), (int, float)) and newer and not blank:
-            changes["gold"] = round(c["money"] / analysis.COPPER_PER_GOLD, 2)
+            changes["gold"] = c["money"] / analysis.COPPER_PER_GOLD  # to the copper (18g 36s 83c, not 18g 37s)
         mats = {}
         for bucket in ("bags", "bank"):
             for iid, n in (c.get(bucket) or {}).items():
@@ -1716,8 +1730,13 @@ def import_saved(app, user="local", force=False):
         if (mats or c.get("bags") is not None) and not blank:
             relevant = analysis.GATHERABLE | {int(k) for k in p["own_materials"]}
             reagents = {rid for r in app.db.q("SELECT reagents FROM recipes") for rid, _q in json.loads(r[0] or "[]")}
-            changes["own_materials"] = {k: v for k, v in mats.items() if int(k) in relevant | reagents}
-            summary["materials"] = len(changes["own_materials"])
+            own = {k: v for k, v in mats.items() if int(k) in relevant | reagents}
+            # what you added by hand in My Character stays until the addon sees that item in your bags or
+            # bank (from then on its count is the one)
+            manual = {k: t for k, t in p["own_manual"].items() if k not in mats and k in p["own_materials"]}
+            own.update({k: p["own_materials"][k] for k in manual})
+            changes["own_materials"], changes["own_manual"] = own, manual
+            summary["materials"] = len(own)
         sell = c.get("sell")  # everything in your bags that isn't soulbound: it gets a price chart
         if isinstance(sell, dict) and sell and not blank:
             ids = [i for i, n in sell.items() if isinstance(i, int) and 0 < i < 10_000_000 and isinstance(n, int)]
@@ -1752,6 +1771,16 @@ def import_saved(app, user="local", force=False):
                 missed = True
         if missed or tried != (app.db.kv_get("party_roster_tried") or {}):
             app.db.kv_set("party_roster_tried", tried)
+        # their levels as the game showed them when your party was last saved: the newest wins (a level
+        # never goes down, and Blizzard's copy is from their last logout)
+        seen_lv = {(str(m["name"]).lower(), str(m.get("surname") or "").lower()): m["level"]
+                   for m in (c.get("party") or []) if isinstance(m, dict) and m.get("name")
+                   and isinstance(m.get("level"), int) and not isinstance(m.get("level"), bool)}
+        p = app.profile(user)
+        party = [dict(m, level=config.newest_level(m.get("level"), seen_lv.get((m["name"].lower(), m["surname"].lower()))))
+                 for m in p["party"]]
+        if party != p["party"]:
+            app.save_profile(user, {"party": party})
     summary["party_added"] = added
     names = saved.get("names") or {}
     named = 0
@@ -1833,7 +1862,20 @@ def import_saved(app, user="local", force=False):
         if rows:
             app.db.many("INSERT OR IGNORE INTO stop_visits VALUES (?,?,?,?,?)", rows)
             summary["visits"] = len(rows)
-    cs = saved.get("combat")
+    # your kill speed, XP and XP calibration: the character the app follows (since 1.13 the addon keeps
+    # them per character: an alt's fights don't change your main's numbers); an older addon's are the
+    # account's
+    chars = saved.get("chars") if isinstance(saved.get("chars"), dict) else {}
+    per_char = any(isinstance(x, dict) and any(k in x for k in ("combat", "xp", "xpCal")) for x in chars.values())
+    mine = (c if isinstance(c, dict) else {}) if per_char else saved
+    if per_char:  # a character with none of its own yet: nobody else's numbers either
+        if not isinstance(mine.get("combat"), dict):
+            app.db.kv_set("combat_stats", None)
+        if not isinstance(mine.get("xp"), dict):
+            app.db.kv_set("xp_state", None)
+        if not isinstance(mine.get("xpCal"), dict):
+            app.db.kv_set("xp_calibration", None)
+    cs = mine.get("combat")
     if isinstance(cs, dict) and isinstance(cs.get("kills"), int) and cs["kills"] > 0:
         def num(k, lo, hi):
             v = cs.get(k)
@@ -1841,7 +1883,18 @@ def import_saved(app, user="local", force=False):
         app.db.kv_set("combat_stats", {"ratio": num("ratio", 0.2, 5), "downtime": num("downtime", 0, 120),
                                        "kills": min(cs["kills"], 1_000_000), "ts": int(cs.get("ts") or mtime)})
         summary["combat"] = cs["kills"]
-    xs = saved.get("xp")  # your level, XP and rested pool (rested XP doubles kill XP)
+    # the quests you've done (the followed character's): the app's quest list hides them too
+    done = c.get("done") if isinstance(c, dict) else None
+    if done == {}:  # (an empty Lua table)
+        done = []
+    if isinstance(done, list):
+        ids = sorted({q for q in done if isinstance(q, int) and not isinstance(q, bool) and 0 < q < 10_000_000})
+        if ids != ((app.db.kv_get("quests_done") or {}).get("ids")):
+            app.db.kv_set("quests_done", {"ids": ids, "ts": int(c.get("seen") or mtime)})
+        summary["done"] = len(ids)
+    elif app.db.kv_get("quests_done") is not None:
+        app.db.kv_set("quests_done", None)  # another character, or the switch is off in game
+    xs = mine.get("xp")  # your level, XP and rested pool (rested XP doubles kill XP)
     if isinstance(xs, dict) and isinstance(xs.get("level"), int) and 0 < xs["level"] <= 80:
         def whole(k):
             v = xs.get(k)
@@ -1850,7 +1903,7 @@ def import_saved(app, user="local", force=False):
                                    "rested": whole("rested") or 0, "resting": bool(xs.get("resting")),
                                    "ts": int(xs.get("ts") or mtime)})
         summary["xp"] = xs["level"]
-    xc = saved.get("xpCal")  # what your kills really gave vs the formula
+    xc = mine.get("xpCal")  # what your kills really gave vs the formula
     if isinstance(xc, dict) and isinstance(xc.get("kills"), int) and isinstance(xc.get("ratio"), (int, float)):
         app.db.kv_set("xp_calibration", {"ratio": min(5.0, max(0.2, float(xc["ratio"]))), "kills": xc["kills"]})
     spells = saved.get("mobSpells")  # {npc: {spell: times seen}}
@@ -1986,12 +2039,15 @@ def import_saved(app, user="local", force=False):
 
 
 def quest_stats(db):
-    """How quests actually went, per kind: estimated vs actual gold, for calibration."""
+    """How quests actually went, per kind: estimated vs actual gold, for calibration. cal_*: the ones
+    the calibration counts (planner.calibration: quests of 5 minutes or more); measured: a kind it
+    adjusts (gathering and farming; a trade's money comes in after the quest ends). The addon's
+    ns.QuestRecord counts the same way (the rule comes in Data.lua: quest_cal)."""
     stats = {}
     for r in db.kv_get("quest_results") or []:
         k = r.get("kind") or "?"
         s = stats.setdefault(k, {"n": 0, "estimated": 0, "actual": 0, "minutes": 0, "cal_n": 0, "cal_est": 0,
-                                 "cal_actual": 0})
+                                 "cal_actual": 0, "measured": k in planner.MEASURED_KINDS})
         s["n"] += 1
         s["estimated"] += int(r.get("est") or 0)
         s["actual"] += int(r.get("actual") or 0)

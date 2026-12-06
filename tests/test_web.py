@@ -650,7 +650,7 @@ class WebHelpers(unittest.TestCase):
         self.assertIn('data-item="2770"', out["solo"]["table"])  # Copper Ore is a link
         self.assertNotIn('data-item="z"', out["solo"]["table"])  # a zone isn't an item
         self.assertIn("if it all sells", out["solo"]["summary"])
-        self.assertIn("Your in-game quests so far", out["solo"]["summary"])  # in the Expected profit popup
+        self.assertIn("Your quests so far", out["solo"]["summary"])  # in the Expected profit popup
         # K1: your sessions in game against the Plan's gold an hour (50000 in 30 minutes: 10g an hour)
         self.assertRegex(out["solo"]["summary"], r"Your sessions, last 7 days:</b> 3, 2h 30m of play, .*5.*an hour and 3,600 XP an hour"
                                                  r" \(the Plan: about .*10.* an hour\)")

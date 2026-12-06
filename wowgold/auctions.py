@@ -742,7 +742,7 @@ class Market:
                                       "AND num_auctions>=?", (region, house, since, U, LIQUID_LISTINGS)):
             by_key[key].append((ts, value))
         self.snapshot_count = db.scalar(
-            "SELECT COUNT(DISTINCT ts) FROM snapshots WHERE region=? AND house_id=? AND ts>=? AND ts<=?",
+            "SELECT COUNT(DISTINCT ts / 3600) FROM snapshots WHERE region=? AND house_id=? AND ts>=? AND ts<=?",
             (region, house, since, U), 0)
         self.first_ts = db.scalar("SELECT MIN(ts) FROM snapshots WHERE region=? AND house_id=? AND ts>=? AND ts<=?",
                                   (region, house, since, U))

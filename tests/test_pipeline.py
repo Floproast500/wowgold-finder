@@ -719,10 +719,30 @@ class Pipeline(unittest.TestCase):
                 shutil.rmtree(keep, ignore_errors=True)
                 shutil.copytree(data_file.parent, keep / "addon")
                 shutil.copy(sv / "WoWGoldFinder.lua", keep / "saved.lua")
+            # the app's quest rows at level 10 (the web's), as Data.lua was written: the harness prints each
+            # quest row's XP an hour as the addon shows it (row and hover) and its kills' XP
+            api_quests = {}
+            for qr in self.app.run_quests(config.for_tab(self.app.profile(user), "farming"), level=10)["rows"]:
+                api_quests.setdefault(qr["name"], []).append(qr)
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("HARNESS OK", r.stdout)
+            compared, with_kills = 0, 0
+            for line in r.stdout.splitlines():
+                if not line.startswith("XCHECK quest_xph "):
+                    continue
+                name, row_xph, tip_xph, kill_xp = line[len("XCHECK quest_xph "):].split("|")
+                same = api_quests.get(name) or []
+                if len(same) != 1:  # (a name two quests share: not this check's)
+                    continue
+                want = same[0]
+                self.assertEqual((row_xph, tip_xph), (str(want["xp_h"]), str(want["xp_h"])) if want.get("xp_h") else ("", ""), name)
+                self.assertEqual(kill_xp, str(want["kill_xp"]) if want.get("xp_h") and want["kill_xp"] > 0 else "", name)
+                compared += 1
+                with_kills += 1 if want["kill_xp"] > 0 and want.get("xp_h") else 0
+            self.assertGreaterEqual(compared, 3)
+            self.assertGreaterEqual(with_kills, 1)
             asked = []
             self.app.request_update = lambda: asked.append(1)  # the real one would download and restart
             summary = addon.import_saved(self.app, user)
@@ -736,6 +756,15 @@ class Pipeline(unittest.TestCase):
             self.assertIn("2770", p["own_materials"])  # Copper Ore from the bags
             self.assertEqual(len(self.app.db.kv_get("quest_results")), 3)
             self.assertEqual(self.app.db.kv_get("combat_stats")["kills"], 13)  # measured kill speed reached the app
+            # the quests you've done (read in game): the web's list hides them like the addon's, with the
+            # breadcrumb that leads to one (the addon's own copy keeps every quest: it checks live)
+            self.assertEqual(self.app.db.kv_get("quests_done")["ids"], [3000])
+            web = self.app.run_quests(config.for_tab(p, "farming"), level=10)
+            self.assertTrue(web["done_known"])
+            shown = {qr["name"] for qr in web["rows"]}
+            self.assertTrue({"The Defias Brotherhood", "Breadcrumb to the Defias"} <= set(api_quests))
+            self.assertFalse({"The Defias Brotherhood", "Breadcrumb to the Defias"} & shown, shown)
+            self.assertIn(3000, {qr[0] for qr in addon.build_data(self.app, p)["quests"]})
             self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (1, 2))  # your class and race in game
             self.assertEqual(self.app.db.scalar("SELECT object_id FROM node_seen"), 1732)  # a node you mined
             # I5: the recipes you know (a profession window), a trainer's and a merchant's lists
@@ -975,7 +1004,7 @@ class Pipeline(unittest.TestCase):
             save(123456, "{id = 186, skill = 150}", "[2770] = 5", int(time.time()) + 20)
             addon.import_saved(self.app, user, force=True)
             p = self.app.profile(user)
-            self.assertEqual(p["gold"], 12.35)   # silver counts too
+            self.assertEqual(p["gold"], 12.3456)   # to the copper
             self.assertEqual(p["own_materials"], {"2770": 5})
         finally:
             if old is None:
