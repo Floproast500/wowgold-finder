@@ -960,7 +960,7 @@ class Pipeline(unittest.TestCase):
             seen[kind] += 1
             if kind == "farm":
                 r = farm[int(x[1])]
-                self.assertEqual((int(x[2]), x[5]), (r["value_kill"], r["basis"]), x)
+                self.assertEqual((int(x[2]), x[5], x[6], x[7]), (r["value_kill"], r["basis"], r["money_basis"], r["money_tip"]), x)
                 if not measured:
                     self.assertAlmostEqual(float(x[3]), r["kills_h"], delta=0.06, msg=x)
                     self.assertAlmostEqual(float(x[4]), r["gold_h"], delta=max(2.0, r["kills_h"]), msg=x)
@@ -971,7 +971,8 @@ class Pipeline(unittest.TestCase):
                 d = details[nid]
                 if kind == "mob":
                     self.assertAlmostEqual(int(x[2]), d["value_kill"], delta=1, msg=x)  # (its parts are rounded)
-                    self.assertEqual(x[6], d["basis"], x)
+                    # the same words: its tag, where its drop rates and its money come from
+                    self.assertEqual(x[6:10], [d["basis"], d["basis_tip"], d["money_basis"], d["money_tip"]], x)
                     if same_xp:
                         self.assertEqual(int(x[3]), d["xp"], x)
                     if not measured:
@@ -983,6 +984,11 @@ class Pipeline(unittest.TestCase):
             elif kind == "droppedby":
                 api = ",".join(f"{y['npc']}:{int(round(y['chance'] * 10000))}" for y in self.app.dropped_by(pe, int(x[1])))
                 self.assertEqual(x[2] if len(x) > 2 else "", api, x)
+            elif kind == "droppedbasis":  # (the item view's hover: where each creature's chance comes from)
+                y = next(y for y in self.app.dropped_by(pe, int(x[1])) if y["npc"] == int(x[2]))
+                self.assertEqual(x[3], y["basis"], x)
+            elif kind == "farmorder":
+                self.same_gold_order(x[1], [int(n) for n in x[2].split(",") if n], farm, level["farmlevel"], measured)
             elif kind == "killxp":
                 self.assertEqual(int(x[4]), bestiary.kill_xp(int(x[1]), int(x[2]), int(x[3])), x)
             elif kind == "scaled":
@@ -994,7 +1000,8 @@ class Pipeline(unittest.TestCase):
             elif kind == "rested":
                 rr = bestiary.rested_rate(int(x[1]), int(x[2]))
                 self.assertEqual(x[3:], [str(rr[0]), f"{rr[1]:.4f}"] if rr else ["", ""])
-        self.assertTrue(seen["farm"] and seen["mob"] and seen["drop"] and seen["droppedby"], seen)
+        self.assertTrue(seen["farm"] and seen["mob"] and seen["drop"] and seen["droppedby"] and seen["droppedbasis"], seen)
+        self.assertEqual(seen["farmorder"], 2, seen)
         self.assertGreater(seen["killxp"], 250)
         # in the app: a creature's gold an hour is one number on the Gold list, the XP list ("gold too")
         # and its creature view opened from Farming
@@ -1007,6 +1014,29 @@ class Pipeline(unittest.TestCase):
             self.assertEqual([view[k] for k in keys], want, nid)
             if nid in xp:
                 self.assertEqual([xp[nid][k] for k in keys], want, nid)
+
+    def same_gold_order(self, by, order, farm, level, measured=False):
+        """The addon's Gold list at your level (ns.FarmRows, ns.FarmSorter) is the app's: the same
+        creatures, the verified ones (20+ recorded kills) first, each group by gold an hour (or a
+        kill), as the app's bestiary.rank_key orders them. Two whose gold the two round apart by a
+        copper or two may swap (the addon works out kills an hour itself)."""
+        from wowgold import bestiary
+        key = "gold_h" if by == "gold" else "value_kill"
+        band = [r for r in farm.values()
+                if level - farming.LEVEL_BELOW <= (r["max_level"] or r["min_level"] or 0) <= level + farming.LEVEL_ABOVE]
+        self.assertEqual(sorted(order), sorted(r["npc_id"] for r in band), by)
+        app = [r["npc_id"] for r in sorted(band, key=lambda r: bestiary.rank_key(r, key) + (r["npc_id"],))]
+        self.assertTrue(order, by)
+        if order == app:
+            return
+        for a, b in zip(order, order[1:]):
+            ra, rb = farm[a], farm[b]
+            self.assertLessEqual(not ra["verified"], not rb["verified"], (by, a, b))  # the verified first
+            if ra["verified"] == rb["verified"] and key == "gold_h":
+                tol = 1e9 if measured else max(2.0, ra["kills_h"], rb["kills_h"])
+                self.assertGreaterEqual(ra[key] + tol, rb[key], (by, a, b))
+            elif ra["verified"] == rb["verified"]:
+                self.assertGreaterEqual(ra[key], rb[key], (by, a, b))
 
     def test_addon_round_trip(self):
         """App writes Data.lua -> the addon runs (stubbed WoW, Lua 5.1) -> WoW-style
@@ -1096,6 +1126,10 @@ class Pipeline(unittest.TestCase):
                             self.assertEqual(c["ev"], r["expected"])
             self.assertTrue(any(len({v["crafts"] for v in c["vs"]}) > 1 for c in crafting))
             self.assertTrue(set(data["deals"]) >= {"flips", "vendor", "cross", "disenchant", "crates", "writs"})
+            # farming is never a Plan task, in the app or sent to the game (its creatures' numbers may be
+            # assumptions; the harness checks the game's Plan too): you pick a creature on Farming
+            app_plan = self.app.run_plan(config.for_tab(self.app.profile(user), "plan"), "gold", party=True, include_unproven=True)
+            self.assertFalse([t["id"] for t in data["tasks"] + app_plan["tasks"] if t["kind"] == "farm"])
             self.assertTrue(data["market"]["rows"] and data["names"])
             self.assertEqual(set(data["settings"]), set(addon.ADDON_SETTINGS) | {"date_range", "date_from", "date_to"})
             # 1.10: which days the prices are from, charts for three houses, every hostile creature

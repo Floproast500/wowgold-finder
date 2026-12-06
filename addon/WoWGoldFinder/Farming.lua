@@ -109,12 +109,17 @@ function ns.QuestRows(level, by)
   return out
 end
 
--- how the XP list is ordered (by XP an hour, like the app's)
+-- how the XP list is ordered (by XP an hour, like the app's; "Gold too": by gold, the verified creatures
+-- first, ns.GoldFirst)
 ns.XP_SORTS = {
   xp = function(a, b) return a.xpH > b.xpH end,
   kill = function(a, b) if a.xp ~= b.xp then return a.xp > b.xp end return a.xpH > b.xpH end,
   kills = function(a, b) if a.kills ~= b.kills then return a.kills > b.kills end return a.xpH > b.xpH end,
-  gold = function(a, b) if a.gold ~= b.gold then return a.gold > b.gold end return a.xpH > b.xpH end,
+  gold = function(a, b)
+    local first = ns.GoldFirst(a.m and a.m.kills, b.m and b.m.kills, a.gold, b.gold)
+    if first ~= nil then return first end
+    return a.xpH > b.xpH
+  end,
 }
 
 -------------------------------------------------------------------------------
@@ -208,6 +213,19 @@ function ns.FarmRate(r, level)
   local cap = ns.SpawnCap(r.cap, nil, "farming_competition")
   local kills = math.min(bySpeed, cap or bySpeed)
   return kills, fight, perKill, (cap and cap < bySpeed) and "respawns" or "kill speed"
+end
+
+-- the Gold list's order (by: "gold" an hour, gold a "kill", "sure": most recorded kills): by gold, the
+-- verified creatures first, then the assumptions (ns.GoldFirst, the app's bestiary.rank_key)
+function ns.FarmSorter(by)
+  local v = ns.VerifyKills()
+  return function(a, b)
+    if by == "sure" then return (a.row.kills or 0) > (b.row.kills or 0) end
+    local first = ns.GoldFirst(a.row.kills, b.row.kills, by == "kill" and (a.row.value or 0) or a.gold,
+      by == "kill" and (b.row.value or 0) or b.gold, v)
+    if first ~= nil then return first end
+    return (a.row.npc or 0) < (b.row.npc or 0)  -- (a tie: the app's order, by creature)
+  end
 end
 
 -- how a creature's level compares to yours (the game's own colours)
@@ -343,6 +361,7 @@ function ns.FarmQuest(e)
     id = "farm:" .. r.npc .. ":" .. r.map, kind = "farm", npc = r.npc, title = "Farm " .. r.name .. " in " .. r.zone,
     map = r.map, zone = r.zone, waypoints = r.waypoints or {}, spots = r.spots, profit = math.floor(e.gold),
     cost = 0, play = 60, verified = (r.proven or 0) >= 0.5,
+    basis = ns.BasisText(r.kills),  -- (its gold's basis, said with it in party chat: ns.ShareLines)
     steps = { { ["do"] = "farm", npc = r.npc, name = r.name, map = r.map, zone = r.zone, minutes = 60, items = items } },
   }
 end
@@ -493,7 +512,7 @@ local function farmLines(e, level)
   local L = { con = con }
   L.gold = string.format("|cff40ff40About %s an hour|r: %.0f kills an hour x %s a kill", ns.Money(e.gold), e.kills, ns.Money(r.value or 0))
   L.kill = string.format("Each kill: %s money%s, %s in items%s", ns.Money(r.money or 0),
-    r.money_est and " (estimate for its level)" or "", ns.Money(r.items or 0), (r.skin or 0) > 0 and (", " .. ns.Money(r.skin) .. " skinning") or "")
+    ns.MoneyNote(r.money_how, r.money_kills), ns.Money(r.items or 0), (r.skin or 0) > 0 and (", " .. ns.Money(r.skin) .. " skinning") or "")
   local c = ns.Combat()
   L.time = string.format("A kill takes about %.0f s: %.0f s fighting%s, then looting and walking to the next one%s.",
     e.perKill, e.fight, c and " (measured from your fights)" or " (estimate for your level)", c and "" or ", plus resting")
@@ -502,6 +521,7 @@ local function farmLines(e, level)
   end
   L.notes = {}
   L.basis = ns.BasisTip(r.kills, r.yours)
+  L.money = ns.MoneyTip(r.money_how, r.money_kills)
   if (r.proven or 0) < 0.5 then L.notes[#L.notes + 1] = ns.Tone("caution", "Most of its value is at prices nobody has paid.") end
   L.notes[#L.notes + 1] = zoneNote(r.map)
   local mail = r.mail
@@ -529,6 +549,7 @@ local function farmTip(e, level)
     lines[#lines + 1] = string.format("  Random world drops: %s a kill (pooled over every recorded kill at this level)", ns.Money(r.world))
   end
   lines[#lines + 1] = ns.Tone("neutral", L.basis)
+  lines[#lines + 1] = ns.Tone("neutral", L.money)
   lines[#lines + 1] = " "
   lines[#lines + 1] = L.time
   if L.respawns then lines[#lines + 1] = L.respawns end
@@ -559,13 +580,14 @@ local function goldView(page, e, level)
     local _, ease = ns.Ease(m.max or m.min or level, level, m.rank, e.fight)
     local k = { kills = e.kills, fight = e.fight, perKill = e.perKill, limit = e.limit, gold = e.gold, easeLabel = ease,
                 xp = mr.xp, xpH = mr.xp * e.kills,
-                value = r.value or 0, money = r.money or 0, moneyEst = r.money_est and true or false, items = r.items or 0, skin = r.skin }
+                value = r.value or 0, money = r.money or 0, moneyHow = r.money_how, moneyKills = r.money_kills,
+                items = r.items or 0, skin = r.skin }
     if f:ShowMob(r.npc, level, k, extra) then return end
   end
   -- (a creature the encyclopedia doesn't have: what the app sent with its row)
   local facts = {
     string.format("Level %d%s (%s for you). %s", r.min or 0, (r.max and r.max ~= r.min) and ("-" .. r.max) or "", L.con, L.spawns),
-    L.gold .. ".", L.kill .. ".", L.basis, L.time }
+    L.gold .. ".", L.kill .. ".", L.basis, L.money, L.time }
   if L.respawns then facts[#facts + 1] = L.respawns end
   for _, l in ipairs(extra) do facts[#facts + 1] = l end
   local drops = {}
@@ -581,7 +603,7 @@ local function xpLines(r, rested)
     string.format("|cff9fd0ff%d XP a kill x %.0f kills an hour = %s XP an hour|r%s", r.xp, r.kills, ns.Thousands(r.xpH),
       more and ("; rested: " .. more) or ""),
     string.format("A kill takes about %.0f s (%.0f s fighting)%s.", r.perKill, r.fight, r.limit == "respawns" and ", limited by respawns" or ""),
-    string.format("Loot on the way: %s an hour.", ns.Money(r.gold)),
+    string.format("Loot on the way: %s an hour (%s).", ns.Money(r.gold), ns.BasisText(m.kills)),
     string.format("%s: %d spawn points.", m.zone or "?", m.spawns or 0),
   }
 end
@@ -662,9 +684,9 @@ local function xpRefresh(page)
       right = ns.Tone("info", xpBy == "kill" and string.format("%d XP a kill", r.xp) or xpBy == "kills" and string.format("%.0f kills/h", r.kills)
         or xpBy == "gold" and (ns.Money(r.gold) .. "/h") or string.format("%s XP/h", ns.Thousands(r.xpH))),
       badge = active and ns.Badge("active") or (hours and string.format("level in %s", ns.Hours(hours)) or nil),
-      sub = string.format("level %s  -  %s%s  -  %.0f kills/h  -  %d XP a kill%s  -  %s/h in loot", ns.MobLevelText(m), m.zone or "?", ns.ZoneFlagText(m.map), r.kills, r.xp,
+      sub = string.format("level %s  -  %s%s  -  %.0f kills/h  -  %d XP a kill%s  -  %s/h in loot (%s)", ns.MobLevelText(m), m.zone or "?", ns.ZoneFlagText(m.map), r.kills, r.xp,
         toLevel and r.xp > 0 and string.format(" (%d kills to level)", ns.KillsToLevel(toLevel, rested, r.xp)) or "",
-        ns.Money(r.gold)),
+        ns.Money(r.gold), ns.BasisText(m.kills)),
       tip = ns.TipFooter({ string.format("%s  (level %s)", m.name, ns.MobLevelText(m)), unpack(xpLines(r, rested)) },
         { click = "details, model and drops", shift = "post it to party chat" }),
       share = q, opens = true,
@@ -900,11 +922,7 @@ local function refresh(page)
   end
   local list = ns.FarmRows(level, ns.db.settings.farmBand or "level")
   local by = ns.db.settings.farmSort or "gold"
-  table.sort(list, function(a, b)
-    if by == "kill" then return (a.row.value or 0) > (b.row.value or 0) end
-    if by == "sure" then return (a.row.kills or 0) > (b.row.kills or 0) end
-    return a.gold > b.gold
-  end)
+  table.sort(list, ns.FarmSorter(by))
   local rows = {}
   local first, last = page.pager:Slice(#list, table.concat({ "gold", ns.db.settings.farmBand or "level", by, level }, "|"))
   for i = first, last do

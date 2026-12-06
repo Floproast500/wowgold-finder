@@ -167,6 +167,9 @@ class QuestTimes(unittest.TestCase):
             def money(self, c, lv):
                 return 0, False
 
+            def money_basis(self, c):
+                return "guess", 0
+
             def skin(self, nid, lv):
                 return 0.0
         from wowgold import config

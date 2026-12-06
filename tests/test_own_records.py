@@ -136,17 +136,17 @@ class OwnLoot(unittest.TestCase):
         linen = next(d for d in thug["drops"] if d["item_id"] == 2589)
         ore = next(d for d in thug["drops"] if d["item_id"] == 2770)
         self.assertEqual((linen["seen"], linen["of"], linen["yours"]), (17, 30, 10))  # (12 + 5) in (20 + 10)
-        self.assertAlmostEqual(linen["chance"], 17 / (30 + farming.PRIOR_KILLS), places=4)
+        self.assertAlmostEqual(linen["chance"], 17 / 30, places=4)  # (verified: 20+ kills, the kills' own rate)
         self.assertEqual((ore["seen"], ore["of"], ore["yours"]), (2, 30, 10))
-        self.assertEqual((thug["kills_recorded"], thug["kills_yours"], thug["basis"]), (30, 10, "30 kills"))
+        self.assertEqual((thug["kills_recorded"], thug["kills_yours"], thug["basis"]), (30, 10, "Forever: 30 kills"))
         self.assertIn("10 yours", thug["basis_tip"])
         self.assertNotEqual(thug["item_value"], before["item_value"])
         # the creature view: the same pooled counts, each drop saying how many kills are yours
         drops = {x["item_id"]: x for x in self.creature()["drops"]}
         self.assertEqual((drops[2589]["seen"], drops[2589]["of"], drops[2589]["yours"], drops[2589]["src"]), (17, 30, 10, "rec"))
         self.assertEqual((drops[2770]["seen"], drops[2770]["of"], drops[2770]["src"]), (2, 30, "rec"))
-        self.assertEqual(drops[2589]["basis"], "17 of 30 kills, 10 yours")
-        self.assertAlmostEqual(drops[2589]["chance"], round(17 / (30 + farming.PRIOR_KILLS), 4))
+        self.assertEqual(drops[2589]["basis"], "WoW: Forever: 17 of 30 kills (10 yours)")
+        self.assertAlmostEqual(drops[2589]["chance"], round(17 / 30, 4))
 
     def test_your_kills_count_where_forever_db_has_many(self):
         """Every recorded kill corrects the estimate: yours count however many forever-db has."""

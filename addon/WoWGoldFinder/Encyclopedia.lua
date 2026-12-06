@@ -74,7 +74,7 @@ end
 -- (ns.DropRow). It covers the page's list (page.listView) until the arrow back.
 -------------------------------------------------------------------------------
 local MODEL_W, MODEL_H = 190, 200
-local DROPS_NOTE = "Each chance starts from the classic 1.12 loot tables; the kills players recorded correct it."
+local DROPS_NOTE = "A verified creature's chances are what its WoW: Forever kills dropped; any other's are an assumption from the classic 1.12 loot tables."
 
 -- one drop in a creature's Drops: its name, the gold an hour it makes at your kill speed, its chance
 -- a kill as the tag; the rest on hover (more: where the chance comes from). A click: its details
@@ -141,17 +141,18 @@ local function creatureFacts(m, level, k, extra)
   if m.note then lines[#lines + 1] = ns.Tone("info", "Note: " .. m.note) end
   lines[#lines + 1] = string.format("For you (level %d): |cff%s%s|r. A kill takes about %.0f s (%.0f s fighting%s).", level,
     ns.EASE_COLOR[k.easeLabel] or "ffffff", k.easeLabel or "?", k.perKill, k.fight, ns.Combat and ns.Combat() and ", from your fights" or "")
-  local moneyEst = k.moneyEst
-  if moneyEst == nil then moneyEst = m.moneyEst end
-  lines[#lines + 1] = string.format("|cff40ff40%s an hour|r: %.0f kills x %s (%s money%s, %s items%s)%s.", ns.Money(k.gold), k.kills,
+  -- (money's basis: Farming's row when it sent one, else the encyclopedia's)
+  local how, mk = k.moneyHow or m.moneyHow, k.moneyKills or m.moneyKills
+  lines[#lines + 1] = string.format("|cff40ff40%s an hour|r: %.0f kills x %s (%s money%s%s, %s items%s)%s.", ns.Money(k.gold), k.kills,
     ns.Money(k.value or m.value), ns.Money(k.money or m.money),
-    moneyEst and " (estimate for its level)" or (m.coin and string.format(" (%s-%s)", ns.Money(m.coin[1]), ns.Money(m.coin[2])) or ""),
+    m.coin and string.format(" (%s-%s)", ns.Money(m.coin[1]), ns.Money(m.coin[2])) or "", ns.MoneyNote(how, mk),
     ns.Money(k.items or m.items), (k.skin or 0) > 0 and (", " .. ns.Money(k.skin) .. " skinning") or "",
     k.limit == "respawns" and ", |cffff9933limited by respawns|r" or "")
   local looted = ns.MobLootedText(m)
   if looted then lines[#lines + 1] = "|cffaaaaaa" .. looted .. "|r" end
   lines[#lines + 1] = string.format("|cffaaaaaa%s%s|r", ns.BasisTip(m.kills, m.yours),
     (m.world or 0) > 0 and string.format(" Plus random world drops worth about %s a kill.", ns.Money(m.world)) or "")
+  lines[#lines + 1] = "|cffaaaaaa" .. ns.MoneyTip(how, mk) .. "|r"
   if (k.xp or 0) > 0 then
     local ratio, kills = ns.XPRatio()
     local rested = ns.RestedText(k.xpH, ns.Rested())

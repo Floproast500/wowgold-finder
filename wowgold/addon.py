@@ -703,7 +703,8 @@ def farming_tab(app, p, names):
         rows.append({
             "npc": r["npc_id"], "name": r["name"], "min": r["min_level"], "max": r["max_level"],
             "map": r["map_id"], "zone": r["zone"], "value": r["value_kill"], "money": r["money"],
-            "money_est": r["money_estimated"], "items": r["item_value"], "skin": r["skin_value"],
+            "money_est": r["money_estimated"], "money_how": r["money_how"], "money_kills": r["money_kills"],
+            "items": r["item_value"], "skin": r["skin_value"],
             "kills": r["kills_recorded"], "yours": r["kills_yours"], "proven": r["proven_share"], "walk": r["walk_s"],
             "handling": r["handling_s"], "cap": r["kills_h_spawns"], "spawns": r["spawns"], "world": round(r["world_value"]),
             # (a drop: item, its chance a kill, copper a kill)
@@ -716,10 +717,12 @@ def farming_tab(app, p, names):
     for r in app.run_xp(p, level, top=bestiary.XP_TOP)["rows"]:
         if r.get("waypoints"):
             xp_routes[r["npc_id"]] = {"map": r["map_id"], "waypoints": [list(w) for w in r["waypoints"]]}
+    # (rows: the verified creatures first, then the assumptions, each by gold an hour: bestiary.rank_key;
+    # model.verified: the recorded kills that verify a creature, the addon's one number for that rule)
     return {"rows": rows, "level": level, "xp_routes": xp_routes,
             "model": {"base": farming.FIGHT_BASE, "per_level": farming.FIGHT_PER_LEVEL, "step": farming.LEVEL_STEP,
                       "rest": farming.REST_SHARE, "respawn": farming.RESPAWN_SECONDS,
-                      "measured_walk": farming.MEASURED_WALK_S}}
+                      "measured_walk": farming.MEASURED_WALK_S, "verified": bestiary.VERIFIED_KILLS}}
 
 
 def _mail(mb):
@@ -1598,14 +1601,17 @@ def bestiary_lua(app, p):
     one packed string per creature (decoded only when shown, so it costs little memory). Its
     numbers are the app's (bestiary.entry, at your level, your measured kill speed and Enemies'
     competition): the addon only scales kill speed and respawns to yours.
-    name|sub|min|max|rank|type|map|spawns|money(est flag)|item value|walk s|kills/h cap|drops|spots|moves|dungeon|
+    name|sub|min|max|rank|type|map|spawns|money basis|item value|walk s|kills/h cap|drops|spots|moves|dungeon|
     reaction ("" hostile, n neutral, A / H the faction it fights for)|family|respawn s|coin min.max[~yours]|note|
     kills recorded|world-drop value a kill|zones|spots on its other maps|skinning a kill|looting s|
     health.mana at its level[~ an estimate]|of the kills, yours|share proven|models
+    money basis: copper a kill, what it rests on (g a guess for its level, r recorded, m what you looted,
+      n none) and the kills it rests on (Valuer.money_basis): "345r58"
     coin ~yours: the money you looted, copper a kill.kills (learned.own_loot)
     drops: item.chance(per 10000).value each.basis.seen.of.grey.your kills.value each at your kills an hour.
       the classic tables' chance (per 10000);...
-      basis: est (classic 1.12 tables), blend (classic corrected by recorded kills), rec (recorded only)
+      basis: est (classic 1.12 tables), blend (classic corrected by a few recorded kills), rec (recorded
+      only: verified from model.verified kills, bestiary.VERIFIED_KILLS)
     spots: map:x.y.x.y... (every spawn point)
     moves: name~count;...   zones: map~spawns;...   other spots: map:x.y.x.y;map:x.y...
     models: display.display...[~look-alike] (its 3D models, for SetDisplayInfo; see creature_models; after ~
@@ -1658,7 +1664,7 @@ def bestiary_lua(app, p):
         if c.get("mine_money"):  # the money you looted: copper a kill ~ kills
             coin += f"~{round(c['mine_money'][0])}.{c['mine_money'][1]}"
         fields = [c["name"], c["sub"] or "", c["min"] or "", c["max"] or "", c["rank"] or 0, c["type"] or "",
-                  mid or "", len(pts), f"{e['money']}{'e' if e['money_estimated'] else ''}", e["item_value"],
+                  mid or "", len(pts), f"{e['money']}{e['money_how'][0]}{e['money_kills']}", e["item_value"],
                   walk, cap, drops, spots, moves, e["dungeon"] or "",
                   {"neutral": "n", "Alliance": "A", "Horde": "H"}.get(e["reaction"], ""),
                   c.get("family") or "", c.get("respawn") or "", coin, (c.get("note") or "").replace("\n", " "),
@@ -1668,7 +1674,8 @@ def bestiary_lua(app, p):
         mobs[c["id"]] = "|".join(str(f).replace("|", "/") for f in fields)
     return {"made": int(time.time()), "level": level, "mobs": mobs, "zones": zones, "names": names,
             "model": {"elite_hp": bestiary.ELITE_HP, "loot_s": farming.LOOT_SECONDS, "rest": farming.REST_SHARE,
-                      "rare_respawn": bestiary.RARE_RESPAWN_SECONDS, "measured_walk": farming.MEASURED_WALK_S},
+                      "rare_respawn": bestiary.RARE_RESPAWN_SECONDS, "measured_walk": farming.MEASURED_WALK_S,
+                      "verified": bestiary.VERIFIED_KILLS},
             "comp": comp}  # the competition the respawn caps assume (the Enemies tab scales them to yours)
 
 

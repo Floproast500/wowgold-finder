@@ -4,8 +4,9 @@ A creature's numbers (what a kill is worth, kills an hour, its loop) are the enc
 (bestiary.entry: one valuation for Farming, Enemies, the XP list, tooltips and quests); this module
 holds the kill-time model they share and the pooled money and world-drop values by level.
 
-  value of a kill = money + for every item: its drop rate (classic 1.12 rates corrected by recorded
-                    kills) x what one is worth to you (net auction price with demand caps; greys
+  value of a kill = money + for every item: its drop rate (what 20+ recorded WoW: Forever kills
+                    dropped, else an assumption: classic 1.12 rates, corrected by the kills there
+                    are; bestiary.verified) x what one is worth to you (net auction price with demand caps; greys
                     and anything the auction house doesn't want: what a merchant pays) + skinning
   kills an hour   = time per kill (fight + loot + walk to the next one, plus resting) or how fast
                     its spawns come back, whichever is slower

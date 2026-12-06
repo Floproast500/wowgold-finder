@@ -36,30 +36,37 @@ class FakeApp:
 
 
 class Blend(unittest.TestCase):
-    """rate = (BLEND_KILLS x calibration x classic + seen) / (BLEND_KILLS + kills)."""
+    """Verified (VERIFIED_KILLS+ recorded kills): the kills' own rate, n / k. An assumption (fewer):
+    rate = (BLEND_KILLS x calibration x classic + seen) / (BLEND_KILLS + kills)."""
 
     def setUp(self):
         self.db = p2.geo_db()
 
     def test_estimate_then_correct(self):
-        # Linen Cloth on the Thug: classic says 60%; forever-db saw 12 in 20 kills; the Guard (10
-        # kills) and Hogger (10) are this item's other recorded creatures: they set its calibration
+        # Linen Cloth: classic says 60% on the Thug, 50% on the Guard; forever-db saw 12 in the Thug's
+        # 20 kills, 5 in the Guard's 10 and 10 in Hogger's 10: they set its calibration
         with Classic(loot={THUG: {2589: 0.6}, 2002: {2589: 0.5}, 2003: {2589: 0.9}}):
             data = bestiary.load(self.db)
         cal = data["calibration"][2589]
         # seen 12 + 5 + 10 drops where the classic rates expect 0.6*20 + 0.5*10 + 0.9*10, from 0.6 with weight 10
         self.assertAlmostEqual(cal, (27 + bestiary.CAL_START * bestiary.CAL_WEIGHT) / (26 + bestiary.CAL_WEIGHT))
+        # the Thug's 20 kills verify it: 12 of 20, as it is, not blended with the classic rate
+        self.assertEqual(bestiary.VERIFIED_KILLS, 20)
         linen = next(d for d in data["drops"][THUG] if d[0] == 2589)
-        self.assertEqual(linen[2:5], ("blend", 12, 20))
-        self.assertAlmostEqual(linen[1], (bestiary.BLEND_KILLS * cal * 0.6 + 12) / (bestiary.BLEND_KILLS + 20))
-        # no recorded kills: the estimate alone, listed (not hidden) and labelled so
+        self.assertEqual(linen[1:5], (12 / 20, "rec", 12, 20))
+        # the Guard's 10 don't: the classic rate, scaled, pulled toward its 5 in 10
+        guard = next(d for d in data["drops"][2002] if d[0] == 2589)
+        self.assertEqual(guard[2:5], ("blend", 5, 10))
+        self.assertAlmostEqual(guard[1], (bestiary.BLEND_KILLS * cal * 0.5 + 5) / (bestiary.BLEND_KILLS + 10))
+        # no recorded kills: the assumption alone, listed (not hidden) and labelled so
         with Classic(loot={9999: {2589: 0.6}, THUG: {2589: 0.6}}):
             self.db.x("INSERT INTO creatures (id, name, min_lv, max_lv, rank) VALUES (9999, 'Nobody Recorded', 10, 10, 0)")
             data = bestiary.load(self.db)
         est = data["drops"][9999][0]
         self.assertEqual((est[0], est[2], est[3], est[4]), (2589, "est", 0, 0))
         self.assertAlmostEqual(est[1], data["calibration"][2589] * 0.6)
-        self.assertEqual((bestiary.basis_text(0), bestiary.basis_text(1234)), ("estimate", "1,234 kills"))
+        self.assertEqual([bestiary.basis_text(k) for k in (0, 19, 20, 1234)],
+                         ["assumption", "assumption", "Forever: 20 kills", "Forever: 1,234 kills"])
 
     def test_whirlwind_shredder(self):
         """6 Dec, in game: "only 3 Elemental Air after about 20 shredders and rippers", with 85% a kill
@@ -82,17 +89,20 @@ class Blend(unittest.TestCase):
             cal = data["calibration"][AIR]
             self.assertAlmostEqual(cal, (16 + 6) / (0.2643 * 150 + 0.7902 * 60 + 0.8366 * 61 + 10), places=6)
             air = {nid: next(d for d in data["drops"][nid] if d[0] == AIR) for nid, *_ in rows}
-            self.assertAlmostEqual(air[11578][1], cal * 0.8482)           # the estimate: about 13%
+            self.assertAlmostEqual(air[11578][1], cal * 0.8482)           # the assumption: about 13%
             self.assertLess(air[11578][1], 0.15)
             self.assertEqual(air[11578][2], "est")
-            self.assertAlmostEqual(air[11576][1], (50 * cal * 0.7902 + 8) / 110)  # recorded kills pull it to 8 in 60
-            # the hover says the basis, with the classic table's number it was scaled from
+            self.assertEqual(air[11576][1:3], (8 / 60, "rec"))  # the Ripper's 60 kills verify it: 8 of 60
+            # the hover says the basis: the Shredder's an assumption, with the classic table's number it was
+            # scaled from and what it was scaled to; the Ripper's what its kills dropped
             v = bestiary.Valuer(p2.FakeMarket({str(AIR): 6000}), {AIR: {"name": "Elemental Air", "sell_price": 100}},
                                 0.05, None)
             drop = v.loot(data["drops"][11578], 33)[0][0]
-            self.assertEqual(drop["basis"], "estimate (84.8% in the classic tables, scaled to what players saw)")
+            self.assertEqual(drop["basis"], "Assumption: no WoW: Forever data so far (classic 1.12 rate 84.8%, scaled to "
+                             + bestiary.classic_text(int(round(round(cal * 0.8482, 4) * 10000))) + ")")
+            self.assertIn("scaled to 12.", drop["basis"])
             rip = v.loot(data["drops"][11576], 33)[0][0]
-            self.assertEqual(rip["basis"], "estimate (79.0% in the classic tables) corrected by 8 of 60 kills")
+            self.assertEqual(rip["basis"], "WoW: Forever: 8 of 60 kills")
             # no money in their loot: none, not an estimate for their level
             self.assertEqual(v.money(data["creatures"][11578], 33), (0, False))
             # your loot records don't count on a creature with no money: a kill that drops nothing
@@ -110,12 +120,108 @@ class Blend(unittest.TestCase):
         self.assertEqual(data["ruled_out"][(THUG, 2770)], (0.3, 20))
 
     def test_drop_basis_words(self):
-        self.assertEqual(bestiary.drop_basis("rec", 12, 20, 5), "12 of 20 kills, 5 yours")
-        self.assertEqual(bestiary.drop_basis("est", 0, 0, 0, 75), "estimate (0.75% in the classic tables, scaled to what players saw)")
-        self.assertEqual(bestiary.drop_basis("blend", 3, 1200, 0, 8482),
-                         "estimate (84.8% in the classic tables) corrected by 3 of 1,200 kills")
-        self.assertIn("1,234 recorded kills (10 yours)", bestiary.basis_tip(1234, 10))
-        self.assertIn("estimate", bestiary.basis_tip(0))
+        """6 Dec, the user: "if it is not a drop rate that is correct and verified in wow forever, it
+        needs to be labelled as an assumption and that data for it doesnt exist yet"."""
+        self.assertEqual(bestiary.drop_basis("rec", 12, 20, 5), "WoW: Forever: 12 of 20 kills (5 yours)")
+        self.assertEqual(bestiary.drop_basis("rec", 1200, 1234), "WoW: Forever: 1,200 of 1,234 kills")
+        self.assertEqual(bestiary.drop_basis("est", 0, 0, 0, 8482, 1260),
+                         "Assumption: no WoW: Forever data so far (classic 1.12 rate 84.8%, scaled to 12.6%)")
+        self.assertEqual(bestiary.drop_basis("blend", 1, 8, 3, 75, 64),
+                         "Assumption: only 8 WoW: Forever kills so far (3 yours), not enough to verify "
+                         "(classic 1.12 rate 0.75%, scaled to 0.64%)")
+        self.assertEqual(bestiary.drop_basis("rec", 2, 8), "Assumption: only 8 WoW: Forever kills so far, not enough to "
+                                                           "verify (2 of them dropped it)")
+        self.assertEqual(bestiary.basis_tip(1234, 10), "Drop rates: verified in 1,234 WoW: Forever kills (10 yours).")
+        self.assertTrue(bestiary.basis_tip(0).startswith("Assumption: no WoW: Forever data so far."))
+        self.assertTrue(bestiary.basis_tip(8).startswith("Assumption: only 8 WoW: Forever kills so far, not enough to verify."))
+
+    def test_verified_creatures_rank_first(self):
+        """Wherever creatures are ranked by gold, the verified come first, then the assumptions,
+        each group by gold (the user's rule, 6 Dec): the Gold list, Enemies by gold an hour or a
+        kill, the item view's droppers."""
+        rows = [{"npc_id": 1, "verified": False, "gold_h": 900, "value_kill": 90},
+                {"npc_id": 2, "verified": True, "gold_h": 100, "value_kill": 95},
+                {"npc_id": 3, "verified": True, "gold_h": 300, "value_kill": 10},
+                {"npc_id": 4, "verified": False, "gold_h": 50, "value_kill": 99}]
+        self.assertEqual([r["npc_id"] for r in sorted(rows, key=bestiary.rank_key)], [3, 2, 1, 4])
+        self.assertEqual([r["npc_id"] for r in sorted(rows, key=lambda r: bestiary.rank_key(r, "value_kill"))], [2, 3, 4, 1])
+        self.assertEqual(bestiary.GOLD_SORTS, ("gold_h", "value_kill"))
+        # the web's own sorts (/api/farming, /api/xp): by gold, the verified first, each group as asked
+        from wowgold import server
+
+        def order(**qs):
+            return [r["npc_id"] for r in server._sorted(rows, qs, server.FARMING_SORTS, bestiary.GOLD_SORTS)]
+        self.assertEqual(order(sort="gold_h"), [3, 2, 1, 4])
+        self.assertEqual(order(sort="value_kill"), [2, 3, 4, 1])
+        self.assertEqual(order(sort="gold_h", asc="1"), [2, 3, 4, 1])
+        self.assertEqual(order(sort="kills_h"), [1, 2, 3, 4])  # (no value: as they came; other orders don't group)
+
+
+class MoneyBasis(unittest.TestCase):
+    def test_verified_or_an_assumption(self):
+        v = bestiary.Valuer(p2.FakeMarket({}), {}, 0.05, None, nocoin={7})
+        c = {"id": 1, "gold": 40, "gold_n": 20, "kills": 20, "fdb_kills": 20}
+        cases = [
+            (c, ("rec", 20), "", "Money: verified in 20 WoW: Forever kills."),
+            (dict(c, gold_n=5), ("rec", 5), "assumption",
+             "Assumption: only 5 WoW: Forever kills so far, not enough to verify. Money: the average of those kills."),
+            (dict(c, gold=None, gold_n=None), ("none", 20), "", "Money: none in 20 WoW: Forever kills."),
+            (dict(c, id=7, gold=None, gold_n=None, kills=0, fdb_kills=0), ("none", 0), "assumption",
+             "Assumption: no WoW: Forever data so far. Money: none (its classic 1.12 loot has no coin)."),
+            (dict(c, gold=None, gold_n=None, kills=19, fdb_kills=19), ("guess", 0), "assumption",
+             "Assumption: no WoW: Forever data so far. Money: a guess for its level."),
+            (dict(c, mine_money=(150, 25)), ("mine", 25), "", "Money: verified in 25 WoW: Forever kills (yours)."),
+            (dict(c, mine_money=(150, 12)), ("mine", 12), "assumption",
+             "Assumption: only 12 WoW: Forever kills so far (12 yours), not enough to verify. Money: what you looted."),
+        ]
+        for cr, basis, text, tip in cases:
+            self.assertEqual(v.money_basis(cr), basis, cr)
+            self.assertEqual((bestiary.money_text(*basis), bestiary.money_tip(*basis)), (text, tip), cr)
+        # a guess for its level is never verified, however many kills
+        self.assertEqual(bestiary.money_text("guess", 500), "assumption")
+
+
+class SameWords(unittest.TestCase):
+    """Word for word the same in the app and the game (6 Dec): the addon's twins in Mobs.lua say what
+    bestiary's wording functions say, for every case (the pipeline test checks them on the data too)."""
+    KILLS = [0, 1, 8, 19, 20, 21, 1234, 15000]
+    DROPS = [("rec", 12, 20, 5, None, 600), ("rec", 1200, 1234, 0, None, 9724), ("est", 0, 0, 0, 8482, 1260),
+             ("blend", 1, 8, 3, 75, 64), ("blend", 0, 19, 0, 120, 99), ("rec", 2, 8, 0, None, 20), ("rec", 0, 0, 2, None, 0)]
+
+    def test_lua_says_the_same(self):
+        import shutil
+        import subprocess
+        from pathlib import Path
+        from test_timefmt import lua_function
+        lua = shutil.which("lua5.1")
+        if not lua:
+            self.skipTest("lua5.1 not installed")
+        root = Path(__file__).resolve().parent.parent / "addon" / "WoWGoldFinder"
+        mobs = (root / "Mobs.lua").read_text()
+        a = mobs.index("local MONEY_WHAT")
+        body = "\n".join([lua_function((root / "UI.lua").read_text(), "ns.Thousands")]
+                         + [lua_function(mobs, n) for n in ("ns.Verified", "ns.BasisText", "assumed", "ns.BasisTip",
+                                                            "ns.ClassicText", "ns.DropBasis")]
+                         + [mobs[a:mobs.index("\nend\n", a) + 5]]
+                         + [lua_function(mobs, n) for n in ("ns.MoneyTip", "ns.MoneyNote")])
+        calls, want = [], []
+        for k in self.KILLS:
+            for y in (0, 3):
+                calls += [f"print(ns.BasisText({k}))", f"print(ns.BasisTip({k}, {y}))"]
+                want += [bestiary.basis_text(k), bestiary.basis_tip(k, y)]
+            for how in bestiary.MONEY_HOW:
+                calls += [f"print(ns.MoneyText('{how}', {k}))", f"print(ns.MoneyTip('{how}', {k}))", f"print('[' .. ns.MoneyNote('{how}', {k}) .. ']')"]
+                text = bestiary.money_text(how, k)
+                want += [text, bestiary.money_tip(how, k), f"[{f' ({text})' if text else ''}]"]
+        for src, seen, of, yours, classic, per10k in self.DROPS:
+            calls.append(f"print(ns.DropBasis({{ src = '{src}', seen = {seen}, of = {of}, yours = {yours}, "
+                         f"classic = {classic or 'nil'}, per10k = {per10k} }}))")
+            want.append(bestiary.drop_basis(src, seen, of, yours, classic, per10k))
+        prog = (f"local ns = {{ VerifyKills = function() return {bestiary.VERIFIED_KILLS} end }}\n"
+                + body.replace("local function assumed(", "function assumed(") + "\n" + "\n".join(calls))
+        out = subprocess.run([lua, "-"], input=prog, capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.splitlines(), want)
 
 
 class Money(unittest.TestCase):

@@ -453,7 +453,9 @@ function ns.ChartKey(id)
   return k
 end
 
--- creatures that drop an item, from the encyclopedia: {{npc, chance}}, likeliest first
+-- creatures that drop an item, from the encyclopedia: {{npc, chance, kills = its recorded kills, drop =
+-- {src, seen, of, yours, classic, per10k}: ns.DropBasis'}}, the verified first, each group likeliest
+-- first (the app's dropped_by)
 local dropIndex
 function ns.DroppedBy(id)
   local b = ns.Bestiary and ns.Bestiary()
@@ -461,22 +463,33 @@ function ns.DroppedBy(id)
   if not dropIndex or dropIndex.of ~= b then
     dropIndex = { of = b, by = {} }
     local pat = "^" .. string.rep("[^|]*|", 12) .. "([^|]*)"
+    local kpat = "^" .. string.rep("[^|]*|", 21) .. "([^|]*)"  -- (field 22: its recorded kills)
     for npc, s in pairs(b.mobs) do
       local drops = type(s) == "string" and s:match(pat)
       if drops and drops ~= "" then
-        for item, ch in drops:gmatch("(%d+)%.(%d+)[^;]*") do
-          item, ch = tonumber(item), tonumber(ch)
-          if ch > 0 then
+        local kills = tonumber(s:match(kpat) or "") or 0
+        for d in drops:gmatch("[^;]+") do
+          local p = ns.Split(d, ".")
+          local item, ch = tonumber(p[1]), tonumber(p[2] or "")
+          if item and ch and ch > 0 then
             local l = dropIndex.by[item]
             if not l then l = {} dropIndex.by[item] = l end
-            l[#l + 1] = { npc, ch / 10000 }
+            l[#l + 1] = { npc, ch / 10000, kills = kills,
+                          drop = { src = p[4], seen = tonumber(p[5] or ""), of = tonumber(p[6] or ""), yours = tonumber(p[8] or ""),
+                                   classic = tonumber(p[10] or ""), per10k = ch, chance = ch / 10000 } }
           end
         end
       end
     end
   end
   local out = dropIndex.by[id] or {}
-  table.sort(out, function(a, c) if a[2] ~= c[2] then return a[2] > c[2] end return a[1] < c[1] end)
+  local v = ns.VerifyKills()
+  table.sort(out, function(a, c)
+    local va, vc = a.kills >= v, c.kills >= v
+    if va ~= vc then return va end
+    if a[2] ~= c[2] then return a[2] > c[2] end
+    return a[1] < c[1]
+  end)
   return out
 end
 
@@ -994,6 +1007,8 @@ local function sourceRows()
     local tip = { name }
     if m and ns.MobLevelText then tip[#tip + 1] = "Level " .. ns.MobLevelText(m) .. (m.zone and (", " .. m.zone) or "") end
     tip[#tip + 1] = string.format("Drops it in %.1f%% of kills.", pct)
+    -- (where that chance comes from: on hover only, as a tag doesn't fit beside the name at 800x600)
+    tip[#tip + 1] = ns.Tone("neutral", ns.DropBasis(drops[i].drop))
     tip.actions = { click = "open the creature" }
     rows[#rows + 1] = { icon = "farm", left = name, right = pct >= 10 and string.format("%.0f%%", pct) or string.format("%.1f%%", pct),
       tip = tip, opens = true, onClick = function()

@@ -81,14 +81,18 @@ def _page(rows, qs, kind, total=None):
     return {"rows": rows[offset:offset + limit], "total": total, "offset": offset, "limit": limit}
 
 
-def _sorted(rows, qs, sorts):
+def _sorted(rows, qs, sorts, by_gold=()):
     """The rows in the order the query asks (`sort`, a key of `sorts`, highest first; `asc=1`
-    lowest first), rows without a value last; as they came for any other order."""
+    lowest first), rows without a value last; as they came for any other order. A creature list
+    ordered by gold (a key in by_gold) has the verified creatures first, each group in the order
+    asked (bestiary.rank_key)."""
     val = sorts.get(qs.get("sort"))
     if not val:
         return rows
-    have = [r for r in rows if val(r) is not None]
-    return sorted(have, key=val, reverse=qs.get("asc") != "1") + [r for r in rows if val(r) is None]
+    have = sorted((r for r in rows if val(r) is not None), key=val, reverse=qs.get("asc") != "1")
+    if qs.get("sort") in by_gold:
+        have.sort(key=lambda r: not r.get("verified"))  # (stable: each group keeps the order asked)
+    return have + [r for r in rows if val(r) is None]
 
 
 def _pattern_profit(r, want="all"):
@@ -512,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == ("GET", "/api/farming"):
                 out = dict(app.run_farming(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None,
                                            top=FARMING_TOP))
-                out.update(_page(_sorted(out["rows"], qs, FARMING_SORTS), qs, "farming"))
+                out.update(_page(_sorted(out["rows"], qs, FARMING_SORTS, bestiary.GOLD_SORTS), qs, "farming"))
                 out["top"] = FARMING_TOP
                 return data(out)
             if route == ("GET", "/api/bestiary"):
@@ -532,7 +536,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == ("GET", "/api/xp"):
                 out = dict(app.run_xp(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None,
                                       top=bestiary.XP_TOP))
-                out.update(_page(_sorted(out["rows"], qs, XP_SORTS), qs, "xp"))
+                out.update(_page(_sorted(out["rows"], qs, XP_SORTS, bestiary.GOLD_SORTS), qs, "xp"))
                 out["top"] = bestiary.XP_TOP
                 return data(out)
             if route == ("GET", "/api/quests"):

@@ -84,6 +84,9 @@ class Dungeons(unittest.TestCase):
             def money(self, c, lv):
                 return 100, True
 
+            def money_basis(self, c):
+                return "guess", 0
+
             def skin(self, nid, lv):
                 return 0
         row = bestiary.entry(data["creatures"][639], data, V(), {"zones": {}}, {"faction": "horde"}, 21)
@@ -95,16 +98,18 @@ class Dungeons(unittest.TestCase):
 
 class RuledOut(unittest.TestCase):
     def test_a_classic_rate_the_kills_rule_out(self):
+        """53 recorded kills verify the creature: its drops are what they dropped, and a classic rate
+        they never bore out isn't listed, however small (6 Dec: unverified rates are assumptions)."""
         db = fresh_db("r.db")
         db.x("INSERT INTO creatures (id, name, min_lv, max_lv, rank, kills) VALUES (2376, 'Torn Fin Oracle', 30, 31, 0, 53)")
         db.many("INSERT INTO creature_drops VALUES (?,?,?,?,?,?)", [
-            (2376, 774, 0.45, "db", None, None),     # 45%, never seen in 53 kills: wrong
-            (2376, 3818, 0.02, "db", None, None),    # 2%: 34% odds of none in 53 kills, kept
-            (2376, 5500, 0.2, "rec", 11, 53),        # recorded: kept
+            (2376, 774, 0.45, "db", None, None),     # 45%, never seen in 53 kills: out
+            (2376, 3818, 0.02, "db", None, None),    # 2%, never seen in 53 kills: out too
+            (2376, 5500, 0.2, "rec", 11, 53),        # recorded: 11 of 53
         ])
         data = bestiary.load(db)
-        self.assertEqual(data["ruled_out"], {(2376, 774): (0.45, 53)})
-        self.assertEqual(sorted(d[0] for d in data["drops"][2376]), [3818, 5500])
+        self.assertEqual(data["ruled_out"], {(2376, 774): (0.45, 53), (2376, 3818): (0.02, 53)})
+        self.assertEqual([(d[0], d[1], d[2]) for d in data["drops"][2376]], [(5500, 11 / 53, "rec")])
 
     def test_few_kills_rule_out_nothing(self):
         db = fresh_db("r2.db")

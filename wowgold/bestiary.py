@@ -4,17 +4,20 @@ the XP it gives (rested or not) and where it lives. One creature's numbers are w
 once (entry) and every list shows them: Farming's Gold and XP lists, Enemies, the creature view,
 the addon's tooltips and its farm quests.
 
-Drop rates: estimate, then correct. Every creature starts from the classic 1.12 loot tables
-(cMaNGOS classic-db, shipped as classic_creatures.json.gz), scaled by how far each item's classic
-rate runs from WoW: Forever's recordings on other creatures (classic overstates most items: by
-about 27% overall, much more for elemental reagents). Recorded kills (forever-db's, plus your own)
-then pull the rate toward what was seen:
+Drop rates: verified, else an assumption. A creature with VERIFIED_KILLS (20) or more recorded
+WoW: Forever kills (forever-db's, plus yours where they're pooled; forever-db's own threshold) is
+verified: an item's rate is what those kills dropped, n of k kills, and an item they never dropped
+isn't listed. Any other creature's rates are an assumption: the classic 1.12 loot tables (cMaNGOS
+classic-db, shipped as classic_creatures.json.gz), scaled by how far each item's classic rate runs
+from WoW: Forever's recordings on other creatures (classic overstates most items: by about 27%
+overall, much more for elemental reagents), pulled toward the few kills recorded:
     rate = (BLEND_KILLS x calibration x classic + drops seen) / (BLEND_KILLS + kills recorded)
-so with no kills it's the estimate, and after a few hundred it's what players saw. A classic rate
-the creature's own kills rule out (20+ kills, never seen, and that rate would have shown it with
-99% odds) is left out. An item no classic table has: drops seen / (kills + PRIOR_KILLS).
+An item no classic table has: drops seen / (kills + PRIOR_KILLS). Every surface labels them the same
+way (basis_text, basis_tip, drop_basis; the addon's ns.BasisText...): "Forever: N kills" or
+"assumption", and wherever creatures are ranked by gold the verified come first (rank_key).
 Money: what was recorded (or what you looted); none for a creature whose classic loot has no money
-or that dropped none in 20+ recorded kills; else an estimate for its level. Values use the auction
+or that dropped none in 20+ recorded kills; else a guess for its level. It is verified when it rests
+on 20+ recorded kills, else an assumption (money_basis, money_tip). Values use the auction
 prices with demand caps at your kills an hour, merchants for greys, world drops at a discount; a
 container at the better of selling and opening it, when your class can open it; skinning for a
 skinner.
@@ -40,17 +43,18 @@ ELITE_HP = 3.0                 # an elite takes about three times as long to kil
 RESPAWN_SECONDS = farming.RESPAWN_SECONDS
 RARE_RESPAWN_SECONDS = 3 * 3600  # rares (and rare elites) come back after hours, not minutes
 RARE = {2, 4}
-DOUBT_KILLS = 20     # recorded kills enough to rule out a classic rate the item never showed up in
-DOUBT_ODDS = 0.01    # ...when that rate would have dropped it at least once with 99% odds
+VERIFIED_KILLS = 20  # recorded WoW: Forever kills that verify a creature (forever-db's 'rec' threshold): its
+                     # drop rates are then those kills' own, its money theirs, and it ranks above the
+                     # assumptions. The one rule and number in the app and the addon (sent in Data.lua)
 BLEND_KILLS = 50     # the classic estimate counts as this many kills against the recorded ones
 CAL_START, CAL_WEIGHT = 0.6, 10  # an item's calibration starts at 0.6, weighed as 10 expected drops
 CAL_MIN_KILLS = 5    # creatures with this many recorded kills tell how far an item's classic rate runs
-NO_COIN_KILLS = 20   # recorded kills with no money at all: it drops none
 FOREVER_HP = 1.3     # WoW: Forever's creatures have 1.3x the classic health (Bloodsail Raider, level 41:
                      # 2,473 in game, 1,902 in classic); what the addon reads in game replaces it
 MIN_SPACING, MAX_SPACING = 15.0, 150.0  # yards between spawns you fight
 MIN_LOOP_SPAWNS = 4  # fewer spawns you can walk to: not a farming or XP loop
 SORTS = ("ease", "gold_h", "xp_h", "level", "name", "value_kill")
+GOLD_SORTS = ("gold_h", "value_kill")  # orders by gold: the verified creatures first (rank_key)
 XP_TOP = 160         # the XP list: the app's best this many creatures around your level (the addon gets their loops)
 NORMAL_RANKS = farming.NORMAL_RANKS
 
@@ -140,35 +144,75 @@ def ease(mob_level, level, rank, fight_s):
     return score, "Easy"
 
 
+def verified(kills):
+    """Verified by WoW: Forever's recorded kills (VERIFIED_KILLS or more; the addon's ns.Verified).
+    Anything less is an assumption."""
+    return (kills or 0) >= VERIFIED_KILLS
+
+
+def rank_key(r, key="gold_h"):
+    """Creatures ranked by gold (key: gold an hour or a kill): the verified first, then the
+    assumptions, each group most first (the addon's ns.GoldFirst; the server's orders by gold)."""
+    return (not r["verified"], -(r[key] or 0))
+
+
 def basis_text(kills):
-    """A creature's drop-rate basis, the same words in the app and the addon (ns.BasisText):
-    "estimate" (the classic tables alone) or "N kills" (recorded kills correct them)."""
-    return f"{kills:,} kills" if kills else "estimate"
+    """A creature's tag, the same words in the app and the addon (ns.BasisText): "Forever: N kills"
+    (verified) or "assumption"."""
+    return f"Forever: {kills:,} kills" if verified(kills) else "assumption"
+
+
+def _assumed(kills, yours=0):
+    """Why a number is an assumption, the first words of its hover: no kills recorded, or too few."""
+    if not kills:
+        return "Assumption: no WoW: Forever data so far"
+    return (f"Assumption: only {kills:,} WoW: Forever kills so far" + (f" ({yours:,} yours)" if yours else "")
+            + ", not enough to verify")
 
 
 def basis_tip(kills, yours=0):
-    """The basis in plain words, for a hover (ns.BasisTip)."""
+    """A creature's drop rates in plain words, for a hover (ns.BasisTip)."""
+    if verified(kills):
+        return f"Drop rates: verified in {kills:,} WoW: Forever kills" + (f" ({yours:,} yours)" if yours else "") + "."
     if not kills:
-        return "Drop rates: an estimate from the classic 1.12 loot tables, scaled to what players saw on other creatures."
-    return (f"Drop rates: the classic 1.12 loot tables, corrected by {kills:,} recorded kills"
-            + (f" ({yours:,} yours)" if yours else "") + ".")
+        return _assumed(0) + ". Drop rates: the classic 1.12 loot tables, scaled to what players saw on other creatures."
+    return _assumed(kills, yours) + ". Drop rates: the classic 1.12 loot tables, scaled, then corrected by those kills."
 
 
 def classic_text(classic):
-    """A classic rate (chance a kill x 10000) as the hover shows it: "84.8%", "0.75%" (ns.ClassicText)."""
+    """A rate (chance a kill x 10000) as a hover shows it: "84.8%", "0.75%" (ns.ClassicText)."""
     return f"{classic / 100:.1f}%" if classic >= 100 else f"{classic / 100:.2f}%"
 
 
-def drop_basis(src, seen, of, yours=0, classic=None):
-    """Where one drop's chance comes from, for its hover (ns.DropBasis): the estimate (the classic
-    tables' rate, x 10000, scaled to what players saw on other creatures) and the kills correcting it."""
-    mine = f", {yours:,} yours" if yours else ""
-    cl = f"{classic_text(classic)} in the classic tables" if classic else "the classic tables"
-    if src == "est":
-        return f"estimate ({cl}, scaled to what players saw)"
-    if src == "rec":
-        return f"{seen or 0:,} of {of or 0:,} kills{mine}"
-    return f"estimate ({cl}) corrected by {seen or 0:,} of {of or 0:,} kills{mine}"
+def drop_basis(src, seen, of, yours=0, classic=None, chance=None):
+    """Where one drop's chance comes from, for its hover (ns.DropBasis): "WoW: Forever: n of k kills"
+    when its creature is verified, else an assumption and what it assumes: the classic tables' rate
+    scaled to its chance (both x 10000), or the drops the few kills had."""
+    if src == "rec" and verified(of):
+        return f"WoW: Forever: {seen or 0:,} of {of:,} kills" + (f" ({yours:,} yours)" if yours else "")
+    why = _assumed(0 if src == "est" else of, yours)
+    if classic:
+        return f"{why} (classic 1.12 rate {classic_text(classic)}, scaled to {classic_text(chance or 0)})"
+    return f"{why} ({seen or 0:,} of them dropped it)"
+
+
+MONEY_HOW = {"guess": "a guess for its level", "none": "none (its classic 1.12 loot has no coin)",
+             "rec": "the average of those kills", "mine": "what you looted"}
+
+
+def money_text(how, kills):
+    """Money a kill's tag (ns.MoneyText): "" when recorded kills verify it, else "assumption" (a
+    guess for its level always is). how, kills: Valuer.money_basis's."""
+    return "" if how != "guess" and verified(kills) else "assumption"
+
+
+def money_tip(how, kills):
+    """Money a kill in plain words, for a hover (ns.MoneyTip)."""
+    if not money_text(how, kills):
+        if how == "none":
+            return f"Money: none in {kills:,} WoW: Forever kills."
+        return f"Money: verified in {kills:,} WoW: Forever kills" + (" (yours)" if how == "mine" else "") + "."
+    return f"{_assumed(kills, kills if how == 'mine' else 0)}. Money: {MONEY_HOW[how]}."
 
 
 def no_coin(c, nocoin=()):
@@ -176,7 +220,7 @@ def no_coin(c, nocoin=()):
     (unless WoW: Forever's kills recorded some)."""
     if c.get("gold") and (c.get("gold_n") or 0) >= 3:
         return False
-    return c["id"] in nocoin or ((c.get("fdb_kills", c.get("kills")) or 0) >= NO_COIN_KILLS and not c.get("gold_n"))
+    return c["id"] in nocoin or ((c.get("fdb_kills", c.get("kills")) or 0) >= VERIFIED_KILLS and not c.get("gold_n"))
 
 
 # ---- loading: creatures, drop rates, spawns --------------------------------------------
@@ -237,16 +281,20 @@ def load(db):
                 rec[iid] = (n + mine["items"].get(iid, 0), (k or kills) + yours)
             kills += yours
         c["kills"], c["yours"] = kills, yours
+        sure = verified(kills)
         for iid in sorted(set(prior) | set(rec)):
             if iid in quest_items:
                 continue
             p0 = prior.get(iid) or 0.0
             n, k = rec.get(iid, (0, 0))
             k = k or kills
-            if p0 > 0:
-                if k >= DOUBT_KILLS and not n and (1 - min(1.0, p0)) ** k < DOUBT_ODDS:
-                    ruled_out[(nid, iid)] = (p0, k)  # the classic rate is wrong for this creature
+            if sure:  # verified: what its kills dropped, as it is; an item they never dropped isn't listed
+                if not n:
+                    if p0 > 0:
+                        ruled_out[(nid, iid)] = (p0, k)  # (the classic rate the kills didn't bear out)
                     continue
+                rate, src = n / k, "rec"
+            elif p0 > 0:  # an assumption: the classic rate, scaled, pulled toward the few kills
                 rate = (BLEND_KILLS * min(1.0, cal.get(iid, CAL_START) * p0) + n) / (BLEND_KILLS + k)
                 src = "blend" if k else "est"
             elif n:
@@ -417,7 +465,8 @@ class Valuer:
                 out[-1]["yours"] = d[5]  # of the kills, yours
             if src in ("est", "blend") and len(d) > 6 and d[6]:
                 out[-1]["classic"] = int(round(d[6] * 10000))  # the classic tables' rate (x 10000)
-            out[-1]["basis"] = drop_basis(src, n, k, out[-1].get("yours"), out[-1].get("classic"))
+            out[-1]["basis"] = drop_basis(src, n, k, out[-1].get("yours"), out[-1].get("classic"),
+                                          int(round(out[-1]["chance"] * 10000)))
         w = self.world_lv.get(lv)
         if w:
             world = w[0]
@@ -427,7 +476,7 @@ class Valuer:
 
     def money(self, c, lv):
         """(copper a kill, estimated): what you looted, else what was recorded; none when its
-        classic loot has no money or 20+ recorded kills dropped none; else an estimate for its level."""
+        classic loot has no money or 20+ recorded kills dropped none; else a guess for its level."""
         mine = c.get("mine_money")
         if mine and mine[1] >= learned.MONEY_KILLS:
             return mine[0], False  # what you looted, over enough of your kills
@@ -436,6 +485,20 @@ class Valuer:
         if no_coin(c, self.nocoin):
             return 0, False
         return self.money_lv.get(lv, 0), True
+
+    def money_basis(self, c):
+        """(how, kills): what money() rests on, for its label (money_text, money_tip): "mine" (what
+        you looted, over that many of your kills), "rec" (the average of that many recorded kills),
+        "none" (none in that many recorded kills, or none in its classic loot) or "guess" (a guess
+        for its level; kills: the few recorded with coin)."""
+        mine = c.get("mine_money")
+        if mine and mine[1] >= learned.MONEY_KILLS:
+            return "mine", mine[1]
+        if c["gold"] and (c["gold_n"] or 0) >= 3:
+            return "rec", c["gold_n"]
+        if no_coin(c, self.nocoin):
+            return "none", c.get("gold_n") or c.get("fdb_kills", c.get("kills")) or 0
+        return "guess", c.get("gold_n") or 0
 
     def skin(self, nid, lv):
         """Copper a kill from skinning it, for a skinner with the skill (gathering.skin_value)."""
@@ -534,6 +597,7 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
         kills_h = 0
     loot, item_value, world = valuer.loot(data["drops"].get(c["id"], ()), lv, kills_h)
     money, money_est = valuer.money(c, lv)
+    how, money_kills = valuer.money_basis(c)
     value = money + item_value + skin
     proven = money + skin + world + sum(x["value"] for x in loot if x["proven"])
     xp = xp_per_kill(lv, level, c["rank"], xp_ratio)
@@ -545,14 +609,17 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
            "spawns_route": lp["route"],
            "dungeon": data["dungeons"].get(c["dungeon"]) if c["dungeon"] else None,
            "reaction": reaction(c, p["faction"]),
-           "money": round(money), "money_estimated": money_est, "item_value": round(item_value),
+           "money": round(money), "money_estimated": money_est, "money_basis": money_text(how, money_kills),
+           "money_tip": money_tip(how, money_kills), "money_how": how, "money_kills": money_kills,
+           "item_value": round(item_value),
            "skin_value": round(skin), "value_kill": round(value), "proven_share": round(proven / value, 2) if value else 0,
            "fight_s": round(fight, 1), "walk_s": round(walk, 2), "handling_s": handling, "kill_s": round(per_kill, 1),
            "rest_share": 0 if measured else farming.REST_SHARE,
            "kills_h": round(kills_h, 1), "kills_h_spawns": round(by_spawns, 3) if by_spawns is not None else None,
            "limited_by": "inside a dungeon" if shut_in else "respawns" if pts and by_spawns < 3600 / per_kill else "kill speed",
            "gold_h": round(value * kills_h), "xp": xp, "xp_h": round(xp_h), "ease": round(score, 1), "ease_label": label,
-           "kills_recorded": c["kills"], "kills_yours": c.get("yours") or 0, "basis": basis_text(c["kills"]),
+           "kills_recorded": c["kills"], "kills_yours": c.get("yours") or 0, "verified": verified(c["kills"]),
+           "basis": basis_text(c["kills"]),
            "basis_tip": basis_tip(c["kills"], c.get("yours") or 0),
            "measured": bool(measured),
            # (a list row previews its 4 best drops; the creature's page has them all)
@@ -582,7 +649,8 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
 def browse(data, valuer, geo, p, level, q="", lo=None, hi=None, rank=None, zone=None, kind=None, sort="ease",
            then="gold_h", combat=None, xp_ratio=1.0, rested=0, limit=None, has_drops=False):
     """The encyclopedia list: hostile creatures matching the filters, sorted by ease (then gold or
-    XP an hour), by gold or XP an hour, by level or by name."""
+    XP an hour), by gold an hour or a kill (the verified first: rank_key), by XP an hour, by level
+    or by name."""
     q = (q or "").strip().lower()
     rows = []
     for c in data["creatures"].values():
@@ -613,6 +681,8 @@ def browse(data, valuer, geo, p, level, q="", lo=None, hi=None, rank=None, zone=
         rows.sort(key=lambda r: r["name"])
     elif sort == "level":
         rows.sort(key=lambda r: (r["max_level"] or 0, r["name"]))
+    elif sort in GOLD_SORTS:
+        rows.sort(key=lambda r: rank_key(r, sort))
     else:
         rows.sort(key=lambda r: -(r[sort] or 0))
     return {"rows": rows[:limit], "total": total, "level": level}
@@ -659,15 +729,16 @@ def xp_farm(data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, to
 
 def gold_farm(data, valuer, geo, p, level, combat=None, below=farming.LEVEL_BELOW, above=farming.LEVEL_ABOVE,
               top=40, xp_ratio=1.0, rested=0):
-    """The Gold list: the best `top` normal creatures around your level by gold an hour, each with
-    the loop through its densest spawns. Creatures nobody recorded are in it too, at the estimate."""
+    """The Gold list: the best `top` normal creatures around your level by gold an hour, the
+    verified first (rank_key), each with the loop through its densest spawns. Creatures nobody
+    recorded are in it too, after them, at the assumption."""
     rows = []
     for c in data["creatures"].values():
         lv = c["max"] or c["min"]
         if not lv or not (level - below <= lv <= level + above) or not _loopable(c, data, geo, p):
             continue
         rows.append(entry(c, data, valuer, geo, p, level, combat, xp_ratio, rested))
-    rows.sort(key=lambda r: (-r["gold_h"], r["npc_id"]))
+    rows.sort(key=lambda r: rank_key(r) + (r["npc_id"],))
     rows = [r for r in rows if r["gold_h"] > 0][:top]
     for r in rows:
         _route(r, data, geo)

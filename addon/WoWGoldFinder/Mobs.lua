@@ -34,6 +34,10 @@ function ns.Bestiary()
   return nil
 end
 
+-- what a kill's money rests on (Bestiary.lua's money field: g a guess for its level, r recorded, m what
+-- you looted, n none; an older file's e: a guess)
+local MONEY_HOW = { g = "guess", e = "guess", r = "rec", m = "mine", n = "none" }
+
 -- one creature: name, levels, rank, zone, money, item and skinning value a kill, walk, respawn cap, its
 -- health and mana, the kills its drop rates rest on (the app's bestiary_lua lists every field)
 function ns.Mob(npc)
@@ -47,13 +51,16 @@ function ns.Mob(npc)
   local function str(i) return (f[i] and f[i] ~= "") and f[i] or nil end
   m = {
     npc = npc, name = f[1] or "?", sub = str(2), min = num(3), max = num(4), rank = num(5) or 0, type = str(6),
-    map = num(7), spawns = num(8) or 0, money = tonumber((f[9] or ""):match("^[%d%.]+")) or 0,
-    moneyEst = (f[9] or ""):find("e", 1, true) ~= nil, items = num(10) or 0, walk = num(11), cap = num(12),
+    map = num(7), spawns = num(8) or 0, items = num(10) or 0, walk = num(11), cap = num(12),
     dungeon = str(16), reaction = ({ n = "neutral", A = "Alliance", H = "Horde" })[f[17] or ""] or "hostile",
     family = str(18), respawn = num(19), note = str(21), kills = num(22) or 0, world = num(23) or 0,
     skin = num(26) or 0, handling = num(27), yours = num(29) or 0, proven = num(30),
     raw = { drops = f[13], spots = f[14], moves = f[15], zones = f[24], elsewhere = f[25] },
   }
+  -- money a kill, what it rests on and the kills it rests on ("345r58": ns.MoneyText, ns.MoneyTip)
+  local mv, how, mk = (f[9] or ""):match("^([%d%.]*)(%a?)(%d*)$")
+  m.money, m.moneyHow, m.moneyKills = tonumber(mv or "") or 0, MONEY_HOW[how or ""] or "rec", tonumber(mk or "") or 0
+  m.moneyEst = m.moneyHow == "guess"
   -- health and mana at its level: what the addon read in game, else the classic table's x Forever's
   -- factor ("~": an estimate)
   local hp, mp, est = (f[28] or ""):match("^(%d+)%.(%d+)(~?)$")
@@ -100,9 +107,10 @@ function ns.MobTypes()
   return out
 end
 
--- what it drops: {{item, chance, unit (value of one), src (est / blend / rec: ns.DropBasis), seen, of, grey,
--- yours, each (worth of one at your kills an hour, when it's less than unit: more than the market takes),
--- classic (the classic tables' chance x 10000)}}, most valuable first
+-- what it drops: {{item, chance, per10k (the chance x 10000, as the app sent it), unit (value of one), src
+-- (est / blend / rec: ns.DropBasis), seen, of, grey, yours, each (worth of one at your kills an hour, when
+-- it's less than unit: more than the market takes), classic (the classic tables' chance x 10000)}}, most
+-- valuable first
 function ns.MobDrops(m)
   if m.drops then return m.drops end
   local out = {}
@@ -110,7 +118,8 @@ function ns.MobDrops(m)
     local p = split(d, ".")
     local id = tonumber(p[1])
     if id then
-      out[#out + 1] = { item = id, chance = (tonumber(p[2]) or 0) / 10000, unit = tonumber(p[3]) or 0, src = p[4],
+      out[#out + 1] = { item = id, chance = (tonumber(p[2]) or 0) / 10000, per10k = tonumber(p[2]) or 0,
+                        unit = tonumber(p[3]) or 0, src = p[4],
                         seen = tonumber(p[5] or ""), of = tonumber(p[6] or ""), grey = p[7] == "1",
                         yours = tonumber(p[8] or ""), each = tonumber(p[9] or ""),  -- (of the kills, yours)
                         classic = tonumber(p[10] or "") }
@@ -297,40 +306,102 @@ function ns.KillsToLevel(toLevel, rested, xp)
   return math.ceil(math.max(toLevel - (rested or 0), toLevel / 2) / xp - 1e-9)
 end
 
--- what a creature's drop rates rest on: "estimate" (the classic tables alone) or "N kills" (recorded
--- kills correct them): the tag, the same words as the app's (bestiary.basis_text)
-function ns.BasisText(kills)
-  if (kills or 0) > 0 then return ns.Thousands(kills) .. " kills" end
-  return "estimate"
-end
-function ns.BasisTag(kills)
-  if (kills or 0) > 0 then return ns.Badge("kind", ns.BasisText(kills)) end
-  return ns.Badge("unproven", "estimate")
+-- the recorded WoW: Forever kills that verify a creature: the app's bestiary.VERIFIED_KILLS, sent in
+-- Bestiary.lua and Data.lua (the one number; files without it verify nothing)
+function ns.VerifyKills()
+  local b = ns.Bestiary()
+  local fd = ns.Data and (ns.Data() or {}).farming
+  return (b and b.model and b.model.verified) or (fd and fd.model and fd.model.verified) or math.huge
 end
 
--- the same in plain words, for a hover (bestiary.basis_tip)
-function ns.BasisTip(kills, yours)
-  if (kills or 0) <= 0 then
-    return "Drop rates: an estimate from the classic 1.12 loot tables, scaled to what players saw on other creatures."
-  end
-  return string.format("Drop rates: the classic 1.12 loot tables, corrected by %s recorded kills%s.", ns.Thousands(kills),
+-- verified by WoW: Forever's recorded kills (bestiary.verified); anything less is an assumption
+function ns.Verified(kills)
+  return (kills or 0) >= ns.VerifyKills()
+end
+
+-- creatures ranked by gold (bestiary.rank_key): the verified first, then the assumptions, each group by
+-- gold (a and b's gold, most first; their kills recorded; v: ns.VerifyKills(), looked up once a sort)
+-- -> a before b?, or nil when it's a tie
+function ns.GoldFirst(aKills, bKills, aGold, bGold, v)
+  v = v or ns.VerifyKills()
+  local va, vb = (aKills or 0) >= v, (bKills or 0) >= v
+  if va ~= vb then return va end
+  if aGold ~= bGold then return aGold > bGold end
+  return nil
+end
+
+-- a creature's tag, the same words as the app's (bestiary.basis_text): "Forever: N kills" or "assumption"
+function ns.BasisText(kills)
+  if ns.Verified(kills) then return "Forever: " .. ns.Thousands(kills) .. " kills" end
+  return "assumption"
+end
+function ns.BasisTag(kills)
+  if ns.Verified(kills) then return ns.Badge("kind", ns.BasisText(kills)) end
+  return ns.Badge("unproven", ns.BasisText(kills))
+end
+
+-- why a number is an assumption, the first words of its hover (bestiary._assumed)
+local function assumed(kills, yours)
+  if (kills or 0) <= 0 then return "Assumption: no WoW: Forever data so far" end
+  return string.format("Assumption: only %s WoW: Forever kills so far%s, not enough to verify", ns.Thousands(kills),
     (yours or 0) > 0 and string.format(" (%s yours)", ns.Thousands(yours)) or "")
 end
 
--- a classic rate (chance a kill x 10000) as a hover shows it: "84.8%", "0.75%" (bestiary.classic_text)
+-- a creature's drop rates in plain words, for a hover (bestiary.basis_tip)
+function ns.BasisTip(kills, yours)
+  if ns.Verified(kills) then
+    return string.format("Drop rates: verified in %s WoW: Forever kills%s.", ns.Thousands(kills),
+      (yours or 0) > 0 and string.format(" (%s yours)", ns.Thousands(yours)) or "")
+  end
+  if (kills or 0) <= 0 then
+    return assumed(0) .. ". Drop rates: the classic 1.12 loot tables, scaled to what players saw on other creatures."
+  end
+  return assumed(kills, yours) .. ". Drop rates: the classic 1.12 loot tables, scaled, then corrected by those kills."
+end
+
+-- a rate (chance a kill x 10000) as a hover shows it: "84.8%", "0.75%" (bestiary.classic_text)
 function ns.ClassicText(classic)
   return string.format(classic >= 100 and "%.1f%%" or "%.2f%%", classic / 100)
 end
 
--- where one drop's chance comes from, for its hover (bestiary.drop_basis): the estimate (the classic
--- tables' rate, scaled to what players saw on other creatures) and the kills correcting it
+-- where one drop's chance comes from, for its hover (bestiary.drop_basis): "WoW: Forever: n of k kills"
+-- when its creature is verified, else an assumption and what it assumes (the classic tables' rate scaled
+-- to its chance, or the drops the few kills had). d: ns.MobDrops' (per10k: its chance x 10000)
 function ns.DropBasis(d)
-  local yours = (d.yours or 0) > 0 and string.format(", %s yours", ns.Thousands(d.yours)) or ""
-  local cl = (d.classic or 0) > 0 and (ns.ClassicText(d.classic) .. " in the classic tables") or "the classic tables"
-  if d.src == "est" then return string.format("estimate (%s, scaled to what players saw)", cl) end
-  local kills = ns.Thousands(d.seen or 0) .. " of " .. ns.Thousands(d.of or 0) .. " kills" .. yours
-  if d.src == "rec" then return kills end
-  return string.format("estimate (%s) corrected by %s", cl, kills)
+  local yours = (d.yours or 0) > 0 and string.format(" (%s yours)", ns.Thousands(d.yours)) or ""
+  if d.src == "rec" and ns.Verified(d.of) then
+    return string.format("WoW: Forever: %s of %s kills%s", ns.Thousands(d.seen or 0), ns.Thousands(d.of), yours)
+  end
+  local why = assumed(d.src == "est" and 0 or d.of, d.yours)
+  if (d.classic or 0) > 0 then
+    return string.format("%s (classic 1.12 rate %s, scaled to %s)", why, ns.ClassicText(d.classic),
+      ns.ClassicText(d.per10k or math.floor((d.chance or 0) * 10000 + 0.5)))
+  end
+  return string.format("%s (%s of them dropped it)", why, ns.Thousands(d.seen or 0))
+end
+
+-- money a kill's tag (bestiary.money_text): "" when recorded kills verify it, else "assumption" (a guess
+-- for its level always is). how, kills: what it rests on (ns.Mob's moneyHow, moneyKills)
+local MONEY_WHAT = { guess = "a guess for its level", none = "none (its classic 1.12 loot has no coin)",
+                     rec = "the average of those kills", mine = "what you looted" }
+function ns.MoneyText(how, kills)
+  if how ~= "guess" and ns.Verified(kills) then return "" end
+  return "assumption"
+end
+
+-- money a kill in plain words, for a hover (bestiary.money_tip)
+function ns.MoneyTip(how, kills)
+  if ns.MoneyText(how, kills) == "" then
+    if how == "none" then return string.format("Money: none in %s WoW: Forever kills.", ns.Thousands(kills)) end
+    return string.format("Money: verified in %s WoW: Forever kills%s.", ns.Thousands(kills), how == "mine" and " (yours)" or "")
+  end
+  return string.format("%s. Money: %s.", assumed(kills, how == "mine" and kills or 0), MONEY_WHAT[how] or MONEY_WHAT.guess)
+end
+
+-- " (assumption)" after money a kill when it is one, else ""
+function ns.MoneyNote(how, kills)
+  local t = ns.MoneyText(how, kills)
+  return t ~= "" and (" (" .. t .. ")") or ""
 end
 
 -- (score, label): lower is easier. Level gap and elite status matter most, then fight time.
@@ -418,7 +489,13 @@ end
 
 function ns.MobSorter(by, thenBy)
   thenBy = thenBy == "xp" and "xpH" or "gold"
-  if by == "gold" then return function(a, b) return a.gold > b.gold end end
+  -- by gold an hour or a kill: the verified first (ns.GoldFirst, the app's bestiary.rank_key)
+  local v = ns.VerifyKills()
+  if by == "gold" then return function(a, b)
+    local first = ns.GoldFirst(a.m.kills, b.m.kills, a.gold, b.gold, v)
+    if first == nil then return false end
+    return first
+  end end
   if by == "xp" then return function(a, b) return a.xpH > b.xpH end end
   if by == "level" then return function(a, b)
     local la, lb = a.m.max or 0, b.m.max or 0
@@ -427,7 +504,8 @@ function ns.MobSorter(by, thenBy)
   end end
   if by == "name" then return function(a, b) return a.m.name < b.m.name end end
   if by == "value" then return function(a, b)
-    if a.m.value ~= b.m.value then return a.m.value > b.m.value end
+    local first = ns.GoldFirst(a.m.kills, b.m.kills, a.m.value, b.m.value, v)
+    if first ~= nil then return first end
     return a.m.name < b.m.name
   end end
   -- easiest first; among the same ease, the most gold (or XP) an hour
@@ -471,6 +549,7 @@ function ns.MobQuest(m, goldH)
     id = "farm:" .. m.npc .. ":" .. (map or 0), kind = "farm", npc = m.npc, title = "Farm " .. m.name .. " in " .. (m.zone or "?"),
     map = map, zone = m.zone, waypoints = ns.MobRoute(m, map, spots), spots = spots, profit = math.floor(goldH or 0), cost = 0, play = 60,
     verified = (m.proven or 0) >= 0.5,  -- (the Gold list's rule, ns.FarmQuest)
+    basis = ns.BasisText(m.kills),      -- (its gold's basis, said with it in party chat: ns.ShareLines)
     steps = { { ["do"] = "farm", npc = m.npc, name = m.name, map = map, zone = m.zone, minutes = 60, items = items } },
   }
 end
@@ -579,7 +658,7 @@ local function unitLines(tt, guid)
   end
   if #drops > MAX_TIP_DROPS then tt:AddLine(string.format("  +%d more (/wgf enemies)", #drops - MAX_TIP_DROPS), 0.6, 0.6, 0.6) end
   if m.money > 0 then
-    tt:AddDoubleLine("  Money", ns.Money(m.money * r.kills) .. "/h", 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+    tt:AddDoubleLine("  Money" .. ns.MoneyNote(m.moneyHow, m.moneyKills), ns.Money(m.money * r.kills) .. "/h", 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
   end
   if (m.skin or 0) > 0 then
     tt:AddDoubleLine("  Skinning", ns.Money(m.skin * r.kills) .. "/h", 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
