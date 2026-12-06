@@ -691,13 +691,40 @@ def market_tab(app, p, names, user="local"):
             "snapshots": d.get("snapshots"), "window_days": d.get("window_days")}
 
 
+def est_lua(est):
+    """A creature's estimate basis (bestiary.estimate's) as the addon reads it (ns.BasisTip): {kind,
+    names, kills} or None."""
+    if not est:
+        return None
+    out = {"kind": est["kind"]}
+    if est["kind"] == "similar":
+        out.update(names=list(est.get("names") or ()), kills=est.get("kills") or 0)
+    return out
+
+
+def gold_rows(rows, level, top=farming.GOLD_TOP):
+    """The Gold list rows to send the addon: at your level and up to 3 more (your live level can move
+    on before the next export), for the level band (the web's: LEVEL_BELOW to LEVEL_ABOVE) and the
+    "easy" one (EASY_BELOW to EASY_ABOVE below you), each band's best `top` as the app ranks them
+    (bestiary.rank_key: the verified first, then by gold), so the game's Gold list at your level is
+    the web's: the same rows in the same order (the addon caps it at `top` after the same sort).
+    rows: gold_farm's over EXPORT_BELOW to EXPORT_ABOVE, every one, in rank order."""
+    keep = set()
+    for lv in range(level, level + farming.EXPORT_LEVELS):
+        for lo, hi in ((lv - farming.LEVEL_BELOW, lv + farming.LEVEL_ABOVE), (lv - farming.EASY_BELOW, lv - farming.EASY_ABOVE)):
+            band = [r["npc_id"] for r in rows if lo <= (r["max_level"] or r["min_level"] or 0) <= hi]
+            keep.update(band[:top])
+    return [r for r in rows if r["npc_id"] in keep]
+
+
 def farming_tab(app, p, names):
     """Creatures to farm around your level, with what the addon needs to rank them by your live
-    level and your measured kill speed."""
+    level and your measured kill speed (gold_rows: the web's Gold list at your level, and the rows
+    a few levels on)."""
     level = app.xp_state(p)["level"]  # your live level (the addon's), not level 1 without an import
-    out = app.run_farming(p, level, below=farming.EXPORT_BELOW, above=farming.EXPORT_ABOVE, top=160)
+    out = app.run_farming(p, level, below=farming.EXPORT_BELOW, above=farming.EXPORT_ABOVE, top=None)
     rows = []
-    for r in out["rows"]:
+    for r in gold_rows(out["rows"], level):
         for x in r["drops"]:
             names[x["item_id"]] = x["name"]
         rows.append({
@@ -706,6 +733,12 @@ def farming_tab(app, p, names):
             "money_est": r["money_estimated"], "money_how": r["money_how"], "money_kills": r["money_kills"],
             "items": r["item_value"], "skin": r["skin_value"],
             "kills": r["kills_recorded"], "yours": r["kills_yours"], "proven": r["proven_share"], "walk": r["walk_s"],
+            # (how much of its value WoW: Forever's data verifies: its tag and its place, ns.RowVerified; how
+            # its assumptions were made: ns.BasisTip)
+            "share": r["verified_share"], "est": est_lua(r.get("est")),
+            # (the app's kills and gold an hour at your level: the addon's own at the same level, kill speed
+            # and competition, so the two lists order alike to the copper)
+            "kills_h": r["kills_h"], "gold_h": r["gold_h"],
             "handling": r["handling_s"], "cap": r["kills_h_spawns"], "spawns": r["spawns"], "world": round(r["world_value"]),
             # (a drop: item, its chance a kill, copper a kill)
             "drops": [[x["item_id"], x["chance"], round(x["value"])] for x in r["drops"]],
@@ -718,11 +751,23 @@ def farming_tab(app, p, names):
         if r.get("waypoints"):
             xp_routes[r["npc_id"]] = {"map": r["map_id"], "waypoints": [list(w) for w in r["waypoints"]]}
     # (rows: the verified creatures first, then the assumptions, each by gold an hour: bestiary.rank_key;
-    # model.verified: the recorded kills that verify a creature, the addon's one number for that rule)
+    # model: the kill-time model, the rules that verify a number (one constant each, the addon's twins
+    # use them), the Gold list's length and the kill speed the app's numbers were worked out at)
+    combat = app.db.kv_get("combat_stats")
+    measured = combat if combat and (combat.get("kills") or 0) >= farming.MEASURED_KILLS else None
     return {"rows": rows, "level": level, "xp_routes": xp_routes,
-            "model": {"base": farming.FIGHT_BASE, "per_level": farming.FIGHT_PER_LEVEL, "step": farming.LEVEL_STEP,
-                      "rest": farming.REST_SHARE, "respawn": farming.RESPAWN_SECONDS,
-                      "measured_walk": farming.MEASURED_WALK_S, "verified": bestiary.VERIFIED_KILLS}}
+            "model": dict({"base": farming.FIGHT_BASE, "per_level": farming.FIGHT_PER_LEVEL, "step": farming.LEVEL_STEP,
+                           "rest": farming.REST_SHARE, "respawn": farming.RESPAWN_SECONDS,
+                           "measured_walk": farming.MEASURED_WALK_S, "top": farming.GOLD_TOP,
+                           "combat": {k: measured.get(k) for k in ("ratio", "downtime", "kills")} if measured else None},
+                          **verify_model())}
+
+
+def verify_model():
+    """The rules that verify a number, one constant each (bestiary's), for the addon's twins
+    (ns.DropVerified, ns.RowVerified, ns.MoneyVerified): Data.lua's farming.model and Bestiary.lua's."""
+    return {"verified_drops": bestiary.VERIFIED_DROPS, "verified_share": bestiary.VERIFIED_SHARE,
+            "money_kills": bestiary.MONEY_VERIFIED_KILLS, "no_coin_kills": bestiary.NO_COIN_KILLS}
 
 
 def _mail(mb):
@@ -1604,14 +1649,18 @@ def bestiary_lua(app, p):
     name|sub|min|max|rank|type|map|spawns|money basis|item value|walk s|kills/h cap|drops|spots|moves|dungeon|
     reaction ("" hostile, n neutral, A / H the faction it fights for)|family|respawn s|coin min.max[~yours]|note|
     kills recorded|world-drop value a kill|zones|spots on its other maps|skinning a kill|looting s|
-    health.mana at its level[~ an estimate]|of the kills, yours|share proven|models
+    health.mana at its level[~ an estimate]|of the kills, yours|share proven|models|share verified|estimate
     money basis: copper a kill, what it rests on (g a guess for its level, r recorded, m what you looted,
-      n none) and the kills it rests on (Valuer.money_basis): "345r58"
+      n none, s what similar creatures drop) and the kills it rests on (Valuer.money_basis): "345r58"
     coin ~yours: the money you looted, copper a kill.kills (learned.own_loot)
     drops: item.chance(per 10000).value each.basis.seen.of.grey.your kills.value each at your kills an hour.
-      the classic tables' chance (per 10000);...
-      basis: est (classic 1.12 tables), blend (classic corrected by a few recorded kills), rec (recorded
-      only: verified from model.verified kills, bestiary.VERIFIED_KILLS)
+      the classic tables' chance (per 10000).how.factor (x 1000);...
+      basis: rec (verified: seen model.verified_drops+ times, bestiary.VERIFIED_DROPS), est (no kills: the
+      estimate), blend (the estimate pulled toward a few kills), few (no estimate: the few drops seen)
+      how: the estimate's: c classic x the item's factor, u classic x the usual factor, s similar
+      creatures, l Forever's level-wide items
+    share verified: how much of its value a kill WoW: Forever's data verifies (bestiary.verified_share)
+    estimate: est_code's ("" none, "c" classic list, "s<kills>~<names>" similar creatures)
     spots: map:x.y.x.y... (every spawn point)
     moves: name~count;...   zones: map~spawns;...   other spots: map:x.y.x.y;map:x.y...
     models: display.display...[~look-alike] (its 3D models, for SetDisplayInfo; see creature_models; after ~
@@ -1647,7 +1696,9 @@ def bestiary_lua(app, p):
                          f".{int(x.get('seen') or 0)}.{int(x.get('of') or 0)}.{1 if x.get('grey') else 0}"
                          f".{int(x['yours']) if x.get('yours') else ''}"  # of the kills, yours
                          f".{int(round(x['each'])) if 'each' in x else ''}"  # (sold beyond what the market takes: less each)
-                         f".{x.get('classic') or ''}"  # (the classic tables' chance)
+                         f".{x['classic'] if x.get('classic') is not None else ''}"  # (the classic tables' chance)
+                         f".{(x.get('how') or '')[:1]}"  # (how its estimate was made: classic, usual, similar, level)
+                         f".{x['factor'] if x.get('factor') is not None else ''}"  # (the WoW: Forever factor, x 1000)
                          for x in loot)
         stats = (f"{e['health']}.{e['mana']}{'~' if e['stats_estimated'] else ''}" if e.get("health") else "")
         for x in loot:
@@ -1670,13 +1721,25 @@ def bestiary_lua(app, p):
                   c.get("family") or "", c.get("respawn") or "", coin, (c.get("note") or "").replace("\n", " "),
                   c.get("kills") or 0, round(e.get("world_value") or 0), ";".join(f"{m}~{n}" for m, n in all_zones),
                   elsewhere, e["skin_value"] or "", e["handling_s"], stats, c.get("yours") or "", e["proven_share"],
-                  ".".join(str(d) for d in models.get(c["id"], ())) + (f"~{alike[c['id']]}" if c["id"] in alike else "")]
+                  ".".join(str(d) for d in models.get(c["id"], ())) + (f"~{alike[c['id']]}" if c["id"] in alike else ""),
+                  e["verified_share"], est_code(e.get("est"))]
         mobs[c["id"]] = "|".join(str(f).replace("|", "/") for f in fields)
     return {"made": int(time.time()), "level": level, "mobs": mobs, "zones": zones, "names": names,
-            "model": {"elite_hp": bestiary.ELITE_HP, "loot_s": farming.LOOT_SECONDS, "rest": farming.REST_SHARE,
-                      "rare_respawn": bestiary.RARE_RESPAWN_SECONDS, "measured_walk": farming.MEASURED_WALK_S,
-                      "verified": bestiary.VERIFIED_KILLS},
+            "model": dict({"elite_hp": bestiary.ELITE_HP, "loot_s": farming.LOOT_SECONDS, "rest": farming.REST_SHARE,
+                           "rare_respawn": bestiary.RARE_RESPAWN_SECONDS, "measured_walk": farming.MEASURED_WALK_S},
+                          **verify_model()),
             "comp": comp}  # the competition the respawn caps assume (the Enemies tab scales them to yours)
+
+
+def est_code(est):
+    """A creature's estimate basis packed for Bestiary.lua (ns.Mob reads it back as est_lua's table):
+    "" none, "c" its classic list, "s<kills>~<name>~<name>..." similar creatures."""
+    if not est:
+        return ""
+    if est["kind"] != "similar":
+        return est["kind"][:1]
+    names = [n.replace("~", "").replace(";", "").replace("|", "") for n in est.get("names") or ()]
+    return "s" + "~".join([str(est.get("kills") or 0)] + names)
 
 
 def creature_models(db):

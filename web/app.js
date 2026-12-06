@@ -1276,8 +1276,8 @@ function questDetail(r) {
   return parts.join(''); // the row's facts above it say the rest
 }
 
-// a creature's drop-rate basis as its one tag: "Forever: N kills" (verified by WoW: Forever's recorded
-// kills) or "assumption", the plain words on hover: the addon's ns.BasisTag
+// a creature's basis as its one tag: "verified" (WoW: Forever's data verifies 80% of its value a kill)
+// or "assumption", the plain words on hover: the addon's ns.BasisTag
 function basisTag(r) {
   return badge(r.verified ? 'kind' : 'unproven', esc(r.basis || 'assumption'), r.basis_tip || '');
 }
@@ -2530,8 +2530,8 @@ function renderSources(d) {
   const rows = [];
   if (s.vendor) rows.push(row(`${esc(s.vendor.name)} ${grey('sells it')}`, money(s.vendor.price), 'A merchant sells it for this'));
   if (s.craft) rows.push(row(`${esc(s.craft.profession)}${s.craft.skill ? ` ${s.craft.skill_exact === false ? '~' : ''}${s.craft.skill}` : ''} ${grey('crafts it')}`, money(s.craft.cost), 'What the materials cost now: yours first, then bought, from a merchant or crafted, the cheapest. ~ = skill estimated from game data'));
-  // (the verified first: the app's dropped_by; where each chance comes from on hover, like the addon's)
-  (s.drops || []).forEach((x) => rows.push(row(`<span class="item" data-creature="${esc(x.npc)}" data-creature-name="${esc(x.name)}">${esc(x.name)}</span> ${grey('drops it')}`, chance(x.chance), `Chance a kill: ${x.basis || ''}. Click for its drops, spawns and more`)));
+  // (the verified rates first: the app's dropped_by; where each chance comes from on hover, like the addon's)
+  (s.drops || []).forEach((x) => rows.push(row(`<span class="item" data-creature="${esc(x.npc)}" data-creature-name="${esc(x.name)}">${esc(x.name)}</span> ${grey('drops it')}`, chance(x.chance), `${x.basis || ''} Click for its drops, spawns and more`)));
   if (s.world) rows.push(row(`World drop ${grey(`from creatures of level ${s.world} and up`)}`, '', 'A random drop from any creature of about this level'));
   (s.containers || []).forEach((x) => rows.push(row(`<span class="item" data-item="${esc(x.id)}">${esc(x.name)}</span> ${grey('holds it')}`, chance(x.chance), 'Chance an opened one has it. Click to open its view')));
   (s.quests || []).forEach((q) => rows.push(row(`${esc(q)} ${grey('quest reward')}`, '', '')));

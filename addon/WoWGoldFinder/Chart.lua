@@ -453,44 +453,45 @@ function ns.ChartKey(id)
   return k
 end
 
--- creatures that drop an item, from the encyclopedia: {{npc, chance, kills = its recorded kills, drop =
--- {src, seen, of, yours, classic, per10k}: ns.DropBasis'}}, the verified first, each group likeliest
--- first (the app's dropped_by)
-local dropIndex
+-- creatures that drop an item, from the encyclopedia: {{npc, chance, drop = its drop (ns.DropOf's: what
+-- ns.DropBasis says)}}, the verified rates first (seen the app's verified_drops times on that creature),
+-- each group likeliest first, then by creature (the app's dropped_by). Looked up when asked, a scan of the
+-- creatures' strings (an index of every drop would take seconds and 100+ MB), the last 32 items' kept
+local dropCache
 function ns.DroppedBy(id)
   local b = ns.Bestiary and ns.Bestiary()
-  if not b then return {} end
-  if not dropIndex or dropIndex.of ~= b then
-    dropIndex = { of = b, by = {} }
-    local pat = "^" .. string.rep("[^|]*|", 12) .. "([^|]*)"
-    local kpat = "^" .. string.rep("[^|]*|", 21) .. "([^|]*)"  -- (field 22: its recorded kills)
-    for npc, s in pairs(b.mobs) do
-      local drops = type(s) == "string" and s:match(pat)
-      if drops and drops ~= "" then
-        local kills = tonumber(s:match(kpat) or "") or 0
-        for d in drops:gmatch("[^;]+") do
-          local p = ns.Split(d, ".")
-          local item, ch = tonumber(p[1]), tonumber(p[2] or "")
-          if item and ch and ch > 0 then
-            local l = dropIndex.by[item]
-            if not l then l = {} dropIndex.by[item] = l end
-            l[#l + 1] = { npc, ch / 10000, kills = kills,
-                          drop = { src = p[4], seen = tonumber(p[5] or ""), of = tonumber(p[6] or ""), yours = tonumber(p[8] or ""),
-                                   classic = tonumber(p[10] or ""), per10k = ch, chance = ch / 10000 } }
-          end
+  if not b or not id then return {} end
+  if not dropCache or dropCache.of ~= b or dropCache.n >= 32 then dropCache = { of = b, by = {}, n = 0 } end
+  if dropCache.by[id] then return dropCache.by[id] end
+  local head = id .. "."
+  local mid, first = ";" .. head, "|" .. head  -- (a quick look first: only those strings are split)
+  local pat = "^" .. string.rep("[^|]*|", 12) .. "([^|]*)"  -- (field 13: its drops)
+  local out = {}
+  for npc, s in pairs(b.mobs) do
+    if type(s) == "string" and (s:find(mid, 1, true) or s:find(first, 1, true)) then
+      for d in (s:match(pat) or ""):gmatch("[^;]+") do
+        if d:sub(1, #head) == head then
+          local drop = ns.DropOf(ns.Split(d, "."))
+          if drop and drop.per10k > 0 then out[#out + 1] = { npc, drop.chance, drop = drop } end
+          break
         end
       end
     end
   end
-  local out = dropIndex.by[id] or {}
-  local v = ns.VerifyKills()
   table.sort(out, function(a, c)
-    local va, vc = a.kills >= v, c.kills >= v
+    local va, vc = a.drop.src == "rec", c.drop.src == "rec"
     if va ~= vc then return va end
     if a[2] ~= c[2] then return a[2] > c[2] end
     return a[1] < c[1]
   end)
+  dropCache.by[id], dropCache.n = out, dropCache.n + 1
   return out
+end
+
+-- where one of ns.DroppedBy's chances comes from, the item view's hover (the app's dropped_by basis)
+function ns.DroppedByBasis(id, x)
+  local m = ns.Mob and ns.Mob(x[1])
+  return ns.DropBasis(x.drop, ns.AppItemName(id), m and ns.MobLevel(m) or 1, m and m.est)
 end
 
 if not CreateFrame then return end
@@ -1008,7 +1009,7 @@ local function sourceRows()
     if m and ns.MobLevelText then tip[#tip + 1] = "Level " .. ns.MobLevelText(m) .. (m.zone and (", " .. m.zone) or "") end
     tip[#tip + 1] = string.format("Drops it in %.1f%% of kills.", pct)
     -- (where that chance comes from: on hover only, as a tag doesn't fit beside the name at 800x600)
-    tip[#tip + 1] = ns.Tone("neutral", ns.DropBasis(drops[i].drop))
+    tip[#tip + 1] = ns.Tone("neutral", ns.DroppedByBasis(id, drops[i]))
     tip.actions = { click = "open the creature" }
     rows[#rows + 1] = { icon = "farm", left = name, right = pct >= 10 and string.format("%.0f%%", pct) or string.format("%.1f%%", pct),
       tip = tip, opens = true, onClick = function()

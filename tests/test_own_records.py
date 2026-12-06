@@ -136,16 +136,18 @@ class OwnLoot(unittest.TestCase):
         linen = next(d for d in thug["drops"] if d["item_id"] == 2589)
         ore = next(d for d in thug["drops"] if d["item_id"] == 2770)
         self.assertEqual((linen["seen"], linen["of"], linen["yours"]), (17, 30, 10))  # (12 + 5) in (20 + 10)
-        self.assertAlmostEqual(linen["chance"], 17 / 30, places=4)  # (verified: 20+ kills, the kills' own rate)
+        self.assertAlmostEqual(linen["chance"], 17 / 30, places=4)  # (verified: seen 5+ times, the kills' own rate)
         self.assertEqual((ore["seen"], ore["of"], ore["yours"]), (2, 30, 10))
-        self.assertEqual((thug["kills_recorded"], thug["kills_yours"], thug["basis"]), (30, 10, "Forever: 30 kills"))
+        self.assertEqual((thug["kills_recorded"], thug["kills_yours"], thug["basis"]), (30, 10, "verified"))
         self.assertIn("10 yours", thug["basis_tip"])
         self.assertNotEqual(thug["item_value"], before["item_value"])
         # the creature view: the same pooled counts, each drop saying how many kills are yours
         drops = {x["item_id"]: x for x in self.creature()["drops"]}
         self.assertEqual((drops[2589]["seen"], drops[2589]["of"], drops[2589]["yours"], drops[2589]["src"]), (17, 30, 10, "rec"))
-        self.assertEqual((drops[2770]["seen"], drops[2770]["of"], drops[2770]["src"]), (2, 30, "rec"))
-        self.assertEqual(drops[2589]["basis"], "WoW: Forever: 17 of 30 kills (10 yours)")
+        # (Copper Ore, seen twice and on no list: an assumption, the few drops seen)
+        self.assertEqual((drops[2770]["seen"], drops[2770]["of"], drops[2770]["src"]), (2, 30, "few"))
+        self.assertEqual(drops[2589]["basis"], "Verified: seen 17 times in 30 WoW: Forever kills (10 yours).")
+        self.assertEqual(drops[2770]["basis"], "Assumption: too little WoW: Forever data yet (2 in 30 kills, 10 yours).")
         self.assertAlmostEqual(drops[2589]["chance"], round(17 / 30, 4))
 
     def test_your_kills_count_where_forever_db_has_many(self):
@@ -185,12 +187,12 @@ class OwnLoot(unittest.TestCase):
         p = p2.profile(faction="horde")
         plain = addon.bestiary_lua(app, p)["mobs"][THUG].split("|")
         self.assertEqual(plain[19], "10.80")
-        self.assertTrue(all(len(d.split(".")) == 10 for d in plain[12].split(";")))
+        self.assertTrue(all(len(d.split(".")) == 12 for d in plain[12].split(";")))
         self.record(10, {2589: 5}, money=1000, money_kills=10)
         mine = addon.bestiary_lua(app, p)["mobs"][THUG].split("|")
         self.assertEqual(mine[19], "10.80~100.10")
         linen = next(d for d in mine[12].split(";") if d.startswith("2589."))
-        self.assertEqual(linen.split(".")[4:], ["17", "30", "0", "10", "", ""])
+        self.assertEqual(linen.split(".")[4:], ["17", "30", "0", "10", "", "", "", ""])
 
 
 

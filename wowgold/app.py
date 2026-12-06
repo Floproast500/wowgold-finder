@@ -1720,13 +1720,16 @@ class App:
         return out
 
     def dropped_by(self, p, iid, limit=8):
-        """The creatures that drop an item: the verified first (bestiary.verified), each group
-        likeliest first; each one's chance a kill and its basis as its creature view has them
-        (bestiary.load, drop_basis), the ones you can fight (the addon's ns.DroppedBy lists the same:
-        Bestiary.lua's). A random world drop: none (one creature's rate for it says nothing)."""
+        """The creatures that drop an item: the verified rates first (bestiary.drop_verified: seen 5+
+        times on that creature), each group likeliest first; each one's chance a kill and its basis as
+        its creature view has them (bestiary.load, drop_basis), the ones you can fight (the addon's
+        ns.DroppedBy lists the same: Bestiary.lua's). A random world drop: none (one creature's rate
+        for it says nothing)."""
         data = self.bestiary_data()
-        if self._valuer(p).unit(iid)[2] == "world":
+        valuer = self._valuer(p)
+        if valuer.unit(iid)[2] == "world":
             return []
+        name = (valuer.items.get(iid) or {}).get("name") or f"Item #{iid}"
         idx = data.get("_by_item")
         if idx is None:
             idx = collections.defaultdict(list)
@@ -1735,15 +1738,16 @@ class App:
                     idx[d[0]].append((round(d[1], 4), nid, d))
             data["_by_item"] = idx
         out = []
-        sure = lambda nid: bestiary.verified((data["creatures"].get(nid) or {}).get("kills"))  # noqa: E731
-        for ch, nid, d in sorted(idx.get(iid, ()), key=lambda x: (not sure(x[1]), -x[0], x[1])):
+        for ch, nid, d in sorted(idx.get(iid, ()), key=lambda x: (x[2][2] != "rec", -x[0], x[1])):
             c = data["creatures"].get(nid)
             if ch <= 0 or not c or not bestiary.hostile(c, p["faction"], bestiary.has_loot(data, nid)):
                 continue
-            classic = int(round(d[6] * 10000)) if d[2] in ("est", "blend") and len(d) > 6 and d[6] else None
-            out.append({"npc": nid, "name": c["name"], "chance": ch, "verified": sure(nid),
-                        "tag": bestiary.basis_text(c["kills"]), "basis": bestiary.drop_basis(d[2], d[3], d[4], d[5] if len(d) > 5 else 0, classic,
-                                                     int(round(ch * 10000)))})
+            how, classic, factor = bestiary.drop_parts(d)
+            sure = d[2] == "rec"
+            out.append({"npc": nid, "name": c["name"], "chance": ch, "verified": sure,
+                        "tag": "verified" if sure else "assumption",
+                        "basis": bestiary.drop_basis(d[2], d[3], d[4], d[5] if len(d) > 5 else 0, how, classic, factor,
+                                                     name, bestiary.level_of(c), c.get("est"), int(round(ch * 10000)))})
             if len(out) >= limit:
                 break
         return out

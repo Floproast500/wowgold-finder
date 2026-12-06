@@ -511,15 +511,19 @@ step("cross-surface: creature numbers for the app to compare", function()
   put("farmlevel", fd.level)
   for _, r in ipairs(fd.rows) do
     local kills = ns.FarmRate(r, fd.level)
-    put("farm", r.npc, r.value, string.format("%.3f", kills), string.format("%.1f", r.value * kills), ns.BasisText(r.kills),
-      ns.MoneyText(r.money_how, r.money_kills), ns.MoneyTip(r.money_how, r.money_kills))
+    put("farm", r.npc, r.value, string.format("%.3f", kills), string.format("%.1f", r.value * kills), ns.BasisText(r.share),
+      ns.MoneyText(r.money_how, r.money_kills), ns.MoneyTip(r.money_how, r.money_kills, r.est),
+      ns.BasisTip(r.share, r.kills, r.yours, r.est))
   end
-  -- the Gold list's order at your level (the verified creatures first, then by gold: ns.FarmSorter)
-  for _, by in ipairs({ "gold", "kill" }) do
-    local list, order = ns.FarmRows(fd.level, "level"), {}
-    table.sort(list, ns.FarmSorter(by))
-    for i, e in ipairs(list) do order[i] = e.row.npc end
-    put("farmorder", by, table.concat(order, ","))
+  -- the Gold list at your level, each band and order (the verified creatures first, then by gold:
+  -- ns.FarmRows, ns.FarmSorter): the web's, row for row, with its gold an hour
+  for _, band in ipairs({ "level", "easy" }) do
+    for _, by in ipairs({ "gold", "kill" }) do
+      local list, order = ns.FarmRows(fd.level, band), {}
+      table.sort(list, ns.FarmSorter(by))
+      for i, e in ipairs(list) do order[i] = e.row.npc .. ":" .. e.gold end
+      put("farmorder", by, band, table.concat(order, ","))
+    end
   end
   PLAYER_LEVEL = b.level
   put("moblevel", b.level)
@@ -527,10 +531,10 @@ step("cross-surface: creature numbers for the app to compare", function()
   for npc in pairs(b.mobs) do
     local m = ns.Mob(npc)
     local row = ns.MobRow(m, b.level, 0)
-    put("mob", npc, m.value, row.xp, string.format("%.3f", row.kills), string.format("%.1f", row.gold), ns.BasisText(m.kills),
-      ns.BasisTip(m.kills, m.yours), ns.MoneyText(m.moneyHow, m.moneyKills), ns.MoneyTip(m.moneyHow, m.moneyKills))
+    put("mob", npc, m.value, row.xp, string.format("%.3f", row.kills), string.format("%.1f", row.gold), ns.BasisText(m.share),
+      ns.BasisTip(m.share, m.kills, m.yours, m.est), ns.MoneyText(m.moneyHow, m.moneyKills), ns.MoneyTip(m.moneyHow, m.moneyKills, m.est))
     for _, d in ipairs(ns.MobDrops(m)) do
-      put("drop", npc, d.item, math.floor(d.chance * 10000 + 0.5), ns.DropBasis(d))
+      put("drop", npc, d.item, math.floor(d.chance * 10000 + 0.5), ns.DropBasis(d, ns.AppItemName(d.item), ns.MobLevel(m), m.est))
       items[d.item] = true
     end
   end
@@ -539,7 +543,7 @@ step("cross-surface: creature numbers for the app to compare", function()
     for i, x in ipairs(ns.DroppedBy(item)) do
       if i <= 8 then
         by[#by + 1] = x[1] .. ":" .. math.floor(x[2] * 10000 + 0.5)
-        put("droppedbasis", item, x[1], ns.DropBasis(x.drop))  -- (the item view's hover)
+        put("droppedbasis", item, x[1], ns.DroppedByBasis(item, x))  -- (the item view's hover)
       end
     end
     put("droppedby", item, table.concat(by, ","))
@@ -6629,11 +6633,16 @@ step("text lint: no /reload, Setup ->, Settings ->, check back, restart WoW, lat
   local ALLOW = { "Restart WoW once to load the addon's new files", "/reload after the app updates", "a day later",
                   "nothing bought yet", "nothing posted yet", "No answer from the auction house yet",
                   "The game hasn't loaded this item yet", "Much Later" }  -- (the last: a quest name in the test data)
+  -- the user's own words for a number WoW: Forever's data doesn't verify (6 Dec: "labelled as an
+  -- assumption and that data for it doesnt exist yet"): these two phrases only, taken out before the
+  -- check (the app's bestiary.NO_DATA and TOO_LITTLE)
+  local USER_WORDS = { "too little WoW: Forever data yet", "no WoW: Forever data yet" }
   local bad, n = {}, 0
   for t, lint in pairs(readTexts) do
     n = n + 1
     if lint then
       local p = t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+      for _, w in ipairs(USER_WORDS) do p = p:gsub(w, "") end
       local allowed = false
       for _, a in ipairs(ALLOW) do if p:find(a, 1, true) then allowed = true end end
       if not allowed then

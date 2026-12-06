@@ -952,7 +952,7 @@ class Pipeline(unittest.TestCase):
         same_xp = xs["ratio"] == 1.0
         level = {x[0]: int(x[1]) for x in lines if x[0] in ("farmlevel", "moblevel")}
         farm = {r["npc_id"]: r for r in self.app.run_farming(pf, level["farmlevel"], below=farming.EXPORT_BELOW,
-                                                             above=farming.EXPORT_ABOVE, top=160)["rows"]}
+                                                             above=farming.EXPORT_ABOVE, top=None)["rows"]}
         seen = collections.Counter()
         details = {}
         for x in lines:
@@ -960,7 +960,8 @@ class Pipeline(unittest.TestCase):
             seen[kind] += 1
             if kind == "farm":
                 r = farm[int(x[1])]
-                self.assertEqual((int(x[2]), x[5], x[6], x[7]), (r["value_kill"], r["basis"], r["money_basis"], r["money_tip"]), x)
+                self.assertEqual((int(x[2]), x[5], x[6], x[7], x[8]),
+                                 (r["value_kill"], r["basis"], r["money_basis"], r["money_tip"], r["basis_tip"]), x)
                 if not measured:
                     self.assertAlmostEqual(float(x[3]), r["kills_h"], delta=0.06, msg=x)
                     self.assertAlmostEqual(float(x[4]), r["gold_h"], delta=max(2.0, r["kills_h"]), msg=x)
@@ -988,7 +989,7 @@ class Pipeline(unittest.TestCase):
                 y = next(y for y in self.app.dropped_by(pe, int(x[1])) if y["npc"] == int(x[2]))
                 self.assertEqual(x[3], y["basis"], x)
             elif kind == "farmorder":
-                self.same_gold_order(x[1], [int(n) for n in x[2].split(",") if n], farm, level["farmlevel"], measured)
+                self.same_gold_order(x[1], x[2], [n for n in x[3].split(",") if n], pf, level["farmlevel"])
             elif kind == "killxp":
                 self.assertEqual(int(x[4]), bestiary.kill_xp(int(x[1]), int(x[2]), int(x[3])), x)
             elif kind == "scaled":
@@ -1001,7 +1002,7 @@ class Pipeline(unittest.TestCase):
                 rr = bestiary.rested_rate(int(x[1]), int(x[2]))
                 self.assertEqual(x[3:], [str(rr[0]), f"{rr[1]:.4f}"] if rr else ["", ""])
         self.assertTrue(seen["farm"] and seen["mob"] and seen["drop"] and seen["droppedby"] and seen["droppedbasis"], seen)
-        self.assertEqual(seen["farmorder"], 2, seen)
+        self.assertEqual(seen["farmorder"], 4, seen)
         self.assertGreater(seen["killxp"], 250)
         # in the app: a creature's gold an hour is one number on the Gold list, the XP list ("gold too")
         # and its creature view opened from Farming
@@ -1015,28 +1016,19 @@ class Pipeline(unittest.TestCase):
             if nid in xp:
                 self.assertEqual([xp[nid][k] for k in keys], want, nid)
 
-    def same_gold_order(self, by, order, farm, level, measured=False):
-        """The addon's Gold list at your level (ns.FarmRows, ns.FarmSorter) is the app's: the same
-        creatures, the verified ones (20+ recorded kills) first, each group by gold an hour (or a
-        kill), as the app's bestiary.rank_key orders them. Two whose gold the two round apart by a
-        copper or two may swap (the addon works out kills an hour itself)."""
-        from wowgold import bestiary
-        key = "gold_h" if by == "gold" else "value_kill"
-        band = [r for r in farm.values()
-                if level - farming.LEVEL_BELOW <= (r["max_level"] or r["min_level"] or 0) <= level + farming.LEVEL_ABOVE]
-        self.assertEqual(sorted(order), sorted(r["npc_id"] for r in band), by)
-        app = [r["npc_id"] for r in sorted(band, key=lambda r: bestiary.rank_key(r, key) + (r["npc_id"],))]
-        self.assertTrue(order, by)
-        if order == app:
-            return
-        for a, b in zip(order, order[1:]):
-            ra, rb = farm[a], farm[b]
-            self.assertLessEqual(not ra["verified"], not rb["verified"], (by, a, b))  # the verified first
-            if ra["verified"] == rb["verified"] and key == "gold_h":
-                tol = 1e9 if measured else max(2.0, ra["kills_h"], rb["kills_h"])
-                self.assertGreaterEqual(ra[key] + tol, rb[key], (by, a, b))
-            elif ra["verified"] == rb["verified"]:
-                self.assertGreaterEqual(ra[key], rb[key], (by, a, b))
+    def same_gold_order(self, by, band, order, pf, level):
+        """The game's Gold list at your level (ns.FarmRows, ns.FarmSorter) is the web's (/api/farming,
+        its sorts): the same creatures in the same order with the same gold an hour, the verified first
+        (bestiary.rank_key), never hidden; the "easy" band (10 to 3 levels below) as the app lists it."""
+        from wowgold import bestiary, server
+        below, above = ((farming.EASY_BELOW, -farming.EASY_ABOVE) if band == "easy"
+                        else (farming.LEVEL_BELOW, farming.LEVEL_ABOVE))
+        rows = self.app.run_farming(pf, level, below=below, above=above, top=server.FARMING_TOP)["rows"]
+        web = server._sorted(rows, {"sort": "gold_h" if by == "gold" else "value_kill"}, server.FARMING_SORTS,
+                             bestiary.GOLD_SORTS)
+        self.assertEqual(order, [f"{r['npc_id']}:{r['gold_h']}" for r in web], (by, band))
+        if band == "level" and by == "gold":  # (the web's list as it opens: the same)
+            self.assertEqual(order, [f"{r['npc_id']}:{r['gold_h']}" for r in rows])
 
     def test_addon_round_trip(self):
         """App writes Data.lua -> the addon runs (stubbed WoW, Lua 5.1) -> WoW-style
@@ -1325,12 +1317,12 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.app.db.scalar("SELECT rank FROM creature_facts WHERE npc_id=2000"), 0)  # seen in game
             # the model of a creature with none (the first such one, targeted in game) reaches the
             # encyclopedia, ahead of any shipped one
-            bare = min(n for n, s in luaparse.loads(ours)["WoWGoldFinderBestiary"]["mobs"].items() if s.endswith("|"))
+            bare = min(n for n, s in luaparse.loads(ours)["WoWGoldFinderBestiary"]["mobs"].items() if s.split("|")[30] == "")
             self.assertEqual(list(self.app.db.rows("SELECT npc_id, display_id FROM creature_models")), [(bare, 6100)])
             self.assertEqual(summary["models"], 1)
             mobs = addon.bestiary_lua(self.app, p)["mobs"]
-            self.assertTrue(mobs[bare].endswith("|6100") and mobs[2000].endswith("|4500.4501"))
-            self.assertTrue(mobs[2001].endswith("|~7700"))  # no models of its own, the classic look-alike
+            self.assertTrue(mobs[bare].split("|")[30] == "6100" and mobs[2000].split("|")[30] == "4500.4501")
+            self.assertTrue(mobs[2001].split("|")[30] == "~7700")  # no models of its own, the classic look-alike
             self.assertIn(2770, self.app.db.kv_get("bag_items")["items"])
             # your own auction house buys reached the app (they're taken out of the sales: not demand)
             self.assertEqual(sorted(r[0] for r in self.app.db.q("SELECT item_id FROM own_buys")), [2589, 15215])
@@ -1403,7 +1395,7 @@ class Pipeline(unittest.TestCase):
             p = self.app.profile(user)
             self.assertTrue(addon.write_bestiary(self.app, p, force=True))
             self.assertIsNone(addon.write_bestiary(self.app, p))  # nothing new
-            npc = next(n for n, s in addon.bestiary_lua(self.app, p)["mobs"].items() if s.endswith("|"))
+            npc = next(n for n, s in addon.bestiary_lua(self.app, p)["mobs"].items() if s.split("|")[30] == "")
             (sv / "WoWGoldFinder.lua").write_text(
                 'WoWGoldFinderDB = {chars = {["Brumboldt-Doomlet"] = {name = "Brumboldt", seen = %d}}, mobModels = '
                 '{[%d] = 7000, [200006] = true, [200007] = "x", [-1] = 5, [200008] = 0, [200009] = 99999999}}'
@@ -1413,7 +1405,7 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(list(self.app.db.rows("SELECT npc_id, display_id FROM creature_models")), [(npc, 7000)])
             self.assertTrue(addon.write_bestiary(self.app, p))  # a new model: written again
             text = (wow / "Interface" / "AddOns" / "WoWGoldFinder" / addon.BESTIARY_FILE).read_text()
-            self.assertTrue(luaparse.loads(text)["WoWGoldFinderBestiary"]["mobs"][npc].endswith("|7000"))
+            self.assertTrue(luaparse.loads(text)["WoWGoldFinderBestiary"]["mobs"][npc].split("|")[30] == "7000")
             addon.import_saved(self.app, user, force=True)
             self.assertIsNone(addon.write_bestiary(self.app, p))  # the same model again: nothing new
         finally:

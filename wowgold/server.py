@@ -21,7 +21,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import addon, bestiary, config, feed, papertrade, remote, service, tracker, updater
+from . import addon, bestiary, config, farming, feed, papertrade, remote, service, tracker, updater
 from .app import App
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .version import VERSION  # noqa: F401  (also read by tools and the installer)
@@ -48,7 +48,7 @@ def _int(v, default, lo, hi):
 # rows a page of the Enemies, Market and Farming lists (the addon's pages are the same size)
 PAGE_LIMITS = {"bestiary": 80, "market": 60, "farming": 40, "xp": 40}
 # Farming's creatures from the app: its best this many around your level (the addon gets as many)
-FARMING_TOP = 160
+FARMING_TOP = farming.GOLD_TOP  # (the game's Gold list is as long)
 # the orders the Farming list takes from the page: a row's value (rows without one go last)
 FARMING_SORTS = {
     "gold_h": lambda r: r.get("gold_h"),
