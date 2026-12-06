@@ -591,7 +591,7 @@ test fails if two places disagree. Notes per area: `scratchpad/consistency/findi
 - ☐ D1 Profit: expected profit (what sells in 48 h) is the number everywhere, the minimums included; "if it all
   sells" on hover. Today the web Deals and Crafting show if-it-all-sells and the game and Plans show expected (18 of 35
   crafts differ, some flip sign; 9 cross deals over the minimums expect a loss).
-- ☐ D2 Sell price: one rule under one label. Now: clear labels; then, after a backtest, floor the 24 h projection
+- ☑ D2 Sell price: one rule under one label. Now: clear labels; then, after a backtest, floor the 24 h projection
   (Linen: tooltip 15c, buyers paid 31c, cheapest 25c) and share it with patterns and flips.
 - ☐ D3 The in-game Plan is the app's Plan: task scaling ported; the AH Buy list and "Your plan: buy ≤ X" come from
   it (today web 3 tasks for 9g 87s expected, game 5 others for 8g 24s; one Blackwater trip shared in both).
@@ -613,12 +613,12 @@ test fails if two places disagree. Notes per area: `scratchpad/consistency/findi
 - ☐ D6 Required skill: the game's trainer lists, then the Forever client, then classic only up to Forever's yellow.
   Today 13 recipes you know at 109 read 110-130, and 358 item views disagree with Crafting.
 - ☐ D7 Own materials: use what you own first, buy the rest. Batch size: the one with the best total.
-- ☐ D8 Gathering:
+- ☑ D8 Gathering:
   - the calibration counts minutes played, skips idle quests and runs per profession (today x0.31 makes the
     Alterac loop about 1g/h in the Plan against 3g 26s on the Gathering tab);
   - forever-db node chances fill items gathering.json misses (Arcane Crystal on Small Thorium);
   - empty visits are weighed by how likely a node was.
-- ☐ D9 Quests:
+- ☑ D9 Quests:
   - a measured time counts from 3 runs and is never below the fights alone;
   - quest XP/h includes the quest's own kills;
   - objective counts come from the quest text;
@@ -626,11 +626,12 @@ test fails if two places disagree. Notes per area: `scratchpad/consistency/findi
   - the addon saves completed quests so the app hides them too.
 - ☐ D10 Party: one party skinning rule everywhere; party crafts skip materials another task already buys; a recipe
   counts if any member knows it.
-- ☐ D11 Character: the newest wins per field, so skills and level never go down. Today the hourly Blizzard check
+- ☑ D11 Character: the newest wins per field, so skills and level never go down. Today the hourly Blizzard check
   turns Mining 183 into 175 until /reload. XP and kill speed are kept per character.
-- ☐ D12 Materials you add by hand in My Character stay until the addon sees that item in your bags.
+- ☑ D12 Materials you add by hand in My Character stay until the addon sees that item in your bags.
 
-**Bugs, fixed without a decision:**
+**Bugs, fixed without a decision** (merged 6 Dec: Prices, Gathering, Character and status, and the quest lines of
+D9; the rest come with their builders):
 - Prices:
   - gear with random suffixes is looked up by its variant in game (249 of 251 Market rows showed another variant);
   - daily candles stop counting your own buys;
@@ -679,7 +680,7 @@ test fails if two places disagree. Notes per area: `scratchpad/consistency/findi
 
 **Also fixed on 6 Dec, from your in-game reports:** the map line ends when its pin goes or when you get there; a
 drop's details stay on their own through a loading screen (the Enemies list came back under them).
-**Open: walkways in the walk grid (researched 6 Dec, ☐ awaiting your go).** Map lines in towns built on models loop
+**Walkways in the walk grid (researched 6 Dec; you said build it; ☐ being built).** Map lines in towns built on models loop
 over the ridge, because the walkable ground has no buildings, tunnels, docks or bridges. The research says it can be
 done from the same game files (wago.tools build 1.60.1.71309):
 - **How:** read each tile's model placements (obj0) and the models' floors (WMO groups). Keep triangles the game
