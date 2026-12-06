@@ -461,7 +461,10 @@ class Pipeline(unittest.TestCase):
         hours = data["profile"]["hours"]
         self.assertEqual(len(hours), 24)
         dip = [s for r in data["rows"] if r["item_id"] == 2592 for s in r["signals"] if s["type"] == "dip"][0]
-        self.assertGreater(dip["profit"], 0)
+        # its resale target is the one sell price's projection (D2: auctions.Market.proven_cap): buyers
+        # paid the dip price these last hours, so it promises no more (a profitable dip: test_trends)
+        self.assertEqual(dip["target"], round(self.app.market(self.p, "home").proven_cap("2592")))
+        self.assertGreaterEqual(dip["profit"], 0)
 
     def test_item_detail(self):
         d = self.app.item_detail(self.p, "2842", "home")
@@ -580,6 +583,48 @@ class Pipeline(unittest.TestCase):
         self.assertEqual({t["kind"] for t in broke["tasks"]}, {"gather"})
         self.assertTrue(broke["tasks"][0]["waypoints"])
 
+    def price_expectations(self, user, data):
+        """The consistency audit's prices (D2 and the price bugs): what the app's API says (GET /api/item)
+        for a few items, checked against Data.lua here and against what the addon shows in the harness
+        (addon_harness.lua, "prices: one number..."): the one sell price, value, cheapest, buyers paid,
+        Blackwater's "nobody buys it", a gear variant's own numbers."""
+        from wowgold import auctions
+        p = self.app.profile(user)
+        mk = {h: self.app.market(p, h) for h in ("home", "other", "blackwater")}
+        home, bw = mk["home"], mk["blackwater"]
+        proven = sorted(k for k in home.sold_price if home.evidence(k) == "sold" and ":" not in k)[:3]
+        nobody = sorted(k for k in bw.ladders if bw.evidence(k) == "no-sales" and ":" not in k and k in home.ladders)[:1]
+        self.assertTrue(proven and nobody)
+        self.assertIn("2075:b9999", bw.ladders)
+        self.assertNotEqual(bw.min_price("2075:b9999"), data["bw"][2075][4])  # the item's row is another variant's
+        out = {}
+        for key in proven + nobody + ["2075:b6.1702", "2075:b9999"]:
+            api = self.app.item_detail(p, key, "home", 0)
+            x = {}
+            for h, m in mk.items():
+                if key in m.ladders:
+                    x[h] = {"mv": m.mv[key], "min": m.min_price(key), "paid": auctions.copper(m.sold_price.get(key))}
+            if "home" in x:
+                cur = api["current"]
+                self.assertEqual(x["home"], {"mv": cur["price"], "min": cur["min_price"], "paid": auctions.copper(cur["sold_price"])})
+                where = api["sell_where"]["home"]
+                x["home"]["sale"] = where["price"]
+                row = data["prices"][int(key) if key.isdigit() else key]
+                # Data.lua carries the API's numbers: value, sells for, evidence, cheapest, listed
+                self.assertEqual((row[0], row[1] or None, row[3], row[4], row[5]),
+                                 (cur["price"], where["price"], {"sold": 1, "no-sales": 2}.get(cur["evidence"], 0),
+                                  cur["min_price"], cur["qty"]), key)
+                if ":" not in key:
+                    x["sale"], x["proven"] = where["price"], where["evidence"] == "sold"
+            b = api["sell_where"].get("blackwater") or {}
+            if b.get("evidence") == "no-sales" and ":" not in key:
+                x["bw_nobody"] = True
+                self.assertEqual(data["bw"][int(key)][3], 2)
+            if key in bw.ladders:
+                self.assertEqual(data["bw"][key if ":" in key else int(key)][4], bw.min_price(key))  # its own variant
+            out[key] = x
+        return {"items": out}
+
     def test_addon_round_trip(self):
         """App writes Data.lua -> the addon runs (stubbed WoW, Lua 5.1) -> WoW-style
         SavedVariables -> the app imports skills, zone, gold, materials and quest results."""
@@ -609,6 +654,10 @@ class Pipeline(unittest.TestCase):
         user = "addon"
         try:
             base = self.app.profile("local")
+            # an alert on the lone overpriced mace at Blackwater: its own variant's prices go to the
+            # addon (the cheap one's are the item's for tooltips)
+            base = dict(base, alerts=base["alerts"] + [{"id": "v1", "key": "2075:b9999", "house": "blackwater", "kind": "below",
+                                                         "value": 1, "name": "Priest's Mace"}])
             self.app.save_profile(user, dict(base, character={"name": "Brumboldt", "surname": "Doomlet", "level": 10,
                                                               "imported_at": 1, "professions": [186]},
                                              party=[{"name": "Gerni", "surname": "Stonebeard", "level": 20, "source": "manual",
@@ -713,6 +762,8 @@ class Pipeline(unittest.TestCase):
                 d.pop("made")
                 return d
             self.assertEqual(same(bestiary_file.read_text()), same(ours))
+            expect = self.price_expectations(user, data)
+            (sv.parent / "price_expect.lua").write_text("return " + luaparse.dumps(expect))
             harness = Path(__file__).with_name("addon_harness.lua")
             if os.environ.get("WGF_KEEP_HARNESS_INPUT"):  # for running the harness again by hand
                 keep = Path(os.environ["WGF_KEEP_HARNESS_INPUT"])
@@ -721,7 +772,8 @@ class Pipeline(unittest.TestCase):
                 if (sv / "WoWGoldFinder.lua").exists():  # (the harness writes it: none before the first run)
                     shutil.copy(sv / "WoWGoldFinder.lua", keep / "saved.lua")
             r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, WGF_PRICE_EXPECT=str(sv.parent / "price_expect.lua")))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("HARNESS OK", r.stdout)
             asked = []

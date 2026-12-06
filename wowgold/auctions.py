@@ -52,6 +52,19 @@ BLACKWATER_RATE = 0.6
 # Market value is never far above the cheapest listing: past this, buyers paid near the cheapest
 # (5 Dec sales: gear above 3x sold near the cheapest 30 of 36 times; goods only past 10x)
 MV_CHEAPEST_CAP = {"items": 3, "commodities": 10}
+# The sell price follows the price trend down over the hours it takes to sell, but never below this
+# share of what buyers paid. Backtest, 3-4 Dec 2026, every 2nd hour, proven items listed then, against
+# the next 24 h of sales: with no floor, items the trend cut by over 30% sold within a day 99% of the
+# time and buyers paid twice the price (Linen: 15c against 31c paid). Floored at 0.8, they still sold
+# 98% of the time (91% over all proven items, as before), 37% more gold per unit listed; 0.9 and no
+# trend at all sold 1.4-3 points less often.
+PROJECTION_FLOOR = 0.8
+
+
+def copper(x):
+    """Copper as a whole number, halves up: the one rounding for every price the app shows or sends
+    (the web app's Math.round and the addon's ns.Copper give the same). None stays None."""
+    return None if x is None else int(math.floor(x + 0.5))
 
 
 def typical_price(weighted, hourly):
@@ -113,7 +126,8 @@ def market_value(ladder, feed=None):
     """Robust 'typical cheapest price' from a sorted [(unit_price, qty)] ladder, similar
     to TSM's market value: average the cheapest 15-30% of units, stop at a >20% price
     jump, then drop outliers beyond 1.5 standard deviations. With a feed, capped at a multiple of
-    the cheapest listing so a wall of silly asks can't set it."""
+    the cheapest listing so a wall of silly asks can't set it. The addon's live scans use the same
+    rule (Core.lua ns.MarketValue; a test keeps the two equal)."""
     total = sum(q for _, q in ladder)
     if not total:
         return None
@@ -131,7 +145,7 @@ def market_value(ladder, feed=None):
     mean = sum(p * q for p, q in picked) / n
     sd = math.sqrt(sum(q * (p - mean) ** 2 for p, q in picked) / n)
     kept = [(p, q) for p, q in picked if abs(p - mean) <= 1.5 * sd] or picked
-    mv = round(sum(p * q for p, q in kept) / sum(q for _, q in kept))
+    mv = copper(sum(p * q for p, q in kept) / sum(q for _, q in kept))
     return min(mv, MV_CHEAPEST_CAP[feed] * ladder[0][0]) if feed in MV_CHEAPEST_CAP else mv
 
 
@@ -667,13 +681,14 @@ OWN_BUY_WINDOW = 2 * 3600   # your purchase shows up as a "sale" in the next sna
 
 def apply_own_buys(db, now=None):
     """Take your own purchases (saved by the addon) back out of the inferred sales: they vanished
-    from the auction house like any sale, but they were your buying, not other people's demand."""
+    from the auction house like any sale, but they were your buying, not other people's demand.
+    The daily candles' sold counts lose them too, so every chart timeframe counts the same sales."""
     now = now or time.time()
     done = 0
     for region, house, iid, ts, qty in db.q("SELECT region, house_id, item_id, ts, qty FROM own_buys WHERE applied=0"):
-        rows = db.q("SELECT rowid, units, value, auctions FROM sales WHERE region=? AND house_id=? AND ts>? AND ts<=? "
-                    "AND (item_key=? OR item_key LIKE ?) ORDER BY ts", (region, house, ts, ts + OWN_BUY_WINDOW,
-                                                                       str(iid), f"{iid}:%"))
+        rows = db.q("SELECT rowid, units, value, auctions, item_key, ts FROM sales WHERE region=? AND house_id=? AND ts>? "
+                    "AND ts<=? AND (item_key=? OR item_key LIKE ?) ORDER BY ts", (region, house, ts, ts + OWN_BUY_WINDOW,
+                                                                                str(iid), f"{iid}:%"))
         if not rows:
             later = db.scalar("SELECT MAX(ts) FROM snapshots WHERE region=? AND house_id=?", (region, house), 0)
             if later > ts + OWN_BUY_WINDOW or now - ts > 2 * 86400:
@@ -682,7 +697,7 @@ def apply_own_buys(db, now=None):
             continue
         left = qty
         with db.tx():
-            for rowid, u, v, a in rows:
+            for rowid, u, v, a, key, sts in rows:
                 if left <= 0:
                     break
                 take = min(left, u or 0)
@@ -691,6 +706,8 @@ def apply_own_buys(db, now=None):
                 else:
                     db.x("UPDATE sales SET units=?, value=?, auctions=? WHERE rowid=?",
                          (u - take, (v or 0) - round((v or 0) * take / u), max(1, (a or 1) - round((a or 1) * take / u)), rowid))
+                db.x("UPDATE price_daily SET sold=MAX(0, sold-?) WHERE region=? AND house_id=? AND item_key=? AND day=?",
+                     (take, region, house, key, sts - sts % 86400))
                 left -= take
             db.x("UPDATE own_buys SET applied=1 WHERE region=? AND house_id=? AND item_id=? AND ts=?",
                  (region, house, iid, ts))
@@ -937,7 +954,9 @@ class Market:
 
     def proven_cap(self, key, hours=24):
         """What buyers typically pay (typical_price), no more than in the last few hours, and
-        lowered by the price trend over the time it takes to sell (never raised)."""
+        lowered by the price trend over the time it takes to sell (never raised, and never by more
+        than PROJECTION_FLOOR allows). The one projection behind every sell price: sale_price (the
+        tooltip, Where to sell, Deals, Crafting, Gathering), flips and the Market's patterns."""
         sp = self.sold_price.get(key)
         if not sp:
             return None
@@ -945,7 +964,7 @@ class Market:
             if x:
                 sp = min(sp, x)
         g = self.drift.get(key, self.drift_feed.get(self.feed_of.get(key, "items" if ":" in key else "commodities"), 0.0))
-        sp *= min(1.0, math.exp(g * min(hours, 48)))
+        sp *= max(PROJECTION_FLOOR, min(1.0, math.exp(g * min(hours, 48))))
         if self.stale(key) and self.mv.get(key):
             sp = min(sp, self.mv[key])  # no sale for a day: no more than today's market value
         return sp

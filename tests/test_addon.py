@@ -144,6 +144,49 @@ class KillTimeParityTest(unittest.TestCase):
             self.assertAlmostEqual(g, w, places=4)
 
 
+class PriceRuleParityTest(unittest.TestCase):
+    """The addon's live scan values an item as the app does (auctions.market_value: the cheapest 15-30%,
+    trimmed at 1.5 standard deviations, capped at 3x / 10x the cheapest), and rounds copper the same
+    way (auctions.copper, halves up)."""
+
+    def lua(self, calls):
+        lua = shutil.which("lua5.1")
+        if not lua:
+            self.skipTest("lua5.1 not installed")
+        prog = (f"local ns = {{}}\nloadfile({str(ADDON / 'Core.lua')!r})('WoWGoldFinder', ns)\n" + "\n".join(calls))
+        out = subprocess.run([lua, "-"], input=prog, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout.split()
+
+    def test_live_market_value_is_the_apps(self):
+        import random
+        from wowgold import auctions
+        rnd = random.Random(7)
+        ladders = [[(100, 1), (500_000, 40)], [(20, 1), (100, 30), (105, 30)], [(100, 50), (110, 50)],
+                   [(3, 1), (4, 1)], [(15, 2), (16, 1)], [(99, 1)], [(10, 3), (11, 3), (40, 2), (41, 9)]]
+        for _ in range(300):
+            p, lad = rnd.randint(1, 50_000), {}
+            for _ in range(rnd.randint(1, 60)):
+                p = max(1, int(p * rnd.choice((1, 1, 1.01, 1.05, 1.2, 1.5, 3))))
+                lad[p] = lad.get(p, 0) + rnd.choice((1, 1, 2, 5, 20, 200))
+            ladders.append(sorted(lad.items()))
+        cases = [(lad, feed) for lad in ladders for feed in ("items", "commodities", None)]
+        calls = ["print(ns.MarketValue({%s}, %s))" % (",".join("{%d,%d}" % x for x in lad),
+                                                        "nil" if feed is None else repr(feed)) for lad, feed in cases]
+        got = [int(x) for x in self.lua(calls)]
+        want = [auctions.market_value(lad, feed) for lad, feed in cases]
+        self.assertEqual(len(got), len(want))
+        diff = [(lad[:4], feed, g, w) for (lad, feed), g, w in zip(cases, got, want) if g != w]
+        self.assertEqual(diff, [])
+
+    def test_one_copper_rounding(self):
+        from wowgold import auctions
+        xs = [0.5, 1.5, 2.5, 30.5, 176.49, 176.5, 24.999, -0.5, -1.5, -2.5, 7, 10049.5, 0.4999]
+        got = [int(x) for x in self.lua([f"print(ns.Copper({x!r}))" for x in xs])]
+        self.assertEqual(got, [auctions.copper(x) for x in xs])
+        self.assertEqual(self.lua(['print(ns.Money(30.5, true), ns.Money(17624.5, true))']), ["31c", "1g", "76s"])
+
+
 class PlainTextTest(unittest.TestCase):
     """F4: what a player reads never asks for a manual step or a wait: no "/reload", "Setup ->",
     "Settings ->", "check back", "restart WoW", "later" or "yet" in the addon's strings (the harness

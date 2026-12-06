@@ -2,7 +2,7 @@
 import math
 from collections import defaultdict
 
-from . import config, staticdata
+from . import auctions, config, staticdata
 
 COPPER_PER_GOLD = 10000
 MAX_FLIP_LISTINGS = 80   # how deep into an item's listings a flip may buy
@@ -296,7 +296,7 @@ def vendor_buys(m, items, s, vendors, cut, blackwater=False, stock=None):
             continue
         row = _base(key, iid, items)
         row.update({
-            "units": units, "vendor_price": round(buy), "sell_price": round(price), "cost": round(cost),
+            "units": units, "vendor_price": round(buy), "sell_price": auctions.copper(price), "cost": round(cost),
             "profit": round(profit), "roi": profit / cost if cost else None, "deposit": round(dep_loss),
             "sold_per_day": m.sold_per_day.get(key), "days_to_sell": _days_to_sell(units, rate),
             "listed": m.quantity(key), "min_price": m.min_price(key), "verified": True,
@@ -762,7 +762,7 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
         row.update({
             "recipe_id": r["id"], "recipe": r["name"], "profession": prof.get("name"),
             "category": r["category"], "required_skill": req, "known": is_known,
-            "out_qty": out_qty, "cost": round(cost), "sell_price": round(sell) if sell else None,
+            "out_qty": out_qty, "cost": round(cost), "sell_price": auctions.copper(sell) if sell else None,
             "sell_to": sell_to, "bop": bop, "value": round(value), "profit": round(profit), "roi": roi,
             "crafts": crafts, "limited_by": limited_by, "total_profit": round(total),
             "deposit": round(dep_loss), "sold_per_day": spd, "listed": listed, "queue_ahead": ahead,
@@ -966,7 +966,7 @@ def _post_outcome(m, key, iid, items, s, cut, blackwater, units, hours=SELL_HOUR
     net = price * (1 - cut)
     value = sold * net - (units - sold) * dep  # unsold units are still yours; their deposit is gone
     info = m.sold.get(key) or {}
-    return {"evidence": ev, "price": round(price), "net_unit": round(net), "cut": cut, "deposit": round(dep),
+    return {"evidence": ev, "price": auctions.copper(price), "net_unit": round(net), "cut": cut, "deposit": round(dep),
             "ahead": ahead, "rate": round(rate, 2) if rate is not None else None,
             "sold_per_day": m.sold_per_day.get(key), "sold_price": m.sold_price.get(key),
             "sales": info.get("events", 0), "units_sold": info.get("units", 0),

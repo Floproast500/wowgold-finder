@@ -2338,6 +2338,156 @@ step("item view: timeframes, candles, hover", function()
   r.shared = was
 end)
 
+-- prices (consistency audit, D2 and the price bugs): the addon shows the app's own numbers. The
+-- pipeline test writes what the app's API says for a few items (WGF_PRICE_EXPECT: sells for, value,
+-- cheapest, buyers paid, Blackwater's); without it, the checks against Data.lua still run.
+step("prices: one number from the app to the tooltip, item view, Market list, AH Sell and alerts", function()
+  local path = os.getenv("WGF_PRICE_EXPECT")
+  local X = path and dofile(path) or { items = {} }
+  local function tipOf(id)
+    GameTooltip.lines = {}
+    tooltipCallback(GameTooltip, { id = id })
+    return plainText(table.concat(GameTooltip.lines or {}, "\n"))
+  end
+  local function money(c) return plainText(ns.Money(c)) end
+  local cf
+  local n = { sale = 0, nobody = 0, line = 0, variant = 0, paid = 0, unpaid = 0 }
+  local keepScan = ns.scan
+  ns.scan = nil  -- (the app's numbers, not a live scan's)
+  for key, x in pairs(X.items) do
+    local id = tonumber(key:match("^%d+"))
+    -- the tooltip (items without a variant: the game's item id has no suffix): the one sell price
+    if not key:find(":") then
+      local t = tipOf(id)
+      if x.sale and not t:find((x.proven and "Sells for = " or "Sells for (unproven) = ") .. money(x.sale), 1, true) then
+        error(key .. ": the tooltip's sell price isn't the app's " .. money(x.sale) .. ":\n" .. t)
+      end
+      if x.sale then n.sale = n.sale + 1 end
+      if x.bw_nobody and not t:find("At Blackwater = nobody buys it", 1, true) then
+        error(key .. ": nobody buys it at Blackwater (Where to sell says so), the tooltip says:\n" .. t)
+      end
+      if x.bw_nobody then n.nobody = n.nobody + 1 end
+      if t:find("Buyers pay =", 1, true) or t:find("Asking price", 1, true) then error("old sell price labels:\n" .. t) end
+    end
+    -- the item view, opened by its key (a gear variant shows its own numbers, never another's)
+    ns.OpenChart(key)
+    cf = _G.WoWGoldFinderChart
+    if cf.key ~= key then error(key .. ": the item view opened " .. tostring(cf.key)) end
+    for i, h in ipairs({ "home", "other", "blackwater" }) do
+      local want = x[h]
+      local line = plainText(cf.hdr[i].text or "")
+      if want and want.min then
+        for _, part in ipairs({ "value " .. money(want.mv), "cheapest " .. money(want.min) }) do
+          if not line:find(part, 1, true) then error(key .. " at " .. h .. ": the item view says '" .. line .. "', the app " .. part) end
+        end
+        if h ~= "other" then
+          local paid = want.paid and ("buyers paid " .. money(want.paid))
+          if paid and not line:find(paid, 1, true) then error(key .. " at " .. h .. ": no '" .. paid .. "' in " .. line) end
+          if not want.paid and line:find("buyers paid", 1, true) then
+            error(key .. " at " .. h .. ": nobody bought it, yet the item view says " .. line)
+          end
+          if want.paid then n.paid = n.paid + 1 else n.unpaid = n.unpaid + 1 end
+        end
+        n.line = n.line + 1
+        if key:find(":") then n.variant = n.variant + 1 end
+      end
+    end
+    -- Where to sell: the same sell price
+    if x.home and x.home.sale then
+      local found
+      for _, s in ipairs(cf.secs) do
+        if s.key == "where" then
+          for _, row in ipairs(s.list.rows) do
+            if row.shown ~= false and row.data and plainText(row.left.text or "") == ns.HouseName("home") then found = plainText(row.right.text or "") end
+          end
+        end
+      end
+      if found and found ~= money(x.home.sale) then error(key .. ": Where to sell says " .. found .. ", the app " .. money(x.home.sale)) end
+    end
+  end
+  if cf then cf:Hide() end
+  if path then  -- (every kind of check ran on the app's numbers)
+    for k, v in pairs(n) do if v == 0 then error("no item in the app's data for the price check '" .. k .. "'") end end
+  end
+  -- every Market row shows its own key's cheapest, units and sales (249 of 251 gear rows once
+  -- showed another variant's): a made-up item with two variants priced apart
+  local m = d.market
+  local keepRows, keepP = m.rows, { d.prices[990050], d.prices["990050:b1"], d.prices["990050:b2"] }
+  d.prices[990050] = { 900, nil, nil, nil, 900, 3, 1 }               -- (the cheapest variant's, for tooltips)
+  d.prices["990050:b1"] = { 900, 850, 2, 1, 900, 3, 1 }
+  d.prices["990050:b2"] = { 25000, 0, 0.5, 0, 24000, 1, 1 }
+  m.rows = { { key = "990050:b2", item = 990050, name = "Probe of the Bear", price = 25000, min = 24000, qty = 1, proven = 0, spd = 0.5 } }
+  for _, r in ipairs(m.rows) do
+    local now = ns.PriceNow(r.key, "home")
+    if now.min ~= r.min or now.qty ~= r.qty then error(r.key .. ": the Market list shows another variant's prices") end
+  end
+  ns.ShowTab("market")
+  ns.db.settings.marketChip, ns.db.settings.marketHouse = "watch", "home"
+  ns.ToggleWatch("990050:b2")
+  local page = ns.main.pages.market
+  page.search:SetText("")
+  ns.RefreshOpen()
+  local shown
+  for _, row in ipairs(page.list.rows) do
+    if row.shown ~= false and row.data and plainText(row.data.left or ""):find("Probe of the Bear", 1, true) then shown = plainText(row.data.right or "") end
+  end
+  if shown ~= money(24000) then error("the Market row for a variant shows " .. tostring(shown) .. ", its cheapest is " .. money(24000)) end
+  ns.ToggleWatch("990050:b2")
+  -- ...and its item view: the variant's own numbers, sales seen or not
+  ns.OpenChart("990050:b2")
+  local top = plainText(_G.WoWGoldFinderChart.hdr[1].text or "")
+  if not top:find("cheapest " .. money(24000), 1, true) or top:find(money(900), 1, true) then error("a variant's item view: " .. top) end
+  _G.WoWGoldFinderChart:Hide()
+  m.rows = keepRows
+  d.prices[990050], d.prices["990050:b1"], d.prices["990050:b2"] = keepP[1], keepP[2], keepP[3]
+  -- alerts keep their house: one set in the app on the other faction's house is checked there
+  local keepAlerts = m.alerts
+  local otherKey
+  for key, x in pairs(X.items) do if x.other and x.other.min then otherKey = key end end
+  if otherKey then
+    m.alerts = { { id = "o1", key = otherKey, house = "other", kind = "below", value = X.items[otherKey].other.min, name = "Probe" },
+                 { id = "o2", key = otherKey, house = "other", kind = "below", value = X.items[otherKey].other.min - 1, name = "Probe" } }
+    local hit, now = ns.AlertState(m.alerts[1])
+    if hit ~= true or now ~= X.items[otherKey].other.min then error("an alert on the other faction's house: " .. tostring(hit) .. " " .. tostring(now)) end
+    if ns.AlertState(m.alerts[2]) ~= false then error("an alert on the other faction's house went off under its price") end
+  end
+  -- "listed units at or below": an item that isn't listed has none listed (as the app counts it)
+  m.alerts = { { id = "q1", key = "424242", house = "home", kind = "supply_below", value = 5, name = "Probe" } }
+  local hit, qty = ns.AlertState(m.alerts[1])
+  if hit ~= true or qty ~= 0 then error("an unlisted item has 0 listed: " .. tostring(hit) .. " " .. tostring(qty)) end
+  m.alerts = keepAlerts
+  -- the AH Sell view at a Blackwater auctioneer: Blackwater's price and its cut (once your faction's)
+  local bwCut = ns.AppSettings().blackwater_cut or d.bw_cut
+  local sellId
+  local ids = {}
+  for k in pairs(d.bw) do if type(k) == "number" then ids[#ids + 1] = k end end
+  table.sort(ids)
+  for _, k in ipairs(ids) do
+    local b, h = ns.Price(k, true), ns.Price(k)
+    -- (one whose Blackwater price differs from your faction's: the old Sell view showed your faction's)
+    if b and (b.sale or b.mv) and h and (h.sale or h.mv) ~= (b.sale or b.mv) and (b.sale or b.mv) * (1 - bwCut) * 10 >= 100 then sellId = k break end
+  end
+  if not sellId then error("no item with a Blackwater price to sell") end
+  local keepReaction, keepBag = UnitReaction, BAGS[0]
+  BAGS[0] = { { itemID = sellId, stackCount = 10 } }
+  UnitReaction = function() return 4 end
+  fire("AUCTION_HOUSE_SHOW")
+  local panel = _G.WoWGoldFinderAH
+  for _, v in ipairs(panel.views.buttons) do if v.value == "sell" then v.scripts.OnClick(v) end end
+  local row
+  for _, r in ipairs(panel.list.rows) do if r.shown ~= false and r.data and r.data.item == sellId then row = r.data end end
+  local b = ns.Price(sellId, true)
+  local ah = b.sale or b.mv
+  if not row or plainText(row.right or "") ~= money(ah) then
+    error("the Sell view at Blackwater posts at " .. plainText(row and row.right or "-") .. ", Blackwater's price is " .. money(ah))
+  end
+  if math.abs(row.value - ah * (1 - bwCut) * 10) > 0.01 then error("the Sell view at Blackwater: not after Blackwater's " .. bwCut * 100 .. "% cut") end
+  fire("AUCTION_HOUSE_CLOSED")
+  UnitReaction, BAGS[0] = keepReaction, keepBag
+  ns.db.settings.marketChip = "signals"
+  ns.scan = keepScan
+end)
+
 step("quest stops, fishing pools, flight paths (D2)", function()
   -- a quest's places: who gives it, its objective areas, who takes it back; a click pins the next
   local q = { 1, "Q", 10, 8, 100, 0, nil, 0, 2007, "Pip", 1436, 550, 550, "Westfall", 0, 0, {}, {}, {}, nil,
@@ -5637,7 +5787,7 @@ step("every switch in Settings turns its feature off and on again", function()
       return said(n, "Alert:")
     end,
     hideMinimap = function() return ns.minimap.shown ~= false end,
-    tipBuyers = function() local t = tip(anyId) return t:find("Buyers pay") ~= nil or t:find("Asking price") ~= nil end,
+    tipBuyers = function() return tip(anyId):find("Sells for") ~= nil end,
     tipMarket = function()
       local t = tip(mvId)
       return t:find("Market value") ~= nil or t:find("Cheapest listed") ~= nil or tip(424242):find("Not sold on the AH") ~= nil

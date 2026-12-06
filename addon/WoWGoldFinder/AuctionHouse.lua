@@ -21,6 +21,14 @@ end
 
 ns.AtBlackwater = atBlackwater
 
+-- the auction house cut where you stand (Blackwater's or your faction's), as set in the app
+local function cutHere(bw)
+  local s = ns.AppSettings and ns.AppSettings() or {}
+  local d = ns.Data() or {}
+  if bw then return s.blackwater_cut or d.bw_cut or 0.15 end
+  return s.faction_cut or d.cut or 0.05
+end
+
 local function liveText(id, house)
   local l = ns.LiveFor and ns.LiveFor(id, house)
   if not l then return nil end
@@ -102,13 +110,14 @@ local function sellRows()
       end
     end
   end
-  local d = ns.Data()
-  local cut = d and d.cut or 0.05
+  -- at Blackwater: Blackwater's prices and its cut
+  local bw = atBlackwater() and true or false
+  local cut = cutHere(bw)
   for id, n in pairs(counts) do
-    local p = ns.Price(id)
+    local p = ns.Price(id, bw)
     local vendor = select(11, C_Item.GetItemInfo(id)) or 0
     local ah = p and (p.sale or p.mv)
-    local live = ns.ScanFor and ns.ScanFor(id)
+    local live = ns.ScanFor and ns.ScanFor(id, bw and "blackwater" or "home")
     if live and live.min then
       -- undercut what's listed right now, but never above what buyers pay
       ah = ah and math.min(ah, math.max(1, live.min - 1)) or math.max(1, live.min - 1)
@@ -125,7 +134,7 @@ local function sellRows()
           badge = not better and ns.Badge("kind", "vendor it") or nil,
           sub = string.format("%d in your bags  -  ", n) .. (better and string.format("post each at %s  -  about %s after the cut%s%s", ns.Money(ah), ns.Money(value),
             p and p.spd and p.spd > 0 and string.format(", ~%.0f sell a day", p.spd) or "",
-            p and not p.proven and " (asking price, unproven)" or "")
+            p and not p.proven and " (unproven)" or "")
             or string.format("a vendor pays more than the auction house nets (%s)", ns.Money(net))),
           tip = ns.TipFooter({ ns.ItemName(id) .. " x" .. n,
                   better and string.format("Post at %s each; about %s for all after the auction house cut.", ns.Money(ah), ns.Money(value))
@@ -133,7 +142,7 @@ local function sellRows()
                   p and (p.proven and "Price backed by real sales." or ns.Tone("caution", "Price is what sellers ask: nobody may buy at it.")) or "" },
                   { click = "search for it (and see the competition)", item = true }),
           value = value, onClick = function() search(id) end,
-          trade = better and ah and ah >= 1 and { kind = "post", item = id, qty = n, price = math.floor(ah) } or nil,
+          trade = better and ah and ah >= 1 and { kind = "post", item = id, qty = n, price = ns.Copper(ah) } or nil,
           color = better and { 0.4, 1, 0.4 } or { 0.7, 0.7, 0.7 },
         }
       end
@@ -1400,8 +1409,7 @@ local function verdict(a)
     return "keep", spd > 0 and ("Keep: yours is the cheapest; sells in " .. sellsIn(a.qty, spd) .. ".") or "Keep: yours is the cheapest."
   end
   if spd <= 0 then return "keep", "Keep: too few sales to tell if a repost pays." end
-  local s = ns.AppSettings and ns.AppSettings() or {}
-  local cut = bw and (s.blackwater_cut or 0.15) or (s.faction_cut or (ns.Data() or {}).cut or 0.05)
+  local cut = cutHere(bw)
   -- a copper under the cheapest, never above today's market value (gear in whole silver, like Post)
   local price = postPrice(math.min(a.lowest - 1, (p and p.mv) or math.huge), a.k)
   local left = math.max(0, (a.ends or 0) - time()) / 3600

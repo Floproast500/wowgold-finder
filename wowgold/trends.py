@@ -253,23 +253,25 @@ def signals(st, m, key, s, cut, budget, vendor_price=None):
     tr, r2 = st["trend_per_day"], st["trend_r2"]
     falling = tr is not None and r2 is not None and r2 >= 0.5 and tr <= -0.04
     rate = m.rate_lower(key)
-    sold = m.sold_price.get(key)
     recent = m.recent_sold_price(key)
+    # what buyers pay, as every sell price has it (auctions.Market.proven_cap: recent sales, the
+    # price trend, floored), so a pattern's resale target never promises more than the item sells for
+    sold = m.proven_cap(key) if evidence == "sold" else None
 
     def add(kind, tone, strength, text, **extra):
         out.append({"type": kind, "tone": tone, "strength": round(max(0, min(100, strength))),
                     "text": text, **extra})
 
     # Dip: well below its own normal price -> buy and relist when it recovers. Not while a
-    # steady downtrend says the "normal" price is gone, and the target is what buyers have
-    # actually been paying lately (and never above a vendor's price).
+    # steady downtrend says the "normal" price is gone, and the target is what buyers pay
+    # (the sell price's projection, `sold`; never above a vendor's price).
     # Without proven sales the target is capped like a flip's (the ask, never above what anyone
     # has paid at any house); gear nobody has ever bought gets no target: a dip in an ask
     # nobody pays isn't a buy.
     if z <= -2 and pct <= -0.15 and evidence != "no-sales" and not falling:
         target = st["median"]
         if evidence == "sold":
-            caps = (recent, sold, vendor_price)
+            caps = (sold, vendor_price)
         else:
             ucap = m.unproven_cap(key)
             caps = (ucap, vendor_price) if ucap else ()

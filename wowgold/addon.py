@@ -802,7 +802,7 @@ def charts_tab(app, p, names, keys_first=()):
                         "b": ",".join(f"{b36(pr)}.{b36(q)}" for pr, q in book[:BOOK_LEVELS]),
                         "n": len(book), "u": sum(q for _p, q in book),
                         "s": [m.mv.get(key) or 0, m.min_price(key) or 0, round(m.sold_per_day.get(key) or 0, 1),
-                              int(m.sold_price.get(key) or 0), {"sold": 1, "no-sales": 2}.get(m.evidence(key), 0)]}
+                              auctions.copper(m.sold_price.get(key)) or 0, EVIDENCE_CODE.get(m.evidence(key), 0)]}
             if last:
                 entry[h]["last"] = last
             recent = [x for x in pts if x[0] >= stats_from]
@@ -962,6 +962,21 @@ def update_export(db, now=None):
     return out
 
 
+EVIDENCE_CODE = {"sold": 1, "no-sales": 2}  # (unproven: 0) in price rows and the charts' s[5]
+
+
+def price_row(m, key):
+    """One item key's prices for the addon (Core.lua ns.Price): [market value, sells for (0: none),
+    sold a day, evidence (1 sales seen, 2 nobody bought it, 0 neither yet), cheapest, units listed,
+    1 for gear (the "items" feed: a live scan's market value is capped as the app's)]. Copper rounded
+    as everywhere (auctions.copper)."""
+    sale, ev = m.sale_price(key)
+    lad = m.ladders[key]
+    row = [m.mv.get(key) or 0, auctions.copper(sale) or 0, round(m.sold_per_day.get(key) or 0, 1),
+           EVIDENCE_CODE.get(ev, 0), lad[0][0], m.quantity(key)]
+    return row + [1] if m.feed_of.get(key) == "items" else row
+
+
 def build_data(app, p, user="local"):
     """Everything the addon shows, as plain Python (written as Lua by write_data)."""
     home = app.market(p, "home")
@@ -974,21 +989,28 @@ def build_data(app, p, user="local"):
         rows = []
         for key, lad in m.ladders.items():
             if ":" in key and m.feed_of.get(key) != "commodities":
-                continue  # gear variants: the base item's prices are close enough for a tooltip
-            sale, ev = m.sale_price(key)
-            rows.append((m.quantity(key), key, [m.mv.get(key) or 0, int(sale or 0),
-                                                 round(m.sold_per_day.get(key) or 0, 1), 1 if ev == "sold" else 0,
-                                                 lad[0][0], m.quantity(key)]))
-        # gear that only exists as random-suffix variants: the cheapest variant under the base id
+                continue  # gear variants: by their own key, for the keys the addon lists (variant_prices)
+            rows.append((m.quantity(key), key, price_row(m, key)))
+        # gear that only exists as random-suffix variants: the cheapest variant under the base id, for
+        # the tooltip (the game's item id has no suffix). Only what's listed: no sell price, sales or
+        # proof, which belong to one variant (nil, not 0: "no sales seen" would be a claim)
         have = {k for _q, k, _v in rows}
         variants = {}
         for key, lad in m.ladders.items():
             base = key.split(":", 1)[0]
             if ":" in key and base not in have and (base not in variants or lad[0][0] < variants[base][1][4]):
-                variants[base] = (m.quantity(key), [m.mv.get(key) or 0, 0, 0, 0, lad[0][0], m.quantity(key)])
+                variants[base] = (m.quantity(key), [m.mv.get(key) or 0, None, None, None, lad[0][0], m.quantity(key), 1])
         rows += [(q, base, v) for base, (q, v) in variants.items()]
         rows.sort(key=lambda r: -r[0])
         return {int(k) if k.isdigit() else k: v for _q, k, v in rows[:limit]}  # (limit None: all)
+
+    def variant_prices(table, m, keys):
+        """Gear variants the addon lists (Market rows, item views, alerts) get their own row under
+        their key ("8215:b12733"): the item view and the Market list show that variant's numbers,
+        never another's."""
+        for key in keys:
+            if ":" in key and key in m.ladders and key not in table:
+                table[key] = price_row(m, key)
 
     full = p
     p = config.for_tab(p, "plan")  # the Plan's minimums (and Gathering's competition) for what's shared
@@ -1072,8 +1094,12 @@ def build_data(app, p, user="local"):
     farm = farming_tab(app, config.for_tab(full, "farming"), names)
     market = market_tab(app, p, names, user)
     prices = price_table(home, None)
+    bw_prices = price_table(bw, None)
     shown = staticdata.referenced_item_ids(app.db) | {i for i in prices if isinstance(i, int)}
-    charts = charts_tab(app, p, names, [r["key"] for r in market.get("rows", []) + market.get("bw_rows", [])])
+    listed = [r["key"] for r in market.get("rows", []) + market.get("bw_rows", [])] + [a["key"] for a in p["alerts"]]
+    charts = charts_tab(app, p, names, listed)
+    for table, m in ((prices, home), (bw_prices, bw)):
+        variant_prices(table, m, listed + list(charts["items"]))
     iteminfo = item_index(app, p, charts["items"], charts.pop("seen", {}), names)
     for k, v in gather_names.items():
         names.setdefault(k, v)
@@ -1105,7 +1131,7 @@ def build_data(app, p, user="local"):
         "home": index.get(houses["home"]) or "your faction's auction house",
         "character": char.get("name"), "budget": int(p["gold"] * analysis.COPPER_PER_GOLD),
         "cut": p["faction_cut"], "bw_cut": p["blackwater_cut"],
-        "prices": prices, "bw": price_table(bw, None),
+        "prices": prices, "bw": bw_prices,
         "tasks": [_compact_task(t) for t in pick.values()],
         "paper": papertrade.summary(app.db, user),
         "shopping": [{"item": s["item_id"], "house": s["house"], "qty": s["qty"], "max": s["max_price"]}

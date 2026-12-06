@@ -242,7 +242,7 @@ function sparkline(vals, w = 90, h = 24) {
 }
 
 const SIGNALS = {
-  dip: ['Dip', "Price is far below its own 7-day median (robust z-score ≤ −2 and at least 15% lower), and it isn't in a steady downtrend. Buy, then relist at what buyers have actually paid recently."],
+  dip: ['Dip', "Price is far below its own 7-day median (robust z-score ≤ −2 and at least 15% lower), and it isn't in a steady downtrend. Buy, then relist near what it sells for (what buyers have paid lately)."],
   spike: ['Spike', 'Price is far above its median. A good moment to sell any you hold; risky to buy.'],
   uptrend: ['Uptrend', 'A steady rise over 3 days (log-linear fit, R² ≥ 0.5). Holding stock may pay; flips can be priced higher.'],
   downtrend: ['Downtrend', 'A steady fall over 3 days. Sell stock sooner rather than later; wait before buying.'],
@@ -1183,7 +1183,7 @@ async function loadVendorBuy(force) {
     { k: 'name', label: 'Item', fmt: (r) => itemCell(r, house) },
     { k: 'vendors', label: 'Sold by', minor: true, fmt: where, sortVal: (r) => r.vendor_count },
     { k: 'vendor_price', label: 'Vendor price', num: true, fmt: (r) => money(r.vendor_price) },
-    { k: 'sell_price', label: 'Buyers pay', num: true, fmt: (r) => money(r.sell_price) },
+    { k: 'sell_price', label: 'Sells for', num: true, title: 'What it sells for within a day (as the item\'s tooltip and Where to sell say)', fmt: (r) => money(r.sell_price) },
     { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => `${num(r.units)}${r.sold_per_day != null ? `<span class="sub">${num(Math.round(r.sold_per_day * 10) / 10)} sold a day</span>` : ''}` },
     { k: 'cost', label: 'Cost', num: true, minor: true, fmt: (r) => money(r.cost) },
     { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
@@ -1541,7 +1541,7 @@ function signalOpportunity(r, want = 'all') {
   const sigs = r.signals.filter((s) => want === 'all' || s.type === want);
   for (const s of sigs) {
     const proof = s.verified ? '' : badge('unproven', 'unproven', 'No confirmed recent sales at this price yet');
-    if (s.type === 'dip' && s.units) out.push(`Buy ${num(s.units)} for ${money(s.cost)}, relist ≈ ${money(s.target)} → <b>+${money(s.profit)}</b>${proof}`);
+    if (s.type === 'dip' && s.units) out.push(`Buy ${num(s.units)} for ${money(s.cost)}, relist near ${money(s.target)} → <b>+${money(s.profit)}</b>${proof}`);
     if (s.type === 'range') out.push(s.units ? `Buy ${num(s.units)} for ${money(s.cost)}, sell ≈ ${money(s.sell_near)} → <b>+${money(s.profit)}</b>${proof}` : `Buy ≤ ${money(s.buy_below)}, sell ≈ ${money(s.sell_near)}`);
   }
   if (!out.length) return '<span class="muted">—</span>';
@@ -1642,7 +1642,7 @@ async function loadMarket(force) {
     { k: 'spark', label: '3 days', minor: true, fmt: (r) => sparkline(r.spark), sortVal: (r) => r.change_72h },
     { k: 'qty', label: 'Listed', minor: true, num: true, fmt: listed },
     { k: 'sold_per_day', label: 'Sold / day', minor: true, num: true, fmt: (r) => perDay(r.sold_per_day) },
-    { k: 'sold_price', label: 'Average sold', num: true, minor: true, fmt: (r) => money(r.sold_price) },
+    { k: 'sold_price', label: 'Buyers paid', num: true, minor: true, title: 'What buyers typically paid (proven sales)', fmt: (r) => money(r.sold_price) },
     // (the picked pattern's tag first)
     { k: 'signals', label: 'Patterns', minor: true, fmt: (r) => [...r.signals].sort((a, b) => (b.type === want) - (a.type === want)).map(sigBadge).join(''), sortVal: (r) => r.strength },
     ...(chip === 'patterns' ? [{ k: 'opp', label: 'Pattern profit', num: true, title: 'Expected profit of the buy patterns, for your gold', fmt: (r) => signalOpportunity(r, want) }] : []),
@@ -2427,7 +2427,7 @@ function renderWhere(d) {
   const o = w.other;
   const otherNote = o && (o.price || o.sold_per_day) ? infoButton(`${hn.other || 'Other faction'}`, `<p>${esc(hn.other || 'Other faction')}: ${o.price ? money(o.price) : 'not listed'}${o.sold_per_day ? `, ${perDay(o.sold_per_day)} sold a day` : ''}. Blackwater buyers are mostly the other faction, so its prices cap what Blackwater pays. Shown for comparison only.</p>`) : '';
   el.innerHTML = `${w.units > 1 ? `<b>Your ${num(w.units)}:</b> ` : ''}${esc(w.verdict)} ${otherNote}
-    <table><thead><tr><th></th><th>List at</th><th>Sold / day</th><th class="minor" title="Hours with sales in the date range">Sales seen</th><th class="minor" title="Chance a posting sells within ${w.hours}h (cautious sales rate, cheaper listings go first)">Sells in ${w.hours}h</th><th title="Expected net within ${w.hours}h after the cut and lost deposits">Expected</th><th class="minor">Listed now</th></tr></thead>
+    <table><thead><tr><th></th><th title="What it sells for within a day: what buyers paid, following the price trend, just under the competition">Sells for</th><th>Sold / day</th><th class="minor" title="Hours with sales in the date range">Sales seen</th><th class="minor" title="Chance a posting sells within ${w.hours}h (cautious sales rate, cheaper listings go first)">Sells in ${w.hours}h</th><th title="Expected net within ${w.hours}h after the cut and lost deposits">Expected</th><th class="minor">Listed now</th></tr></thead>
     <tbody>${row(hn.home || 'Your faction', w.home)}${row(hn.blackwater || 'Blackwater', w.blackwater)}</tbody></table>`;
 }
 
@@ -3100,7 +3100,7 @@ function dealExpand(r, extra = '') {
     r.roi != null && ['Return', pct(r.roi, false)],
     r.return_per_day != null && ['Return per day', pct(r.return_per_day, false)],
     r.deposit != null && ['Deposit lost if unsold', depositCell(r)],
-    r.sold_price != null && ['Average sold price', money(r.sold_price)],
+    r.sold_price != null && ['Buyers paid', money(r.sold_price)],
     r.sold_per_day !== undefined && ['Sold per day', perDay(r.sold_per_day)],
     r.price_source && ['Priced from', sourceCell(r)],
   ]) + extra;
@@ -3142,7 +3142,7 @@ function craftExpand(r) {
     r.station ? `<div class="note-line">${icon('craft')}<span>Needs a <b>${esc(r.station)}</b> nearby.</span></div>` : '',
     r.cooldown_h ? `<div class="note-line">${icon('time')}<span>${r.cooldown_h}h cooldown${r.cooldown_group ? `, shared with other ${esc(r.cooldown_group)} recipes` : ''}: one craft per cooldown.</span></div>` : '',
   ].join('');
-  const more = infoButton('How this craft is counted', `<p>Crafts limited by <b>${esc(r.limited_by)}</b>. ${r.bop ? 'Binds on pickup: vendor value only. ' : ''}${r.sold_price ? `Buyers paid ${money(r.sold_price)} on average. ` : ''}${r.hist_value ? `Median asking price over your price memory: ${money(r.hist_value)}.` : ''}</p>`);
+  const more = infoButton('How this craft is counted', `<p>Crafts limited by <b>${esc(r.limited_by)}</b>. ${r.bop ? 'Binds on pickup: vendor value only. ' : ''}${r.sold_price ? `Buyers paid ${money(r.sold_price)}. ` : ''}${r.hist_value ? `Median asking price over your price memory: ${money(r.hist_value)}.` : ''}</p>`);
   return facts([
     ['Return', pct(r.roi, false)],
     ['Return per day', pct(r.return_per_day, false)],

@@ -38,13 +38,24 @@ function ns.XY(pos)
   return x, y
 end
 
+-- an item id (2589), or an item key: "2589" or a gear variant "8215:b12733" (its own row when the
+-- addon lists it; the plain id then has the cheapest variant's listing only, for tooltips)
 function ns.Price(itemID, blackwater)
   local d = WoWGoldFinderData
   if not d then return nil end
+  if type(itemID) == "string" and itemID:match("^%d+$") then itemID = tonumber(itemID) end
   local t = blackwater and d.bw or d.prices
-  local p = t and t[itemID]
+  local p = t and itemID and t[itemID]
   if not p then return nil end
-  return { mv = p[1], sale = p[2] ~= 0 and p[2] or nil, spd = p[3], proven = p[4] == 1, min = p[5], qty = p[6] }
+  -- p[4]: 1 sales seen, 2 nobody bought it (listed long, no sale), 0 neither yet; p[7]: 1 for gear
+  return { mv = p[1], sale = p[2] ~= 0 and p[2] or nil, spd = p[3], proven = p[4] == 1, nobody = p[4] == 2,
+           min = p[5], qty = p[6], gear = p[7] == 1 }
+end
+
+-- copper as a whole number, halves up: the one rounding (the app's auctions.copper, the web's Math.round)
+function ns.Copper(c)
+  if c == nil then return nil end
+  return floor(c + 0.5)
 end
 
 -- what selling one unit nets after the auction house cut (or nil)
@@ -147,20 +158,36 @@ function ns.KillSeconds(fight, handling, walk, measured, rest, measuredWalk)
   return (fight + handling + walk) / (1 - (rest or 0.25))
 end
 
--- "typical cheapest price" of a sorted {{price, qty}} ladder: the average of the cheapest
--- 15-30% of units (the same rule the app uses)
-function ns.MarketValue(ladder)
+-- "typical cheapest price" of a sorted {{price, qty}} ladder, the app's rule exactly (auctions.market_value):
+-- the average of the cheapest 15-30% of units (stopping at a 20% price jump), without prices beyond 1.5
+-- standard deviations, and no more than 3x the cheapest for gear ("items"), 10x for goods ("commodities")
+local MV_CHEAPEST_CAP = { items = 3, commodities = 10 }
+function ns.MarketValue(ladder, feed)
   local total = 0
   for _, l in ipairs(ladder) do total = total + l[2] end
   if total == 0 then return nil end
   local lo, hi = 0.15 * total, 0.30 * total
-  local cum, sum, n, prev = 0, 0, 0, nil
+  local picked, cum, prev = {}, 0, nil
   for _, l in ipairs(ladder) do
-    if n > 0 and cum >= hi then break end
-    if n > 0 and cum >= lo and l[1] > prev * 1.2 then break end
-    sum, n, cum, prev = sum + l[1] * l[2], n + l[2], cum + l[2], l[1]
+    if #picked > 0 and cum >= hi then break end
+    if #picked > 0 and cum >= lo and l[1] > prev * 1.2 then break end
+    picked[#picked + 1] = l
+    cum, prev = cum + l[2], l[1]
   end
-  return n > 0 and math.floor(sum / n + 0.5) or nil
+  local n, sum = 0, 0
+  for _, l in ipairs(picked) do n, sum = n + l[2], sum + l[1] * l[2] end
+  local mean = sum / n
+  local var = 0
+  for _, l in ipairs(picked) do var = var + l[2] * (l[1] - mean) ^ 2 end
+  local sd = math.sqrt(var / n)
+  local kn, ks = 0, 0
+  for _, l in ipairs(picked) do
+    if math.abs(l[1] - mean) <= 1.5 * sd then kn, ks = kn + l[2], ks + l[1] * l[2] end
+  end
+  if kn == 0 then kn, ks = n, sum end
+  local mv = ns.Copper(ks / kn)
+  local cap = MV_CHEAPEST_CAP[feed or ""]
+  return cap and min(mv, cap * ladder[1][1]) or mv
 end
 
 function ns.UnitsAtOrUnder(ladder, price)
@@ -179,7 +206,7 @@ local GOLD, SILVER, COPPER = "|cffffd700g|r", "|cffc7c7cfs|r", "|cffeda55fc|r"
 
 function ns.Money(c, plain)
   if c == nil then return "-" end
-  c = floor(c + 0.5)
+  c = ns.Copper(c)
   local sign = ""
   if c < 0 then sign, c = "-", -c end
   local g, s, cc = floor(c / 10000), floor((c % 10000) / 100), c % 100

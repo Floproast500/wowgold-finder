@@ -28,7 +28,7 @@ CACHE_TABLES = ("terrain_tiles",)    # rebuilt or shipped separately: not worth 
 # (rebuilt, or an error worth retrying), or yours.
 MARKET_KV = ("rulesets:%", "house_index:%", "last_refresh", "last_refresh:%", "feed:%", "vanished:%",
              "listings_ts:%",
-             "daily_sold_recounted", "signal_scoring_version", "thresholds_meta", "no_vendor_checked", "quest_api_at",
+             "daily_sold_recounted", "daily_sold_own_buys", "signal_scoring_version", "thresholds_meta", "no_vendor_checked", "quest_api_at",
              "foreverdb_meta", "nav")
 # (learned_pack: which pack of in-game facts was merged; a fresh install merges the shipped one again)
 CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_error", "thresholds_error",

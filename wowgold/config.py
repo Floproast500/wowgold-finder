@@ -297,7 +297,7 @@ def validate_profile(p):
             kind = a["kind"] if a.get("kind") in ALERT_KINDS else None
             if kind:
                 alerts.append({"id": str(a.get("id") or "")[:20], "key": str(a["key"])[:64],
-                               "house": "blackwater" if a.get("house") == "blackwater" else "home",
+                               "house": a["house"] if a.get("house") in ("blackwater", "other") else "home",
                                "kind": kind, "value": float(a.get("value") or 0), "name": str(a.get("name") or "")[:80]})
         except (KeyError, TypeError, ValueError):
             continue

@@ -784,7 +784,8 @@ local function houseParts(h)
   local x = c and c[h]
   local id = f.itemID
   local parts = { colored(h, ns.HouseName(h)) }
-  local now = (h ~= "other" and ns.PriceNow) and ns.PriceNow(id, h) or {}
+  -- (by the item's key: a gear variant's own numbers, never another variant's)
+  local now = (h ~= "other" and ns.PriceNow) and ns.PriceNow(f.key or id, h) or {}
   local s = x and x.s or {}
   local mv = now.mv or (s[1] and s[1] > 0 and s[1]) or nil
   local cheapest = now.min or (s[2] and s[2] > 0 and s[2]) or nil
@@ -792,7 +793,8 @@ local function houseParts(h)
   if listed > 0 or (x and (x.n or 0) > 0) or now.min then
     parts[#parts + 1] = grey("value ") .. (mv and ns.Money(mv) or "-")
     parts[#parts + 1] = grey("cheapest ") .. (cheapest and ns.Money(cheapest) or "-")
-    local paid = (s[4] and s[4] > 0 and s[4]) or (now.sale and now.sale > 0 and now.sale) or nil
+    -- what buyers paid: only where someone bought (the app's number; never an asking price)
+    local paid = (s[4] and s[4] > 0 and s[4]) or nil
     if paid then parts[#parts + 1] = grey("buyers paid ") .. ns.Money(paid) end
     local spd = now.spd or s[3]
     parts[#parts + 1] = (spd and spd > 0) and (string.format("%g", spd) .. grey(" sold a day")) or grey("no sales seen")
@@ -809,7 +811,7 @@ local function houseTip(h)
   local x = c and c[h]
   local s = x and x.s or {}
   local lines = { ns.HouseName(h) }
-  local now = (h ~= "other" and ns.PriceNow) and ns.PriceNow(f.itemID, h) or {}
+  local now = (h ~= "other" and ns.PriceNow) and ns.PriceNow(f.key or f.itemID, h) or {}
   if now.live then lines[#lines + 1] = ns.Tone("pos", string.format("Live scan: cheapest %s, %d listed", ns.Money(now.min), now.qty or 0)) end
   if s[1] and s[1] > 0 then lines[#lines + 1] = "Value " .. ns.Money(s[1]) end
   if s[2] and s[2] > 0 then lines[#lines + 1] = string.format("Cheapest %s (%d listed at %d prices)", ns.Money(s[2]), x.u or 0, x.n or 0) end
@@ -830,7 +832,7 @@ end
 local function sureParts(c)
   local x = c and c.home
   local ev = x and x.s and x.s[5]
-  local now = ns.PriceNow and ns.PriceNow(f.itemID, "home") or {}
+  local now = ns.PriceNow and ns.PriceNow(f.key or f.itemID, "home") or {}
   if not ev and now.min then ev = now.proven and 1 or 0 end
   if ev == 1 then return { ns.Tone("pos", "Proven") .. grey(": sales seen at " .. ns.HouseName("home")) } end
   if ev == 2 then return { ns.Tone("neg", "Nobody bought it") .. grey(" at the prices listed") } end
@@ -925,7 +927,7 @@ local function whereRows()
     for _, row in ipairs({ { "home", w.h }, { "blackwater", w.b } }) do
       local h, r = row[1], row[2]
       if r and r[1] then
-        local tip = { ns.HouseName(h), string.format("Posting %d for %dh: list at %s", w.units or 1, hours, ns.Money(r[1])) }
+        local tip = { ns.HouseName(h), string.format("Sells for %s (posting %d for %dh)", ns.Money(r[1]), w.units or 1, hours) }
         if r[2] then tip[#tip + 1] = string.format("Sells within %dh: %d%%", hours, floor(r[2] * 100 + 0.5)) end
         if r[3] then tip[#tip + 1] = "You'd get " .. ns.Money(r[3]) .. " after the house's cut" end
         if r[4] then tip[#tip + 1] = string.format("Sold a day: %.1f", r[4]) end
@@ -1013,7 +1015,7 @@ local SECTIONS = {
     tip = function() return { "Listings", "What each auction house had listed at the app's newest snapshot ("
       .. when(charts().listings_ts) .. "): the price, and the units at it. Cheapest first." } end },
   { key = "where", label = "Where to sell", rows = whereRows, empty = "No price to sell at yet.",
-    tip = function() return { "Where to sell", "Posting at your faction's house or at Blackwater: the price to list at, "
+    tip = function() return { "Where to sell", "Posting at your faction's house or at Blackwater: what it sells for, "
       .. "how much sells in time (the tag), and what you'd get. Then the patterns this item shows." } end },
   { key = "src", label = "Sources", rows = sourceRows, empty = "Nothing in the app's data says where it comes from.",
     tip = function() return { "Sources", "Where it comes from: merchants, crafting, creatures (the chance a kill), "
@@ -1585,7 +1587,8 @@ function ns.OpenChart(key, name, opts)
   f.house = opts.house == "blackwater" and "blackwater" or "home"
   f.row = opts.row or (ns.MarketRow and (ns.MarketRow(key, f.house) or ns.MarketRow(key, "home"))) or nil
   local items = charts().items or {}
-  if not items[key] and id then key = ns.ChartKey(id) f.key = key end  -- another variant of the same item
+  if not items[key] and id and items[ns.ChartKey(id)] then key = ns.ChartKey(id) f.key = key end  -- another variant's chart
+  -- (no chart for any variant: the key stays, and the lines show its own numbers)
   f.chart = ns.ChartEntry(key)
   f.title:SetText(f.name)
   f.editor:Hide()
