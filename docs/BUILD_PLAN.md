@@ -600,7 +600,20 @@ test fails if two places disagree. Notes per area: `scratchpad/consistency/findi
     classic runs at 0.73x of Forever's recordings overall and 0.57x for elementals;
   - creatures that drop no coin get none (99.7% agreement);
   - reachable spawns and demand caps everywhere;
-  - a basis tag: "estimate" or "N kills".
+  - a basis tag: "estimate" or "N kills" (superseded 6 Dec, below).
+  - ☑ (6 Dec, your rule: "if it is not a drop rate that is correct and verified in wow forever, it needs to be
+    labelled as an assumption and that data for it doesnt exist yet") A drop rate is verified when WoW: Forever
+    players saw it drop 5+ times on that creature, and then shows the recorded rate; anything else is an
+    assumption whose hover says no WoW: Forever data exists yet and how the number was made. A creature is verified
+    when 80% of its value a kill is; money from 10 recorded kills. Verified creatures rank first; assumptions stay
+    out of the Plan. The words are the same in the app and the addon (tested on 224,591 real drops).
+  - ☑ (6 Dec) The R+ estimate, chosen after testing on 396 recorded creatures (item rates within 2x: 71% -> 76%;
+    pure "similar Forever creatures" tested worse at 62%): classic only says which items can drop, every rate is
+    scaled to what Forever players see of that item; Forever's level-wide drops (crates, writs) pooled by level;
+    creatures with no classic list take similar recorded Forever creatures. Greys kept down to 0.05%.
+  - ☑ (6 Dec) The game's Gold list is the web's: same rows, order and gold an hour (160 of 160 on live data).
+  - Proposal, not built: an addon kill counter, so kills that drop nothing count too (today only looted corpses
+    count, so creatures that drop no coin can't be verified from your own kills).
   - Whirlwind Shredder: 26g 32s/h now, about 4g 73s/h blended.
   Built: the rate is fitted per item, not per creature type (the audit's best fit). For Elemental Air Forever drops
   it about 15% as often as the classic table says, so the Shredder's 84.8% becomes about 12.6% and it farms at
