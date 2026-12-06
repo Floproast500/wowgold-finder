@@ -740,6 +740,31 @@ done from the same game files (wago.tools build 1.60.1.71309):
 and travel. Then the kill-time model, then one release (1.13.0). Each builder adds the cross-surface test for its
 numbers, gets the full suite green and does a real-data check, and I merge in order.
 
+## 9. Item view: Used in, descriptions, Drops in (6 Dec, your ask)
+Your words: "when i click on an item to drill down on more details, it should also show me a list of recipes it is
+included in", "next to the item it should craft, it should also show the profession and the required level to
+craft, plus where to get the recipe", "I also want descriptions on all of the items", "Items drill down view should
+also contain a list of areas that it drops at". Your choices: everything on the recipe row, a plain fact line for
+items with no game text, all three in game too.
+- ☑ Used in: each recipe an item goes into, with the item it makes (click opens it), how many, the profession, the
+  skill ("~" estimated) and where it's learned (nearest trainer, your faction's or neutral merchants, quest, or the
+  drop with its Verified/Assumption label). Your professions first, "+N more" after 5. Web and game, one function.
+- ☑ Descriptions: the game's own text (read in game from the tooltip; hidden lines inside dungeons are shown, never
+  kept), then Blizzard's WoW: Forever text, then Classic Era text (labelled), then the client's flavor text, then a
+  plain fact line built only from what the app knows. The app asks Blizzard again for items it fetched before it
+  kept the text: 750 an hour, about a day in all.
+- ☑ Drops in: zones and dungeons by the bestiary's rates and labels (same as Sources and Enemies), plus mining,
+  herbalism, fishing, skinning and chests; level-wide and world drops as one row. Chests are sent once each.
+- ☑ The recipe learn note "Drops from X (n%)" carries the Verified/Assumption label, and a world drop's note says
+  "World drop, level N+" like Drops in.
+- ☑ Each section has its switch (Settings -> Item view, web and game). The game's item view fits any number of
+  sections at all six sizes.
+- ☑ Bugs found on the way: random-suffix names in Used in; item clicks took about 10 s on real data (cache
+  thrash; the app's cache now keeps 32 results, 8 ms a click); item sources didn't follow bestiary changes.
+- Real data: Data.lua 12.95 -> 13.44 MB (Used in 263 KB, Drops in 217 KB), the game and the app agree on all 28
+  sections of 14 items and all 27,137 fact lines.
+- Proposals, not built: rare recipe drops in Sources.
+
 ## Standing rules
 - Python stdlib only; tests import `_isolate` first and never touch `data/`.
 - Never ship or commit the API key or `config.json`.
