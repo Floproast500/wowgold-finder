@@ -142,16 +142,23 @@ end
 
 -- a gathering route at your Competition (Gathering tab): fewer nodes left a loop means fewer stops
 -- (the loop gets shorter) and less gold a loop. The app's route as it is when they're the same.
+-- (t: the loop's seconds on the way, node_s: seconds a node found, shared in a party: the app's own)
 function ns.RouteAt(r)
   local k = ns.CompetitionScale("gathering_competition")
   if not r or k == 1 or not r.gold_h or (r.loop or 0) <= 0 then return r end
-  local per = ((((ns.Data() or {}).gather or {}).assume) or {}).per_node or 5
-  local loop = r.loop * 60
-  local nodes = (r.nodes_h or 0) * loop / 3600
-  local loop2 = math.max(60, loop - nodes * per) + nodes * k * per
+  local per = r.node_s or ((((ns.Data() or {}).gather or {}).assume) or {}).per_node or 5
+  local loop, nodes = r.loop * 60, nil
+  if r.t then  -- (the loop exactly, not its rounded minutes)
+    nodes = (r.nodes_h or 0) * r.t / math.max(1, 3600 - (r.nodes_h or 0) * per)
+    loop = r.t + nodes * per
+  else
+    nodes = (r.nodes_h or 0) * loop / 3600
+  end
+  local loop2 = (r.t or math.max(60, loop - nodes * per)) + nodes * k * per
   local out = {}
   for key, v in pairs(r) do out[key] = v end
   out.gold_h = r.gold_h * loop * k / loop2
+  if r.est then out.est = r.est * loop * k / loop2 end  -- (the estimate before your quests' results)
   out.nodes_h = nodes * k * 3600 / loop2
   out.loop = loop2 / 60
   return out

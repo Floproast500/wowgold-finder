@@ -1206,7 +1206,9 @@ class App:
         loc = p.get("location") or {}
         # kills an hour for skinning: yours as the addon measured them, unless you set a number
         p = dict(p, kill_rate=config.kill_rate(p, self.db.kv_get("combat_stats"), self.xp_state(p)["level"]))
+        cal = self.gather_calibration()
         key = ("gathering", p["region"], m.ts, json.dumps(members, sort_keys=True), p["node_competition"],
+               json.dumps(cal, sort_keys=True),
                self.db.scalar("SELECT COUNT(*) FROM node_seen", default=0),
                self.db.scalar("SELECT COUNT(*) FROM stop_visits", default=0),
                p["kill_rate"], p["faction_cut"], json.dumps(loc, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")),
@@ -1223,7 +1225,8 @@ class App:
             for mid, x, y in self.db.q("SELECT map_id, x, y FROM stop_visits WHERE hit=0"):
                 empty[mid].append((x, y))
             out = gathering.finder(m, self.items(), geo, p, members, p["faction_cut"],
-                                   current_map=loc.get("map_id"), current_pos=pos, seen=seen, empty=empty)
+                                   current_map=loc.get("map_id"), current_pos=pos, seen=seen, empty=empty,
+                                   calibration=cal)
             for r in out["routes"] + out.get("pools", []):
                 self._zone_extras(r, p, geo, r.get("waypoints"))
             for r in out["skinning"] + out["fishing"]:
@@ -1235,6 +1238,11 @@ class App:
             out["foreverdb_error"] = self.db.kv_get("foreverdb_error")
             return out
         return self.cached(key, compute)
+
+    def gather_calibration(self):
+        """How your gathering quests went, per profession (gathering.calibration): the one factor
+        the Gathering tab, the Plan and the addon's gold an hour all follow."""
+        return gathering.calibration(self.db.kv_get("quest_results") or [])
 
     def profession_names(self):
         return {x["id"]: x["name"] for x in staticdata.professions(self.db)}

@@ -1015,48 +1015,28 @@ def build_data(app, p, user="local"):
     for r in crafting_rows:
         crafts.setdefault(r["item_id"], {"cost": r["cost"], "profit": r["profit"], "recipe": r["recipe"]})
 
+    # the Gathering tab's routes for you alone and for your party (the addon shows the ones its
+    # "Plan for" picks); a party route the same as yours isn't sent twice
     g = app.run_gathering(p, party=True)
     solo = app.run_gathering(p)
     gather_names = {}
     geo = app.geo()
-    fam_counts = {}
-    families = {}
-    for mid, pts in geo["spawns"].items():
-        zc = fam_counts.setdefault(mid, {})
-        # each spot holds one node at a time: count it once, split by the odds of each kind
-        for _x, _y, shares in gathering.spots_of(pts, geo["nodes"]):
-            for oid, share in shares.items():
-                if gathering.family(geo["nodes"][oid]["name"]):
-                    zc[geo["nodes"][oid]["name"]] = zc.get(geo["nodes"][oid]["name"], 0) + share
-        for oid in {o for o, _x, _y in pts}:
-            node = geo["nodes"][oid]
-            fam = gathering.family(node["name"], (geo.get("loot") or {}).get(node["name"]))
-            if not fam:
-                continue
-            if node["name"] not in families:
-                prices = gathering.Prices(home, items, p["faction_cut"])
-                families[node["name"]] = {
-                    "prof": node["profession"], "skill": node["skill"],
-                    "value": round(sum(c * q * prices.unit(i)[0] for i, c, q in fam)),
-                    "items": [i for i, _c, _q in fam]}
-            families[node["name"]]["skill"] = min(families[node["name"]]["skill"], node["skill"])
+    # every node kind's value, skill, items and the zone it grows most in (spots you can reach)
+    families = gathering.node_families(geo, gathering.Prices(home, items, p["faction_cut"]))
     zones = {}
-    for mid, counts in fam_counts.items():
+    for mid, counts in gathering.zone_spots(geo).items():
         z = geo["zones"].get(mid)
         if z and counts:
             zones[mid] = {"name": z["name"], "nodes": {k: round(v, 1) for k, v in counts.items()}}
-    for r in g["routes"]:
-        z = zones.get(r["map_id"])
-        if z is not None:
-            z.setdefault("routes", {})["+".join(r["professions"])] = {
-                "waypoints": [list(w) for w in r["waypoints"]], "spots": [list(s) for s in r.get("spots") or []],
-                "gold_h": r["gold_h"], "nodes_h": r["nodes_h"],
-                "loop": r["loop_minutes"], "yards": r.get("loop_yards"), "proven": r.get("proven_share"),
-                "skillups": r.get("skillups_h") or {},
-                # what you bring home an hour: item, units, each, gold, sales seen, more than sells
-                "items": [[i["item_id"], i["units_h"], i["unit_value"], i["value_h"], 1 if i.get("proven") else 0,
-                           1 if i.get("demand_capped") else 0] for i in r.get("items") or []],
-                "mail": _mail(r.get("mailbox"))}
+    for which, out in (("routes", solo), ("party", g)):
+        for r in out["routes"]:
+            z = zones.get(r["map_id"])
+            if z is None:
+                continue
+            key, row = "+".join(r["professions"]), _route_lua(r)
+            if which == "party" and (z.get("routes") or {}).get(key) == row:
+                continue
+            z.setdefault(which, {})[key] = row
             for i in r.get("items") or []:
                 gather_names[i["item_id"]] = i.get("name")
 
@@ -1118,7 +1098,7 @@ def build_data(app, p, user="local"):
         "names": names,
         "gather": {"families": families, "zones": zones, "colors": gathering.data()["colors"],
                    "professions": gathering.data()["professions"],
-                   "unlocks": g["unlocks"], **gather_extras(solo, geo, gathering.Prices(home, items, p["faction_cut"]), p),
+                   **gather_extras(solo, geo, gathering.Prices(home, items, p["faction_cut"]), p, g),
                    "trainers": trainers_export(app, p)},
         "quests": quests, "quest_more": quest_more, "holidays": app.run_holidays(), "travel": travel_export(app, p),
         "containers": containers, **world_export(app, p),
@@ -1249,20 +1229,48 @@ def _skinning_every_skill(geo, prices, kill_rate, level):
     return out
 
 
-def gather_extras(g, geo, prices, p):
-    """The Gathering tab's other lists, for you alone: zones to level each profession fastest,
-    skinning and fishing, and the assumptions. Skinning and fishing are listed for any skill
-    (the addon keeps what your live skill allows), so picking up Fishing works before the app
-    hears about it."""
+def _route_lua(r):
+    """A gathering route for Data.lua (the addon's zone list, tooltips and route quests)."""
+    out = {"waypoints": [list(w) for w in r["waypoints"]], "spots": [list(s) for s in r.get("spots") or []],
+           "gold_h": r["gold_h"], "nodes_h": r["nodes_h"],
+           "loop": r["loop_minutes"], "yards": r.get("loop_yards"), "proven": r.get("proven_share"),
+           "skillups": r.get("skillups_h") or {},
+           # a loop's seconds on the way and per node found: RouteAt reworks it at your Competition
+           "t": r.get("loop_travel_s"), "node_s": r.get("node_s"),
+           # what you bring home an hour: item, units, each, gold, sales seen, more than sells
+           "items": [[i["item_id"], i["units_h"], i["unit_value"], i["value_h"], 1 if i.get("proven") else 0,
+                      1 if i.get("demand_capped") else 0] for i in r.get("items") or []],
+           "mail": _mail(r.get("mailbox"))}
+    if r.get("calibration"):  # gold an hour follows your quests: the factor, how many, the estimate
+        out.update(cal=r["calibration"]["factor"], cal_n=r["calibration"]["quests"], est=r["estimate_h"])
+    return out
+
+
+def _leveling_lua(g):
+    return {prof: [[x["zone"], x["map_id"], x["skillups_h"], x["gold_h"]] for x in rows]
+            for prof, rows in (g.get("leveling") or {}).items()}
+
+
+def gather_extras(g, geo, prices, p, party=None):
+    """The Gathering tab's other lists, for you alone: zones to level each profession fastest
+    (and for your party, when that differs), skinning and fishing, and the assumptions. Skinning
+    and fishing are listed for any skill (the addon keeps what your live skill allows), so
+    picking up Fishing works before the app hears about it."""
     a = g.get("assumptions") or {}
     level = (p.get("character") or {}).get("level")
+    cal = g.get("calibration") or {}
     # skinning at a fixed rate: the addon scales gold an hour to your kills an hour (measured or set)
     skins = _skinning_every_skill(geo, prices, config.KILL_RATE, level)
     fish = gathering.fishing(geo, 300, prices, limit=None)  # every zone: the addon keeps the ones your skill can fish
-    pools = gathering.fishing_pools(geo, 300, prices, p.get("gathering_competition", 0.5), level)
+    pools = gathering.fishing_pools(geo, 300, prices, p.get("gathering_competition", 0.5), level,
+                                    calibration=cal.get("Fishing"))
+    leveling, party_leveling = _leveling_lua(g), _leveling_lua(party or {})
     return {
-        "leveling": {prof: [[x["zone"], x["map_id"], x["skillups_h"], x["gold_h"]] for x in rows]
-                     for prof, rows in (g.get("leveling") or {}).items()},
+        "leveling": leveling,
+        **({"leveling_party": party_leveling} if party and party_leveling != leveling else {}),
+        # how your gathering quests went, per profession (the gold an hour above already follows it)
+        "cal": {k: {"f": c["factor"], "n": c["quests"], "est": c["estimated"], "got": c["actual"]}
+                for k, c in cal.items()},
         "skinning": [{"map": r["map_id"], "zone": r["zone"], "gold_h": r["gold_h"], "per": r["value_skin"],
                       "kills_h": r["kills_h"],
                       "mobs": [[m["name"], m["level"], m["spawns"], m["value_skin"], m.get("npc_id") or 0,
@@ -1271,13 +1279,16 @@ def gather_extras(g, geo, prices, p):
                     for r in fish],
         # loops through fishing pools: a loop's seconds on the way (t), fishing at full skill (f)
         # and gold (v); the addon works out gold an hour for your live skill
-        "pools": [{"map": r["map_id"], "zone": r["zone"], "skill": r["skill"], "t": r["loop_travel_s"],
-                   "f": r["loop_fish_s"], "v": r["gold_loop"], "per": r["value_catch"], "pools_h": r["pools_h"],
-                   "names": r["pools"], "waypoints": r["waypoints"], "spots": r["spots"],
-                   "items": [i["item_id"] for i in r["items"]]} for r in pools],
+        "pools": [dict({"map": r["map_id"], "zone": r["zone"], "skill": r["skill"], "t": r["loop_travel_s"],
+                        "f": r["loop_fish_s"], "v": r["gold_loop"], "per": r["value_catch"], "pools_h": r["pools_h"],
+                        "names": r["pools"], "waypoints": r["waypoints"], "spots": r["spots"],
+                        "items": [i["item_id"] for i in r["items"]]},
+                       **({"cal": r["calibration"]["factor"]} if r.get("calibration") else {})) for r in pools],
         "casts_h": a.get("casts_per_hour"),
         "assume": {"taken": a.get("node_competition"), "speed": a.get("speed_yards_per_sec"),
-                   "per_node": a.get("gather_seconds"), "kills_h": a.get("kill_rate"), "casts_h": a.get("casts_per_hour")},
+                   "per_node": a.get("gather_seconds"), "kills_h": a.get("kill_rate"), "casts_h": a.get("casts_per_hour"),
+                   # a visit finds a node up this often (at "taken"), and the guess at spots that never have one
+                   "chance": a.get("node_chance"), "dead": a.get("dead_share")},
     }
 
 

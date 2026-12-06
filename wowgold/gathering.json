@@ -98,7 +98,9 @@
     "skip_grey": true,
     "_skip_about": "Kinds that are grey for you (no more skill points: copper for a 160 miner) are left out of routes and zone rankings: you'd ride past them.",
     "seen_bonus": 1.5,
-    "_seen_about": "Spots where you really gathered something (recorded by the addon) count 1.5 times as much when routes are planned."
+    "_seen_about": "Spots where you really gathered something (recorded by the addon) count 1.5 times as much when routes are planned.",
+    "dead_share": 0.25,
+    "_dead_about": "A guess at how many forever-db spawn points never have a node in Forever. A node is up at a spot only now and then (node_active_share), so one empty visit says little; each one counts as much as it says (the chance the spot is one of these against the chance you just came at the wrong time)."
   },
   "assumptions": {
     "_about": "Defaults for the gold-per-hour estimate (all adjustable in My Character -> Advanced).",

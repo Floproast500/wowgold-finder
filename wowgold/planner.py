@@ -206,6 +206,8 @@ def tasks_from(results, markets, now, members=None):
             "waypoints": r["waypoints"], "spots": r.get("spots"), "professions": r["professions"],
             "steps": [{"do": "gather", "map_id": r["map_id"], "zone": r["zone"], "minutes": GATHER_SESSION,
                        "items": [i["item_id"] for i in r["items"]]}],
+            # (gold an hour already follows how your quests of these professions went)
+            **({"calibration": r["calibration"]["factor"]} if r.get("calibration") else {}),
         })
     for r in g.get("skinning") or []:
         out.append({
@@ -318,7 +320,8 @@ def calibration(stats):
     whose result can be measured when the quest ends, from quests that ran long enough."""
     out = {}
     for kind, s in (stats or {}).items():
-        if kind not in MEASURED_KINDS:
+        # gathering: per profession, in the loops' own gold an hour (gathering.calibration)
+        if kind not in MEASURED_KINDS or kind == "gather":
             continue
         n, est, act = s.get("cal_n", s.get("n", 0)), s.get("cal_est", s.get("estimated", 0)), \
             s.get("cal_actual", s.get("actual", 0))

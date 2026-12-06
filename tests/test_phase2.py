@@ -62,11 +62,15 @@ class GatheringMathTest(unittest.TestCase):
 
     def test_node_chances_from_forever_db(self):
         """forever-db's 1.12 loot chances replace gathering.json's estimates where it has them;
-        quantities, Scarce materials and items it has no rate for stay; its other rows (quest
-        items like Blood Shard) aren't added."""
-        geo = gathering.load_geo(geo_db())
+        quantities, Scarce materials and items it has no rate for stay; its other trade goods
+        come in at its chance (D8: Arcane Crystal on Small Thorium), its quest items (Blood
+        Shard) and gear rows don't."""
+        db = geo_db()
+        db.x("INSERT INTO node_loot (object_id, item_id, chance) VALUES (1731, 2836, 0.05), (1731, 12011, 1.0)")
+        db.x("INSERT INTO fdb_items (id, name, class_id) VALUES (2836, 'Coarse Stone', 7), (12011, 'Forest Hoop', 4)")
+        geo = gathering.load_geo(db)
         loot = geo["loot"]
-        self.assertEqual(loot["Copper Vein"], {2770: 1.0, 2835: 0.45, 774: 0.01, 5075: 0.02})
+        self.assertEqual(loot["Copper Vein"], {2770: 1.0, 2835: 0.45, 774: 0.01, 2836: 0.05})
         self.assertNotIn("Tin Vein", loot)  # only "rate unknown" rows
         fam = {i: (c, q) for i, c, q in gathering.family("Copper Vein", loot["Copper Vein"])}
         json_fam = {i: (c, q) for i, c, q in gathering.family("Copper Vein")}
@@ -75,8 +79,10 @@ class GatheringMathTest(unittest.TestCase):
         self.assertEqual(fam[774], (0.01, 1))            # Malachite: 1%, not 3%
         self.assertEqual(fam[818], json_fam[818])        # Tigerseye: no rate in forever-db, the json's stays
         self.assertEqual(fam[249391], (gathering.data()["scarce_chance"], 1))  # Pyrite (Scarce): rate unknown there
-        self.assertNotIn(5075, fam)
-        self.assertEqual(set(fam), set(json_fam))
+        self.assertNotIn(5075, fam)                       # Blood Shard: a quest item
+        self.assertNotIn(12011, fam)                      # a ring row at 100%: not a node's loot
+        self.assertEqual(fam[2836], (0.05, 1))            # Coarse Stone: forever-db's chance, one at a time
+        self.assertEqual(set(fam), set(json_fam) | {2836})
         # the finder values nodes with them
         m = FakeMarket({"2770": 30, "2835": 10, "774": 500})
         p = profile(professions=[{"id": 186, "skill": 70}])
@@ -179,6 +185,39 @@ class GatheringMathTest(unittest.TestCase):
         self.assertEqual(elw(solo)["professions"], ["Mining"])
         self.assertEqual(elw(both)["professions"], ["Herbalism", "Mining"])
         self.assertGreater(elw(both)["gold_h"], elw(solo)["gold_h"])
+        # a party member who can't mine doesn't speed the mining up (6 Dec: Saint, a skinner, made
+        # every loop 2% faster): the same loops as on your own
+        p = profile(professions=[{"id": 186, "skill": 70}], character={"name": "Brumboldt", "level": 30})
+        skinner = [{"name": "Saint", "surname": "X", "level": 30, "professions": [{"id": 393, "skill": 250}]}]
+        names = {186: "Mining", 393: "Skinning", 182: "Herbalism"}
+        solo = gathering.finder(m, ITEMS, geo, p, gathering.members_from(p, None, names), 0.05)
+        party = gathering.finder(m, ITEMS, geo, p, gathering.members_from(p, skinner, names), 0.05)
+        key = lambda out: [(r["zone"], r["gold_h"], r["nodes_h"], r["loop_minutes"]) for r in out["routes"]]  # noqa: E731
+        self.assertTrue(solo["routes"])
+        self.assertEqual(key(party), key(solo))
+        # ...and a second miner shares the stops: a shorter loop
+        miner = [{"name": "Tessa", "surname": "X", "level": 30, "professions": [{"id": 186, "skill": 70}]}]
+        two = gathering.finder(m, ITEMS, geo, p, gathering.members_from(p, miner, names), 0.05)
+        w2, w1 = (next(r for r in out["routes"] if r["zone"] == "Elwynn Forest") for out in (two, solo))
+        self.assertLess(w2["node_s"], w1["node_s"])
+        self.assertAlmostEqual(w1["node_s"], gathering.data()["assumptions"]["gather_seconds"])
+
+    def test_next_unlocks_and_zone_counts_from_one_place(self):
+        """The next unlock and the zone it grows most in are worked out once (node_families),
+        from the spots you can reach, the way routes count them; ties go by name."""
+        geo = gathering.load_geo(geo_db())
+        prices = gathering.Prices(FakeMarket({"2775": 90, "2772": 40}), ITEMS, 0.05)
+        fams = gathering.node_families(geo, prices)
+        counts = gathering.zone_spots(geo)
+        for name, f in fams.items():
+            where = {geo["zones"][mid]["name"]: zc[name] for mid, zc in counts.items() if zc.get(name)}
+            if where:
+                self.assertEqual(f["best"], sorted(where, key=lambda z: (-where[z], z))[0])
+                self.assertEqual(f["best_n"], round(where[f["best"]], 1))
+        un = gathering.unlocks(geo, {"Mining": 70}, prices)
+        self.assertEqual([(u["node"], u["best_zone"], u["value_node"]) for u in un],
+                         [(n, fams[n]["best"], fams[n]["value"]) for n in ("Silver Vein", "Iron Deposit")])
+        self.assertEqual([u["points_away"] for u in un], sorted(u["points_away"] for u in un))
 
 
 def task(i, cost, profit, hours=10, verified=True, buy=None, sell=None, kind="flip", units=10, play=5):
@@ -261,7 +300,7 @@ class PlannerTest(unittest.TestCase):
         f = planner.calibration({"farm": {"n": 5, "estimated": 1000, "actual": 600},
                                  "gather": {"n": 4, "estimated": 100, "actual": 1000}})
         self.assertAlmostEqual(f["farm"], 0.6)
-        self.assertEqual(f["gather"], planner.CALIBRATE_RANGE[1])  # capped
+        self.assertNotIn("gather", f)  # per profession, in the loops' own gold an hour (gathering.calibration)
         t = task(1, 1000, 500, kind="farm")
         planner.calibrate([t], f)
         self.assertAlmostEqual(t["expected"], 300)
@@ -274,12 +313,70 @@ class PlannerTest(unittest.TestCase):
                                               "vendor": {"n": 3, "estimated": 300, "actual": 0}}), {})
 
     def test_quests_closed_within_minutes_dont_calibrate(self):
-        from wowgold import addon
-        db = DB(Path(tempfile.mkdtemp()) / "q.db")
-        db.kv_set("quest_results", [{"kind": "gather", "est": 1000, "actual": 0, "minutes": 1}] * 5
-                  + [{"kind": "gather", "est": 1000, "actual": 900, "minutes": 40}] * 3)
-        f = planner.calibration(addon.quest_stats(db))
-        self.assertAlmostEqual(f["gather"], 0.9)
+        f = gathering.calibration([{"kind": "gather", "task": "route:1:Mining", "est": 1000, "actual": 0, "minutes": 1}] * 5
+                                  + [{"kind": "gather", "task": "route:1:Mining", "est": 1000, "actual": 900, "minutes": 60}] * 3)
+        self.assertAlmostEqual(f["Mining"]["factor"], 0.9)
+        self.assertEqual(f["Mining"]["quests"], 3)
+
+    def test_gathering_calibration_counts_minutes_skips_idle_and_runs_per_profession(self):
+        """D8: an hour's estimate is held to the minutes the quest ran (a 15-minute run to a
+        quarter), quests left open while you did something else don't count, and a Mining
+        loop's results adjust Mining only. Your 6 Dec quests: x0.31 overall before (Alterac about
+        1g an hour in the Plan against 3g 26s on Gathering); about x0.56 for Mining now."""
+        def q(est, actual, minutes, task="route:1441:Mining", **kw):
+            return dict({"kind": "gather", "task": task, "est": est, "actual": actual, "minutes": minutes}, **kw)
+        real = [q(51650, 0, 1, "route:1437:Mining"), q(43497, 44439, 63), q(54547, 0, 0, "route:1437:Mining"),
+                q(54457, 10233, 36, "route:1437:Mining"), q(27195, 0, 11), q(27195, 0, 448), q(20908, 3405, 32),
+                q(20908, 6509, 15), q(13907, 5632, 670), q(18142, 0, 61),
+                {"kind": "flip", "task": "flip:home:1", "est": 9000, "actual": 0, "minutes": 30}]
+        cal = gathering.calibration(real)
+        self.assertEqual(set(cal), {"Mining"})
+        m = cal["Mining"]
+        self.assertEqual(m["quests"], 6)  # 448 and 670 minutes: left open; 0 and 1: abandoned
+        want = 43497 + 54457 * 36 / 60 + 27195 * 11 / 60 + 20908 * 32 / 60 + 20908 * 15 / 60 + 18142
+        self.assertEqual(m["estimated"], round(want))
+        self.assertEqual(m["actual"], 44439 + 10233 + 3405 + 6509)
+        self.assertAlmostEqual(m["factor"], round((44439 + 10233 + 3405 + 6509) / want, 3))
+        self.assertAlmostEqual(m["factor"], 0.56, delta=0.01)
+        # per profession: pool loops are Fishing, skinning isn't counted (its task lists no items)
+        more = (real + [q(10000, 9000, 60, "pools:1446")] * 3 + [q(30000, 0, 60, "skin:1446")] * 3
+                + [q(8000, 4000, 60, "route:1:Herbalism+Mining")] * 2)
+        cal = gathering.calibration(more)
+        self.assertAlmostEqual(cal["Fishing"]["factor"], 0.9)
+        self.assertNotIn("Skinning", cal)
+        self.assertIsNone(cal["Herbalism+Mining"]["factor"])  # 2 of 3: not yet
+        self.assertEqual(cal["Mining"], m)
+        # the estimate a quest saved had your earlier factor in it (cal): taken back out
+        # (a quest that made what the adjusted number said confirms the factor; it doesn't drift to 1)
+        self.assertAlmostEqual(gathering.calibration([q(5000, 5000, 60, cal=0.5)] * 3)["Mining"]["factor"], 0.5)
+        self.assertEqual(gathering.calibration([q(5000, 1250, 60, cal=0.5)] * 3)["Mining"]["factor"],
+                         planner.CALIBRATE_RANGE[0])  # (0.125: never below the floor)
+
+    def test_one_calibrated_gold_an_hour(self):
+        """D8: the Gathering tab's gold an hour is the calibrated one, its leveling list and the
+        Plan's task (profit and expected, no second scaling) use the same number."""
+        geo = gathering.load_geo(geo_db())
+        m = FakeMarket({"2770": 30, "2771": 25, "2775": 90, "2772": 40})
+        p = profile(professions=[{"id": 186, "skill": 70}], character={"name": "Brumboldt", "level": 25})
+        members = gathering.members_from(p, None, {186: "Mining"})
+        raw = gathering.finder(m, ITEMS, geo, p, members, 0.05)
+        cal = {"Mining": {"factor": 0.5, "quests": 4, "estimated": 1, "actual": 1, "minutes": 1}}
+        out = gathering.finder(m, ITEMS, geo, p, members, 0.05, calibration=cal)
+        self.assertTrue(out["routes"])
+        for a, b in zip(raw["routes"], out["routes"]):
+            self.assertEqual(b["estimate_h"], a["gold_h"])
+            self.assertAlmostEqual(b["gold_h"], a["gold_h"] * 0.5, delta=1)
+            self.assertEqual(b["calibration"], {"factor": 0.5, "quests": 4})
+            self.assertNotIn("calibration", a)
+        lv = {x["map_id"]: x["gold_h"] for x in out["leveling"]["Mining"]}
+        self.assertEqual(lv, {r["map_id"]: r["gold_h"] for r in out["routes"] if r["skillups_h"].get("Mining")})
+        tasks = planner.tasks_from({"gathering": out}, {"home": None}, time.time())
+        stats = {"gather": {"n": 9, "estimated": 1000, "actual": 300}}
+        planner.calibrate(tasks, planner.calibration(stats))
+        by = {t["map_id"]: t for t in tasks}
+        for r in out["routes"]:
+            t = by[r["map_id"]]
+            self.assertEqual((t["profit"], t["expected"], t["calibration"]), (r["gold_h"], r["gold_h"], 0.5))
 
     def test_tasks_from_rows(self):
         rows = {"flips": {"home": [{"key": "2770", "item_id": 2770, "name": "Copper Ore", "units": 10, "buy_up_to": 20,
@@ -537,11 +634,21 @@ class SpotTest(unittest.TestCase):
         self.assertEqual(len(spots), 2)  # three kinds listed at one place: still one spot
 
     def test_what_you_saw_counts(self):
+        """D8: an empty visit counts as much as it says. A node is up at a spot 7% of the time
+        (14% of spots, half taken by others), so two empty visits are what you'd expect and
+        barely matter; dozens in a row and the spot is likely one that never has a node."""
         zone = {"w": 3500, "h": 2333}
-        self.assertEqual(gathering.trust((100, 100), zone, [], []), 1.0)
-        self.assertEqual(gathering.trust((100, 100), zone, [(101, 100)], [(100, 100)]), 1.5)  # you've mined there
-        self.assertEqual(gathering.trust((100, 100), zone, [], [(100, 100), (101, 101)]), 0.25)  # empty twice
-        self.assertEqual(gathering.trust((100, 100), zone, [], [(500, 500)]), 1.0)  # somewhere else
+        p = 0.07
+        self.assertEqual(gathering.trust((100, 100), zone, [], [], p), 1.0)
+        self.assertEqual(gathering.trust((100, 100), zone, [(101, 100)], [(100, 100)], p), 1.5)  # you've mined there
+        two = gathering.trust((100, 100), zone, [], [(100, 100), (101, 101)], p)  # empty twice
+        self.assertAlmostEqual(two, 0.93 ** 2 / (0.75 * 0.93 ** 2 + 0.25))
+        self.assertGreater(two, 0.95)
+        self.assertEqual(gathering.trust((100, 100), zone, [], [(500, 500)], p), 1.0)  # somewhere else
+        self.assertLess(gathering.trust((100, 100), zone, [], [(100, 100)] * 60, p), 0.1)
+        # the more often a node is up, the more an empty visit says
+        self.assertLess(gathering.spot_trust(5, 0.3, 0.25), gathering.spot_trust(5, 0.07, 0.25))
+        self.assertEqual(gathering.spot_trust(0, 0.3, 0.25), 1.0)
 
     def test_skilled_miner_skips_copper(self):
         nodes = dict(self.NODES)
