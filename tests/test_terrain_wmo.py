@@ -13,6 +13,7 @@ import struct  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 import unittest  # noqa: E402
+from array import array  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from wowgold import luaparse, terrain  # noqa: E402
@@ -147,6 +148,13 @@ def array_mesh(verts):
 
 N = 60
 RIDGE = range(26, 34)
+SHIPPED = HERE.parent / "wowgold" / terrain.BUNDLE_NAME
+FAR_SPOTS = {  # gathering spots (forever-db, map permille) that zones' biggest ground isn't on
+    "1448": [(339, 512), (408, 501), (453, 214), (529, 304)],  # Felwood (its box: Darkshore and sea)
+    "1419": [(341, 701), (465, 531), (544, 531), (603, 568)],  # the Blasted Lands (sea)
+    "1438": [(347, 358), (414, 306), (467, 471), (578, 772)],  # Teldrassil (sea)
+    "1452": [(283, 390), (493, 143), (571, 163), (626, 284)],  # Winterspring
+}
 
 
 def world(valley=False):
@@ -279,10 +287,116 @@ class LevelsTest(unittest.TestCase):
         g = terrain.Ground({"rows": N, "cols": N, "bounds": [-N * Q, -N * Q, 0.0, 0.0], "data": terrain.encode(after), "links": links})
         self.assertEqual(g.group(after[20][29]), g.group(after[55][29]))
 
+    def test_cave_under_a_hillside_does_not_cut_the_ground(self):
+        """A cave nothing leads into, under the ridge's steep sides (Wailing Caverns under the
+        Barrens' hills): its floor shows where the hillside is too steep to stand on, but where it
+        meets the plains or the ridge top it gives way, so the ground at its edge stays (that ground
+        used to be cut, which left gathering spots there out of reach)."""
+        before, after, links = build(box(10, 20, 26, 33, -20.0))
+        for c in (25, 34):  # the plains beside the cave: still the plains
+            self.assertTrue(after[15][c])
+            self.assertEqual(after[15][c], after[40][c])
+        for c in (29, 30):  # the ridge top over it: still the ridge top
+            self.assertTrue(after[15][c])
+            self.assertEqual(after[15][c], after[40][c])
+        self.assertEqual([after[15][c] for c in (26, 28, 31, 33)], [0, 0, 0, 0])  # the cave's edge is cut instead
+        self.assertEqual(sum(1 for r in range(N) for c in range(N) if before[r][c] and not after[r][c]), 0)
+        find = groups(after, links)  # the cave stays apart from the plains (a walk link under the ridge top joins its sides)
+        self.assertTrue(after[15][27])
+        self.assertNotEqual(find(after[15][27]), find(after[15][10]))
+        # (a tunnel the plains lead into still cuts the ground over its edge: test_tunnel_joins_the_plains)
+
     def test_small_groups_go_unless_linked(self):
         """A floor patch nothing reaches (a roof over a cliff) is too small to keep."""
         before, after, links = build(box(5, 7, 27, 27, 25.0))  # over the steep ridge side: 3 squares
         self.assertEqual(after[6][27], 0)
+
+
+def coast(left=terrain.WATER):
+    """Two grounds a cliff parts: on the left (cols 0-35) a sea (or a neighbour's land) bigger than
+    the zone's own land on the right (cols 38-59, 10 yards up)."""
+    s = terrain.Surface(N, N)
+    for r in range(N):
+        for c in range(N):
+            t = (1, 0.0, 0.4, left) if c < 36 else (0, 0.0, 10.0, 0) if c < 38 else (1, 10.0, 10.4, terrain.GROUND)
+            k = r * N + c
+            s.walk[k], s.lo[k], s.hi[k], s.kind[k] = t
+    return s
+
+
+class MainGroundTest(unittest.TestCase):
+    """A zone's main ground is where its creatures and objects spawn, not the biggest ground in its
+    map box: Felwood's box holds more of Darkshore (and its sea) behind the mountains than of
+    Felwood, the Blasted Lands' more sea than land."""
+
+    def test_where_its_spots_stand(self):
+        surf = coast(terrain.GROUND)  # a neighbour's land, bigger, behind the cliff
+        spots = [r * N + c for r in (5, 20, 40) for c in (40, 50)] + [30 * N + 10]  # one spawns over there
+        stats = {}
+        lab, _links = terrain.walk_grid(surf, {}, min_area=10, stats=stats, spots=spots)
+        land = surf.kind.translate(terrain.LAND)
+        self.assertEqual(stats["main_before"], N * (N - 38))  # the flood starts from the zone's land
+        self.assertEqual(terrain.main_areas(lab, [], land, spots), {lab[5 * N + 50]})
+        self.assertEqual(terrain.main_areas(lab, [], land), {lab[5 * N + 10]})  # (no spots: the biggest)
+        # areas a link joins are one group: spots on either count for it
+        links = [[5, 10, 5, 50, "lift"]]
+        self.assertEqual(terrain.main_label(lab, N, links, land, spots[-1:]), lab[5 * N + 10])
+        self.assertEqual(terrain.main_areas(lab, [(lab[5 * N + 10], lab[5 * N + 50])], land, spots[-1:]),
+                         {lab[5 * N + 10], lab[5 * N + 50]})
+
+    def test_the_land_not_the_sea(self):
+        """No spots: the area with the most land; a sea doesn't count."""
+        surf = coast()
+        lab, _links = terrain.walk_grid(surf, {}, min_area=10)
+        land = surf.kind.translate(terrain.LAND)
+        self.assertEqual(terrain.biggest(lab, land), lab[5 * N + 50])
+        self.assertEqual(terrain.biggest(lab), lab[5 * N + 10])  # (by squares, the sea is bigger)
+        self.assertEqual(terrain.main_areas(lab, [], land), {lab[5 * N + 50]})
+
+    def test_the_build_records_it(self):
+        """tools/build_terrain.py names the zone's main area in its entry and Ground.main() reads it
+        (grids without one: the biggest area, as before)."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("build_terrain", HERE.parent / "tools" / "build_terrain.py")
+        bt = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bt)
+        T = 128  # one terrain tile (row 32, col 32): x and y from -TILE to 0
+        walk, kind = bytearray(T * T), bytearray(T * T)
+        lo, hi = array("f", bytes(4 * T * T)), array("f", bytes(4 * T * T))
+        for r in range(T):
+            for c in range(T):
+                k = r * T + c
+                walk[k], lo[k], hi[k], kind[k] = ((1, 0.0, 0.4, terrain.GROUND) if c < 80 else
+                                                  (0, 0.0, 10.0, 0) if c < 82 else (1, 10.0, 10.4, terrain.GROUND))
+        tiles = {(32, 32): ((walk, lo, hi, kind), [])}
+        bounds = (-terrain.TILE, -terrain.TILE, 0.0, 0.0)
+        spots = [((c + 0.5) / T * 1000, (r + 0.5) / T * 1000) for r in (10, 64, 100) for c in (90, 110)]  # map permille
+        zone, stats = bt.build_zone("Coast", 1, bounds, lambda cont, r, c: tiles.get((r, c)), lambda f: None, [], [], {},
+                                    spots)
+        self.assertEqual((stats["spots"], stats["main_spots"]), (6, 6))
+        lab = terrain.decode(zone["data"])
+        self.assertEqual(zone["main"], lab[64][100])
+        g = terrain.Ground(zone)
+        self.assertTrue(g.reachable(100.5 / T, 64.5 / T))  # the zone's land
+        self.assertFalse(g.reachable(20.5 / T, 64.5 / T))  # the neighbour's, behind the cliff
+        old = terrain.Ground({k: v for k, v in zone.items() if k != "main"})
+        self.assertTrue(old.reachable(20.5 / T, 64.5 / T))  # without it: the biggest area
+        self.assertFalse(old.reachable(100.5 / T, 64.5 / T))
+
+    @unittest.skipUnless(SHIPPED.exists(), "no shipped grids")
+    def test_felwood_and_the_blasted_lands(self):
+        """Gathering spots (forever-db, map permille) in the shipped grids, reachable now: with
+        the biggest ground as their main ground, 8 of Felwood's 462 and 3 of the Blasted Lands'
+        243 were (and none in Teldrassil or Winterspring)."""
+        with gzip.open(SHIPPED, "rt", encoding="utf-8") as f:
+            zones = json.load(f)["zones"]
+        for zid, spots in FAR_SPOTS.items():
+            z = zones[zid]
+            self.assertTrue(z.get("main"), z["name"])
+            g = terrain.Ground(z)
+            self.assertEqual([p for p in spots if not g.reachable(p[0] / 1000, p[1] / 1000)], [], z["name"])
+            old = terrain.Ground({k: v for k, v in z.items() if k != "main"})
+            self.assertEqual([p for p in spots if old.reachable(p[0] / 1000, p[1] / 1000)], [], z["name"])
 
 
 @unittest.skipUnless(shutil.which("lua5.1"), "lua5.1 not installed")
@@ -319,9 +433,6 @@ class AddonRouteTest(unittest.TestCase):
         write_lua(d, after, lifted)
         line, _via = run_route(d, (20, 29), (55, 29))
         self.assertFalse(line.startswith("true ROUGH 0"), line)
-
-
-SHIPPED = HERE.parent / "wowgold" / terrain.BUNDLE_NAME
 
 
 @unittest.skipUnless(shutil.which("lua5.1"), "lua5.1 not installed")

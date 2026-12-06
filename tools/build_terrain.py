@@ -3,16 +3,17 @@ so nobody has to download the game's terrain themselves.
 
     python3 tools/build_terrain.py --fdb forever.json.gz --cache DIR [--workers 3] [--zones 1434,1441]
 
---fdb    forever-db's forever.json.gz (zone bounds, lifts; downloaded if not given)
+--fdb    forever-db's forever.json.gz (zone bounds, lifts, spawn spots; downloaded if not given)
 --cache  folder for what's been read of the client's files, per build: each tile's terrain and
          model placements, each model's collision faces. Reruns only fetch what's missing.
 --zones  rebuild only these zone maps (the rest stay as the bundle has them)
 
 Each zone: the terrain's walkable squares, plus the floors of the models placed on it (bridges,
-tunnels, docks: terrain.walk_grid), plus lift links from forever-db's lift objects. The capitals
+tunnels, docks: terrain.walk_grid), plus lift links from forever-db's lift objects, and its main
+ground (where forever-db's creatures and objects in the zone spawn: terrain.main_areas). The capitals
 aren't built (their streets are buildings), and models' floors inside a capital's box are left out
 of the zones around it: surface cities only go in after a check in game.
-The first full build fetches about 1-1.5 GB (about 14,500 files, 2-2.5 hours at a polite pace).
+The first full build fetches about 1.1 GB (about 6,900 files, about 1.5 hours at a polite pace).
 """
 import argparse
 import collections
@@ -37,6 +38,7 @@ LINK_REACH = {"lift": 8, "bridge": 14}  # squares around the object to look for 
 OUT = ROOT / "wowgold" / terrain.BUNDLE_NAME
 PAUSE = 0.4  # seconds after each file, per worker: wago.tools is a free community service
 WARN_LOST = 0.01  # warn when more than this share of a zone's main ground is lost
+WARN_SPOTS = 0.5  # warn when less than this share of a zone's spawn spots stand on its main ground
 
 
 def zones_from(fdb_raw):
@@ -244,9 +246,23 @@ def zone_floors(bounds, cont, placements, mesh_of, cities):
     return floors
 
 
-def build_zone(name, cont, bounds, tile_of, mesh_of, cities, lifts, umaa):
-    """-> the zone's bundle entry (rows, cols, data, links) and its stats."""
+def spawn_spots(fdb_raw):
+    """{zone map: [(x, y) map permille]}: where forever-db's creatures and objects spawn."""
+    t = foreverdb.tables(fdb_raw, names=("spz",))
+    out = {}
+    for key, per in t["spz"].items():
+        if key[:1] in ("c", "o") and isinstance(per, dict):
+            for ui, co in per.items():
+                if isinstance(co, list):
+                    out.setdefault(str(ui), []).extend(zip(co[0::2], co[1::2]))
+    return out
+
+
+def build_zone(name, cont, bounds, tile_of, mesh_of, cities, lifts, umaa, spots=()):
+    """-> the zone's bundle entry (rows, cols, data, links, main: the area that names its main
+    ground) and its stats. spots: the zone's spawn spots [(x, y) map permille] (spawn_spots)."""
     t0 = time.time()
+    min_x, min_y, max_x, max_y = bounds
     tiles = [t for t in terrain.tiles_for(bounds) if tile_of(cont, *t)]
     surf = terrain.zone_surface(bounds, lambda r, c: (tile_of(cont, r, c) or (None,))[0])
     placements = {}
@@ -254,13 +270,23 @@ def build_zone(name, cont, bounds, tile_of, mesh_of, cities, lifts, umaa):
         for p in tile_of(cont, *t)[1]:
             placements.setdefault(p[0], p)
     floors = zone_floors(bounds, cont, list(placements.values()), mesh_of, cities)
+    nr, nc = surf.rows, surf.cols
+    squares = []  # (as terrain.Ground.square_of_map)
+    for x, y in spots:
+        r, c = int(y / 1000 * (max_x - min_x) / terrain.Q), int(x / 1000 * (max_y - min_y) / terrain.Q)
+        if 0 <= r < nr and 0 <= c < nc:
+            squares.append(r * nc + c)
     stats = {"placements": len(placements)}
-    labels, links = terrain.walk_grid(surf, floors, lambda area: links_for(area, bounds, lifts, umaa), stats=stats)
-    nc = surf.cols
-    data = terrain.encode([labels[r * nc:(r + 1) * nc] for r in range(surf.rows)])
+    labels, links = terrain.walk_grid(surf, floors, lambda area: links_for(area, bounds, lifts, umaa), stats=stats,
+                                      spots=squares)
+    data = terrain.encode([labels[r * nc:(r + 1) * nc] for r in range(nr)])
+    land = surf.kind.translate(terrain.LAND)
+    main = terrain.main_label(labels, nc, links, land, squares)
+    group = terrain.main_areas(labels, [(labels[l[0] * nc + l[1]], labels[l[2] * nc + l[3]]) for l in links], land, squares)
+    stats["spots"], stats["main_spots"] = len(squares), sum(1 for s in squares if labels[s] in group)
     stats["secs"] = round(time.time() - t0, 1)
     return {"name": name, "cont": str(cont), "bounds": [round(v, 2) for v in bounds],
-            "rows": surf.rows, "cols": nc, "data": data, "links": links}, stats
+            "rows": nr, "cols": nc, "data": data, "links": links, "main": main}, stats
 
 
 def main():
@@ -373,8 +399,9 @@ def main():
     bundle = {"q": terrain.Q, "build": version, "made": int(time.time()), "zones": {}}
     if args.zones and OUT.exists():
         bundle["zones"] = json.loads(gzip.decompress(OUT.read_bytes()))["zones"]
+    spots = spawn_spots(raw)
     for ui, name, c, bounds in zones:
-        z, st = build_zone(name, c, bounds, tile_of, mesh_of, cities, lifts, umaa)
+        z, st = build_zone(name, c, bounds, tile_of, mesh_of, cities, lifts, umaa, spots.get(str(ui), ()))
         tile_cache.clear()
         bundle["zones"][str(ui)] = z
         lost = st["main_lost_ground"] / max(1, st["main_before"])
@@ -382,9 +409,16 @@ def main():
               f"{st['placements']} models, {st['floor_squares']} squares with floors ({st['floors_shown']} shown), "
               f"{st['seams']} cut, {st['walk_links']} walk links, {st['lift_links']} lift links, "
               f"main ground {st['main_before']} -> {st['main_after']} (lost {st['main_lost']}, "
-              f"{st['main_lost_ground']} not water), {st['secs']}s", flush=True)
-        if lost > WARN_LOST:
+              f"{st['main_lost_ground']} not water), spawn spots on it {st['main_spots']} of {st['spots']}, "
+              f"{st['secs']}s", flush=True)
+        if st["main_moved"]:
+            print(f"  {name}: the walkways join areas more spawn spots stand on: that's its main ground now, "
+                  f"not the terrain's ({st['main_before']} squares)", flush=True)
+        elif lost > WARN_LOST:
             print(f"  WARNING {name}: {lost:.1%} of the main ground (not water) is lost", flush=True)
+        if st["main_spots"] < WARN_SPOTS * st["spots"]:
+            print(f"  WARNING {name}: only {st['main_spots']} of its {st['spots']} spawn spots are on its main ground",
+                  flush=True)
     OUT.write_bytes(gzip.compress(json.dumps(bundle, separators=(",", ":")).encode(), 9))
     print(f"wrote {OUT} ({OUT.stat().st_size // 1024} KB)", flush=True)
 

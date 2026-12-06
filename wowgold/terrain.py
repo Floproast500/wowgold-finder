@@ -504,6 +504,7 @@ MERGE = 2.0   # a floor this close to the terrain is the terrain's own level (a 
 STEP = 1.5    # levels of neighbouring squares join when their heights come this close
 OTHER_COST = 10 ** 5  # ground away from the zone's main ground starts the flood this late
 HIDE_COST = 10 ** 6   # ground under a floor shows only where no floor above it is reached
+UNREACHED = 10 ** 9   # the flood never got there (a roof, a cave nothing leads into)
 MIN_END = 8   # a walk link joins areas of at least this many squares
 
 
@@ -553,33 +554,63 @@ class _UF:
             self.p[a] = b
 
 
-def main_areas(lab, links):
-    """The zone's main ground: the biggest area and the areas links join to it. -> set of labels"""
-    sizes = collections.Counter(lab)
+LAND = bytes(0 if k == WATER else 1 for k in range(256))  # Surface.kind.translate(LAND): 1 = not water
+
+
+def biggest(lab, land=None, among=None):
+    """The area with the most land (squares where land[s] is 1; every square when None), of those
+    in among (None: all); 0: none. Water doesn't count: a sea the zone's cliffs cut off (the
+    Blasted Lands', Teldrassil's) can be bigger than the zone's own ground."""
+    sizes = collections.Counter(lab if land is None else (a for a, k in zip(lab, land) if k))
     sizes.pop(0, None)
-    if not sizes:
-        return set()
+    if among is not None:
+        sizes = {a: n for a, n in sizes.items() if a in among}
+    return max(sizes, key=sizes.get) if sizes else 0
+
+
+def main_areas(lab, links, land=None, spots=()):
+    """The zone's main ground: the areas links join into one group (lifts, walk links), the group
+    most of the zone's spawn spots stand on (spots: squares of its creatures and objects, from
+    forever-db); without spots, the group of the area with the most land. A zone's map box can
+    hold more of a neighbour's ground than its own (Felwood's holds Darkshore and its sea, behind
+    the mountains), so the biggest ground isn't always the zone's. -> set of labels"""
     uf = _UF()
     for a, b in links:
         if a and b:
             uf.union(a, b)
-    top = uf.find(max(sizes, key=sizes.get))
-    return {a for a in sizes if uf.find(a) == top}
+    votes = collections.Counter(uf.find(lab[s]) for s in spots if lab[s])
+    if votes:
+        top = votes.most_common(1)[0][0]
+    else:
+        top = biggest(lab, land)
+        if not top:
+            return set()
+        top = uf.find(top)
+    return {a for a in set(lab) if a and uf.find(a) == top}
 
 
-def walk_grid(surf, floors, lifts=None, min_area=MIN_AREA, stats=None, debug=None):
+def main_label(lab, nc, links, land=None, spots=()):
+    """The area that names a zone's main ground in its grid (zone["main"]): of the group
+    main_areas finds, the area with the most land. links: [[r1, c1, r2, c2, kind]]."""
+    pairs = [(lab[l[0] * nc + l[1]], lab[l[2] * nc + l[3]]) for l in links]
+    return biggest(lab, land, among=main_areas(lab, pairs, land, spots))
+
+
+def walk_grid(surf, floors, lifts=None, min_area=MIN_AREA, stats=None, debug=None, spots=()):
     """One zone's walk grid with the models' floors (rule "flood5", researched 6 Dec).
     surf: Surface; floors: {square: [heights]} (rasterise); lifts(area) -> lift links
-    [[r1, c1, r2, c2, kind]] for an area lookup area(r, c) (forever-db's lifts; None: none).
-    1. The terrain alone: its areas (as before) and the zone's main ground (the biggest, with what
-       lifts join to it).
+    [[r1, c1, r2, c2, kind]] for an area lookup area(r, c) (forever-db's lifts; None: none);
+    spots: squares of the zone's spawn spots (main_areas).
+    1. The terrain alone: its areas (as before) and the zone's main ground (main_areas: where its
+       spawn spots stand, with what lifts join to it).
     2. A flood from the main ground (other ground later) claims each square for the first of its
        levels it reaches over joined neighbours; ground under a floor is entered last, so a floor
        you can walk onto shows over the ground or water under it (a dock, a bridge), and the ground
        shows over a floor under it (a tunnel under a hill). Squares it never reaches show their ground
        (none: their lowest floor).
-    3. Neighbouring shown levels that don't join: the ground square is cut, never the floor; of two
-       floors, the one on the wider side, then the one reached later.
+    3. Neighbouring shown levels that don't join: the ground square is cut, not the floor (unless
+       the flood never reached the floor: a cave under a hillside gives way to the ground at its
+       edge); of two floors, the one on the wider side, then the one reached later.
     4. Areas over what shows. Levels not shown that join two areas become walk links (shortest first,
        only areas not joined yet, both at least MIN_END squares); groups under min_area go.
     -> (labels array (r * cols + c), links [[r1, c1, r2, c2, kind]])"""
@@ -595,7 +626,8 @@ def walk_grid(surf, floors, lifts=None, min_area=MIN_AREA, stats=None, debug=Non
 
     # 1. the terrain alone
     lab0 = label(nr, nc, walk, min_area)
-    main = main_areas(lab0, ends_of(lifts(area_of(lab0)) if lifts else [], lab0))
+    land = surf.kind.translate(LAND)
+    main = main_areas(lab0, ends_of(lifts(area_of(lab0)) if lifts else [], lab0), land, spots)
     # 2. levels and the flood
     lv = {s: square_levels(surf.at(s), zs) for s, zs in floors.items()}
 
@@ -672,7 +704,7 @@ def walk_grid(surf, floors, lifts=None, min_area=MIN_AREA, stats=None, debug=Non
     for s, L in lv.items():  # never reached (a roof): its ground, else its lowest floor
         if not shown[s]:
             shown[s] = next((i for i, l in enumerate(L) if l[2]), 0) + 1
-            cost[s] = 10 ** 9
+            cost[s] = UNREACHED
 
     def top(s):  # the level a square shows (None: nothing to stand on)
         L = levels(s)
@@ -702,7 +734,8 @@ def walk_grid(surf, floors, lifts=None, min_area=MIN_AREA, stats=None, debug=Non
             continue
         fp, fq = not top(p)[2], not top(q)[2]
         if fp != fq:
-            seams.add(q if fp else p)
+            f, g = (p, q) if fp else (q, p)
+            seams.add(f if cost.get(f, 0) >= UNREACHED else g)  # a floor the flood never reached gives way
         else:
             seams.add(p if (width(p), cost.get(p, 0)) > (width(q), cost.get(q, 0)) else q)
     # 4. areas over what shows, walk links over what doesn't
@@ -747,14 +780,17 @@ def walk_grid(surf, floors, lifts=None, min_area=MIN_AREA, stats=None, debug=Non
     lab, walks = drop_small(lab, nc, walks, min_area)
     links = (lifts(area_of(lab)) if lifts else []) + walks
     if stats is not None:
-        main_new = main_areas(lab, ends_of(links, lab))
+        main_new = main_areas(lab, ends_of(links, lab), land, spots)
         lost = [s for s, a in enumerate(lab0) if a in main and lab[s] not in main_new]
+        before = sum(1 for a in lab0 if a in main)
         stats.update({
             "floor_squares": len(lv), "levels": sum(len(L) for L in lv.values()),
             "floors_shown": sum(1 for s, L in lv.items() if lab[s] and not L[shown[s] - 1][2]),
             "seams": len(seams), "walk_links": len(walks), "lift_links": len(links) - len(walks),
-            "main_before": sum(1 for a in lab0 if a in main), "main_after": sum(1 for a in lab if a in main_new),
-            "main_lost": len(lost), "main_lost_ground": sum(1 for s in lost if surf.kind[s] != WATER)})
+            "main_before": before, "main_after": sum(1 for a in lab if a in main_new),
+            "main_lost": len(lost), "main_lost_ground": sum(1 for s in lost if surf.kind[s] != WATER),
+            # none of it is left: the links joined other areas into a group more spawn spots stand on
+            "main_moved": before > 0 and len(lost) == before})
     if debug is not None:  # (for looking into a zone: what each square shows and why)
         debug.update(levels=lv, shown=shown, cost=cost, seams=seams, before=lab0, main=main)
     return lab, links
@@ -1111,10 +1147,15 @@ class Ground:
         return self._group.get(a, a)
 
     def main(self):
-        """The zone's main ground (the biggest area, with everything linked to it)."""
+        """The zone's main ground: the area the build named (zone["main"]: where the zone's spawn
+        spots stand, main_areas; in grids without it, the biggest area), with everything linked
+        to it."""
         if self._main is None:
-            sizes = self.sizes()
-            self._main = self.group(max(sizes, key=sizes.get)) if sizes else 0
+            if self.z.get("main"):
+                self._main = self.group(int(self.z["main"]))
+            else:
+                sizes = self.sizes()
+                self._main = self.group(max(sizes, key=sizes.get)) if sizes else 0
         return self._main
 
     def reachable(self, mx, my, reach=4):
