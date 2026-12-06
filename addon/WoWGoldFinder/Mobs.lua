@@ -502,6 +502,12 @@ function ns.DropBasis(d, name, level, est)
   return why
 end
 
+-- where a rare recipe drop's chance comes from (bestiary.rare_recipe_basis): only the 1.12 tables list
+-- it, under their 0.5% floor (Data.lua's itemview.dropsin.rare)
+function ns.RareRecipeBasis(per10k)
+  return "Assumption: " .. NO_DATA .. ". Classic 1.12 rate " .. ns.ClassicText(per10k or 0) .. " for this rare recipe."
+end
+
 -- money a kill's tag (bestiary.money_text): "" when verified (ns.MoneyVerified), else "assumption". how,
 -- kills: what it rests on (ns.Mob's moneyHow, moneyKills)
 function ns.MoneyText(how, kills)

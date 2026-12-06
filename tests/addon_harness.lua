@@ -552,13 +552,17 @@ step("cross-surface: creature numbers for the app to compare", function()
       items[d.item] = true
     end
   end
+  -- the item view's Sources: the creatures (the rare recipe drops only the 1.12 tables list among them;
+  -- none for a world drop), each one's chance as shown and where it comes from (the hover)
+  local iv = (WoWGoldFinderData.itemview or {}).dropsin or {}
+  for _, t in ipairs({ iv.rare or {}, WoWGoldFinderData.iteminfo or {} }) do
+    for item in pairs(t) do items[item] = true end
+  end
   for item in pairs(items) do
     local by = {}
-    for i, x in ipairs(ns.DroppedBy(item)) do
-      if i <= 8 then
-        by[#by + 1] = x[1] .. ":" .. math.floor(x[2] * 10000 + 0.5)
-        put("droppedbasis", item, x[1], ns.DroppedByBasis(item, x))  -- (the item view's hover)
-      end
+    for _, x in ipairs(ns.SourceDrops(item)) do
+      by[#by + 1] = x.npc .. ":" .. x.per10k .. ":" .. ns.ClassicText(x.per10k)
+      put("droppedbasis", item, x.npc, ns.SourceDropBasis(item, x))  -- (the item view's hover)
     end
     put("droppedby", item, table.concat(by, ","))
   end
@@ -2726,6 +2730,17 @@ step("item view: timeframes, candles, hover", function()
   local bp = ns.main and ns.main.pages.bestiary
   if cf.shown ~= false or not (bp and bp.detailFrame and bp.detailFrame.shown ~= false) then error("a click on a creature should open it in Enemies") end
   bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
+  -- a rare recipe drop only the 1.12 tables list (the fixture's pattern from Defias Thugs): a creature row
+  -- with its rate as Drops in words it, the hover saying where that comes from
+  ns.OpenChart(ns.ChartKey(900010))
+  local rare
+  for _, row in ipairs(rowsOf(secs.src)) do if plainText(row.left.text or "") == "Defias Thug" then rare = row end end
+  if not rare or plainText(rare.right.text or "") ~= ns.ClassicText(30) then error("Sources should list the rare drop from Defias Thugs at " .. ns.ClassicText(30)) end
+  GameTooltip.lines = {}
+  rare.scripts.OnEnter(rare)
+  if not plainText(table.concat(GameTooltip.lines or {}, "\n")):find(ns.RareRecipeBasis(30), 1, true) then
+    error("the rare drop's hover should say where its rate comes from: " .. table.concat(GameTooltip.lines or {}, " / "))
+  end
   -- Used in: the recipes it goes into, yours first. A row shows it all (what it makes, the profession,
   -- the skill and where to learn it) and how many a craft takes; hover: the other materials; click: the
   -- item it makes. A long list ends in "+N more" (a click shows them all); an enchant makes no item
@@ -4836,7 +4851,7 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
           end
         end
       end
-      for _, k in ipairs({ 2840, 2770, 118, 990006, 2589 }) do
+      for _, k in ipairs({ 2840, 2770, 118, 990006, 2589, 900010 }) do  -- (900010: a rare recipe drop in Sources)
         ns.OpenChart(ns.ChartKey(k))
         everySection("(" .. k .. ")")
       end

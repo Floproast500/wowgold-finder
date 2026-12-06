@@ -581,6 +581,49 @@ local function materialFacts(id)
   return #rows, profs
 end
 
+-- every creature you can fight that drops an item (the app's droppers): Bestiary.lua's (ns.DroppedBy) and the
+-- rare recipe drops only the 1.12 tables list (Data.lua's itemview.dropsin.rare): {{npc, per10k, verified,
+-- x (ns.DroppedBy's entry; nil: a rare recipe drop)}}, the verified rates first, then likeliest, then by
+-- creature. Sources, Drops in and the learn note all go by it
+function ns.Droppers(id)
+  local v = itemView()
+  local di = v and v.dropsin
+  local drops = {}
+  for _, x in ipairs(ns.DroppedBy(id)) do
+    drops[#drops + 1] = { npc = x[1], per10k = x.drop.per10k, verified = x.drop.src == "rec", x = x }
+  end
+  for _, s in ipairs(ns.Split(di and di.rare and di.rare[id] or "", ";")) do
+    local npc, p = s:match("^(%d+)%.(%d+)$")
+    npc = tonumber(npc)
+    if npc and ns.Mob and ns.Mob(npc) then drops[#drops + 1] = { npc = npc, per10k = tonumber(p), verified = false } end
+  end
+  table.sort(drops, function(a, c)
+    if a.verified ~= c.verified then return a.verified end
+    if a.per10k ~= c.per10k then return a.per10k > c.per10k end
+    return a.npc < c.npc
+  end)
+  return drops
+end
+
+-- the creatures the item view's Sources lists (the app's dropped_by): ns.Droppers' first 8; none for a
+-- random world drop (its one World drop row says it, as Drops in and the learn note do)
+function ns.SourceDrops(id)
+  local info = ns.ItemInfo(id)
+  local out = {}
+  if info and info.world then return out end
+  for i, x in ipairs(ns.Droppers(id)) do
+    if i > 8 then break end
+    out[i] = x
+  end
+  return out
+end
+
+-- where one of ns.SourceDrops' chances comes from: its creature view's words (ns.DroppedByBasis), or the
+-- 1.12 tables' rate of a rare recipe drop (the app's drop_row basis)
+function ns.SourceDropBasis(id, x)
+  return x.x and ns.DroppedByBasis(id, x.x) or ns.RareRecipeBasis(x.per10k)
+end
+
 local dropsCache
 -- where an item drops, zone by zone (itemview.drops_in): {{name, zone, kind ("zone", "dungeon", "mining",
 -- "herbalism", "fishing", "skinning", "chest"; "world", "level"), per10k (the best chance there), verified,
@@ -605,20 +648,7 @@ function ns.DropsIn(id)
     rows[#rows + 1] = { name = name, kind = "world", weight = 0, n = 0,
       tip = { name, "Any creature from level " .. info.world .. " up can drop it, rarely: one creature's rate says nothing." } }
   else
-    local drops = {}
-    for _, x in ipairs(ns.DroppedBy(id)) do
-      drops[#drops + 1] = { npc = x[1], per10k = x.drop.per10k, verified = x.drop.src == "rec" }
-    end
-    for _, s in ipairs(ns.Split(di.rare and di.rare[id] or "", ";")) do
-      local npc, p = s:match("^(%d+)%.(%d+)$")
-      npc = tonumber(npc)
-      if npc and ns.Mob and ns.Mob(npc) then drops[#drops + 1] = { npc = npc, per10k = tonumber(p), verified = false } end
-    end
-    table.sort(drops, function(a, c)
-      if a.verified ~= c.verified then return a.verified end
-      if a.per10k ~= c.per10k then return a.per10k > c.per10k end
-      return a.npc < c.npc
-    end)
+    local drops = ns.Droppers(id)
     if di.lw and di.lw[id] and #drops > 0 then
       local lo, hi, lines = 1000, 0, { "Creatures of every kind around these levels drop it." }
       for _, x in ipairs(drops) do
@@ -1375,18 +1405,18 @@ local function sourceRows()
       tip = { "Crafted", string.format("%s%s: the materials cost %s at today's prices (yours first).", info.craft[1],
         skill and (" (skill " .. skill .. ")") or "", ns.Money(info.craft[3])) } }
   end
-  local drops = ns.DroppedBy(id)
-  for i = 1, min(8, #drops) do
-    local npc, pct = drops[i][1], drops[i][2] * 100
+  -- (the rare recipe drops only the 1.12 tables list among them, as Drops in and the learn note have them)
+  for _, x in ipairs(ns.SourceDrops(id)) do
+    local npc, pct = x.npc, ns.ClassicText(x.per10k)  -- (the web's: "52.6%", "0.30%")
     local m = ns.Mob and ns.Mob(npc)
     local name = m and m.name or ("creature " .. npc)
     local tip = { name }
     if m and ns.MobLevelText then tip[#tip + 1] = "Level " .. ns.MobLevelText(m) .. (m.zone and (", " .. m.zone) or "") end
-    tip[#tip + 1] = string.format("Drops it in %.1f%% of kills.", pct)
+    tip[#tip + 1] = "Drops it in " .. pct .. " of kills."
     -- (where that chance comes from: on hover only, as a tag doesn't fit beside the name at 800x600)
-    tip[#tip + 1] = ns.Tone("neutral", ns.DroppedByBasis(id, drops[i]))
+    tip[#tip + 1] = ns.Tone("neutral", ns.SourceDropBasis(id, x))
     tip.actions = { click = "open the creature" }
-    rows[#rows + 1] = { icon = "farm", left = name, right = pct >= 10 and string.format("%.0f%%", pct) or string.format("%.1f%%", pct),
+    rows[#rows + 1] = { icon = "farm", left = name, right = pct,
       tip = tip, opens = true, onClick = function()
         if ns.ShowCreature then f:Hide() ns.ShowCreature(npc) end
       end }

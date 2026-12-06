@@ -777,14 +777,16 @@ def item_sources(db, ids, faction=None, drop_of=None):
             if x and x[0] in ids:
                 out.setdefault(x[0], f"Quest reward: {quests[qid]}" if quests.get(qid) else "Quest reward")
     if drop_of is not None:
+        from . import bestiary  # (it reads this module: imported when asked)
         world = {i: lv for i, lv in rows("SELECT item_id, min_level FROM world_drops WHERE item_id IN ({ids})") if lv}
         for iid in ids:
             if iid in world:  # (Drops in: one World drop row, no creature's rate)
                 out.setdefault(iid, world_drop_text(world[iid]))
                 continue
             first = (drop_of.get(iid) or (None,))[0]
-            if first and names.get(first[1]):
-                out.setdefault(iid, f"Drops from {names[first[1]]} ({_pct(first[0])}, {drop_label(first[2])})")
+            if first and names.get(first[1]):  # (its rate in the words Sources and Drops in use: "0.30%")
+                rate = bestiary.classic_text(int(round(first[0] * 10000)))
+                out.setdefault(iid, f"Drops from {names[first[1]]} ({rate}, {drop_label(first[2])})")
     else:
         best = {}
         for iid, npc, ch in rows("SELECT item_id, npc_id, chance FROM creature_drops WHERE item_id IN ({ids}) UNION ALL "

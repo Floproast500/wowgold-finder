@@ -725,7 +725,7 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(set(r), {"name", "zone", "kind", "chance", "per10k", "verified", "tag", "npc", "n", "weight",
                                       "map", "tip", "chance_text"})
         # chests: a row a zone, its map the first likeliest chest's; Data.lua sends each chest once
-        chest = itemview.drops_in(self.app, self.p, 900010)
+        chest = [r for r in itemview.drops_in(self.app, self.p, 900010) if r["kind"] == "chest"]
         self.assertEqual([(r["name"], r["per10k"], r["weight"], r["map"], r["tag"]) for r in chest],
                          [("Elwynn Forest (chest)", 300, 5, 1429, "assumption"), ("Westfall (chest)", 300, 3, 1436, "assumption")])
         # a chest once a zone, every spot counted: two objects of one name and rate (Elwynn), Westfall's
@@ -745,6 +745,17 @@ class Pipeline(unittest.TestCase):
         self.assertEqual((world[0]["kind"], world[0]["name"]), ("world", staticdata.world_drop_text(8)))
         where = staticdata.item_sources(self.app.db, {900003}, self.p["faction"], self.app.droppers(self.p["faction"]))
         self.assertEqual(where, {900003: world[0]["name"]})
+        self.assertEqual(self.app.item_sources(self.p, 900003)["drops"], [])  # (Sources: its World drop row only)
+        # a rare recipe drop only the 1.12 tables list: Sources, Drops in and the learn note say the same
+        from wowgold import bestiary
+        src = self.app.item_sources(self.p, 900010)["drops"]
+        self.assertEqual([(y["npc"], y["chance"], y["verified"], y["tag"], y["basis"]) for y in src],
+                         [(2000, 0.003, False, "assumption", bestiary.rare_recipe_basis(30))])
+        thug = next(r for r in itemview.drops_in(self.app, self.p, 900010) if r["kind"] == "zone")
+        self.assertEqual((thug["npc"], thug["per10k"], thug["tag"]), (2000, 30, "assumption"))
+        self.assertIn("Defias Thug: 0.30%, assumption", thug["tip"])
+        where = staticdata.item_sources(self.app.db, {900010}, self.p["faction"], self.app.droppers(self.p["faction"]))
+        self.assertEqual(where, {900010: "Drops from Defias Thug (0.30%, assumption)"})
         p = dict(self.p, item_used_in=False, item_drops_in=False, item_descriptions=False)
         off = self.app.item_detail(p, "2770", "home")
         self.assertEqual((off["used_in"], off["drops_in"], off["description"]), (None, None, None))
@@ -1122,9 +1133,11 @@ class Pipeline(unittest.TestCase):
                 else:
                     drop = next(y for y in d["drops"] if y["item_id"] == int(x[2]))
                     self.assertEqual((int(x[3]), x[4]), (int(round(drop["chance"] * 10000)), drop["basis"]), x)
-            elif kind == "droppedby":
-                api = ",".join(f"{y['npc']}:{int(round(y['chance'] * 10000))}" for y in self.app.dropped_by(pe, int(x[1])))
+            elif kind == "droppedby":  # (Sources: each creature, its chance and how the web words it)
+                api = ",".join(f"{y['npc']}:{int(round(y['chance'] * 10000))}:{bestiary.classic_text(int(round(y['chance'] * 10000)))}"
+                               for y in self.app.dropped_by(pe, int(x[1])))
                 self.assertEqual(x[2] if len(x) > 2 else "", api, x)
+                seen["sources_rare"] += sum(1 for y in self.app.dropped_by(pe, int(x[1])) if y["basis"].endswith("rare recipe."))
             elif kind == "droppedbasis":  # (the item view's hover: where each creature's chance comes from)
                 y = next(y for y in self.app.dropped_by(pe, int(x[1])) if y["npc"] == int(x[2]))
                 self.assertEqual(x[3], y["basis"], x)
@@ -1142,6 +1155,7 @@ class Pipeline(unittest.TestCase):
                 rr = bestiary.rested_rate(int(x[1]), int(x[2]))
                 self.assertEqual(x[3:], [str(rr[0]), f"{rr[1]:.4f}"] if rr else ["", ""])
         self.assertTrue(seen["farm"] and seen["mob"] and seen["drop"] and seen["droppedby"] and seen["droppedbasis"], seen)
+        self.assertGreaterEqual(seen["sources_rare"], 1, seen)  # (a rare recipe drop in Sources, as in game)
         self.assertEqual(seen["farmorder"], 4, seen)
         self.assertGreater(seen["killxp"], 250)
         # in the app: a creature's gold an hour is one number on the Gold list, the XP list ("gold too")

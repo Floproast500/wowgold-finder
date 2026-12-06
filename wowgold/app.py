@@ -1736,20 +1736,19 @@ class App:
         return out
 
     def dropped_by(self, p, iid, limit=8):
-        """The creatures that drop an item: the verified rates first (bestiary.drop_verified: seen 5+
-        times on that creature), each group likeliest first; each one's chance a kill and its basis as
-        its creature view has them (bestiary.load, drop_basis), the ones you can fight (the addon's
-        ns.DroppedBy lists the same: Bestiary.lua's). A random world drop: none (one creature's rate
-        for it says nothing)."""
+        """The creatures that drop an item (Sources): droppers' first, the verified rates first
+        (bestiary.drop_verified: seen 5+ times on that creature), each group likeliest first, the rare
+        recipe drops only the 1.12 tables list among them; each one's chance a kill and its basis as
+        its creature view and Drops in have them (drop_row), the ones you can fight (the addon's
+        ns.SourceDrops lists the same). A random world drop: none, as Drops in and the learn note say
+        (one creature's rate for it says nothing)."""
+        if self.mob_data()["world"].get(iid):
+            return []
         data = self.bestiary_data()
         valuer = self._valuer(p)
-        if valuer.unit(iid)[2] == "world":
-            return []
         name = (valuer.items.get(iid) or {}).get("name") or f"Item #{iid}"
         out = []
         for ch, nid, sure, d in self.droppers(p["faction"]).get(iid, ()):
-            if d is None:
-                continue  # (a rare recipe drop only the 1.12 tables list: Drops in has those)
             out.append(self.drop_row(data, nid, ch, d, name))
             if len(out) >= limit:
                 break

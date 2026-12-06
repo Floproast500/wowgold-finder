@@ -304,7 +304,7 @@ class Recipes(unittest.TestCase):
         self.assertEqual(staticdata.item_sources(self.db, {9002}, "alliance", drops),
                          {9002: "Drops from Pip Quickwit (25.0%, verified)"})
         self.assertEqual(staticdata.item_sources(self.db, {9002}, "alliance", {9002: [(0.003, 77, False, None)]}),
-                         {9002: "Drops from Pip Quickwit (0.3%, assumption)"})
+                         {9002: "Drops from Pip Quickwit (0.30%, assumption)"})
         self.assertEqual(staticdata.learn_info(self.db, "alliance", drops)[4]["where"],
                          "Drops from Pip Quickwit (25.0%, verified)")
         self.assertEqual(staticdata.learn_info(self.db)[4]["where"], "Sold by Pip Quickwit")  # (no faction: as before)
@@ -358,7 +358,8 @@ class RecipeSources(unittest.TestCase):
         t["drop"]["900101"] = [[2000, 30]]
         t["drop"]["2770"] = [[2000, 30]]  # not a recipe item: left to the drop table's rules
         rows, objs = foreverdb.extract_recipe_sources(t)
-        self.assertEqual(sorted(rows), [(900010, "o", 2843, 0.03), (900010, "o", 2844, 0.03),  # (the fixture's chests)
+        self.assertEqual(sorted(rows), [(900010, "c", 2000, 0.003),  # (the fixture's rare drop and chests)
+                                        (900010, "o", 2843, 0.03), (900010, "o", 2844, 0.03),
                                         (900010, "o", 2845, 0.03), (900100, "c", 2000, 0.003),
                                         (900100, "o", 1731, 0.25), (900101, "c", 2000, 0.003)])
         self.assertEqual(objs, {1731, 2843, 2844, 2845})
