@@ -586,7 +586,9 @@ end)
 -- name, best chance, label, creature and hover) as the addon works them out from Data.lua and
 -- Bestiary.lua, for the app to compare with its API; the fact line for the facts the app sends
 -- (expect.lua), checked here
-step("cross-surface: the item view's Used in, Drops in and fact line", function()
+-- every item with an item view section to compare: a material, a drop, a chest's, a level-wide or
+-- rare drop, one with sources, one a creature drops
+local function itemViewIds()
   local d = WoWGoldFinderData
   local v = d and d.itemview
   if not v then error("no itemview in Data.lua") end
@@ -604,6 +606,11 @@ step("cross-surface: the item view's Used in, Drops in and fact line", function(
     for _, x in ipairs(ns.MobDrops(ns.Mob(npc))) do add(x.item) end
   end
   table.sort(ids)
+  return ids
+end
+
+step("cross-surface: the item view's Used in, Drops in and fact line", function()
+  local ids = itemViewIds()
   local out = {}
   for _, id in ipairs(ids) do
     local t = { "ITEMVIEW", "usedin", id }
@@ -3767,7 +3774,7 @@ end
 -------------------------------------------------------------------------------
 local MODEL = { PlayerModel = true, DressUpModel = true, ModelScene = true, CinematicModel = true }
 local BUTTON = { Button = true, CheckButton = true }
-local function isList(r) return r.kind == "ScrollFrame" and r.rows ~= nil end
+local function isList(r) return (r.kind == "ScrollFrame" or r.isRowBlock) and r.rows ~= nil end  -- (a row block: a list without a scroll of its own)
 local function isHover(r) return r.getLines ~= nil end
 local function name(r)
   local t = plainText(r.text or (rawget(r, "_fs") and r._fs.text) or "")
@@ -4602,6 +4609,258 @@ local function sizeMain(s)
   return f
 end
 
+-- a row's details that shows an item (any tab: a creature's drop, a deal, a craft, the AH panel) show
+-- the item's own as its item view does, built by the same functions: its text under the row's facts,
+-- then Used in and Drops in under the row's own sections, with the same rows, clicks and hovers.
+-- What they show is the app's API's, row by row (printed for the pipeline test to compare)
+local function detailParts(d)
+  local out, order = {}, {}
+  for _, p in ipairs(d.itemParts or {}) do
+    if p.spec and p.head.shown ~= false then
+      local rows = {}
+      for _, r in ipairs(p.rows.rows) do if r.shown ~= false and r.data then rows[#rows + 1] = r end end
+      out[p.spec.key] = { head = p.head, block = p.rows, rows = rows }
+      order[#order + 1] = p.spec.key
+    end
+  end
+  return out, order
+end
+local function detailDesc(d)
+  local out = {}
+  for _, fs in ipairs(d.descLines or {}) do if fs.shown ~= false and plainText(fs.text or "") ~= "" then out[#out + 1] = fs end end
+  return out
+end
+local function rowLine(r)
+  return plainText(r.left.text or "") .. "|" .. plainText(r.right.text or "") .. "|" .. plainText(r.badge.shown ~= false and r.badge.text or "")
+end
+local function showAllRows(d)
+  for _ = 1, 4 do
+    local more
+    for _, part in pairs((detailParts(d))) do
+      for _, r in ipairs(part.rows) do if plainText(r.left.text or ""):find("^%+%d+ more") then more = r end end
+    end
+    if not more then return end
+    more.scripts.OnClick(more, "LeftButton")
+  end
+end
+
+step("a row's details that shows an item: its text, Used in and Drops in, the item view's rows and clicks", function()
+  local f = ns.Main()
+  local mp = f.pages.market
+  local iv = WoWGoldFinderData.itemview
+  local cf = _G.WoWGoldFinderChart
+  ns.ShowTab("market")
+  local function open(id, row)
+    return ns.OpenDetails(mp.list, row or { left = ns.AppItemName(id), right = "1g 2s", item = id,
+      tip = { ns.AppItemName(id), "A line of the row's own.", "", "Its own section:", "Name: 12" } })
+  end
+  -- the item view's rows of a section, as text
+  local function chartRows(id, key)
+    ns.OpenChart(ns.ChartKey(id))
+    local out = {}
+    for _, s in ipairs(cf.secs) do
+      if s.key == key then for _, r in ipairs(s.list.rows) do if r.shown ~= false and r.data then out[#out + 1] = rowLine(r) end end end
+    end
+    cf:Hide()
+    return table.concat(out, "\n")
+  end
+  -- Copper Bar: the row's facts first, its own sections, then Used in and Drops in, the item view's rows
+  local d = open(2840)
+  if d.shown == false or mp.list.parent.shown ~= false then error("the details should replace the list") end
+  if not plainText(d.facts.text or ""):find("^1g 2s") then error("the row's own number should come first: " .. plainText(d.facts.text or "")) end
+  local parts, order = detailParts(d)
+  if table.concat(order, ",") ~= "usedin,dropsin" then error("a row's details for an item: Used in, then Drops in, got " .. table.concat(order, ",")) end
+  if plainText(parts.usedin.head.text) ~= "Used in" or plainText(parts.dropsin.head.text) ~= "Drops in" then error("the sections' headings") end
+  local lines = {}
+  for _, r in ipairs(parts.usedin.rows) do lines[#lines + 1] = rowLine(r) end
+  if #lines == 0 or table.concat(lines, "\n") ~= chartRows(2840, "usedin") then
+    error("Used in in a row's details should be the item view's rows:\n" .. table.concat(lines, "\n") .. "\n--\n" .. chartRows(2840, "usedin"))
+  end
+  -- under the row's own sections, every one of them
+  local body = d.body
+  local box = boxer(body, body:GetWidth(), body:GetHeight())
+  local _, _, headT = box(parts.usedin.head)
+  for _, list in pairs(d.sections.pool) do
+    for _, fs in ipairs(list) do
+      if fs.shown ~= false and plainText(fs.text or "") ~= "" then
+        local _, _, _, b = box(fs)
+        if headT > b + 0.5 then error("Used in should come after the row's own sections ('" .. plainText(fs.text) .. "')") end
+      end
+    end
+  end
+  -- the heading's hover: what it shows
+  GameTooltip.lines, GameTooltip.text = {}, nil
+  parts.usedin.head.hover.scripts.OnEnter(parts.usedin.head.hover)
+  if not plainText(GameTooltip.text or ""):find("Used in", 1, true) then error("the Used in heading has no hover") end
+  -- a row's hover is the item view's (no "Click: details" on a row whose click opens nothing)
+  GameTooltip.lines, GameTooltip.text = {}, nil
+  parts.usedin.rows[1].scripts.OnEnter(parts.usedin.rows[1])
+  local hov = plainText((GameTooltip.text or "") .. "\n" .. table.concat(GameTooltip.lines or {}, "\n"))
+  if not hov:find("Learn it: ", 1, true) or not hov:find("Click: its item view", 1, true) then error("Used in hover in a row's details: " .. hov) end
+  -- a click on a recipe opens the item it makes
+  local uses = ns.UsedIn(2840)
+  parts.usedin.rows[1].scripts.OnClick(parts.usedin.rows[1], "LeftButton")
+  if cf.shown == false or cf.itemID ~= uses[1].made then error("a click on Used in in a row's details should open the item it makes") end
+  cf:Hide()
+  -- Copper Ore: its text under the facts (the game's flavor line), its hover the item's tooltip; a node
+  -- row opens Gathering
+  d = open(2770)
+  local desc = detailDesc(d)
+  if #desc ~= 1 or plainText(desc[1].text) ~= '"Raw copper, mined from the earth."' then error("the item's text should be under the row's facts") end
+  local _, _, _, factsB = boxer(d.body, d.body:GetWidth(), d.body:GetHeight())(d.facts)
+  local _, _, descT = boxer(d.body, d.body:GetWidth(), d.body:GetHeight())(desc[1])
+  if descT > factsB + 0.5 then error("the item's text should come under the row's facts") end
+  GameTooltip:Hide()
+  desc[1].hover.scripts.OnEnter(desc[1].hover)
+  if not GameTooltip.shown then error("the item's text in a row's details should hover the item's tooltip") end
+  local node
+  for _, r in ipairs(detailParts(d).dropsin.rows) do if r.data.drop and r.data.drop.kind == "mining" then node = r end end
+  if not node then error("Copper Ore's details should list its veins") end
+  node.scripts.OnClick(node, "LeftButton")
+  if f.pages.gathering.shown == false or d.shown ~= false then error("a node row in a row's details should open Gathering") end
+  -- Linen Cloth: a creature row opens it in Enemies
+  ns.ShowTab("market")
+  d = open(2589)
+  local lines2 = {}
+  for _, r in ipairs(detailParts(d).dropsin.rows) do lines2[#lines2 + 1] = rowLine(r) end
+  if table.concat(lines2, "\n") ~= chartRows(2589, "dropsin") then error("Drops in in a row's details should be the item view's rows") end
+  local creature
+  for _, r in ipairs(detailParts(d).dropsin.rows) do if r.data.opens and r.data.drop and r.data.drop.npc then creature = r break end end
+  creature.scripts.OnClick(creature, "LeftButton")
+  local bp = f.pages.bestiary
+  if not (bp.shown ~= false and bp.detailFrame.shown ~= false) or d.shown ~= false then error("a creature row in a row's details should open it in Enemies") end
+  bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
+  -- a row with nothing of its own to open (a chest): its hover only, no details in details
+  ns.ShowTab("market")
+  d = open(900010)
+  local chest
+  for _, r in ipairs(detailParts(d).dropsin.rows) do if not r.data.opens and r.data.drop then chest = r end end
+  if not chest then error("the rare pattern's details should have a chest row with nothing to open") end
+  GameTooltip.lines, GameTooltip.text = {}, nil
+  chest.scripts.OnEnter(chest)
+  hov = plainText(table.concat(GameTooltip.lines or {}, "\n"))
+  if hov:find("Click:", 1, true) then error("a row in a row's details that opens nothing shouldn't offer a click: " .. hov) end
+  chest.scripts.OnClick(chest, "LeftButton")
+  if d.shown == false or rawget(d, "details") then error("a click on a row with nothing to open should leave the details as they are") end
+  -- a long list ends in "+N more": a click shows it all, here; another item and back: short again
+  local keepUsed = iv.usedin
+  iv.usedin = { p = { "Enchanting", "Tailoring" }, mine = { [2] = true }, shown = keepUsed.shown,
+    w = { "Trainer: Someone, Stormwind City", "Learned with the profession" }, r = {} }
+  iv.usedin.r[990101] = "|Enchant Bracer - Minor Health|1|~1|2||2589.1;10940.1|1"
+  for i = 2, 8 do iv.usedin.r[990100 + i] = "2996||2|~" .. (i * 10) .. "|" .. (i % 2 + 1) .. "||2589." .. i .. ";2320.1|1" end
+  d = open(2589)
+  local u = detailParts(d).usedin.rows
+  if #u ~= 6 or not plainText(u[6].left.text or ""):find("+3 more", 1, true) then error("8 recipes in a row's details: 5 rows and '+3 more', got " .. #u) end
+  local h0 = d.body:GetHeight()
+  u[6].scripts.OnClick(u[6], "LeftButton")
+  if d.shown == false or #detailParts(d).usedin.rows ~= 8 then error("'+3 more' in a row's details should show all 8 there") end
+  if d.body:GetHeight() <= h0 then error("the details should grow with the list") end
+  open(2840)
+  d = open(2589)
+  if #detailParts(d).usedin.rows ~= 6 then error("another item shouldn't keep the list shown in full") end
+  iv.usedin = keepUsed
+  -- the text, drawn when the game has loaded the item; a line the game hides is shown, never kept
+  UNCACHED[990004], TOOLTIP_TEXT[990004] = true, { { 45, "Equip: Increases your lockpicking skill slightly." } }
+  d = open(990004)
+  if #detailDesc(d) > 0 and plainText(detailDesc(d)[1].text):find("lockpicking", 1, true) then error("text before the game has loaded the item") end
+  UNCACHED[990004] = nil
+  fire("ITEM_DATA_LOAD_RESULT", 990004, true)
+  if not (detailDesc(d)[1] and plainText(detailDesc(d)[1].text):find("lockpicking", 1, true)) then error("a row's details should draw the item's text when it loads") end
+  local SECRET, keepSecret = "Use: A hidden line.", issecretvalue
+  issecretvalue = function(v) return v == SECRET end
+  TOOLTIP_TEXT[990005] = { { 44, SECRET } }
+  local keepTexts = ns.db.texts and ns.db.texts[990005]
+  d = open(990005)
+  issecretvalue = keepSecret
+  if not (detailDesc(d)[1] and detailDesc(d)[1].text == SECRET) then error("a secret line should be shown in a row's details") end
+  if ns.db.texts and ns.db.texts[990005] ~= keepTexts then error("a secret line was kept for the app") end
+  TOOLTIP_TEXT[990004], TOOLTIP_TEXT[990005], ns.db.texts[990004] = nil, nil, nil
+  -- a row that isn't an item: none of it
+  d = open(nil, { left = "Probe", icon = "gold", tip = { "Probe" } })
+  if next((detailParts(d))) or #detailDesc(d) > 0 then error("a row that isn't an item shouldn't show an item's sections") end
+  if not plainText(d.facts.text or ""):find("Nothing more to show", 1, true) then error("an empty row's details should say so") end
+  d.back.scripts.OnClick(d.back)
+  -- the API's, row by row: every item with a section, its lists in full (printed for the pipeline test)
+  local out = {}
+  for _, id in ipairs(itemViewIds()) do
+    d = open(id)
+    local more = {}
+    for key, part in pairs((detailParts(d))) do
+      local last = part.rows[#part.rows]
+      more[key] = last and tonumber(plainText(last.left.text or ""):match("^%+(%d+) more")) or 0
+    end
+    showAllRows(d)
+    local p = detailParts(d)
+    for _, key in ipairs({ "usedin", "dropsin" }) do
+      local t = { "ITEMVIEW", "details-" .. key, id, more[key] or 0 }
+      for _, r in ipairs(p[key] and p[key].rows or {}) do
+        local tip = {}
+        for _, l in ipairs(type(r.data.tip) == "table" and r.data.tip or {}) do tip[#tip + 1] = plainText(l) end
+        t[#t + 1] = rowLine(r) .. "|" .. table.concat(tip, "~")
+      end
+      out[#out + 1] = table.concat(t, "\t")
+    end
+    local t = { "ITEMVIEW", "details-desc", id }
+    local rows = ns.ItemDescRows(id, 3)
+    t[#t + 1] = (rows[1] and rows[1].itemTip) and "game" or (rows[1] and "facts" or "none")
+    for _, fs in ipairs(detailDesc(d)) do t[#t + 1] = plainText(fs.text) end
+    out[#out + 1] = table.concat(t, "\t")
+  end
+  real_print(table.concat(out, "\n"))
+  d.back.scripts.OnClick(d.back)
+  -- Farming and Enemies: a drop's details over a creature show its item's sections; the page's hint
+  -- says what shows (no "drag the model" without a model), and the creature's again on the way back
+  local DRAG = "Drag to turn the model, wheel to zoom."
+  local keepS = { ns.db.settings.farmGoal, ns.db.settings.farmLevel }
+  ns.db.settings.farmGoal, ns.db.settings.farmLevel = "gold", "10"
+  for _, tab in ipairs({ "farming", "bestiary" }) do
+    ns.ShowTab(tab)
+    local page = f.pages[tab]
+    local row = page.list.rows[1]
+    row.scripts.OnClick(row, "LeftButton")
+    local view = page.detailFrame
+    if view.shown == false then error(tab .. ": the creature view didn't open") end
+    if plainText(page.hint.text or "") ~= DRAG then error(tab .. ": the creature's hint: " .. plainText(page.hint.text or "")) end
+    local drop
+    for _, r in ipairs(view.drops.rows) do if r.shown ~= false and r.data and not r.data.opens and type(r.data.tip) == "number" then drop = r break end end
+    if not drop then error(tab .. ": no drop row to open") end
+    drop.scripts.OnClick(drop, "LeftButton")
+    local dd = rawget(view, "details")
+    if not dd or dd.shown == false then error(tab .. ": a drop's details didn't open") end
+    if not next((detailParts(dd))) then error(tab .. ": a drop's details should show its item's Used in and Drops in") end
+    local hint = plainText(page.hint.text or "")
+    if hint == DRAG or hint:find("model", 1, true) then error(tab .. ": with a drop's details open the hint shouldn't talk about the model: " .. hint) end
+    GameTooltip.lines, GameTooltip.text = {}, nil
+    page.hint.hover.scripts.OnEnter(page.hint.hover)
+    if not plainText(table.concat(GameTooltip.lines or {}, "\n")):find("Drops in", 1, true) then error(tab .. ": the details hint's hover") end
+    ns.RefreshOpen()
+    if plainText(page.hint.text or "") ~= hint then error(tab .. ": a refresh should keep the details' hint") end
+    dd.back.scripts.OnClick(dd.back)
+    if plainText(page.hint.text or "") ~= DRAG then error(tab .. ": back at the creature, its hint again: " .. plainText(page.hint.text or "")) end
+    drop.scripts.OnClick(drop, "LeftButton")
+    ns.ShowTab("market")
+    ns.ShowTab(tab)
+    if view.shown == false or plainText(page.hint.text or "") ~= DRAG then error(tab .. ": another tab and back: the creature and its hint") end
+    view.back.scripts.OnClick(view.back)
+  end
+  ns.db.settings.farmGoal, ns.db.settings.farmLevel = keepS[1], keepS[2]
+  -- a craft's details: what it makes (its text, Used in, Drops in) under the craft's own lines
+  ns.ShowTab("crafting")
+  local cp = f.pages.crafting
+  local crow
+  for _, r in ipairs(cp.list.rows) do
+    if r.shown ~= false and r.data and r.data.detailItem and not r.data.opens then crow = r break end
+  end
+  if not crow then error("no craft row that makes an item to open") end
+  crow.scripts.OnClick(crow, "LeftButton")
+  local cd = rawget(cp.list.parent, "details")
+  if not (cd and cd.shown ~= false and cd.itemCtx and cd.itemCtx.id == crow.data.detailItem) or not next((detailParts(cd))) then
+    error("a craft's details should show what it makes: its Used in and Drops in")
+  end
+  cd.back.scripts.OnClick(cd.back)
+  ns.RefreshOpen()
+end)
+
 step("layout: nothing overlaps, runs off or is cut short, in any state, at any size", function()
   local f = ns.Main()
   local keepTab = ns.db.settings.tab
@@ -4666,6 +4925,40 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
         end
       end
     end
+    -- a row's details that shows an item: its text under the row's facts, Used in and Drops in under
+    -- the row's own sections, as they come and in full: long lists and a long text (made-up), Copper
+    -- Ore's text and veins, Copper Bar's recipes, the rare pattern's chests and creature
+    local iv = WoWGoldFinderData.itemview
+    local function itemDetailsAt(id, what)
+      ns.ShowTab("market")
+      local d = ns.OpenDetails(f.pages.market.list, { left = ns.AppItemName(id) .. " With A Long Row Title", right = "12g 34s", item = id,
+        tip = { ns.AppItemName(id), "A line of the row's own, long enough to wrap in a narrow window and then some more.", "",
+                "Its own section:", "Name: 12g 34s" } })
+      if not next((detailParts(d))) then fail(where .. ": no item sections in the details of " .. what) end
+      detailCheck("market details (" .. what .. ")", d)
+      checkMain(where .. " market (details of an item: " .. what .. ")")
+      states = states + 1
+      showAllRows(d)
+      checkMain(where .. " market (details of an item: " .. what .. ", in full)")
+      states = states + 1
+      d.back.scripts.OnClick(d.back)
+    end
+    local keepUsed, keepDi = iv.usedin, iv.dropsin
+    iv.usedin = { p = { "Enchanting", "Tailoring" }, mine = { [2] = true }, shown = keepUsed.shown,
+      w = { "Trainer: Someone With A Long Name, Stormwind City", "Learned with the profession" }, r = {} }
+    iv.usedin.r[990101] = "|Enchant Bracer - Minor Health|1|~1|2||990006.1;10940.1|1"
+    for j = 2, 12 do iv.usedin.r[990100 + j] = "2996||2|~" .. (j * 10) .. "|" .. (j % 2 + 1) .. "||990006." .. j .. ";2320.1|1" end
+    iv.dropsin = { lw = keepDi.lw, rare = keepDi.rare, tip = keepDi.tip, chests = keepDi.chests, chestOf = keepDi.chestOf, rows = { [990006] = {} } }
+    for j = 1, 9 do
+      iv.dropsin.rows[990006][j] = "Zone With A Long Name " .. j .. "|" .. (j % 2 == 0 and "fishing" or "zone") .. "|" .. (j * 50)
+        .. "|1429||" .. j .. "|Something: " .. (j / 2) .. "% a catch~Another line"
+    end
+    TOOLTIP_TEXT[990006] = { { 37, '"An old ring, worn smooth by many fingers over the years, still warm."' },
+      { 45, "Equip: Increases your chance to find hidden things by a small amount when it is dark." },
+      { 46, "Chance on hit: Wounds the target for 20 to 30 damage." }, { 38, "Teaches you how to make it again." } }
+    itemDetailsAt(990006, "long lists and a long text")
+    iv.usedin, iv.dropsin, TOOLTIP_TEXT[990006] = keepUsed, keepDi, nil
+    for _, x in ipairs({ { 2770, "Copper Ore" }, { 2840, "Copper Bar" }, { 900010, "a rare pattern" } }) do itemDetailsAt(x[1], x[2]) end
     -- the creature views (Enemies, and Farming's Gold and XP rows): one view, built by the shared
     -- helper; only its own controls (Back first), none of the list's; the model as its portrait in
     -- every state (loading, none, drawn), inside its box; the drop rows alike and whole
@@ -4698,6 +4991,26 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
       m._file = 1
       m.scripts.OnModelLoaded(m)
       modelBox("shown")
+      -- a drop's details over it: the drop's item's text, Used in and Drops in too, and its own hint
+      local opened = false
+      for _, r in ipairs(cv.drops.rows) do
+        if r.shown ~= false and r.data and not r.data.opens and type(r.data.tip) == "number" then
+          r.scripts.OnClick(r, "LeftButton")
+          local dd = rawget(cv, "details")
+          if dd and dd.shown ~= false then
+            opened = true
+            detailCheck(label .. " (a drop's details)", dd)
+            checkMain(where .. " " .. label .. " (a drop's details)")
+            states = states + 1
+            showAllRows(dd)
+            checkMain(where .. " " .. label .. " (a drop's details, in full)")
+            states = states + 1
+            dd.back.scripts.OnClick(dd.back)
+          end
+          break
+        end
+      end
+      if not opened then fail(where .. " " .. label .. ": no drop's details to check") end
       cv.back.scripts.OnClick(cv.back)
       if cv.shown ~= false or page.listView.shown == false then fail(label .. ": the arrow back should bring the list back") end
     end
@@ -6441,16 +6754,35 @@ step("every switch in Settings turns its feature off and on again", function()
     if (n > 0) ~= offered then error(key .. ": " .. n .. " rows, " .. (offered and "offered" or "not offered")) end
     return offered
   end
+  -- ...and in a row's details that shows the item (Market's), with the same switch: (rows, text) shown
+  local function itemDetails(id, key)
+    ns.ShowTab("market")
+    local d = ns.OpenDetails(f.pages.market.list, { left = "Probe", item = id })
+    local parts = detailParts(d)
+    local n = parts[key] and #parts[key].rows or 0
+    local text = {}
+    for _, fs in ipairs(detailDesc(d)) do text[#text + 1] = plainText(fs.text) end
+    ns.ShowTab("settings")
+    if d.shown ~= false then error("another tab should close a row's details") end
+    return n, table.concat(text, "\n")
+  end
+  -- the item view and a row's details agree: both show it, or neither
+  local function both(what, chart, details)
+    if chart ~= details then error(what .. ": the item view " .. (chart and "shows" or "hides") .. " it, a row's details "
+      .. (details and "show" or "hide") .. " it") end
+    return chart
+  end
   local PROBES = {
     itemText = function()
       ns.OpenChart(ns.ChartKey(2770))
       local cf, found = _G.WoWGoldFinderChart, false
       for _, fs in ipairs(cf.top.lines) do if fs.shown ~= false and plainText(fs.text or ""):find("Raw copper", 1, true) then found = true end end
       cf:Hide()
-      return found
+      local _, text = itemDetails(2770, "dropsin")
+      return both("Item descriptions", found, text:find("Raw copper", 1, true) ~= nil)
     end,
-    usedIn = function() return itemSection(2840, "usedin") end,
-    dropsIn = function() return itemSection(2770, "dropsin") end,
+    usedIn = function() return both("Used in", itemSection(2840, "usedin"), itemDetails(2840, "usedin") > 0) end,
+    dropsIn = function() return both("Drops in", itemSection(2770, "dropsin"), itemDetails(2770, "dropsin") > 0) end,
     tooltip = function() return tip(anyId):find("WoW Gold Finder") ~= nil end,
     mobTooltip = function()
       GameTooltip.lines = {}

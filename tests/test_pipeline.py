@@ -562,12 +562,16 @@ class Pipeline(unittest.TestCase):
         p = self.app.profile(user)
         g = "{:g}".format
         seen = collections.Counter()
+        self.details_text = {}
         for x in (y.split("\t")[1:] for y in out.splitlines() if y.startswith("ITEMVIEW\t")):
             if x[0] == "facts":  # (the harness checked them: as many as the app sent)
                 self.assertEqual(int(x[1]), len(self._fact_cases(p)))
                 seen["facts"] += 1
                 continue
             iid = int(x[1])
+            if x[0].startswith("details-"):
+                self._same_details(p, x[0][8:], iid, x[2:], seen)
+                continue
             if x[0] == "usedin":
                 want = ["|".join(str(v) for v in (
                     r["recipe_id"], r["item_id"] or "", r["name"], g(r["qty"]), r["profession"], str(r["mine"]).lower(),
@@ -586,6 +590,48 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(seen["facts"], 1)
         self.assertGreaterEqual(seen["usedin"], 5, seen)
         self.assertGreaterEqual(seen["dropsin"], 3, seen)
+        # a row's details that shows an item show the same, as drawn: every item, its lists in full
+        self.assertEqual(seen["details-usedin"], seen["details-dropsin"])
+        self.assertGreaterEqual(seen["details-usedin"], seen["usedin"], seen)
+        self.assertGreaterEqual(seen["details-rows"], 10, seen)
+        self.assertGreaterEqual(seen["details-game"], 2, seen)
+
+    def _same_details(self, p, part, iid, got, seen):
+        """A row's details (UI.lua) for an item, as the harness read them off the rows drawn: Used in
+        and Drops in (name | number | tag | hover lines, after "+N more") are the app's API's
+        (itemview.used_in, drops_in), worded as the web's item drawer words them; the game's text is
+        kept in details_text for after the import (itemview.description)."""
+        import math
+        from wowgold import itemview
+        g = "{:g}".format
+        seen[f"details-{part}"] += 1
+        if part == "desc":  # (the game's lines: the app has them once it reads what the addon kept)
+            if got[0] == "game":
+                self.details_text[iid] = got[1:]
+                seen["details-game"] += 1
+            return
+        more, rows = int(got[0]), got[1:]
+        if part == "usedin":
+            api = itemview.used_in(self.app, p, iid)
+            want = []
+            for r in api:
+                skill = f" {r['skill_text']}" if r["skill_text"] else ""
+                tip = [r["name"], f"{r['profession']}{', skill' + skill if skill else ''}"
+                       f"{'' if r['mine'] else ': not one of your professions'}", f"Learn it: {r['where']}"]
+                if r["others"]:
+                    tip.append("Also needs " + ", ".join(f"{g(o['qty'])} {o['name']}" for o in r["others"]))
+                if r["out_qty"] != 1:
+                    tip.append(f"Makes {g(r['out_qty'])} a craft")
+                if r["expected"] is not None:
+                    tip.append(f"Crafting's expected profit: {itemview.money_text(math.floor(r['expected'] + 0.5))}")
+                want.append("|".join((f"{r['name']}  {r['profession']}{skill}  {r['where']}", f"x{g(r['qty'])}", "",
+                                      "~".join(tip))))
+        else:
+            api = itemview.drops_in(self.app, p, iid)
+            want = ["|".join((r["name"], r["chance_text"] or "", r["tag"] or "", "~".join(r["tip"]))) for r in api]
+        self.assertEqual(rows, want, (part, iid))
+        self.assertEqual(more, max(0, len(api) - itemview.USED_IN_SHOWN), (part, iid))
+        seen["details-rows"] += len(rows)
 
     def _lua_craft_rows(self, rows, only_known):
         """{row id: "now" | "soon"}: Crafting.lua's ns.CraftRows (Lua 5.1) on the rows the app sends,
@@ -1408,11 +1454,16 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(json.loads(seen_text[2770]), [[37, '"Raw copper, mined from the earth."']])
             self.assertEqual(json.loads(seen_text[2589]), [])
             self.assertIn(2592, seen_text)  # (read once the game had loaded it)
-            self.assertNotIn(990005, seen_text)
+            # (990005's line was one the game hid: never kept; a row's details later read it with none)
+            self.assertEqual(json.loads(seen_text.get(990005, "[]")), [])
             self.assertEqual(itemview.description(self.app, p, 2770),
                              {"lines": ['"Raw copper, mined from the earth."'], "kind": "game", "note": None})
             self.assertEqual(itemview.description(self.app, p, 118)["lines"],
                              ["Use: Restores 70 to 90 health.", '"A fixture flavor line."'])
+            # a row's details showed the item's text the item view and the API have
+            for iid, lines in self.details_text.items():
+                want = itemview.description(self.app, p, iid)
+                self.assertEqual((want["kind"], want["lines"][:3]), ("game", lines), iid)
             self.assertNotIn(2770, itemview.untexted(self.app, [2770, 2840]))
             web = self.app.run_quests(config.for_tab(p, "farming"), level=10)
             self.assertTrue(web["done_known"])
@@ -1713,6 +1764,15 @@ class Pipeline(unittest.TestCase):
                          "/api/containers", "/api/quests", "/api/chart?key=2840&house=blackwater&tf=3h"):
                 self.assertIsInstance(get(path), dict, path)
             self.assertEqual(get("/api/chart?key=2840&house=nowhere&tf=bogus")["house"], "home")
+            # a row's drill-down on the web: the item's own sections alone, the item view's same fields
+            own, full = get("/api/item?key=2840&part=own"), get("/api/item?key=2840")
+            keys = {"description", "used_in", "drops_in", "used_in_shown"}
+            self.assertEqual(set(own) - {"data_range"}, keys)  # (every answer says its data range)
+            self.assertEqual({k: own[k] for k in keys}, {k: full[k] for k in keys})
+            self.assertTrue(own["used_in"])
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(base + "/api/item?key=x&part=own")
+            self.assertEqual(cm.exception.code, 400)
             with self.assertRaises(urllib.error.HTTPError) as cm:
                 urllib.request.urlopen(base + "/api/chart")
             self.assertEqual(cm.exception.code, 400)

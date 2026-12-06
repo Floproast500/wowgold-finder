@@ -465,7 +465,9 @@ function table(name, rows, cols, opts = {}) {
     const open = drill && state.expanded.has(`${name}:${id}`);
     const tds = cells.filter((x) => !x.hidden).map((x) => `<td class="${cls(x.c)}"${x.tips.length ? ` title="${x.tips.join(' · ').replace(/"/g, '&quot;')}"` : ''}>${x.html}</td>`).join('');
     const chart = item[1] ? `<p><button type="button" class="btn small" data-item="${item[1]}" data-house="${item[2] || 'home'}">${icon('chart')}Chart and details</button></p>` : '';
-    const expandRow = open ? `<tr class="expand"><td colspan="${visible.length + 1}">${drillFacts(cells)}${opts.expand ? opts.expand(r) : chart}</td></tr>` : '';
+    // (an item's: its text, Used in and Drops in after the row's own, as the item view has them)
+    const own = item[1] ? `<div class="drill-item" data-drill-item="${item[1]}"></div>` : '';
+    const expandRow = open ? `<tr class="expand"><td colspan="${visible.length + 1}">${drillFacts(cells)}${opts.expand ? opts.expand(r) : chart}${own}</td></tr>` : '';
     // a row with nothing more to show opens its item (or the view's own page) instead
     const click = drill || opts.rowClick || item[1];
     const rowCls = [click ? 'clickable' : '', opts.dim && opts.dim(r) ? 'dim' : ''].filter(Boolean).join(' ');
@@ -478,6 +480,7 @@ function table(name, rows, cols, opts = {}) {
   const tools = sortable.length > 2
     ? `<div class="table-tools"><span class="seg-label">Sort</span>${selectHtml(`data-sort-by="${name}" aria-label="Sort"`, sortable.map((c) => [c.k, plainText(c.label)]), sort?.k)}</div>` : '';
   el.innerHTML = `${tools}<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>${pager(total, offset, size, server?.note)}`;
+  if (el.querySelectorAll) fillDrillItems(el);
   const redraw = () => table(name, rows, cols, opts);
   // a new order on a server's pages: its first page in that order
   const resort = () => (server ? server.go(0) : redraw());
@@ -2532,22 +2535,23 @@ function renderLines(d) {
 function sectionRow(left, right, tip, tag = '') {
   return `<div class="row-item"${tip ? ` title="${esc(tip)}"` : ''}><div class="row-main"><span>${left}</span></div>${tag}<span class="row-num">${right}</span></div>`;
 }
-// "+3 more" under a long list (Used in, Drops in): a click shows them all, for this item
-function moreRow(all, shown, what, key) {
-  return `<div class="row-item more"><button type="button" class="btn ghost small" data-act="more" data-arg="${esc(key)}" title="Show all ${all} ${esc(what)}">+${all - shown} more</button></div>`;
+// "+3 more" under a long list (Used in, Drops in): a click shows them all, for this item (act: the
+// drawer's "more", or "drill-more" in a row's drill-down)
+function moreRow(all, shown, what, key, act = 'more') {
+  return `<div class="row-item more"><button type="button" class="btn ghost small" data-act="${act}" data-arg="${esc(key)}" title="Show all ${all} ${esc(what)}">+${all - shown} more</button></div>`;
 }
 
 // the item's own text under its lines (Item descriptions): the game's words (gold flavor, green Use: and
 // Equip: lines), else Blizzard's, else a line of plain facts (grey); three lines, the rest on hover
-function renderDescription(d) {
-  const x = d.description, el = $('#d-desc');
-  if (!x || !(x.lines || []).length) { el.innerHTML = ''; return; }
+function descriptionHtml(x) {
+  if (!x || !(x.lines || []).length) return '';
   const facts = x.kind === 'facts';
   const shown = x.lines.slice(0, 3).map((l) => `<div class="${facts ? 'muted' : /^"/.test(l) ? 'flavor' : 'spell'}">${esc(l)}</div>`);
   if (x.lines.length > 3) shown.push(`<div class="muted small">+${x.lines.length - 3} more lines (hover)</div>`);
   if (x.note) shown.push(`<div class="muted small">${esc(x.note)}</div>`);
-  el.innerHTML = `<div title="${esc(x.lines.join('\n'))}">${shown.join('')}</div>`;
+  return `<div title="${esc(x.lines.join('\n'))}">${shown.join('')}</div>`;
 }
+function renderDescription(d) { $('#d-desc').innerHTML = descriptionHtml(d.description); }
 
 // Used in: the recipes it goes into, yours first. A row shows all of it (the approved exception to one
 // number): the item made, the profession, the skill ("~": estimated) and where to learn the recipe, and
@@ -2557,8 +2561,11 @@ function renderUsedIn(d) {
   const sec = $('#d-usedin-sec');
   if (!d.used_in) { sec.hidden = true; return; }
   sec.hidden = false;
-  const all = d.used_in, dr = state.drawer;
-  const n = dr?.more?.usedin ? all.length : Math.min(all.length, d.used_in_shown || 5);
+  $('#d-usedin').innerHTML = usedInHtml(d, state.drawer?.more?.usedin);
+}
+function usedInHtml(d, more, act) {
+  const all = d.used_in;
+  const n = more ? all.length : Math.min(all.length, d.used_in_shown || 5);
   const rows = all.slice(0, n).map((r) => {
     const skill = r.skill_text ? ` ${r.skill_text}` : '';
     const tip = [r.name, `${r.profession}${skill ? `, skill${skill}` : ''}${r.mine ? '' : ': not one of your professions'}`, `Learn it: ${r.where}`];
@@ -2568,8 +2575,8 @@ function renderUsedIn(d) {
     const name = r.item_id ? `<span class="item" data-item="${esc(r.item_id)}">${esc(r.name)}</span>` : esc(r.name);
     return sectionRow(`${name} ${grey(esc(`${r.profession}${skill}  ${r.where}`))}`, `x${r.qty}`, tip.join('\n'));
   });
-  if (n < all.length) rows.push(moreRow(all.length, n, 'recipes', 'usedin'));
-  $('#d-usedin').innerHTML = rows.join('') || '<p class="muted small">Not a material in any recipe.</p>';
+  if (n < all.length) rows.push(moreRow(all.length, n, 'recipes', 'usedin', act));
+  return rows.join('') || '<p class="muted small">Not a material in any recipe.</p>';
 }
 
 // Drops in: a row a zone (or a world or level-wide drop), its best chance and whether WoW: Forever's data
@@ -2579,8 +2586,11 @@ function renderDropsIn(d) {
   const sec = $('#d-dropsin-sec');
   if (!d.drops_in) { sec.hidden = true; return; }
   sec.hidden = false;
-  const all = d.drops_in, dr = state.drawer;
-  const n = dr?.more?.dropsin ? all.length : Math.min(all.length, d.used_in_shown || 5);
+  $('#d-dropsin').innerHTML = dropsInHtml(d, state.drawer?.more?.dropsin);
+}
+function dropsInHtml(d, more, act) {
+  const all = d.drops_in;
+  const n = more ? all.length : Math.min(all.length, d.used_in_shown || 5);
   const rows = all.slice(0, n).map((r) => {
     let name = esc(r.name);
     if (r.npc && ['zone', 'dungeon', 'level'].includes(r.kind)) name = `<span class="item" data-creature="${esc(r.npc)}">${name}</span>`;
@@ -2588,8 +2598,49 @@ function renderDropsIn(d) {
     const tag = r.tag ? badge(r.verified ? 'kind' : 'unproven', esc(r.tag)) : '';
     return sectionRow(name, r.chance_text || '', (r.tip || []).join('\n'), tag);
   });
-  if (n < all.length) rows.push(moreRow(all.length, n, 'places', 'dropsin'));
-  $('#d-dropsin').innerHTML = rows.join('') || '<p class="muted small">It drops nowhere the app knows of.</p>';
+  if (n < all.length) rows.push(moreRow(all.length, n, 'places', 'dropsin', act));
+  return rows.join('') || '<p class="muted small">It drops nowhere the app knows of.</p>';
+}
+
+// a row's drill-down that shows an item shows the item's own too, as its item view does: its text, Used
+// in and Drops in, the drawer's fields (/api/item part=own: those alone, not its prices) drawn by the
+// drawer's renderers under its headings, each off with its switch. Fetched when the row opens, kept a
+// few minutes; "+N more" shows a list in full there
+const DRILL_KEEP_MS = 5 * 60 * 1000;
+// (key -> { data, at, more })
+const drillItems = new Map();
+function drillItemHtml(x) {
+  const d = x.data;
+  const sec = (id, html) => `<section class="d-section">${$(`#${id} .section-head`)?.outerHTML || ''}<div class="d-sources">${html}</div></section>`;
+  return `${d.description ? `<div class="d-desc">${descriptionHtml(d.description)}</div>` : ''}`
+    + `${d.used_in ? sec('d-usedin-sec', usedInHtml(d, x.more.usedin, 'drill-more')) : ''}`
+    + `${d.drops_in ? sec('d-dropsin-sec', dropsInHtml(d, x.more.dropsin, 'drill-more')) : ''}`;
+}
+async function fillDrillItems(root) {
+  for (const box of root.querySelectorAll('.drill-item[data-drill-item]')) {
+    const key = box.dataset.drillItem;
+    let x = drillItems.get(key);
+    if (!x || Date.now() - x.at > DRILL_KEEP_MS) {
+      box.innerHTML = '<p class="muted small">Loading…</p>';
+      try {
+        const data = await api(`item?key=${encodeURIComponent(key)}&part=own`);
+        x = { data, at: Date.now(), more: x?.more || {} };
+        drillItems.set(key, x);
+      } catch (e) {
+        box.innerHTML = '';
+        continue;
+      }
+    }
+    box.innerHTML = drillItemHtml(x);
+  }
+}
+// "+N more" in a row's drill-down: that list in full, there
+function drillMore(btn) {
+  const box = btn.closest('.drill-item');
+  const x = box && drillItems.get(box.dataset.drillItem);
+  if (!x) return;
+  x.more[btn.dataset.arg] = true;
+  box.innerHTML = drillItemHtml(x);
 }
 
 // Sources: where the item comes from, as rows (name left, number right, more on hover)
@@ -2758,6 +2809,7 @@ function wire() {
     if (app) { appAction(app.dataset.app); return; }
     const act = e.target.closest('[data-act]');
     if (act && act.dataset.act === 'dismiss') { act.closest('.state')?.remove(); return; }
+    if (act && act.dataset.act === 'drill-more') { drillMore(act); return; }
     if (act) { doAct(act.dataset.act, act.dataset.arg); return; }
     if (e.target.closest('[data-unproven]')) { toggleUnproven(); return; }
     const del = e.target.closest('[data-alert-id]');

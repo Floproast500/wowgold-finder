@@ -305,6 +305,14 @@ local function build(page)
       "Orange: always a skill point. Yellow: usually. Green: sometimes. Grey: none." })
 end
 
+-- the item a craft makes (its quest's last craft step): its details show that item's text, Used in and
+-- Drops in under the craft's own lines (UI.lua), as the web's drill-down does
+local function madeItem(t)
+  local made
+  for _, st in ipairs(t.steps or {}) do if st["do"] == "craft" and st.item then made = st.item end end
+  return made
+end
+
 local function craftTip(e, active)
   local t = e.task
   local lines = { (t.recipe or t.title or "?") .. (t.prof and ("  |cffaaaaaa(" .. t.prof .. ")|r") or "") }
@@ -505,7 +513,7 @@ local function refresh(page)
       badge = active and ns.Badge("active") or (not t.verified and ns.Badge("unproven"))
         or (t.known == false and ns.Badge("later", "learn it first")) or (t.partial and ns.Badge("kind", "fewer left")) or nil,
       sub = table.concat(sub, "  -  "),
-      tip = craftTip(e, active), share = t,
+      tip = craftTip(e, active), share = t, detailItem = madeItem(t),
       onClick = function()
         if IsShiftKeyDown() and ns.ShareQuest and ns.FeatureOn("shareSend") then ns.ShareQuest(t)
         elseif not active and e.away <= 0 then ns.Accept(t) end

@@ -1651,7 +1651,14 @@ class App:
             "liquid": key in self._liquid(m),
             "data_range": self.provenance(p),
             "sources": self.item_sources(p, iid),
-            # the item view's own sections (itemview.py), each off with its switch (Settings -> Item view)
+            **self.item_own(p, iid),
+        }
+
+    def item_own(self, p, iid):
+        """The item view's own sections (itemview.py), each off with its switch (Settings -> Item view):
+        its text, Used in and Drops in. /api/item sends them; a row's drill-down on the web asks for them
+        alone (part=own), without the item's prices."""
+        return {
             "description": itemview.description(self, p, iid) if p["item_descriptions"] else None,
             "used_in": itemview.used_in(self, p, iid) if p["item_used_in"] else None,
             "drops_in": itemview.drops_in(self, p, iid) if p["item_drops_in"] else None,

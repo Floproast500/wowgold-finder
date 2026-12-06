@@ -285,6 +285,10 @@ td[title] { text-decoration: underline dotted color-mix(in srgb, var(--muted) 45
 .facts.drill { margin-bottom: 12px; }
 .facts.drill dd .sub { margin-top: 2px; }
 .drill-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+/* an item's own in a row's drill-down: its text, Used in and Drops in, as in its item view */
+.drill-item:empty { display: none; }
+.drill-item .d-desc { margin: 12px 0 0; }
+.drill-item .d-section:first-child { margin-top: 12px; }
 .money { white-space: nowrap; }
 .money i { font-style: normal; font-size: .85em; margin: 0 2px 0 1px; }
 .money i.g { color: var(--gold); } .money i.s { color: var(--silver); } .money i.c { color: var(--copper); }

@@ -234,12 +234,28 @@ function ns.CreatureView(page)
   function f:IsOpen()
     return self:IsShown() or (self.details ~= nil and self.details:IsShown())
   end
+  -- the hint under the page says what shows: the creature (its model), or a drop's details (no model)
+  function f:Hint(details)
+    if not page.hint then return end
+    if not details then
+      page.hint:SetHint("Drag to turn the model, wheel to zoom.", { "Click a drop for its details and price chart." })
+      return
+    end
+    page.hint:SetHint("The arrow goes back to the creature. Hover a line for more.", function()
+      local out = { "Price chart: the drop's item view, with its chart." }
+      if ns.FeatureOn("usedIn") then out[#out + 1] = "Used in: click a recipe for the item it makes." end
+      if ns.FeatureOn("dropsIn") then out[#out + 1] = "Drops in: click a zone for its likeliest creature." end
+      return out
+    end)
+  end
+  -- (ns.OpenDetails, and the arrow back from them)
+  function f:OnDetails(open) self:Hint(open) end
   -- o: {title, facts = {lines}, drops = {rows}, dropsNote = {lines}, empty}
   function f:Open(npc, o)
     self.npc = npc
     self:Show()
     if lv then lv:Hide() end
-    if page.hint then page.hint:SetHint("Drag to turn the model, wheel to zoom.", { "Click a drop for its details and price chart." }) end
+    self:Hint(false)
     self.header:SetTitle(o.title or "?")
     self.body:SetText(table.concat(o.facts or {}, "\n"))
     self.dropsNote = o.dropsNote

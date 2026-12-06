@@ -511,6 +511,11 @@ class Handler(BaseHTTPRequestHandler):
             if route == ("GET", "/api/item"):
                 if not qs.get("key"):
                     return self._send(400, {"error": "key required"})
+                if qs.get("part") == "own":  # (a row's drill-down: the item's text, Used in and Drops in alone)
+                    iid = qs["key"][:64].split(":")[0]
+                    if not iid.isdigit():
+                        return self._send(400, {"error": "bad key"})
+                    return data(app.item_own(p, int(iid)))
                 house = qs.get("house") if qs.get("house") in ("home", "other", "blackwater") else "home"
                 return data(app.item_detail(p, qs["key"][:64], house, tz))
             if route == ("GET", "/api/chart"):

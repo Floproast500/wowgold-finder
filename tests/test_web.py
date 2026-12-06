@@ -410,8 +410,9 @@ class WebHelpers(unittest.TestCase):
                   "tip": ["World drop, level 20+"]}]
         d = {"used_in": used, "used_in_shown": 5, "drops_in": drops,
              "description": {"lines": ['"Old."', "Use: Heals.", "Equip: Shines.", "Chance on hit: Burns."], "kind": "game", "note": None}}
-        out = self.js(KIT + FORMAT + ("grey", "function sectionRow", "function moreRow", "function renderDescription",
-                                      "function renderUsedIn", "function renderDropsIn"),
+        out = self.js(KIT + FORMAT + ("grey", "function sectionRow", "function moreRow", "function descriptionHtml",
+                                      "function renderDescription", "function renderUsedIn", "function usedInHtml",
+                                      "function renderDropsIn", "function dropsInHtml"),
                       f"const d = {json.dumps(d)};"
                       "\nrenderUsedIn(d); out.used = $('#d-usedin').innerHTML; out.usedHidden = $('#d-usedin-sec').hidden;"
                       "\nstate.drawer.more = { usedin: true }; renderUsedIn(d); out.all = $('#d-usedin').innerHTML;"
@@ -448,6 +449,61 @@ class WebHelpers(unittest.TestCase):
         self.assertIn('<div class="muted">Cloth. Merchants pay 13c.</div>', out["facts"])
         self.assertTrue(out["off"])
         self.assertIn("It drops nowhere the app knows of.", out["none"])
+
+    def test_an_item_rows_drill_down_shows_its_text_used_in_and_drops_in(self):
+        """A row's drill-down that shows an item (a deal, a craft, a market row) shows the item's own
+        under the row's, as the addon's details do: its text, Used in and Drops in, from the item's API
+        answer and the drawer's own renderers (the same rows); "+N more" shows a list in full there; a
+        section switched off isn't there, and a row that isn't an item has none."""
+        used = [{"recipe_id": 10 + i, "item_id": 2996, "name": "Bolt of Linen Cloth", "qty": 2, "profession": "Tailoring",
+                 "mine": True, "skill_text": f"~{i * 10 + 1}", "where": "Trainer: Someone, Stormwind City", "others": [],
+                 "out_qty": 1, "expected": None} for i in range(7)]
+        drops = [{"name": "Westfall", "kind": "zone", "npc": 2003, "verified": True, "tag": "verified", "chance_text": "100.0%",
+                  "tip": ["Westfall", "Hogger: 100.0%, verified"]}]
+        d = {"used_in": used, "used_in_shown": 5, "drops_in": drops,
+             "description": {"lines": ['"Old."', "Use: Heals."], "kind": "game", "note": None}}
+        rows = [{"key": "2589", "name": "Linen Cloth", "profit": 500, "why": "a long reason " * 3},
+                {"key": "x", "name": "A task", "profit": 100, "why": "short"}]
+        cols = ("[{ k: 'name', label: 'Item', fmt: (r) => r.key === 'x' ? r.name : `<span class=\"item\" data-item=\"${r.key}\">${r.name}</span>` },"
+                " { k: 'profit', label: 'Profit', num: true }, { k: 'why', label: 'Why' }]")
+        out = self.js(KIT + FORMAT + TABLE + ("grey", "function sectionRow", "function moreRow", "function descriptionHtml",
+                                              "function renderDescription", "function renderUsedIn", "function usedInHtml",
+                                              "function renderDropsIn", "function dropsInHtml", "DRILL_KEEP_MS", "drillItems",
+                                              "function drillItemHtml", "function fillDrillItems", "function drillMore"),
+                      f"const d = {json.dumps(d)}; const rows = {json.dumps(rows)}; const cols = {cols};"
+                      "\n$('#d-usedin-sec .section-head').outerHTML = '<div class=\"section-head\"><h3>Used in</h3></div>';"
+                      "\n$('#d-dropsin-sec .section-head').outerHTML = '<div class=\"section-head\"><h3>Drops in</h3></div>';"
+                      "\nstate.expanded.add('t:2589'); state.expanded.add('t:x'); table('t', rows, cols, {}); out.open = $('#t-table').innerHTML;"
+                      "\nanswer = d; const box = { dataset: { drillItem: '2589' }, innerHTML: '' };"
+                      "\nconst root = { querySelectorAll: () => [box] };"
+                      "\nawait fillDrillItems(root); out.drill = box.innerHTML; out.asked = asked.slice();"
+                      "\nawait fillDrillItems(root); out.askedAgain = asked.length;"
+                      "\nstate.drawer = { more: {} }; renderUsedIn(d); out.drawerUsed = $('#d-usedin').innerHTML;"
+                      "\nrenderDropsIn(d); out.drawerDrops = $('#d-dropsin').innerHTML; renderDescription(d); out.drawerDesc = $('#d-desc').innerHTML;"
+                      "\ndrillMore({ dataset: { arg: 'usedin' }, closest: () => box }); out.more = box.innerHTML;"
+                      "\ndrillItems.clear(); answer = { ...d, used_in: null, description: null }; await fillDrillItems(root); out.off = box.innerHTML;",
+                      pre="const state = { filters: {}, sort: {}, expanded: new Set(), drawer: null, status: { profile: {} } };\n"
+                          "const TZ = 0; const asked = []; let answer = null;\n"
+                          "async function api(path) { asked.push(path); return answer; }")
+        # the item row's drill-down has a place for the item's own; the row that isn't an item has none
+        self.assertEqual(out["open"].count('data-drill-item="2589"'), 1)
+        self.assertEqual(out["open"].count("data-drill-item="), 1)
+        self.assertEqual(out["asked"], ["item?key=2589&part=own"])
+        self.assertEqual(out["askedAgain"], 1)  # (kept a few minutes: opening it again asks nothing)
+        # the drawer's rows, word for word: the text, Used in (five, then "+2 more"), Drops in
+        self.assertIn(out["drawerDesc"], out["drill"])
+        self.assertIn(out["drawerUsed"].replace('data-act="more"', 'data-act="drill-more"'), out["drill"])
+        self.assertIn(out["drawerDrops"], out["drill"])
+        self.assertIn("<h3>Used in</h3>", out["drill"])
+        self.assertIn("<h3>Drops in</h3>", out["drill"])
+        self.assertIn('data-act="drill-more" data-arg="usedin"', out["drill"])
+        self.assertLess(out["drill"].index("Used in"), out["drill"].index("Drops in"))
+        self.assertNotIn("+2 more", out["more"])
+        self.assertEqual(out["more"].count('class="row-item"'), 8)  # (7 recipes and the 1 zone)
+        # switched off (the API sends none): not there
+        self.assertNotIn("Used in", out["off"])
+        self.assertNotIn("Old.", out["off"])
+        self.assertIn("Drops in", out["off"])
 
     def test_header_says_when_the_app_stops_answering(self):
         """Two failed polls in a row: the data bar says when the app was last heard from and a

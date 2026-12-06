@@ -1437,27 +1437,31 @@ local function sourceRows()
   return rows
 end
 
+-- Used in, Drops in and the item's text are the item's own: the item view shows them and so does every
+-- row's details that shows an item (UI.lua), built here for both. ctx: {id = the item, more = {[key] =
+-- true}: the lists shown in full, refresh = fn() after "+N more", leave = fn() before a click opens a tab}
+
 -- "+N more" under a long list: a click shows them all (for this item)
-local function moreRow(all, shown, what, key)
+local function moreRow(all, shown, what, key, ctx)
   return { left = grey("+" .. (all - shown) .. " more"), right = "", opens = true,
     tip = { "+" .. (all - shown) .. " more " .. what, "Click to show all " .. all .. ".", actions = { click = "show them all" } },
     onClick = function()
-      f.expanded = f.expanded and f.expanded.id == f.itemID and f.expanded or { id = f.itemID }
-      f.expanded[key] = true
-      ns.ChartRefresh()
+      ctx.more[key] = true
+      ctx.refresh()
     end }
 end
-local function expanded(key) return f.expanded and f.expanded.id == f.itemID and f.expanded[key] end
 local function amount(q) return "x" .. string.format("%g", q or 0) end
+local function shownOf(ctx, key, all)
+  local v = itemView()
+  return ctx.more[key] and #all or math.min(#all, v and v.usedin and v.usedin.shown or 5)
+end
 
 -- Used in: what each recipe makes (your faction's), how many of it a craft takes, the profession, the
 -- skill it needs ("~": estimated) and where it's learned, all on the row (the one list that shows it
 -- all); hover: the other materials and the Crafting tab's expected profit; click: the item it makes
-local function usedInRows()
-  local id = f.itemID
-  local all = ns.UsedIn(id)
-  local v = itemView()
-  local n = expanded("usedin") and #all or math.min(#all, v and v.usedin and v.usedin.shown or 5)
+local function usedInRows(ctx)
+  local all = ns.UsedIn(ctx.id)
+  local n = shownOf(ctx, "usedin", all)
   local rows = {}
   for i = 1, n do
     local r = all[i]
@@ -1477,18 +1481,16 @@ local function usedInRows()
       right = amount(r.qty), tip = tip, chartItem = r.made, recipe = r.recipe, expected = ev,
       opens = r.made and true or nil, onClick = r.made and function() ns.OpenChart(ns.ChartKey(r.made)) end or nil }
   end
-  if n < #all then rows[#rows + 1] = moreRow(#all, n, "recipes", "usedin") end
+  if n < #all then rows[#rows + 1] = moreRow(#all, n, "recipes", "usedin", ctx) end
   return rows
 end
 
 -- Drops in: a row a zone (or a world or level-wide drop), its best chance and how sure it is; hover:
 -- the creatures (or nodes, pools, chests) there; click: its best creature (or the Gathering tab)
 local FARM_KINDS = { zone = true, dungeon = true, level = true, world = true }
-local function dropsInRows()
-  local id = f.itemID
-  local all = ns.DropsIn(id)
-  local v = itemView()
-  local n = expanded("dropsin") and #all or math.min(#all, v and v.usedin and v.usedin.shown or 5)
+local function dropsInRows(ctx)
+  local all = ns.DropsIn(ctx.id)
+  local n = shownOf(ctx, "dropsin", all)
   local rows = {}
   for i = 1, n do
     local r = all[i]
@@ -1497,17 +1499,41 @@ local function dropsInRows()
     local click
     if r.npc and ns.Mob and ns.Mob(r.npc) and ns.ShowCreature then
       tip.actions = { click = "open its likeliest creature" }
-      click = function() f:Hide() ns.ShowCreature(r.npc) end
+      click = function() if ctx.leave then ctx.leave() end ns.ShowCreature(r.npc) end
     elseif r.kind == "mining" or r.kind == "herbalism" or r.kind == "fishing" then
       tip.actions = { click = "open Gathering" }
-      click = function() f:Hide() ns.ShowTab("gathering") end
+      click = function() if ctx.leave then ctx.leave() end ns.ShowTab("gathering") end
     end
     rows[#rows + 1] = { icon = FARM_KINDS[r.kind] and "farm" or "gather", left = r.name, right = r.per10k and ns.ClassicText(r.per10k) or "",
       badge = r.verified ~= nil and (r.verified and ns.Badge("kind", "verified") or ns.Badge("unproven", "assumption")) or nil,
       tip = tip, drop = r, opens = click and true or nil, onClick = click }
   end
-  if n < #all then rows[#rows + 1] = moreRow(#all, n, "places", "dropsin") end
+  if n < #all then rows[#rows + 1] = moreRow(#all, n, "places", "dropsin", ctx) end
   return rows
+end
+
+-- the two as sections: the item view's last two, and under a row's own lines in its details when it
+-- shows an item (UI.lua), each with its switch (Settings: Used in, Drops in)
+ns.ItemSections = {
+  { key = "usedin", feature = "usedIn", label = "Used in", rows = usedInRows, empty = "Not a material in any recipe.",
+    tip = function() return { "Used in", "The recipes it goes into: what each makes, how many it takes, the profession, "
+      .. "the skill it needs and where to learn it. Yours first." } end },
+  { key = "dropsin", feature = "dropsIn", label = "Drops in", rows = dropsInRows, empty = "It drops nowhere the app knows of.",
+    tip = function() return { "Drops in", "Where it drops, zone by zone: the best chance there and whether WoW: Forever's "
+      .. "data verifies it. Gathering, fishing, skinning and chests too." } end },
+}
+-- the item's text (Item descriptions): up to most lines, as the item view shows them (switch: itemText)
+ns.ItemDescRows = descRows
+
+-- the item view's: this item, its lists shown in full until another item opens; a click that opens a
+-- tab closes the window
+local function chartCtx()
+  if not (f.expanded and f.expanded.id == f.itemID) then f.expanded = { id = f.itemID } end
+  return { id = f.itemID, more = f.expanded, refresh = function() ns.ChartRefresh() end, leave = function() f:Hide() end }
+end
+local function itemSection(spec)
+  return { key = spec.key, feature = spec.feature, label = spec.label, empty = spec.empty, tip = spec.tip,
+           rows = function() return spec.rows(chartCtx()) end }
 end
 
 local SECTIONS = {
@@ -1520,12 +1546,8 @@ local SECTIONS = {
   { key = "src", label = "Sources", rows = sourceRows, empty = "Nothing in the app's data says where it comes from.",
     tip = function() return { "Sources", "Where it comes from: merchants, crafting, creatures (the chance a kill), "
       .. "world drops, containers and quests." } end },
-  { key = "usedin", feature = "usedIn", label = "Used in", rows = usedInRows, empty = "Not a material in any recipe.",
-    tip = function() return { "Used in", "The recipes it goes into: what each makes, how many it takes, the profession, "
-      .. "the skill it needs and where to learn it. Yours first." } end },
-  { key = "dropsin", feature = "dropsIn", label = "Drops in", rows = dropsInRows, empty = "It drops nowhere the app knows of.",
-    tip = function() return { "Drops in", "Where it drops, zone by zone: the best chance there and whether WoW: Forever's "
-      .. "data verifies it. Gathering, fishing, skinning and chests too." } end },
+  itemSection(ns.ItemSections[1]),
+  itemSection(ns.ItemSections[2]),
 }
 
 -------------------------------------------------------------------------------
