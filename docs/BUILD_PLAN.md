@@ -763,6 +763,9 @@ items with no game text, all three in game too.
   thrash; the app's cache now keeps 32 results, 8 ms a click); item sources didn't follow bestiary changes.
 - Real data: Data.lua 12.95 -> 13.44 MB (Used in 263 KB, Drops in 217 KB), the game and the app agree on all 28
   sections of 14 items and all 27,137 fact lines.
+- ☑ Drops in hovers name each chest, pool, node or creature to skin once a zone (same name and rate counted
+  together; a different rate keeps its own line): repeats went from 1,032 chest and 13 fishing/skinning rows to
+  7 rows, all with two real rates.
 - Proposals, not built: rare recipe drops in Sources.
 
 ## Standing rules
