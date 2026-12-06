@@ -629,6 +629,32 @@ step("cross-surface: the item view's Used in, Drops in and fact line", function(
   real_print(table.concat(out, "\n"))
 end)
 
+step("Drops in: a chest once a zone (its name and rate), every spot counted", function()
+  local rows = 0
+  for id in pairs(WoWGoldFinderData.itemview.dropsin.chestOf or {}) do
+    for _, r in ipairs(ns.DropsIn(id)) do
+      if r.kind == "chest" then
+        rows = rows + 1
+        local named = {}
+        for i = 2, #r.tip do
+          local chest = r.tip[i]:match("^(.-) a chest, ")
+          if chest and named[chest] then error(r.name .. " names " .. chest .. " twice: " .. table.concat(r.tip, " ~ ")) end
+          if chest then named[chest] = true end
+        end
+      end
+    end
+  end
+  local got = {}
+  for _, r in ipairs(ns.DropsIn(900010)) do got[r.name] = r.weight .. ": " .. table.concat(r.tip, " ~ ", 2) end
+  local rate = ns.ClassicText(300) .. " a chest, "
+  local want = { ["Westfall (chest)"] = "3: Battered Chest: " .. rate .. "3 here",  -- (two maps of one name)
+                 ["Elwynn Forest (chest)"] = "5: Battered Chest: " .. rate .. "2 here ~ Solid Chest: " .. rate .. "3 here" }  -- (two objects)
+  for name, w in pairs(want) do
+    if got[name] ~= w then error(name .. ": " .. tostring(got[name])) end
+  end
+  if rows < 2 then error("no chest rows") end
+end)
+
 step("debug", function() ns.db.debug = true end)
 fire("PLAYER_ENTERING_WORLD")
 fire("GROUP_ROSTER_UPDATE")

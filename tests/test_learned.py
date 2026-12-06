@@ -359,9 +359,9 @@ class RecipeSources(unittest.TestCase):
         t["drop"]["2770"] = [[2000, 30]]  # not a recipe item: left to the drop table's rules
         rows, objs = foreverdb.extract_recipe_sources(t)
         self.assertEqual(sorted(rows), [(900010, "o", 2843, 0.03), (900010, "o", 2844, 0.03),  # (the fixture's chests)
-                                        (900100, "c", 2000, 0.003), (900100, "o", 1731, 0.25),
-                                        (900101, "c", 2000, 0.003)])
-        self.assertEqual(objs, {1731, 2843, 2844})
+                                        (900010, "o", 2845, 0.03), (900100, "c", 2000, 0.003),
+                                        (900100, "o", 1731, 0.25), (900101, "c", 2000, 0.003)])
+        self.assertEqual(objs, {1731, 2843, 2844, 2845})
         db = fresh_db()
         foreverdb.store(db, foreverdb.extract(t))
         self.assertEqual(db.scalar("SELECT COUNT(*) FROM recipe_sources WHERE item_id=900100"), 2)

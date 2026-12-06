@@ -234,8 +234,11 @@ def chest_line(name, per10k, n):
 def chest_table(app, zname):
     """Chests and other objects with recipe items in them (forever-db's recipe sources), once each:
     ({object: (name, [(zone, map, spots)])}, {item: [(object, per10k)]}), in the order Drops in adds
-    them (a zone's first likeliest chest gives its map). Data.lua ships them so (drops_in_lua), and
-    the addon makes the same rows (ns.DropsIn)."""
+    them (a zone's first likeliest chest gives its map). A chest is counted once a zone name (maps
+    that share one, e.g. a zone and a cave of the same name: its first map, every spot); Drops in also
+    makes chests of one name and rate one line (forever-db has several "Battered Chest"s), so the
+    hover names each once. Data.lua ships them so (drops_in_lua), and the addon makes the same rows
+    (ns.DropsIn)."""
     objs = dict(app.db.rows("SELECT id, name FROM objects"))
     spots = collections.defaultdict(collections.Counter)
     for oid, mid in app.db.rows("SELECT object_id, map_id FROM object_spawns WHERE object_id IN "
@@ -247,8 +250,11 @@ def chest_table(app, zname):
         if per <= 0:
             continue
         if oid not in chests:
-            chests[oid] = (objs.get(oid) or "A chest",
-                           [(zname[mid], mid, n) for mid, n in spots.get(oid, {}).items() if zname.get(mid)])
+            at = {}  # zone -> [first map, spots]
+            for mid, n in spots.get(oid, {}).items():
+                if zname.get(mid):
+                    at.setdefault(zname[mid], [mid, 0])[1] += n
+            chests[oid] = (objs.get(oid) or "A chest", [(zone, mid, n) for zone, (mid, n) in at.items()])
         if chests[oid][1]:
             of[iid].append((oid, per))
     return {o: c for o, c in chests.items() if c[1]}, dict(of)
@@ -322,10 +328,13 @@ def static_drops(app):
         # chests and other objects (forever-db's recipe sources)
         chests, of = chest_table(app, zname)
         for iid, cs in of.items():
+            same = {}  # (zone, name, per10k) -> [first map, spots]: chests of one name and rate, one line a zone
             for oid, per in cs:
                 name, at = chests[oid]
-                for _zone, mid, n in at:
-                    add(iid, mid, "chest", per, chest_line(name, per, n), spots=n)
+                for zone, mid, n in at:
+                    same.setdefault((zone, name, per), [mid, 0])[1] += n
+            for (_zone, name, per), (mid, n) in same.items():
+                add(iid, mid, "chest", per, chest_line(name, per, n), spots=n)
         out = {}
         for iid, rows in acc.items():
             lst = []

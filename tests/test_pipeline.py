@@ -727,11 +727,14 @@ class Pipeline(unittest.TestCase):
         # chests: a row a zone, its map the first likeliest chest's; Data.lua sends each chest once
         chest = itemview.drops_in(self.app, self.p, 900010)
         self.assertEqual([(r["name"], r["per10k"], r["weight"], r["map"], r["tag"]) for r in chest],
-                         [("Elwynn Forest (chest)", 300, 4, 1429, "assumption"), ("Westfall (chest)", 300, 2, 1436, "assumption")])
-        self.assertEqual(chest[0]["tip"][1:], [itemview.chest_line("Battered Chest", 300, 1),
+                         [("Elwynn Forest (chest)", 300, 5, 1429, "assumption"), ("Westfall (chest)", 300, 3, 1436, "assumption")])
+        # a chest once a zone, every spot counted: two objects of one name and rate (Elwynn), Westfall's
+        # map and a small map of the same name (Westfall)
+        self.assertEqual(chest[0]["tip"][1:], [itemview.chest_line("Battered Chest", 300, 2),
                                                itemview.chest_line("Solid Chest", 300, 3)])
+        self.assertEqual(chest[1]["tip"][1:], [itemview.chest_line("Battered Chest", 300, 3)])
         lua = itemview.drops_in_lua(self.app, self.p)
-        self.assertEqual(lua["chestOf"][900010], "2843.300;2844.300")
+        self.assertEqual(lua["chestOf"][900010], "2843.300;2844.300;2845.300")
         self.assertFalse(any("|chest|" in s for rs in lua["rows"].values() for s in rs))
         # a world drop: Drops in's one row is what the learn note says (staticdata.world_drop_text)
         world = itemview.drops_in(self.app, self.p, 900003)

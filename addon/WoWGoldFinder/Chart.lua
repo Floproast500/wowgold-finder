@@ -667,8 +667,9 @@ function ns.DropsIn(id)
       map = tonumber(f[4] or ""), npc = tonumber(f[5] or ""), weight = tonumber(f[6] or "") or 0, n = #lines,
       tip = tipOf(name, lines, n) }
   end
-  -- chests, sent once each (itemview.chest_table): a row a zone, its map the first likeliest chest's
-  local zones, chests, at, order = di.zones or {}, di.chests or {}, {}, {}
+  -- chests, sent once each (itemview.chest_table): a row a zone, its map the first likeliest chest's;
+  -- chests of one name and rate one line (forever-db has several "Battered Chest"s)
+  local zones, chests, at, order, same, adds = di.zones or {}, di.chests or {}, {}, {}, {}, {}
   for _, s in ipairs(ns.Split(di.chestOf and di.chestOf[id] or "", ";")) do
     local oid, per = s:match("^(%d+)%.(%d+)$")
     local c = oid and chests[tonumber(oid)]
@@ -678,16 +679,25 @@ function ns.DropsIn(id)
       local zi, map, cnt = sp:match("^(%d+)%.(%d+)%.(%d+)$")
       local zone = zi and zones[tonumber(zi)]
       if zone then
-        local g = at[zone]
-        if not g then
-          g = { per10k = 0, lines = {}, spots = 0 }
-          at[zone], order[#order + 1] = g, zone
+        local k = zone .. "|" .. cname .. "|" .. per
+        local a = same[k]
+        if not a then
+          a = { zone = zone, name = cname, per = per, map = tonumber(map), n = 0 }
+          same[k], adds[#adds + 1] = a, a
         end
-        if per > g.per10k then g.per10k, g.map = per, tonumber(map) end
-        g.lines[#g.lines + 1] = { per, cname .. ": " .. ns.ClassicText(per) .. " a chest, " .. ns.Thousands(tonumber(cnt)) .. " here" }
-        g.spots = g.spots + tonumber(cnt)
+        a.n = a.n + tonumber(cnt)
       end
     end
+  end
+  for _, a in ipairs(adds) do
+    local g = at[a.zone]
+    if not g then
+      g = { per10k = 0, lines = {}, spots = 0 }
+      at[a.zone], order[#order + 1] = g, a.zone
+    end
+    if a.per > g.per10k then g.per10k, g.map = a.per, a.map end
+    g.lines[#g.lines + 1] = { a.per, a.name .. ": " .. ns.ClassicText(a.per) .. " a chest, " .. ns.Thousands(a.n) .. " here" }
+    g.spots = g.spots + a.n
   end
   for _, zone in ipairs(order) do
     local g = at[zone]
