@@ -592,7 +592,7 @@ step("cross-surface: the item view's Used in, Drops in and fact line", function(
     if i and not seen[i] then seen[i] = true ids[#ids + 1] = i end
   end
   for _, s in pairs(v.usedin.r or {}) do for i in (ns.Split(s, "|")[7] or ""):gmatch("(%d+)%.") do add(i) end end
-  for _, t in ipairs({ v.dropsin.rows or {}, v.dropsin.lw or {}, v.dropsin.rare or {}, d.iteminfo or {} }) do
+  for _, t in ipairs({ v.dropsin.rows or {}, v.dropsin.chestOf or {}, v.dropsin.lw or {}, v.dropsin.rare or {}, d.iteminfo or {} }) do
     for i in pairs(t) do add(i) end
   end
   local b = ns.Bestiary()

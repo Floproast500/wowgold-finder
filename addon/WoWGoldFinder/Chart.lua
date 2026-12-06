@@ -667,6 +667,40 @@ function ns.DropsIn(id)
       map = tonumber(f[4] or ""), npc = tonumber(f[5] or ""), weight = tonumber(f[6] or "") or 0, n = #lines,
       tip = tipOf(name, lines, n) }
   end
+  -- chests, sent once each (itemview.chest_table): a row a zone, its map the first likeliest chest's
+  local zones, chests, at, order = di.zones or {}, di.chests or {}, {}, {}
+  for _, s in ipairs(ns.Split(di.chestOf and di.chestOf[id] or "", ";")) do
+    local oid, per = s:match("^(%d+)%.(%d+)$")
+    local c = oid and chests[tonumber(oid)]
+    local spots, cname = (c or ""):match("^([^|]*)|(.*)$")
+    per = tonumber(per)
+    for _, sp in ipairs(ns.Split(spots or "", ";")) do
+      local zi, map, cnt = sp:match("^(%d+)%.(%d+)%.(%d+)$")
+      local zone = zi and zones[tonumber(zi)]
+      if zone then
+        local g = at[zone]
+        if not g then
+          g = { per10k = 0, lines = {}, spots = 0 }
+          at[zone], order[#order + 1] = g, zone
+        end
+        if per > g.per10k then g.per10k, g.map = per, tonumber(map) end
+        g.lines[#g.lines + 1] = { per, cname .. ": " .. ns.ClassicText(per) .. " a chest, " .. ns.Thousands(tonumber(cnt)) .. " here" }
+        g.spots = g.spots + tonumber(cnt)
+      end
+    end
+  end
+  for _, zone in ipairs(order) do
+    local g = at[zone]
+    table.sort(g.lines, function(a, c)
+      if a[1] ~= c[1] then return a[1] > c[1] end
+      return a[2] < c[2]
+    end)
+    local lines = {}
+    for i, l in ipairs(g.lines) do lines[i] = l[2] end
+    local name = rowTitle(zone, "chest")
+    rows[#rows + 1] = { name = name, zone = zone, kind = "chest", per10k = g.per10k, verified = false, map = g.map,
+      weight = g.spots, n = #lines, tip = tipOf(name, lines, n) }
+  end
   table.sort(rows, function(a, c)
     local fa, fc = a.kind == "world" or a.kind == "level", c.kind == "world" or c.kind == "level"
     if fa ~= fc then return fa end

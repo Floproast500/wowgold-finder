@@ -581,6 +581,8 @@ class Pipeline(unittest.TestCase):
                     "~".join(r["tip"]))) for r in itemview.drops_in(self.app, p, iid)]
             self.assertEqual(x[2:], want, (x[0], iid))
             seen[x[0]] += 1 if want else 0
+            seen["chest"] += sum(1 for w in want if x[0] == "dropsin" and w.split("|")[1] == "chest")
+        self.assertGreaterEqual(seen["chest"], 2, seen)  # (chests Data.lua sends once each, made into rows in game)
         self.assertEqual(seen["facts"], 1)
         self.assertGreaterEqual(seen["usedin"], 5, seen)
         self.assertGreaterEqual(seen["dropsin"], 3, seen)
@@ -702,7 +704,7 @@ class Pipeline(unittest.TestCase):
         first, what each makes, the profession, the skill and where it's learned), where it drops, and
         its text (else a line of plain facts)."""
         import fdb_fixture
-        from wowgold import foreverdb, itemview
+        from wowgold import foreverdb, itemview, staticdata
         if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):  # (as test_addon_round_trip does)
             foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
             self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
@@ -722,6 +724,20 @@ class Pipeline(unittest.TestCase):
         for r in ore:
             self.assertEqual(set(r), {"name", "zone", "kind", "chance", "per10k", "verified", "tag", "npc", "n", "weight",
                                       "map", "tip", "chance_text"})
+        # chests: a row a zone, its map the first likeliest chest's; Data.lua sends each chest once
+        chest = itemview.drops_in(self.app, self.p, 900010)
+        self.assertEqual([(r["name"], r["per10k"], r["weight"], r["map"], r["tag"]) for r in chest],
+                         [("Elwynn Forest (chest)", 300, 4, 1429, "assumption"), ("Westfall (chest)", 300, 2, 1436, "assumption")])
+        self.assertEqual(chest[0]["tip"][1:], [itemview.chest_line("Battered Chest", 300, 1),
+                                               itemview.chest_line("Solid Chest", 300, 3)])
+        lua = itemview.drops_in_lua(self.app, self.p)
+        self.assertEqual(lua["chestOf"][900010], "2843.300;2844.300")
+        self.assertFalse(any("|chest|" in s for rs in lua["rows"].values() for s in rs))
+        # a world drop: Drops in's one row is what the learn note says (staticdata.world_drop_text)
+        world = itemview.drops_in(self.app, self.p, 900003)
+        self.assertEqual((world[0]["kind"], world[0]["name"]), ("world", staticdata.world_drop_text(8)))
+        where = staticdata.item_sources(self.app.db, {900003}, self.p["faction"], self.app.droppers(self.p["faction"]))
+        self.assertEqual(where, {900003: world[0]["name"]})
         p = dict(self.p, item_used_in=False, item_drops_in=False, item_descriptions=False)
         off = self.app.item_detail(p, "2770", "home")
         self.assertEqual((off["used_in"], off["drops_in"], off["description"]), (None, None, None))
@@ -739,6 +755,20 @@ class Pipeline(unittest.TestCase):
         finally:
             del self.app.cached
         self.assertEqual(worked, [])
+
+    def test_item_sources_fresh_when_the_bestiary_changes(self):
+        """Where items come from (the item index, Sources) reads the bestiary's creatures and rates: a
+        change to them (the moves, facts, health or loot the addon recorded) works it out again."""
+        from wowgold import addon
+        first = addon.item_sources(self.app, self.p)
+        self.assertIs(addon.item_sources(self.app, self.p), first)
+        self.app.db.x("INSERT INTO mob_spells (npc_id, spell, n, ts) VALUES (2000, 'Test Strike', 1, ?)", (int(time.time()),))
+        try:
+            again = addon.item_sources(self.app, self.p)
+            self.assertIsNot(again, first)
+            self.assertEqual(again, first)  # (nothing here hangs on a move)
+        finally:
+            self.app.db.x("DELETE FROM mob_spells WHERE spell = 'Test Strike'")
 
     def test_chart_data(self):
         """GET /api/chart (G2): the candles of a timeframe built like the addon's (charts.build),

@@ -170,6 +170,13 @@ DATA["spz"].update({"o1619": {"1436": [450, 450, 460, 455]},
                     "o180582": {"1436": [100, 900, 150, 905, 200, 900, 250, 910, 300, 900]},
                     "o19464": {"1436": [600, 900]}})
 DATA["drop"]["900005"] = [[2000, 8000]]
+# a pattern found in chests (forever-db's recipe sources): two chests, one in two zones, as likely as
+# each other (Drops in: a row a zone, its map the first chest's)
+DATA["item"]["900010"] = ["Pattern: Chest-Found Boots", 1, None, 20, 9, 1, 0, 1, None]
+DATA["obj"].update({"2843": ["Battered Chest"], "2844": ["Solid Chest"]})
+DATA["odrop"]["900010"] = [[2843, 300], [2844, 300]]
+DATA["spz"].update({"o2843": {"1436": [100, 100, 200, 200], "1429": [300, 300]},
+                    "o2844": {"1429": [500, 500, 510, 510, 520, 520]}})
 # travel: world bounds of each map (client UiMapAssignment) and Shortest Path Forever's flight
 # masters, flight paths (measured seconds), docks and a zeppelin timetable (milliseconds)
 DATA["umap"].update({"1411": ["Durotar", 1414, 3, 2], "1446": ["Tanaris", 1414, 3, 2],

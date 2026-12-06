@@ -726,6 +726,12 @@ def drop_label(verified):
     return "verified" if verified else "assumption"
 
 
+def world_drop_text(level):
+    """A random world drop (forever-db's world_drops, from the lowest level that drops it), as Drops in
+    and the learn note both say it (the addon's ns.DropsIn the same)."""
+    return f"World drop, level {level}+"
+
+
 def item_sources(db, ids, faction=None, drop_of=None):
     """{item: where to get it, in a few words} for the items in ids, best first: sold by a merchant
     (forever-db's lists or one the addon saw in game), a quest reward, the likeliest creature drop
@@ -733,7 +739,8 @@ def item_sources(db, ids, faction=None, drop_of=None):
 
     faction: merchants of the other faction are left out (they won't trade with you). drop_of:
     {item: [(chance, creature, verified, ...)]} best first (App.droppers: the creatures you can fight,
-    their rates as Enemies has them): the drop is its first, with its label (verified / assumption)."""
+    their rates as Enemies has them): the drop is its first, with its label (verified / assumption);
+    a world drop is that, from its level, whatever creature drops it (as Drops in says it)."""
     ids = {i for i in ids if isinstance(i, int)}
     if not ids:
         return {}
@@ -770,7 +777,11 @@ def item_sources(db, ids, faction=None, drop_of=None):
             if x and x[0] in ids:
                 out.setdefault(x[0], f"Quest reward: {quests[qid]}" if quests.get(qid) else "Quest reward")
     if drop_of is not None:
+        world = {i: lv for i, lv in rows("SELECT item_id, min_level FROM world_drops WHERE item_id IN ({ids})") if lv}
         for iid in ids:
+            if iid in world:  # (Drops in: one World drop row, no creature's rate)
+                out.setdefault(iid, world_drop_text(world[iid]))
+                continue
             first = (drop_of.get(iid) or (None,))[0]
             if first and names.get(first[1]):
                 out.setdefault(iid, f"Drops from {names[first[1]]} ({_pct(first[0])}, {drop_label(first[2])})")

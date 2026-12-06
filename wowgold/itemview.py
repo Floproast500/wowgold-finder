@@ -226,12 +226,41 @@ def _creature_line(name, per10k, verified):
     return f"{name}: {bestiary.classic_text(per10k)}, {staticdata.drop_label(verified)}"
 
 
+def chest_line(name, per10k, n):
+    """A chest's hover line in Drops in (the addon's the same, from Data.lua's chests)."""
+    return f"{name}: {bestiary.classic_text(per10k)} a chest, {n:,} here"
+
+
+def chest_table(app, zname):
+    """Chests and other objects with recipe items in them (forever-db's recipe sources), once each:
+    ({object: (name, [(zone, map, spots)])}, {item: [(object, per10k)]}), in the order Drops in adds
+    them (a zone's first likeliest chest gives its map). Data.lua ships them so (drops_in_lua), and
+    the addon makes the same rows (ns.DropsIn)."""
+    objs = dict(app.db.rows("SELECT id, name FROM objects"))
+    spots = collections.defaultdict(collections.Counter)
+    for oid, mid in app.db.rows("SELECT object_id, map_id FROM object_spawns WHERE object_id IN "
+                                "(SELECT source_id FROM recipe_sources WHERE kind='o') ORDER BY rowid"):
+        spots[oid][mid] += 1
+    chests, of = {}, collections.defaultdict(list)
+    for iid, oid, ch in app.db.rows("SELECT item_id, source_id, chance FROM recipe_sources WHERE kind='o' ORDER BY rowid"):
+        per = int(round((ch or 0) * 10000))
+        if per <= 0:
+            continue
+        if oid not in chests:
+            chests[oid] = (objs.get(oid) or "A chest",
+                           [(zname[mid], mid, n) for mid, n in spots.get(oid, {}).items() if zname.get(mid)])
+        if chests[oid][1]:
+            of[iid].append((oid, per))
+    return {o: c for o, c in chests.items() if c[1]}, dict(of)
+
+
 def static_drops(app):
-    """{item: [row]}: where an item comes from besides creatures' loot, zone by zone (1.12 loot
-    tables, so each an assumption): gathering nodes (mining, herbalism), fishing (pools, and open
-    water's catch shares, gathering.json), skinning (the creature's main zone) and chests (forever-db's
-    recipe sources). row: {zone, kind, per10k (the best chance a node, catch, skin or chest), map,
-    npc (skinning: the creature), lines (the hover: [(per10k, text)])}."""
+    """{"by_item": {item: [row]}, "chests": chest_table's}: where an item comes from besides
+    creatures' loot, zone by zone (1.12 loot tables, so each an assumption): gathering nodes (mining,
+    herbalism), fishing (pools, and open water's catch shares, gathering.json), skinning (the
+    creature's main zone) and chests (forever-db's recipe sources). row: {zone, kind, per10k (the best
+    chance a node, catch, skin or chest), map, npc (skinning: the creature), lines (the hover's texts,
+    likeliest first), spots}."""
     def compute():
         geo = app.geo()
         zname = dict(app.db.rows("SELECT map_id, name FROM zones"))
@@ -291,16 +320,12 @@ def static_drops(app):
                 add(iid, home[nid][1], "skinning", per, f"{npc.get('name') or 'A creature'}: {bestiary.classic_text(per)} "
                                                         "a skin", npc=nid, spots=home[nid][0])
         # chests and other objects (forever-db's recipe sources)
-        objs = dict(app.db.rows("SELECT id, name FROM objects"))
-        spots = collections.defaultdict(collections.Counter)
-        for oid, mid in app.db.rows("SELECT object_id, map_id FROM object_spawns WHERE object_id IN "
-                                    "(SELECT source_id FROM recipe_sources WHERE kind='o')"):
-            spots[oid][mid] += 1
-        for iid, oid, ch in app.db.rows("SELECT item_id, source_id, chance FROM recipe_sources WHERE kind='o'"):
-            per = int(round((ch or 0) * 10000))
-            for mid, n in spots.get(oid, {}).items():
-                add(iid, mid, "chest", per, f"{objs.get(oid) or 'A chest'}: {bestiary.classic_text(per)} a chest, {n:,} here",
-                    spots=n)
+        chests, of = chest_table(app, zname)
+        for iid, cs in of.items():
+            for oid, per in cs:
+                name, at = chests[oid]
+                for _zone, mid, n in at:
+                    add(iid, mid, "chest", per, chest_line(name, per, n), spots=n)
         out = {}
         for iid, rows in acc.items():
             lst = []
@@ -308,7 +333,7 @@ def static_drops(app):
                 r["lines"] = [t for _p, t in sorted(r["lines"], key=lambda x: (-x[0], x[1]))]
                 lst.append(r)
             out[iid] = lst
-        return out
+        return {"by_item": out, "chests": (chests, of)}
     return app.cached(("drops_in_static", app._fdb_key()), compute, keep=CACHE_KEEP)
 
 
@@ -330,10 +355,10 @@ def drops_in(app, p, iid):
     geo = app.geo()
     rows = []
     world_lv = app.mob_data()["world"].get(iid)
-    if world_lv:
-        rows.append({"name": f"World drop, level {world_lv}+", "zone": None, "kind": "world", "chance": None,
+    if world_lv:  # (the learn note says the same: staticdata.item_sources)
+        rows.append({"name": staticdata.world_drop_text(world_lv), "zone": None, "kind": "world", "chance": None,
                      "per10k": None, "verified": None, "tag": None, "npc": None, "n": 0, "weight": 0, "map": None,
-                     "tip": [f"World drop, level {world_lv}+",
+                     "tip": [staticdata.world_drop_text(world_lv),
                              f"Any creature from level {world_lv} up can drop it, rarely: one creature's rate says nothing."]})
     else:
         drops = app.droppers(p["faction"]).get(iid) or ()
@@ -363,7 +388,7 @@ def drops_in(app, p, iid):
                              "n": len(cs), "weight": len(cs), "map": lp["map"],
                              "tip": _tip(row_title(zone, kind), [_creature_line(x[3]["name"], int(round(x[0] * 10000)), x[2])
                                                                  for x in cs])})
-    for r in static_drops(app).get(iid) or ():
+    for r in static_drops(app)["by_item"].get(iid) or ():
         title = row_title(r["zone"], r["kind"])
         rows.append({"name": title, "zone": r["zone"], "kind": r["kind"], "chance": r["per10k"] / 10000,
                      "per10k": r["per10k"], "verified": False, "tag": staticdata.drop_label(False), "npc": r["npc"],
@@ -378,21 +403,35 @@ def drops_in_lua(app, p):
     """Drops in for Data.lua: the creature rows the addon makes from Bestiary.lua (ns.DroppedBy) plus
     {lw = {[item] = true} (level-wide drops), rare = {[item] = "npc.per10k;..."} (rare recipe drops only
     the 1.12 tables list: App.droppers' None), rows = {[item] = {"zone|kind|per10k|map|npc|spots|line~line"}}
-    (static_drops)}."""
+    (static_drops but chests), and the chests once each (chest_table): zones = {names}, chests =
+    {[object] = "zone index.map.spots;...|name"}, chestOf = {[item] = "object.per10k;..."}}."""
     data = app.bestiary_data()
     rare = collections.defaultdict(list)
     for iid, ds in app.droppers(p["faction"]).items():
         for ch, nid, _v, d in ds:
             if d is None:
                 rare[iid].append(f"{nid}.{int(round(ch * 10000))}")
+    static = static_drops(app)
     rows = {}
-    for iid, rs in static_drops(app).items():
-        rows[iid] = ["|".join(str(x) for x in (r["zone"].replace("|", "/"), r["kind"], r["per10k"], r["map"], r["npc"] or "",
-                                               r["spots"], "~".join(t.replace("~", "-").replace("|", "/")
-                                                                    for t in r["lines"])))
-                     for r in sorted(rs, key=lambda r: (r["zone"], r["kind"]))]
+    for iid, rs in static["by_item"].items():
+        rs = [r for r in rs if r["kind"] != "chest"]
+        if rs:
+            rows[iid] = ["|".join(str(x) for x in (r["zone"].replace("|", "/"), r["kind"], r["per10k"], r["map"], r["npc"] or "",
+                                                   r["spots"], "~".join(t.replace("~", "-").replace("|", "/")
+                                                                        for t in r["lines"])))
+                         for r in sorted(rs, key=lambda r: (r["zone"], r["kind"]))]
+    chests, of = static["chests"]
+    zones, zidx = [], {}
+    for _name, at in chests.values():
+        for zone, _mid, _n in at:
+            if zone not in zidx:
+                zones.append(zone)
+                zidx[zone] = len(zones)
     return {"lw": {iid: True for iid in sorted(data["level_wide"])}, "rare": {k: ";".join(v) for k, v in rare.items()},
-            "rows": rows, "tip": TIP_LINES}
+            "rows": rows, "tip": TIP_LINES, "zones": zones,
+            "chests": {oid: ";".join(f"{zidx[z]}.{mid}.{n}" for z, mid, n in at) + "|" + name.replace("|", "/")
+                       for oid, (name, at) in chests.items()},
+            "chestOf": {iid: ";".join(f"{oid}.{per}" for oid, per in cs) for iid, cs in of.items()}}
 
 
 # ---- the item's text -----------------------------------------------------------------------------

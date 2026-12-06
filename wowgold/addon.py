@@ -957,6 +957,7 @@ def item_sources(app, p):
     m = app.market(p, "home")
     char = p.get("character") or {}
     key = ("item_sources", p["region"], p["faction"], m.ts, m.since, m.until, p["faction_cut"], app._fdb_key(),
+           app._bestiary_key(),
            app.db.scalar("SELECT COUNT(*) FROM recipes", default=0), json.dumps(staticdata.learn_stamp(app.db), default=str),
            tuple(sorted(char.get("known_recipes") or [])), tuple(sorted(char.get("professions") or [])),
            learned.record_on(app.db, "recordVendors"),

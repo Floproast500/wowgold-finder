@@ -309,6 +309,19 @@ class Recipes(unittest.TestCase):
                          "Drops from Pip Quickwit (25.0%, verified)")
         self.assertEqual(staticdata.learn_info(self.db)[4]["where"], "Sold by Pip Quickwit")  # (no faction: as before)
 
+    def test_a_world_drop_is_one_in_the_learn_note_as_in_drops_in(self):
+        """One source per fact: an item any creature from a level up can drop is a world drop in the
+        learn note, as Drops in says it (staticdata.world_drop_text), not one creature's rate; a
+        merchant who trades with you still comes first."""
+        drops = {9002: [(0.011, 77, False, None)]}
+        self.db.x("INSERT INTO world_drops (item_id, min_level) VALUES (9002, 5)")
+        self.assertEqual(staticdata.item_sources(self.db, {9002}, "alliance", drops), {9002: "World drop, level 5+"})
+        self.assertEqual(staticdata.learn_info(self.db, "alliance", drops)[4]["where"], "World drop, level 5+")
+        self.assertEqual(staticdata.item_sources(self.db, {9002}, "horde", drops), {9002: "Sold by Pip Quickwit"})
+        self.db.x("UPDATE world_drops SET min_level = NULL")  # (no level: Drops in lists the creatures)
+        self.assertEqual(staticdata.item_sources(self.db, {9002}, "alliance", drops),
+                         {9002: "Drops from Pip Quickwit (1.1%, assumption)"})
+
     def test_known_recipes_from_the_profession_window(self):
         known = addon.known_recipes(self.db, {164: [5001, 5004, 99999, "x"], 0: [5002]})
         self.assertEqual(known, {164: [1, 2, 4]})
@@ -345,9 +358,10 @@ class RecipeSources(unittest.TestCase):
         t["drop"]["900101"] = [[2000, 30]]
         t["drop"]["2770"] = [[2000, 30]]  # not a recipe item: left to the drop table's rules
         rows, objs = foreverdb.extract_recipe_sources(t)
-        self.assertEqual(sorted(rows), [(900100, "c", 2000, 0.003), (900100, "o", 1731, 0.25),
+        self.assertEqual(sorted(rows), [(900010, "o", 2843, 0.03), (900010, "o", 2844, 0.03),  # (the fixture's chests)
+                                        (900100, "c", 2000, 0.003), (900100, "o", 1731, 0.25),
                                         (900101, "c", 2000, 0.003)])
-        self.assertEqual(objs, {1731})
+        self.assertEqual(objs, {1731, 2843, 2844})
         db = fresh_db()
         foreverdb.store(db, foreverdb.extract(t))
         self.assertEqual(db.scalar("SELECT COUNT(*) FROM recipe_sources WHERE item_id=900100"), 2)
