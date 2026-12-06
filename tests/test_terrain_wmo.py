@@ -306,6 +306,34 @@ class LevelsTest(unittest.TestCase):
         self.assertNotEqual(find(after[15][27]), find(after[15][10]))
         # (a tunnel the plains lead into still cuts the ground over its edge: test_tunnel_joins_the_plains)
 
+    def test_cave_entered_under_the_ground_stays_joined(self):
+        """A cave the flood never gets into: its way in slopes down under flat ground the flood
+        claims for the ground (a cave mouth under a hillside), runs on under a short steep stretch
+        (2 x 5 squares, shown) and under the ground again, to a chamber under a steep mound. Levels
+        the grid doesn't show join it to the ground the flood reached, so it counts as reached: its
+        edges cut the ground, not the cave, and walk links join it all to the plains. (Cutting the
+        cave instead leaves 2 x 3 squares of the short stretch, too few to end a walk link, and the
+        chamber cut off.)"""
+        s = terrain.Surface(N, N)
+        for r in range(N):
+            for c in range(N):
+                steep = (30 <= r <= 34 and 18 <= c <= 23) or (45 <= r <= 58 and 5 <= c <= 45)
+                k = r * N + c
+                s.walk[k], s.lo[k], s.hi[k], s.kind[k] = (0, 0.0, 10.0, 0) if steep else (1, 0.0, 0.4, terrain.GROUND)
+        cave = (box(20, 20, 20, 21, -1.2) + box(21, 21, 20, 21, -2.5) + box(22, 57, 20, 21, -3.0)
+                + box(46, 57, 8, 42, -3.0))
+        lab, links = terrain.walk_grid(s, terrain.rasterise(cave, 0.0, 0.0, N, N), min_area=10)
+        after = [list(lab[r * N:(r + 1) * N]) for r in range(N)]
+        self.assertTrue(all(after[r][c] for r in range(30, 35) for c in (20, 21)))  # the short stretch, whole
+        self.assertEqual([after[r][20] for r in (29, 35, 44)], [0, 0, 0])  # the ground over its edges is cut
+        find = groups(after, links)
+        self.assertEqual(find(after[50][30]), find(after[5][5]))  # the chamber: joined to the plains
+        self.assertEqual(find(after[32][20]), find(after[5][5]))
+        self.assertTrue(links and all(l[4] == "walk" for l in links))
+        corners, reached, rides = terrain.find_path(after, (5, 20), (50, 30), links=links)
+        self.assertTrue(reached)
+        self.assertEqual(rides, {})
+
     def test_small_groups_go_unless_linked(self):
         """A floor patch nothing reaches (a roof over a cliff) is too small to keep."""
         before, after, links = build(box(5, 7, 27, 27, 25.0))  # over the steep ridge side: 3 squares

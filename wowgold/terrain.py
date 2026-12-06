@@ -504,6 +504,7 @@ MERGE = 2.0   # a floor this close to the terrain is the terrain's own level (a 
 STEP = 1.5    # levels of neighbouring squares join when their heights come this close
 OTHER_COST = 10 ** 5  # ground away from the zone's main ground starts the flood this late
 HIDE_COST = 10 ** 6   # ground under a floor shows only where no floor above it is reached
+ENTERED = 10 ** 8     # a cave reached only through levels the grid doesn't show (its mouth under a hillside)
 UNREACHED = 10 ** 9   # the flood never got there (a roof, a cave nothing leads into)
 MIN_END = 8   # a walk link joins areas of at least this many squares
 
@@ -607,10 +608,11 @@ def walk_grid(surf, floors, lifts=None, min_area=MIN_AREA, stats=None, debug=Non
        levels it reaches over joined neighbours; ground under a floor is entered last, so a floor
        you can walk onto shows over the ground or water under it (a dock, a bridge), and the ground
        shows over a floor under it (a tunnel under a hill). Squares it never reaches show their ground
-       (none: their lowest floor).
+       (none: their lowest floor). A cave the flood never got into counts as reached when levels
+       not shown (its mouth under a hillside the flood claimed) join it to ground the flood reached.
     3. Neighbouring shown levels that don't join: the ground square is cut, not the floor (unless
-       the flood never reached the floor: a cave under a hillside gives way to the ground at its
-       edge); of two floors, the one on the wider side, then the one reached later.
+       the floor wasn't reached: a cave nothing leads into gives way to the ground at its edge);
+       of two floors, the one on the wider side, then the one reached later.
     4. Areas over what shows. Levels not shown that join two areas become walk links (shortest first,
        only areas not joined yet, both at least MIN_END squares); groups under min_area go.
     -> (labels array (r * cols + c), links [[r1, c1, r2, c2, kind]])"""
@@ -706,6 +708,36 @@ def walk_grid(surf, floors, lifts=None, min_area=MIN_AREA, stats=None, debug=Non
             shown[s] = next((i for i, l in enumerate(L) if l[2]), 0) + 1
             cost[s] = UNREACHED
 
+    # a cave whose way in lies under ground the flood claimed for that ground (a cave mouth under a
+    # hillside): the flood never got in, but levels it doesn't show join the cave to ground it
+    # reached, so the cave is entered after all
+    def reached(q):
+        return shown[q] and cost.get(q, 0) < UNREACHED
+    seen, entered = set(), 0
+    for s0 in [s for s in lv if cost[s] >= UNREACHED]:
+        if (s0, shown[s0] - 1) in seen:
+            continue
+        seen.add((s0, shown[s0] - 1))
+        stack, squares, joins = [(s0, shown[s0] - 1)], [], False
+        while stack:  # the levels nothing shows or the flood never reached, joined to this one
+            s, i = stack.pop()
+            if i == shown[s] - 1:
+                squares.append(s)
+            a = levels(s)[i]
+            for q in near(s):
+                for j, b in enumerate(levels(q)):
+                    if not joined(a, b):
+                        continue
+                    if j == shown[q] - 1 and reached(q):
+                        joins = True
+                    elif q in lv and (q, j) not in seen and (j != shown[q] - 1 or cost[q] >= UNREACHED):
+                        seen.add((q, j))
+                        stack.append((q, j))
+        if joins:
+            for s in squares:
+                cost[s] = ENTERED
+            entered += len(squares)
+
     def top(s):  # the level a square shows (None: nothing to stand on)
         L = levels(s)
         return L[shown[s] - 1 if shown[s] else 0] if L else None
@@ -790,7 +822,7 @@ def walk_grid(surf, floors, lifts=None, min_area=MIN_AREA, stats=None, debug=Non
             "main_before": before, "main_after": sum(1 for a in lab if a in main_new),
             "main_lost": len(lost), "main_lost_ground": sum(1 for s in lost if surf.kind[s] != WATER),
             # none of it is left: the links joined other areas into a group more spawn spots stand on
-            "main_moved": before > 0 and len(lost) == before})
+            "main_moved": before > 0 and len(lost) == before, "cave_squares_entered": entered})
     if debug is not None:  # (for looking into a zone: what each square shows and why)
         debug.update(levels=lv, shown=shown, cost=cost, seams=seams, before=lab0, main=main)
     return lab, links

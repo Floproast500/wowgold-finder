@@ -406,7 +406,8 @@ def main():
         bundle["zones"][str(ui)] = z
         lost = st["main_lost_ground"] / max(1, st["main_before"])
         print(f"  {name}: {z['rows']}x{z['cols']}, {sum(len(x) for x in z['data']) // 1024} KB, "
-              f"{st['placements']} models, {st['floor_squares']} squares with floors ({st['floors_shown']} shown), "
+              f"{st['placements']} models, {st['floor_squares']} squares with floors ({st['floors_shown']} shown, "
+              f"{st['cave_squares_entered']} in caves entered under the ground), "
               f"{st['seams']} cut, {st['walk_links']} walk links, {st['lift_links']} lift links, "
               f"main ground {st['main_before']} -> {st['main_after']} (lost {st['main_lost']}, "
               f"{st['main_lost_ground']} not water), spawn spots on it {st['main_spots']} of {st['spots']}, "
