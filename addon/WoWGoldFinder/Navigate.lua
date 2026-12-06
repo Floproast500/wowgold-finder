@@ -397,7 +397,7 @@ end
 -- foot, the path ends as close as the ground allows). Yields now and then inside a coroutine.
 local LIFT_COST = 60  -- squares (about 250 yards): waiting for and riding a lift
 
--- lifts and bridge objects: which squares they join, and which areas they make one group
+-- lifts, bridge objects and walk links: which squares they join, and which areas they make one group
 local function liftIndex(z)
   if z._lifts then return z._lifts end
   local at, parent = {}, {}
@@ -406,8 +406,12 @@ local function liftIndex(z)
     local id1, id2 = l[1] * z.cols + l[2], l[3] * z.cols + l[4]
     at[id1] = at[id1] or {}
     at[id2] = at[id2] or {}
-    table.insert(at[id1], { id2, l[3], l[4] })
-    table.insert(at[id2], { id1, l[1], l[2] })
+    -- a walk link (a bridge, tunnel or dock over other ground) is walked: its length (8 directions)
+    local walkLink = l[5] == "walk"
+    local dr, dc = math.abs(l[1] - l[3]), math.abs(l[2] - l[4])
+    local cost = walkLink and (max(dr, dc) + (S2 - 1) * min(dr, dc)) or LIFT_COST
+    table.insert(at[id1], { id2, l[3], l[4], cost, walkLink })
+    table.insert(at[id2], { id1, l[1], l[2], cost, walkLink })
     local a1, a2 = areaAt(z, l[1], l[2]), areaAt(z, l[3], l[4])
     if a1 > 0 and a2 > 0 then parent[find(a1)] = find(a2) end
   end
@@ -432,7 +436,7 @@ function ns.TerrainRoute(z, sx, sy, gx, gy, budget)
     if not gr then return nil end
   end
   local cols = z.cols
-  local jumped = {}  -- squares reached by a lift
+  local jumped = {}  -- squares reached by a lift (true) or a walk link ("walk")
   local function hd(r, c)
     local dr, dc = math.abs(r - gr), math.abs(c - gc)
     return dr + dc + (S2 - 2) * min(dr, dc)
@@ -459,16 +463,16 @@ function ns.TerrainRoute(z, sx, sy, gx, gy, budget)
             local ng = g + ((dr ~= 0 and dc ~= 0) and S2 or 1)
             local id2 = (r + dr) * cols + c + dc
             if ng < (best[id2] or math.huge) then
-              best[id2], came[id2] = ng, id
+              best[id2], came[id2], jumped[id2] = ng, id, nil  -- (on foot after all)
               push(h, { ng + hd(r + dr, c + dc), ng, r + dr, c + dc })
             end
           end
         end
       end
-      for _, j in ipairs(L.at[id] or {}) do  -- a lift: ride it to the other end
-        local ng = g + LIFT_COST
+      for _, j in ipairs(L.at[id] or {}) do  -- a lift: ride it to the other end (a walk link: walk it)
+        local ng = g + j[4]
         if ng < (best[j[1]] or math.huge) then
-          best[j[1]], came[j[1]], jumped[j[1]] = ng, id, true
+          best[j[1]], came[j[1]], jumped[j[1]] = ng, id, j[5] and "walk" or true
           push(h, { ng + hd(j[2], j[3]), ng, j[2], j[3] })
         end
       end
@@ -481,8 +485,8 @@ function ns.TerrainRoute(z, sx, sy, gx, gy, budget)
     if id == startId then break end
     id = came[id]
   end
-  -- corners only: from each corner, straight as far as the ground allows; a lift ride is its
-  -- own segment (flagged in rides: {[segment start index] = true})
+  -- corners only: from each corner, straight as far as the ground allows; a lift ride (or a walk
+  -- link) is its own segment (lift rides flagged in rides: {[segment start index] = true})
   local pts, rides, n2 = {}, {}, #squares
   local function sq(k) local v = squares[n2 - k + 1] return floor(v / cols), v % cols, v end
   local function add(r, c) local x, y = toWorld(z, r, c) pts[#pts + 1] = x pts[#pts + 1] = y end
@@ -495,8 +499,8 @@ function ns.TerrainRoute(z, sx, sy, gx, gy, budget)
     local r, c, v = sq(k)
     if jumped[v] then
       if pr ~= ar or pc ~= ac then add(pr, pc) end  -- walk to the lift
-      rides[#pts - 1] = true
-      add(r, c)                                     -- ride it
+      if jumped[v] ~= "walk" then rides[#pts - 1] = true end
+      add(r, c)                                     -- ride it (or walk the link)
       ar, ac = r, c
     elseif not lineClear(z, ar, ac, r, c) then
       ar, ac = pr, pc
