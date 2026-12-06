@@ -372,6 +372,7 @@ class WebHelpers(unittest.TestCase):
                       f"\nstate.drawer = {{ key: '2589', house: 'home', chart: {{ houses: {{ other: {{ last: [{now - 3 * 86400 - now % 86400}, 990] }} }} }} }};"
                       "\nout.facts = itemFactsLine(d); renderLines(d); out.lines = $('#d-lines').innerHTML;"
                       "\nrenderSources(d); out.sources = $('#d-sources').innerHTML;"
+                      "\nd.sources.craft.skill_exact = false; renderSources(d); out.est = $('#d-sources').innerHTML;"
                       "\nrenderSources({ sources: { bop: true } }); out.none = $('#d-sources').innerHTML;",
                       pre="const state = { drawer: null, status: { profile: { faction: 'horde' } } };")
         self.assertEqual(visible_text(out["facts"]), "Common · Trade Goods, Cloth · item level 5 · stacks · a merchant pays 13c · item 2589")
@@ -386,6 +387,7 @@ class WebHelpers(unittest.TestCase):
         self.assertEqual(rows, [("Bob the Vendor sells it", "15s"), ("Tailoring 75 crafts it", "25s"), ("Flesh Eater drops it", "25.0%"),
                                 ("World drop from creatures of level 10 and up", ""), ("Sack holds it", "5.5%"),
                                 ("The Defias Brotherhood quest reward", "")])
+        self.assertIn("Tailoring ~75 crafts it", visible_text(out["est"]))  # (an estimated skill, as in the addon)
         self.assertIn('data-creature="3" data-creature-name="Flesh Eater"', out["sources"])
         self.assertIn('data-item="900030"', out["sources"])
         self.assertIn("Binds when picked up", out["none"])
@@ -693,7 +695,7 @@ class WebHelpers(unittest.TestCase):
         away it is; "Where to train" on Crafting shows the crafting professions with Train now,
         Gathering's shows only gathering professions."""
         d = {"rows": [{"recipe_id": 1, "key": "3385", "name": "Lesser Mana Potion", "recipe": "Lesser Mana Potion", "profession": "Alchemy",
-                       "required_skill": 120, "away": 20, "have": 100, "cost": 100, "sell_price": 300, "profit": 150, "total_profit": 1500,
+                       "required_skill": 120, "skill_exact": False, "away": 20, "have": 100, "cost": 100, "sell_price": 300, "profit": 150, "total_profit": 1500,
                        "verified": True, "reagents": [], "out_qty": 1, "limited_by": "demand"}],
              "meta": {"lookahead": 50, "has_thresholds": True, "professions_pending": []},
              "trainers": {"171": [{"name": "Yelmak", "zone": "Orgrimmar", "x": 560, "y": 330}]},

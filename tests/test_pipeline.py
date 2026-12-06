@@ -210,6 +210,52 @@ class Pipeline(unittest.TestCase):
         self.assertGreater(meta["skipped"].get("below your minimums", 0), 0)
         self.assertTrue(meta["best_below_minimum"]["recipe"])
 
+    def test_own_materials_first_then_bought(self):
+        """D7: your own materials first, as many as you have (half the ore a batch needs: yours, then
+        the rest bought), the same in the app's row, its quest steps and the addon's row; the craft's
+        buys (the Plan's "no two tasks buy the same") are what it buys (D10)."""
+        from wowgold import addon
+        mins = {**self.p, "crafting_min_profit": 0, "crafting_min_roi": 0}
+        rows, _ = self.app.run_crafting(config.for_tab(config.validate_profile(mins), "crafting"))
+        r, g = next((r, g) for r in rows for g in r["reagents"] if g["source"] == "AH" and r["crafts"] >= 2)
+        own = g["qty"] * r["crafts"] // 2
+        p1 = config.for_tab(config.validate_profile({**mins, "own_materials": {str(g["item_id"]): own}, "own_value": "free"}),
+                            "crafting")
+        r1 = next(x for x in self.app.run_crafting(p1)[0] if x["recipe_id"] == r["recipe_id"])
+        g1 = next(x for x in r1["reagents"] if x["item_id"] == g["item_id"])
+        need = g1["qty"] * r1["crafts"]
+        self.assertEqual((g1["owned"], g1["own_used"]), (own, min(own, need)))
+        steps = [s for s in r1["materials"] if s["item_id"] == g["item_id"]]
+        self.assertEqual(steps[0], {"do": "have", "item_id": g["item_id"], "qty": min(own, need)})
+        if need > own:
+            self.assertEqual((steps[1]["do"], steps[1]["qty"]), ("buy", need - own))
+        self.assertLess(r1["cost"], r["cost"])  # (yours count as free here)
+        self.assertGreater(r1["total_profit"], r["total_profit"])
+        # the addon's row (at these settings) is this one: how many are yours, and where the rest is from
+        row = next(c for c in addon.crafting_tab(self.app, p1) if c["id"] == f"craft:{r['recipe_id']}")
+        rg = next(x for x in row["reagents"] if x[0] == g["item_id"])
+        self.assertEqual((rg[5], rg[6], row["per"], row["crafts"]), (own, min(own, need), r1["cost"], r1["crafts"]))
+        self.assertEqual(rg[3], f"{min(own, need)} yours + AH" if need > own else "Own")
+        self.assertEqual("home:" + str(g["item_id"]) in row["keys"], need > own)
+
+    def test_party_crafts_count_what_anyone_knows(self):
+        """F11: the Plan for your party counts a recipe if anyone in it knows it (your list alone
+        left out what a member knows); a member read without a list goes by their skill."""
+        alch = [r for r in self.app.run_crafting(config.for_tab(config.validate_profile(
+            {**self.p, "crafting_min_profit": 0, "crafting_min_roi": 0}), "crafting"))[0] if r["profession"] == "Alchemy"]
+        rid = alch[0]["recipe_id"]
+        me = {**self.p, "character": {"name": "X", "surname": "Y", "professions": [171], "known_recipes": [999999]},
+              "use_known_recipes": True}
+
+        def crafts(party):
+            p = config.validate_profile({**me, "party": party})
+            return {t["id"] for t in self.app._tasks(p, True)[0] if t["kind"] == "craft"}
+        self.assertNotIn(f"craft:{rid}", crafts([]))  # you don't know it
+        saint = {"name": "Saint", "surname": "Z", "source": "api", "professions": [{"id": 171, "skill": 150}]}
+        self.assertIn(f"craft:{rid}", crafts([dict(saint, known_recipes=[rid])]))  # Saint knows it
+        self.assertNotIn(f"craft:{rid}", crafts([dict(saint, known_recipes=[])]))  # Saint doesn't either
+        self.assertIn(f"craft:{rid}", crafts([dict(saint, known_recipes=None)]))   # no list: Saint's skill
+
     def test_coming_up_crafts_and_training(self):
         """Crafting -> Coming up (M17): the in-game Crafting tab's "Coming up" for the app, from the
         same lookahead (addon.lookahead): crafts in your next 50 points, none you can craft now,
@@ -277,15 +323,34 @@ class Pipeline(unittest.TestCase):
             self.assertEqual((row["known"], row["have"]), (True, 30))
             self.assertGreater(row["skill"], row["have"])
             # the parity check: Crafting.lua's Craft now / Coming up on the rows the app sends, at the
-            # app's skill, is the app's own rule (known, or skilled enough: now), and has its Coming up
+            # app's skill, is the app's own rule (known, or skilled enough: now), and has its Coming up.
+            # Known recipes only hides unknown recipes under Craft now only: Coming up lists what you'd
+            # learn, in the app and the addon alike
             got = self._lua_craft_rows(rows, only_known)
             if got is not None:
-                want = {c["id"]: "now" if (c.get("known") or c["skill"] <= c["have"]) else "soon" for c in rows
-                        if not (only_known and c.get("known") is False)}
+                want = {}
+                for c in rows:
+                    show = "now" if (c.get("known") or c["skill"] <= c["have"]) else "soon"
+                    if c["v"][addon.variant_key(20, "market")] and not (only_known and c.get("known") is False and show == "now"):
+                        want[c["id"]] = show
                 self.assertEqual(got, want)
                 self.assertEqual(got[f"craft:{rid}"], "now")
                 self.assertLessEqual({f"craft:{r['recipe_id']}" for r in self.app.run_crafting_soon(pk)[0]},
                                      {k for k, v in got.items() if v == "soon"})
+        # Known recipes only and a character who knows none of them: Coming up still lists what you'd
+        # learn (it was empty), the same with the switch on or off, in the app and the addon
+        lists = {}
+        for only_known in (True, False):
+            char = {"name": "X", "surname": "Y", "professions": [171], "known_recipes": [999999]}
+            pk = config.for_tab(config.validate_profile({**base, "character": char, "use_known_recipes": only_known}), "crafting")
+            app_soon = {f"craft:{r['recipe_id']}" for r in self.app.run_crafting_soon(pk)[0]}
+            self.assertEqual(app_soon, {f"craft:{r['recipe_id']}" for r in soon})
+            got = self._lua_craft_rows(addon.crafting_tab(self.app, pk), only_known)
+            if got is not None:
+                lists[only_known] = {k for k, v in got.items() if v == "soon"}
+                self.assertLessEqual(app_soon, lists[only_known])
+        if lists:
+            self.assertEqual(lists[True], lists[False])
         # "Not on Forever": out of every list unless known
         thresholds, rmeta = self.app.recipe_data()
         gone = dict(rmeta)
@@ -636,22 +701,28 @@ class Pipeline(unittest.TestCase):
                 self.assertLessEqual(c["skill"], skills[c["pid"]] + addon.CRAFT_LOOKAHEAD)
                 self.assertEqual(c["have"], skills[c["pid"]])
                 self.assertTrue(c["id"].startswith("craft:") and c["steps"] and c["reagents"])
-            # worked out at your Max crafts: the app's own numbers (with the ones under your
-            # minimums); "up": the same craft for up to CRAFTS_SENT crafts, where more would sell
+            # worked out at every Max crafts choice and both Own materials: each variant is the app's own
+            # row at that setting (the ones under your minimums too; 0: not profitable there), and the
+            # row itself is the one at your settings (Crafting.lua ns.CraftAdjust only picks one)
             pc = config.for_tab(self.app.profile(user), "crafting")
-            at, _ = self.app.run_crafting(dict(addon.lookahead(pc), min_profit_gold=0, min_roi=0, own_value="market"))
-            at = {f"craft:{r['recipe_id']}": r for r in at}
-            more, _ = self.app.run_crafting(dict(addon.lookahead(pc), min_profit_gold=0, min_roi=0, own_value="market",
-                                                 max_crafts=addon.CRAFTS_SENT))
-            more = {f"craft:{r['recipe_id']}": r for r in more}
-            for c in crafting:
-                self.assertEqual((c["each"], c["crafts"]), (int(at[c["id"]]["profit"]), at[c["id"]]["crafts"]))
-                self.assertLessEqual(c["crafts"], pc["max_crafts"])
-                if c["id"] in more and more[c["id"]]["crafts"] > c["crafts"]:
-                    self.assertEqual((c["up"]["each"], c["up"]["crafts"]), (int(more[c["id"]]["profit"]), more[c["id"]]["crafts"]))
-                else:
-                    self.assertNotIn("up", c)
-            self.assertTrue(any(c.get("up") for c in crafting))
+            self.assertIn(pc["max_crafts"], addon.MAX_CRAFTS_CHOICES)
+            for mx in addon.MAX_CRAFTS_CHOICES:
+                for own in addon.OWN_CHOICES:
+                    at, _ = self.app.run_crafting(dict(addon.lookahead(pc), min_profit_gold=0, min_roi=0,
+                                                       max_crafts=mx, own_value=own))
+                    at = {f"craft:{r['recipe_id']}": r for r in at}
+                    for c in crafting:
+                        i = c["v"][addon.variant_key(mx, own)]
+                        if c["id"] not in at:
+                            self.assertEqual(i, 0)
+                            continue
+                        v, r = c["vs"][i - 1], at[c["id"]]
+                        self.assertEqual((v["each"], v["crafts"], v["per"], v["total"]),
+                                         (int(r["profit"]), r["crafts"], int(r["cost"]), r["total_profit"]))
+                        self.assertLessEqual(v["crafts"], mx)
+                        if (mx, own) == (pc["max_crafts"], pc["own_value"]):
+                            self.assertEqual({k: c[k] for k in v}, v)
+            self.assertTrue(any(len({v["crafts"] for v in c["vs"]}) > 1 for c in crafting))
             self.assertTrue(set(data["deals"]) >= {"flips", "vendor", "cross", "disenchant", "crates", "writs"})
             self.assertTrue(data["market"]["rows"] and data["names"])
             self.assertEqual(set(data["settings"]), set(addon.ADDON_SETTINGS) | {"date_range", "date_from", "date_to"})

@@ -144,6 +144,20 @@ class KillTimeParityTest(unittest.TestCase):
             self.assertAlmostEqual(g, w, places=4)
 
 
+class CraftVariantsTest(unittest.TestCase):
+    """D7: the app works each craft out at every Max crafts choice and both Own materials; the
+    choices it works out are the ones the addon's and the web's Max crafts step through."""
+
+    def test_max_crafts_choices_match_the_settings(self):
+        lua = re.search(r'max_crafts = \{ "Max crafts:", \{ ([\d, ]+) \}', (ADDON / "Settings.lua").read_text())
+        web = re.search(r"max_crafts: \['Max crafts', \[([\d, ]+)\]", (ADDON.parent.parent / "web" / "app.js").read_text())
+        for m in (lua, web):
+            self.assertEqual(tuple(int(x) for x in m.group(1).split(",")), addon.MAX_CRAFTS_CHOICES)
+        self.assertEqual(addon.OWN_CHOICES, ("market", "free"))
+        self.assertEqual((addon.variant_key(20, "market"), addon.variant_key(5, "free")), ("20m", "5f"))
+        self.assertIn('(get("own_value") == "free" and "f" or "m")', (ADDON / "Crafting.lua").read_text())
+
+
 class PlainTextTest(unittest.TestCase):
     """F4: what a player reads never asks for a manual step or a wait: no "/reload", "Setup ->",
     "Settings ->", "check back", "restart WoW", "later" or "yet" in the addon's strings (the harness

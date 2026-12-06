@@ -49,9 +49,12 @@ class VendorPrices(unittest.TestCase):
         self.assertEqual(seen.unit_cost(2880), (80, "Vendor"))
         self.assertEqual(seen.recipe_cost(flux), 160)
         self.assertEqual(seen.shopping(2880, 3), [{"do": "vendor_buy", "item_id": 2880, "qty": 3, "price": 80}])
-        # an item vendors don't sell gets no vendor price, whatever was recorded
-        seen.vendor_ids = set()
-        self.assertEqual(seen.unit_cost(2880), (150, "AH"))
+        # a merchant you saw sell it in game counts, even when no list says merchants sell it (F10)
+        unlisted = analysis.CostModel(Market({"2880": 150}), items, [flux], "horde", seen={2880: 80}, vendor_ids=set())
+        self.assertEqual(unlisted.unit_cost(2880), (80, "Vendor"))
+        # ...and without a record or a list, it's bought on the auction house
+        bare = analysis.CostModel(Market({"2880": 150}), items, [flux], "horde", vendor_ids=set())
+        self.assertEqual(bare.unit_cost(2880), (150, "AH"))
 
     def test_prices_from_your_merchant_records(self):
         db = p2.geo_db()

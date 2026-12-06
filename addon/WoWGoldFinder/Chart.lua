@@ -406,8 +406,11 @@ function ns.ItemInfo(id)
   for i, part in ipairs(ns.Split(f[1] or "", ";")) do info.last[HOUSES[i]] = nums(part) end
   local vn, vp = (f[2] or ""):match("^(.*),(%d+)$")
   if vn then info.vendor = { vn, tonumber(vp) } end
-  local cp, cs, cc = (f[3] or ""):match("^(.*),(%d*),(%d+)$")
-  if cp then info.craft = { cp, tonumber(cs), tonumber(cc) } end
+  local cp, cx, cs, cc = (f[3] or ""):match("^(.*),(~?)(%d*),(%d+)$")
+  if cp then info.craft = { cp, tonumber(cs), tonumber(cc), est = cx == "~" } end  -- (est: the skill is an estimate)
+  -- an item you craft: its Crafting row (your Max crafts and Own materials), as its tooltip
+  local row = ns.CraftFor and ns.CraftFor(id)
+  if row then info.craft = { row.prof or "Crafting", row.skill, row.pu or row.per or 0, est = row.skx and true or false } end
   info.world = tonumber(f[4] or "")
   info.boxes = {}
   for _, b in ipairs(ns.Split(f[5] or "", ";")) do
@@ -973,10 +976,11 @@ local function sourceRows()
       tip = { info.vendor[1], "A merchant who sells it, for " .. ns.Money(info.vendor[2]) .. "." } }
   end
   if info.craft then
-    rows[#rows + 1] = { icon = "craft", left = info.craft[1] .. (info.craft[2] and (" " .. info.craft[2]) or ""),
+    local skill = info.craft[2] and ((info.craft.est and "~" or "") .. info.craft[2])
+    rows[#rows + 1] = { icon = "craft", left = info.craft[1] .. (skill and (" " .. skill) or ""),
       right = ns.Money(info.craft[3]),
-      tip = { "Crafted", string.format("%s%s: the materials cost %s at today's prices.", info.craft[1],
-        info.craft[2] and (" (skill " .. info.craft[2] .. ")") or "", ns.Money(info.craft[3])) } }
+      tip = { "Crafted", string.format("%s%s: the materials cost %s at today's prices (yours first).", info.craft[1],
+        skill and (" (skill " .. skill .. ")") or "", ns.Money(info.craft[3])) } }
   end
   local drops = ns.DroppedBy(id)
   for i = 1, min(8, #drops) do

@@ -597,10 +597,11 @@ LEARN_WORDS = {"trainer": "From a trainer", "quest": "From a quest", "auto": "Le
 
 
 def learn_text(info):
-    """A recipe's learn source in a few words ("From a trainer at 125"), or None for an item or unknown."""
+    """A recipe's learn source in a few words ("From a trainer at 125"; "~" when the skill is estimated:
+    "From a trainer at ~100"), or None for an item or unknown."""
     words = LEARN_WORDS.get((info or {}).get("how"))
     if words and info["how"] in ("trainer", "quest") and (info.get("skill") or 0) > 1:
-        words += f" at {info['skill']}"
+        words += f" at {'' if info.get('exact') else '~'}{info['skill']}"
     return words
 
 
@@ -682,17 +683,19 @@ def item_sources(db, ids):
 
 def learn_info(db):
     """{recipe id: {"how": "trainer" | "quest" | "auto" | "item" | "missing" | None, "skill": the skill it
-    needs when known exactly, "src": "game" (a trainer's list the addon read), "cmangos" or "client",
-    "item": the recipe item to get, "where": where that item comes from}} for every recipe. A recipe
-    learned from an item with no exact skill from a trainer or quest needs the recipe item's own
-    required skill (the client's item table), src "item".
+    needs (required_skill's rule; None: estimate it from the skill-up colours), "src": where that skill
+    is from ("game": a trainer's list the addon read, "client", "item": the recipe item's required skill,
+    "cmangos"), "exact": WoW: Forever's own number (else an estimate, shown with "~"), "item": the
+    recipe item to get, "where": where that item comes from}} for every recipe.
 
     "missing": every item that teaches it is absent from the WoW: Forever client (Classic Era or
     Season of Discovery leftovers in Blizzard's API), so it can't be learned on Forever."""
     t = recipe_learn_table()
     trainer, quest = t.get("trainer") or {}, t.get("quest") or {}
     auto = {str(s) for s in t.get("auto") or ()}
-    spell = dict(db.q("SELECT recipe_id, spell_id FROM skill_thresholds"))
+    spell, client = {}, {}
+    for rid, sp, min_rank, yellow in db.q("SELECT recipe_id, spell_id, min_rank, yellow FROM skill_thresholds"):
+        spell[rid], client[rid] = sp, (min_rank, yellow)
     recipes = db.q("SELECT id, profession_id, name FROM recipes")
     by_name = {(pid, (name or "").lower()): rid for rid, pid, name in recipes}
     seen = {}  # what trainers teach in game (WoW: Forever's own lists): the skill each recipe needs
@@ -716,24 +719,50 @@ def learn_info(db):
         items = teach.get(rid) or []
         here = [i for i in items if not on_forever or i in on_forever]  # (no client table yet: every one counts)
         got = next((i for i in here if i in where), here[0] if here else None)
-        info = {"how": None, "skill": None, "src": None, "item": got, "items": here, "where": where.get(got)}
+        info = {"how": None, "item": got, "items": here, "where": where.get(got)}
+        classic = None
         if rid in seen:
-            info.update(how="trainer", skill=max(1, seen[rid] or 0), src="game")  # (0: no skill needed)
+            info["how"] = "trainer"
         elif s in trainer:
-            info.update(how="trainer", skill=trainer[s], src="cmangos")
+            info["how"], classic = "trainer", trainer[s]
         elif s in quest:
-            info.update(how="quest", skill=quest[s] or None, src="cmangos")
+            info["how"], classic = "quest", quest[s] or None
         elif s in auto:
-            info.update(how="auto", skill=1, src="client")
+            info["how"] = "auto"
         elif here:
             info["how"] = "item"
-            need = rank.get(got) or min((rank[i] for i in here if rank.get(i)), default=None)
-            if need:
-                info.update(skill=need, src="item")
         elif items:
             info["how"] = "missing"
+        min_rank, yellow = client.get(rid, (None, None))
+        item_rank = rank.get(got) or min((rank[i] for i in here if rank.get(i)), default=None)
+        info.update(required_skill(seen.get(rid), info["how"] == "auto", item_rank, min_rank, classic, yellow,
+                                   in_game=rid in seen))
         out[rid] = info
     return out
+
+
+def required_skill(game, auto, item_rank, min_rank, classic, yellow, in_game=False):
+    """The skill a recipe needs to learn: one rule for every surface (Crafting and Coming up, the item
+    view, tooltips, the Plan, the addon). -> {"skill", "src", "exact"}; skill None: estimate it from the
+    skill-up colours (estimated_required_skill). First found wins:
+      1. the game's trainer lists the addon recorded (in_game; game 0: no skill needed);
+      2. the WoW: Forever client: learned with the profession (1), the recipe item's required skill,
+         the client's minimum rank (never above the recipe's yellow: one is even above its grey);
+      3. classic (cMaNGOS trainers and quests), only up to Forever's yellow: a trainer teaches a recipe
+         while it's still orange, and Forever teaches many earlier than classic did."""
+    def cap(v):
+        return min(v, yellow) if yellow and yellow > 0 else v
+    if in_game:
+        return {"skill": max(1, game or 0), "src": "game", "exact": True}
+    if auto:
+        return {"skill": 1, "src": "client", "exact": True}
+    if item_rank:
+        return {"skill": item_rank, "src": "item", "exact": True}
+    if min_rank and min_rank > 1:
+        return {"skill": cap(min_rank), "src": "client", "exact": False}
+    if classic:
+        return {"skill": cap(classic), "src": "cmangos", "exact": False}
+    return {"skill": None, "src": None, "exact": False}
 
 
 def estimated_required_skill(threshold):
@@ -748,7 +777,7 @@ def estimated_required_skill(threshold):
     if exact is not None:
         return exact
     if min_rank and min_rank > 1:
-        return min_rank
+        return min(min_rank, yellow) if yellow and yellow > 0 else min_rank  # (required_skill's rule)
     if not yellow or yellow <= 0:
         return 1
     # no yellow band (yellow == grey) or smelting: the recipe is learned at its yellow level

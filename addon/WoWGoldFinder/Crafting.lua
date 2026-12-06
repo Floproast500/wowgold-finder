@@ -49,7 +49,9 @@ end
 local function filters()
   local get = ns.AppSetting or function() return nil end
   local m = ns.Minimums and ns.Minimums("crafting") or { gold = 0, roi = 0 }
-  return { known = get("use_known_recipes") ~= false, gold = m.gold, roi = m.roi }
+  -- (as the app: Known recipes only needs the list of them; with none read, your skill decides)
+  local meta = (ns.Data() or {}).crafting_meta
+  return { known = get("use_known_recipes") ~= false and not (meta and meta.known_list == false), gold = m.gold, roi = m.roi }
 end
 
 -- is a craft under your minimums? The app's rule: its return is under the minimum, or the whole
@@ -60,65 +62,37 @@ function ns.CraftUnder(r, f)
   return (r.roi ~= nil and r.roi < f.roi) or (total < f.gold and (r.crafts or 1) > 0)
 end
 
--- a craft at your Max crafts and Own materials. The app sends each craft worked out at the Max
--- crafts it has and, when more would sell, again for up to 100 crafts (r.up: each craft makes a
--- little less, the materials coming from further up the listings), your own materials at what
--- selling them would make, and how many of each you have: this scales the batch (the numbers per
--- craft stay) and, with Own materials: Free, takes the materials you have off the cost (up to as
--- many crafts as they make). Changes show at once.
-local function scaled(v, f) return v and math.floor(v * f + 0.5) or nil end
+-- a craft at your Max crafts and Own materials. The app works each craft out at every Max crafts
+-- choice and both Own materials (your own first, the rest bought; the number of crafts with the
+-- best total, deposits counted) and sends them all: r.v[key] picks one of r.vs (0: no profit
+-- there). This only picks one, so the numbers are the app's own at those settings, and changes show
+-- at once.
 function ns.CraftAdjust(r)
-  local b = r.base
-  if not b then
-    b = { crafts = r.crafts or 1, each = r.each or 0, roi = r.roi, cost = r.cost or 0, profit = r.profit or 0,
-          ev = r.ev, ev24 = r.ev24, limit = r.limit, dep = r.dep, total = r.total, qty = {} }
-    for i, st in ipairs(r.steps or {}) do b.qty[i] = st.qty end
-    r.base = b
-  end
+  if not r.vs or not r.v then return r end
   local get = ns.AppSetting or function() return nil end
-  local most = get("max_crafts") or 20
-  local qtyOf = b.crafts  -- the crafts the steps' amounts are for
-  if most > b.crafts and r.up and (r.up.crafts or 0) > b.crafts then b = r.up end
-  local crafts, limit = b.crafts, b.limit
-  local saved = 0  -- copper a craft saves when your own materials are free
-  if get("own_value") == "free" then
-    for _, g in ipairs(r.reagents or {}) do
-      local have, qty = g[6] or 0, g[2] or 1
-      if have > 0 and qty > 0 then
-        saved = saved + qty * (g[3] or 0)
-        local n = math.floor(have / qty)
-        if n >= 1 and n < crafts then crafts, limit = n, "your " .. ns.ItemName(g[1]) end
-      end
+  local i = r.v[tostring(get("max_crafts") or 20) .. (get("own_value") == "free" and "f" or "m")]
+  if i == nil then return r end  -- (settings the app didn't work out: the row as it came)
+  r.off = i == 0 or nil
+  local v = r.vs[i]
+  if v then
+    if not r.vkeys then  -- every field a variant can set (one it leaves out is cleared)
+      r.vkeys = {}
+      for _, x in ipairs(r.vs) do for k in pairs(x) do r.vkeys[k] = true end end
     end
-  end
-  if most < crafts then crafts, limit = most, "max crafts setting" end
-  local f = crafts / math.max(b.crafts, 1)
-  local costEach = (b.roi and b.roi > 0) and b.each / b.roi or nil
-  r.crafts, r.limit = crafts, limit
-  r.each = (b.each or 0) + saved
-  -- the app's own total when nothing changed (its pennies per craft add up exactly)
-  r.total = (saved == 0 and crafts == b.crafts and b.total) or r.each * crafts
-  if costEach then
-    local c = costEach - saved
-    r.roi = c > 0 and r.each / c or nil
-  else
-    r.roi = b.roi
-  end
-  r.cost = math.max(0, scaled(b.cost or 0, f) - saved * crafts)
-  r.profit = scaled(b.profit or 0, f) + saved * crafts
-  r.ev = b.ev and scaled(b.ev, f) + math.floor(saved * crafts * (r.fill or 1)) or nil
-  r.ev24 = b.ev24 and scaled(b.ev24, f) or nil
-  r.dep = scaled(b.dep, f)
-  local q = crafts / math.max(qtyOf, 1)
-  for i, st in ipairs(r.steps or {}) do
-    if r.base.qty[i] then st.qty = math.max(1, math.ceil(r.base.qty[i] * q - 1e-9)) end
+    for k in pairs(r.vkeys) do r[k] = v[k] end
   end
   return r
 end
 
+-- a recipe's required skill as the app writes it: "~" when it's an estimate
+function ns.CraftSkillText(r)
+  return (r.skx and "~" or "") .. tostring(r.skill or 1)
+end
+
 -- crafting rows for these skills. show: "now" (you can craft them) or "soon" (unlock within the
 -- next points; a recipe you know is always "now", as in the app). Leaves out what your filters
--- leave out, and ones that don't match q.
+-- leave out (Known recipes only: Craft now only, as the app's Coming up lists what you'd learn),
+-- ones with no profit at your Max crafts and Own materials, and ones that don't match q.
 -- -> {{task, skill, away (points to go), color}}, and what the filters left out:
 -- {known = recipes you don't know, under = crafts under your minimums, best = the best of those}
 function ns.CraftRows(show, byId, byName, unproven, q)
@@ -128,11 +102,11 @@ function ns.CraftRows(show, byId, byName, unproven, q)
   for _, r in ipairs(d.crafting or {}) do
     ns.CraftAdjust(r)
     local skill = ns.CraftSkill(r, byId, byName)
-    if skill and (unproven or r.verified) and ns.CraftMatches(r, q) then
+    if not r.off and skill and (unproven or r.verified) and ns.CraftMatches(r, q) then
       local away = (r.skill or 1) - skill
       if r.known == true and away > 0 then away = 0 end
       if (show == "now" and away <= 0) or (show == "soon" and away > 0) then
-        if f.known and r.known == false then
+        if f.known and r.known == false and show == "now" then
           left.known = left.known + 1
         elseif ns.CraftUnder(r, f) then
           left.under = left.under + 1
@@ -144,6 +118,28 @@ function ns.CraftRows(show, byId, byName, unproven, q)
     end
   end
   return out, left
+end
+
+-- the craft an item's tooltip (minimums: the Crafting tab's minimums too) and item view show: its
+-- Crafting row you can make now with the best total (the app's pick), at your Max crafts and Own
+-- materials, Known recipes only applied, unproven ones too
+function ns.CraftFor(id, minimums)
+  local d = ns.Data() or {}
+  if not id or not d.crafting then return nil end
+  local byId, byName = liveSkills()
+  local f = filters()
+  local best
+  for _, r in ipairs(d.crafting) do
+    if r.item == id then
+      ns.CraftAdjust(r)
+      local skill = ns.CraftSkill(r, byId, byName)
+      if not r.off and skill and (r.known == true or (r.skill or 1) <= skill) and not (f.known and r.known == false)
+          and not (minimums and ns.CraftUnder(r, f)) and (not best or (r.total or 0) > (best.total or 0)) then
+        best = r
+      end
+    end
+  end
+  return best
 end
 
 function ns.CraftSorter(by)
@@ -286,7 +282,7 @@ local function craftTip(e, active)
   local t = e.task
   local lines = { (t.recipe or t.title or "?") .. (t.prof and ("  |cffaaaaaa(" .. t.prof .. ")|r") or "") }
   if e.away > 0 then
-    lines[#lines + 1] = ns.Tone("neutral", string.format("Unlocks at %s %d: %d more points (you have %d).", t.prof or "skill", t.skill or 0, e.away, e.skill))
+    lines[#lines + 1] = ns.Tone("neutral", string.format("Unlocks at %s %s: %d more points (you have %d).", t.prof or "skill", ns.CraftSkillText(t), e.away, e.skill))
   elseif e.color then
     local say = { orange = "always gives a skill point", yellow = "usually gives a skill point",
                   green = "sometimes gives a skill point", grey = "no more skill points" }
@@ -340,10 +336,11 @@ local function craftTip(e, active)
   if t.limit then lines[#lines + 1] = "|cffaaaaaaHow many: limited by " .. t.limit .. "|r" end
   lines[#lines + 1] = " "
   lines[#lines + 1] = "Materials for one craft:"
+  -- [item, per craft, unit cost (the batch's average: yours first), where from, gatherable, you have, yours used]
   for _, g in ipairs(t.reagents or {}) do
     local have = ns.Count(g[1])
     lines[#lines + 1] = string.format("  %d x %s: %s%s%s%s", g[2], ns.ItemName(g[1]),
-      (g[3] or 0) > 0 and ns.Money(g[3]) or "?", g[4] ~= "" and ("  |cffaaaaaa(" .. g[4] .. ")|r") or "",
+      (g[3] or 0) > 0 and ns.Money(g[3]) or ((g[7] or 0) > 0 and "free" or "?"), g[4] ~= "" and ("  |cffaaaaaa(" .. g[4] .. ")|r") or "",
       g[5] == 1 and "  |cff9fd0ffyou can gather it|r" or "",
       have > 0 and string.format("  |cff40ff40you have %d|r", have) or "")
   end
@@ -461,7 +458,7 @@ local function refresh(page)
     local active = ns.db.quests[t.id]
     local sub = {}
     if e.away > 0 then
-      sub[#sub + 1] = ns.Tone("neutral", string.format("at %s %d (+%d)", t.prof or "skill", t.skill or 0, e.away))
+      sub[#sub + 1] = ns.Tone("neutral", string.format("at %s %s (+%d)", t.prof or "skill", ns.CraftSkillText(t), e.away))
     end
     sub[#sub + 1] = string.format("%d x, %s each", t.crafts or 1, ns.Money(t.each or 0))
     sub[#sub + 1] = (t.cost or 0) > 0 and ("materials " .. ns.Money(t.cost)) or "no materials to buy"

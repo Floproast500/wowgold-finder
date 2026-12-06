@@ -44,7 +44,6 @@ ADDON_SETTINGS = ("crafting_min_profit", "crafting_min_roi", "deals_min_profit",
                   "faction_cut", "blackwater_cut", "deposit_faction", "deposit_blackwater", "post_hours", "history_days",
                   "track_other_faction")
 UNDER_MINIMUM_ROWS = 40  # deals under your minimums sent per section (after the ones over them)
-CRAFTS_SENT = 100        # the most crafts of a recipe the Crafting tab can show (its Max crafts goes up to it)
 
 
 # ---- finding WoW: Forever ------------------------------------------------------------------
@@ -331,93 +330,126 @@ def _compact_task(t):
 
 def lookahead(p):
     """The profile with every skill CRAFT_LOOKAHEAD points higher (any recipe, known or not): what
-    crafting would offer a little later. The in-game Crafting tab and the app's "Coming up" use it."""
+    crafting would offer a little later. The in-game Crafting tab and the app's "Coming up" use it.
+    The crafts on the way stay the ones you can make now (steps_as), so a craft you can make now
+    costs the same here as on the Crafting tab."""
     return dict(p, use_known_recipes=False,
-                professions=[{"id": x["id"], "skill": x["skill"] + CRAFT_LOOKAHEAD} for x in p["professions"]])
+                professions=[{"id": x["id"], "skill": x["skill"] + CRAFT_LOOKAHEAD} for x in p["professions"]],
+                steps_as={"professions": p["professions"], "use_known_recipes": p.get("use_known_recipes")})
+
+
+MAX_CRAFTS_CHOICES = (1, 3, 5, 10, 20, 50, 100)  # Max crafts on the tabs (Settings.lua SPECS.max_crafts, app.js)
+OWN_CHOICES = ("market", "free")                  # Own materials: Market price, Free
+# what changes with Max crafts and Own materials: a variant of a crafting row holds these
+VARIANT_KEYS = ("title", "crafts", "each", "per", "pu", "total", "roi", "rpd", "days", "depo", "limit", "cost",
+                "profit", "ev", "ev24", "dep", "play", "sell_h", "fill", "st", "neff", "cal", "keys", "steps", "reagents")
+
+
+def variant_key(max_crafts, own_value):
+    """A crafting row's variant, as Crafting.lua names it: "20m" (Max crafts 20, Own materials: market)."""
+    return f"{max_crafts}{'f' if own_value == 'free' else 'm'}"
+
+
+def _craft_row(r, t, thresholds, prof_ids, have):
+    """One row of the in-game Crafting tab: the quest it becomes, the app's columns and details."""
+    c = _compact_task(t)
+    th = thresholds.get(r["recipe_id"]) or (None, None, None)
+    c.update(recipe=r["recipe"], prof=r.get("profession"), pid=prof_ids.get(r.get("profession")),
+             skill=r.get("required_skill") or 1, each=int(r["profit"]), crafts=int(r["crafts"]),
+             per=int(r["cost"]), to=r["sell_to"], limit=r.get("limited_by"),
+             pu=round(r["cost"] / (r["out_qty"] or 1)))  # a craft's materials, and per item made (the item view's)
+    if not r.get("skill_exact"):
+        c["skx"] = True  # the skill is an estimate ("~")
+    if have.get(c["pid"]) is not None:
+        c["have"] = have[c["pid"]]  # your skill as of your last logout (the addon reads it live)
+    if r.get("known") is not None:
+        c["known"] = bool(r["known"])
+    if th[1]:
+        c["yellow"] = th[1]
+    if th[2]:
+        c["grey"] = th[2]
+    if r.get("sell_price"):
+        c["sell"] = int(r["sell_price"])
+    if r.get("sold_per_day"):
+        c["spd"] = round(r["sold_per_day"], 1)
+    # the app's columns and details: output, category, return, time to sell, deposit risk,
+    # what's listed, buyers paid, raw value of the materials, station, cooldown, BoP
+    for k_in, k_out in (("out_qty", "out"), ("category", "cat"), ("roi", "roi"), ("return_per_day", "rpd"),
+                        ("total_profit", "total"), ("days_to_sell", "days"), ("deposit", "depo"), ("listed", "listed"),
+                        ("sold_price", "paid"), ("hist_value", "hist"), ("raw_value", "raw"), ("vs_raw", "vsraw"),
+                        ("station", "station"), ("cooldown_h", "cd"), ("cooldown_group", "cdg")):
+        v = r.get(k_in)
+        if v is not None and v != "":
+            c[k_out] = round(v, 3) if isinstance(v, float) else v
+    if r.get("bop"):
+        c["bop"] = True
+    teach = r.get("teach_item")
+    if teach:
+        c["learn"] = {"item": teach["item_id"], "price": teach.get("price") or 0}
+        if teach.get("where"):
+            c["learn"]["where"] = teach["where"]  # where the recipe item comes from
+    if r.get("learn"):
+        c["how"] = r["learn"]  # "From a trainer at 125", "Not on Forever"...
+
+    def source(g):
+        src = g.get("source") or ""
+        if g.get("seen"):
+            src += ", seen in game"
+        if g.get("own_used") and src != "Own":
+            src = f"{g['own_used']} yours + {src}"  # yours first, the rest bought
+        return src
+    # [item, per craft, unit cost (the batch's average), where from, gatherable, you have, yours used]
+    c["reagents"] = [[g["item_id"], g["qty"], g.get("unit_cost") or 0, source(g), 1 if g.get("gatherable") else 0,
+                      g.get("owned") or 0, g.get("own_used") or 0] for g in r["reagents"]]
+    return c
 
 
 def crafting_tab(app, p):
     """Profitable crafts for the in-game Crafting tab: everything you can craft now and what
     unlocks in the next CRAFT_LOOKAHEAD points (the addon filters by your live skill), each as
     a quest the addon can start, with the skill-up colours of the recipe. The crafts under your
-    minimum profit and return come too, worked out at your Max crafts (the app's own numbers) with
-    your own materials at their market value (each reagent says how many you have), and each craft
-    that could go further again for up to CRAFTS_SENT crafts ("up": materials bought further up the
-    listings cost more, so each craft makes a little less): the tab applies your minimums, Max
-    crafts and Own materials itself, so changing them in game shows at once."""
+    minimum profit and return come too (the tab applies your minimums itself), and each craft is
+    worked out by the app at every Max crafts choice and both Own materials: "v" (variant key ->
+    index into "vs"; 0: not profitable there), so changing them in game shows the app's own numbers
+    at once (Crafting.lua ns.CraftAdjust only picks one). The row itself is the variant at your
+    settings."""
     if not p["professions"]:
         return []
     p = config.for_tab(p, "crafting")
-    look = dict(lookahead(p), min_profit_gold=0, min_roi=0, own_value="market")
-    rows, _meta = app.run_crafting(look)
+    look = dict(lookahead(p), min_profit_gold=0, min_roi=0)
     markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
     cal = planner.calibration(quest_stats(app.db))
-    tasks = {t["id"]: t for t in planner.tasks_from({"crafting": rows}, markets, time.time())}
-    planner.calibrate(list(tasks.values()), cal)
-    more = {}  # recipe -> (row, task) for up to CRAFTS_SENT crafts, where that's more than at your Max crafts
-    if p["max_crafts"] < CRAFTS_SENT:
-        at = {r["recipe_id"]: r["crafts"] for r in rows}
-        up = [r for r in app.run_crafting(dict(look, max_crafts=CRAFTS_SENT))[0]
-              if r["recipe_id"] in at and r["crafts"] > at[r["recipe_id"]]]
-        up_tasks = {t["id"]: t for t in planner.tasks_from({"crafting": up}, markets, time.time())}
-        planner.calibrate(list(up_tasks.values()), cal)
-        more = {r["recipe_id"]: (r, up_tasks[f"craft:{r['recipe_id']}"]) for r in up if f"craft:{r['recipe_id']}" in up_tasks}
     thresholds, _meta = app.recipe_data()
     prof_ids = {x["name"]: x["id"] for x in app.professions_by_id().values()}
     have = {x["id"]: x["skill"] for x in p["professions"]}
+    now = time.time()
+    built = {}  # variant key -> {recipe: row}
+    for mx in sorted(set(MAX_CRAFTS_CHOICES) | {p["max_crafts"]}):
+        for own in OWN_CHOICES:
+            rows, _meta = app.run_crafting(dict(look, max_crafts=mx, own_value=own))
+            tasks = {t["id"]: t for t in planner.tasks_from({"crafting": rows}, markets, now)}
+            planner.calibrate(list(tasks.values()), cal)
+            built[variant_key(mx, own)] = {r["recipe_id"]: _craft_row(r, tasks[f"craft:{r['recipe_id']}"], thresholds,
+                                                                     prof_ids, have)
+                                           for r in rows if f"craft:{r['recipe_id']}" in tasks}
+    mine = variant_key(p["max_crafts"], p["own_value"])
+    order, seen = [], set()  # the app's order at your settings, then the ones profitable only at others
+    for got in [built[mine], *built.values()]:
+        for rid in got:
+            if rid not in seen:
+                seen.add(rid)
+                order.append(rid)
     out = []
-    for r in rows:
-        t = tasks.get(f"craft:{r['recipe_id']}")
-        if not t:
-            continue
-        c = _compact_task(t)
-        th = thresholds.get(r["recipe_id"]) or (None, None, None)
-        c.update(recipe=r["recipe"], prof=r.get("profession"), pid=prof_ids.get(r.get("profession")),
-                 skill=r.get("required_skill") or 1, each=int(r["profit"]), crafts=int(r["crafts"]),
-                 to=r["sell_to"], limit=r.get("limited_by"))
-        if r["recipe_id"] in more:  # for a higher Max crafts in game
-            ur, ut = more[r["recipe_id"]]
-            c["up"] = {"crafts": int(ur["crafts"]), "each": int(ur["profit"]), "total": int(ur["total_profit"]), "cost": int(ut["cost"]),
-                       "profit": int(ut["profit"]), "ev": int(ut["expected"]), "ev24": int(ut["profit_24h"]),
-                       "dep": int(ut.get("dep") or 0)}
-            if ur.get("roi") is not None:
-                c["up"]["roi"] = round(ur["roi"], 3)
-            if ur.get("limited_by"):
-                c["up"]["limit"] = ur["limited_by"]
-        if have.get(c["pid"]) is not None:
-            c["have"] = have[c["pid"]]  # your skill as of your last logout (the addon reads it live)
-        if r.get("known") is not None:
-            c["known"] = bool(r["known"])
-        if th[1]:
-            c["yellow"] = th[1]
-        if th[2]:
-            c["grey"] = th[2]
-        if r.get("sell_price"):
-            c["sell"] = int(r["sell_price"])
-        if r.get("sold_per_day"):
-            c["spd"] = round(r["sold_per_day"], 1)
-        # the app's columns and details: output, category, return, time to sell, deposit risk,
-        # what's listed, buyers paid, raw value of the materials, station, cooldown, BoP
-        for k_in, k_out in (("out_qty", "out"), ("category", "cat"), ("roi", "roi"), ("return_per_day", "rpd"),
-                            ("total_profit", "total"), ("days_to_sell", "days"), ("deposit", "depo"), ("listed", "listed"),
-                            ("sold_price", "paid"), ("hist_value", "hist"), ("raw_value", "raw"), ("vs_raw", "vsraw"),
-                            ("station", "station"), ("cooldown_h", "cd"), ("cooldown_group", "cdg")):
-            v = r.get(k_in)
-            if v is not None and v != "":
-                c[k_out] = round(v, 3) if isinstance(v, float) else v
-        if r.get("bop"):
-            c["bop"] = True
-        teach = r.get("teach_item")
-        if teach:
-            c["learn"] = {"item": teach["item_id"], "price": teach.get("price") or 0}
-            if teach.get("where"):
-                c["learn"]["where"] = teach["where"]  # where the recipe item comes from
-        if r.get("learn"):
-            c["how"] = r["learn"]  # "From a trainer at 125", "Not on Forever"...
-        c["reagents"] = [[g["item_id"], g["qty"], g.get("unit_cost") or 0,
-                          f"{g['source']}, seen in game" if g.get("seen") else g.get("source") or "",
-                          1 if g.get("gatherable") else 0, g.get("owned") or 0] for g in r["reagents"]]
-        out.append(c)
+    for rid in order:
+        vs, index = [], {}
+        for k, got in built.items():
+            row = got.get(rid)
+            v = {f: row[f] for f in VARIANT_KEYS if f in row} if row else None
+            if v is not None and v not in vs:
+                vs.append(v)
+            index[k] = vs.index(v) + 1 if v is not None else 0
+        base = built[mine].get(rid) or next(got[rid] for got in built.values() if rid in got)
+        out.append(dict(base, v=index, vs=vs))
     return out
 
 
@@ -430,7 +462,9 @@ def crafting_meta(app, p):
     b = meta.get("best_below_minimum") or {}
     return {"craftable": meta.get("craftable") or 0, "skipped": dict(meta.get("skipped") or {}),
             "best": {"recipe": b.get("recipe"), "total": b.get("total_profit")} if b else None,
-            "pending": len(meta.get("professions_pending") or [])}
+            "pending": len(meta.get("professions_pending") or []),
+            # Known recipes only needs a list of them (analysis.craftable_recipes): none read, skill decides
+            "known_list": bool((p.get("character") or {}).get("known_recipes"))}
 
 
 def _deal(t, r, names):
@@ -852,31 +886,59 @@ def item_sources(app, p):
     creature level), containers (id,chance per 10000;...), quest rewards (name;...), "p" when it binds
     when picked up]}: where every item comes from, worked out once a snapshot (the item index and the
     web app's item drawer). Crafting leaves out recipes no one can learn on WoW: Forever unless the
-    character knows them (as Crafting, crates and writs do)."""
+    character knows them (as Crafting, crates and writs do). The skill is "~"-prefixed when estimated."""
     m = app.market(p, "home")
     char = p.get("character") or {}
     key = ("item_sources", p["region"], p["faction"], m.ts, m.since, m.until, p["faction_cut"], app._fdb_key(),
            app.db.scalar("SELECT COUNT(*) FROM recipes", default=0), json.dumps(staticdata.learn_stamp(app.db), default=str),
            tuple(sorted(char.get("known_recipes") or [])), tuple(sorted(char.get("professions") or [])),
-           learned.record_on(app.db, "recordVendors"))
+           learned.record_on(app.db, "recordVendors"),
+           json.dumps({k: p.get(k) for k in ("professions", "own_materials", "own_value", "max_crafts", "use_known_recipes",
+                                             "gold")}, sort_keys=True))
     return app.cached(key, lambda: _item_sources(app, p, m), keep=4)
+
+
+def skill_text(skill, exact):
+    """A recipe's required skill as the item index writes it: "~" when it's an estimate."""
+    return "" if skill is None else f"{'' if exact else '~'}{skill}"
 
 
 def _item_sources(app, p, m):
     items = app.items()
+    seen = learned.vendor_prices(app.db)
     out = defaultdict(lambda: [""] * 6)
     for iid, vs in app.vendor_places(p["faction"]).items():
         it = items.get(iid) or {}
-        if vs and it.get("purchase_price"):
+        # what a merchant charges: what you paid in game, else the item's listed price
+        each = seen.get(iid) or (it["purchase_price"] / max(1, it.get("purchase_quantity") or 1) if it.get("purchase_price") else None)
+        if vs and each:
             v = min(vs, key=lambda v: v["name"] or "")
-            out[iid][0] = f"{_info_text(v['name'])},{round(it['purchase_price'] / max(1, it.get('purchase_quantity') or 1))}"
-    # crafting: what the materials cost now (bought, from a merchant or crafted, the cheapest)
+            out[iid][0] = f"{_info_text(v['name'])},{round(each)}"
+    # crafting: what one craft's materials cost now, the Crafting tab's way (CostModel: your own first,
+    # bought, from a merchant or crafted, the cheapest; recipes with a cooldown never as a step). An item
+    # the Crafting tab has a row for reads as that row (its cost per craft and required skill).
     profs = {pid: x.get("name") for pid, x in app.professions_by_id().items()}
     recipes = staticdata.load_recipes(app.db, [r[0] for r in app.db.rows("SELECT DISTINCT profession_id FROM recipes")])
-    thresholds = staticdata.load_thresholds(app.db)
-    recipes = analysis.learnable_recipes(recipes, app.recipe_data()[1], p)
-    cm = analysis.CostModel(m, items, recipes, p["faction"], cut=p["faction_cut"], seen=learned.vendor_prices(app.db))
-    for iid, prs in cm.producers.items():
+    thresholds, rmeta = app.recipe_data()
+    recipes = analysis.learnable_recipes(recipes, rmeta, p)
+    cm = analysis.CostModel(m, items, recipes, p["faction"], rmeta, owned=p.get("own_materials"),
+                            own_value=p.get("own_value", "market"), cut=p["faction_cut"], seen=seen,
+                            vendor_ids=app.vendor_ids(p["faction"]))
+    rows = {}
+    if p["professions"]:
+        for r in app.run_crafting(dict(config.for_tab(p, "crafting"), min_profit_gold=0, min_roi=0))[0]:
+            rows.setdefault(r["item_id"], r)  # (the tab's order: the best total first)
+    makes = defaultdict(list)
+    for r in recipes:
+        oi = cm.output_item(r)
+        if oi:
+            makes[oi].append(r)
+    for iid, prs in makes.items():
+        r = rows.get(iid)
+        if r:
+            out[iid][1] = (f"{_info_text(r.get('profession') or 'Crafting')},"
+                           f"{skill_text(r.get('required_skill'), r.get('skill_exact'))},{round(r['cost'] / (r['out_qty'] or 1))}")
+            continue
         best = None
         for pr in prs:
             c = cm.recipe_cost(pr, frozenset({iid}))
@@ -885,7 +947,8 @@ def _item_sources(app, p, m):
         if best:
             pr = best[1]
             skill = staticdata.estimated_required_skill(thresholds.get(pr["id"]))
-            out[iid][1] = f"{_info_text(profs.get(pr['profession_id']) or 'Crafting')},{_n(skill)},{round(best[0])}"
+            exact = ((rmeta.get(pr["id"]) or {}).get("learn") or {}).get("exact")
+            out[iid][1] = f"{_info_text(profs.get(pr['profession_id']) or 'Crafting')},{skill_text(skill, exact)},{round(best[0])}"
     for iid, lv in app.db.rows("SELECT item_id, min_level FROM world_drops"):
         if lv:
             out[iid][2] = str(int(lv))
@@ -1010,10 +1073,7 @@ def build_data(app, p, user="local"):
         for t in ranked:
             pick[t["id"]] = t
     solo_plan = app.run_plan(p, "gold")
-    crafting_rows, _meta = app.run_crafting(p)
-    crafts = {}
-    for r in crafting_rows:
-        crafts.setdefault(r["item_id"], {"cost": r["cost"], "profit": r["profit"], "recipe": r["recipe"]})
+    # (an item's craft line in its tooltip is its Crafting row: Crafting.lua ns.CraftFor)
 
     g = app.run_gathering(p, party=True)
     solo = app.run_gathering(p)
@@ -1110,7 +1170,6 @@ def build_data(app, p, user="local"):
         "paper": papertrade.summary(app.db, user),
         "shopping": [{"item": s["item_id"], "house": s["house"], "qty": s["qty"], "max": s["max_price"]}
                      for s in solo_plan["shopping"]],
-        "crafts": crafts,
         "crafting": crafting_tab(app, full), "crafting_meta": crafting_meta(app, full),
         "deals": deals, "market": market, "farming": farm,
         "settings": dict({k: p[k] for k in ADDON_SETTINGS}, date_range=p["date_range"]["preset"],

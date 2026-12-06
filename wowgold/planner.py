@@ -168,7 +168,8 @@ def tasks_from(results, markets, now, members=None):
             "play_minutes": AH_VISIT + crafts * CAST_SECONDS / 60 + (AH_VISIT if r.get("sell_to") == "AH" else 2),
             "hours_to_sell": 0 if r.get("sell_to") == "Vendor" else _hours(r.get("days_to_sell")),
             "fill": 1.0, "verified": bool(r.get("verified")), "profession": r.get("profession"),
-            "buy": [("home", str(g["item_id"])) for g in ah_reagents],
+            # every auction house buy, the materials of materials too, so two tasks never buy the same
+            "buy": _craft_buys(r, ah_reagents),
             "sell": [("home", r["key"])] if r.get("sell_to") == "AH" else [], "scalable": crafts > 1,
             "steps": _learn_step(r) + _material_steps(r, ah_reagents, crafts)
                      + [{"do": "craft", "item_id": r["item_id"], "qty": crafts, "recipe": r["recipe"]},
@@ -242,6 +243,13 @@ def _learn_step(r):
         return [{"do": "learn", "recipe": r["recipe"], "house": "home", "item_id": t["item_id"],
                  "max_price": t.get("price")}]
     return [{"do": "learn", "recipe": r["recipe"]}]
+
+
+def _craft_buys(r, ah_reagents):
+    """The auction house items a craft buys: each buy step of its plan (older rows: its AH reagents)."""
+    if r.get("materials") is None:
+        return [("home", str(g["item_id"])) for g in ah_reagents]
+    return list(dict.fromkeys(("home", str(m["item_id"])) for m in r["materials"] if m.get("do") == "buy"))
 
 
 def _material_steps(r, ah_reagents, crafts):

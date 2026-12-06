@@ -242,8 +242,10 @@ class Recipes(unittest.TestCase):
 
     def test_learn_info(self):
         info = staticdata.learn_info(self.db)
-        self.assertEqual((info[1]["how"], info[1]["skill"], info[1]["src"]), ("trainer", 125, "cmangos"))
-        self.assertEqual((info[2]["how"], info[2]["skill"]), ("quest", 200))
+        # D6: the Forever client (here its recipe item, needing 90) before classic's trainer (125)
+        self.assertEqual((info[1]["how"], info[1]["skill"], info[1]["src"], info[1]["exact"]), ("trainer", 90, "item", True))
+        # classic's quest at 200, only up to Forever's yellow (175): an estimate
+        self.assertEqual((info[2]["how"], info[2]["skill"], info[2]["src"], info[2]["exact"]), ("quest", 175, "cmangos", False))
         self.assertEqual((info[3]["how"], info[3]["skill"], info[3]["src"]), ("auto", 1, "client"))
         # every recipe item counts, not only the first: 9001 isn't on Forever, 9002 is (and a merchant sells it)
         self.assertEqual((info[4]["how"], info[4]["item"], info[4]["items"], info[4]["where"]),
@@ -253,18 +255,36 @@ class Recipes(unittest.TestCase):
         self.assertIsNone(info[7]["how"])
         # an item recipe with no exact skill: the recipe item's own required skill (a trainer's still wins)
         self.assertEqual((info[8]["how"], info[8]["skill"], info[8]["src"]), ("item", 165, "item"))
-        self.assertEqual((info[4]["skill"], info[1]["skill"]), (None, 125))
+        self.assertEqual((info[4]["skill"], info[1]["skill"]), (None, 90))
         words = {rid: staticdata.learn_text(i) for rid, i in info.items()}
-        self.assertEqual(words, {1: "From a trainer at 125", 2: "From a quest at 200", 3: "Learned with the profession",
+        self.assertEqual(words, {1: "From a trainer at 90", 2: "From a quest at ~175", 3: "Learned with the profession",
                                  4: None, 5: "Not on Forever", 6: "From a trainer at 140", 7: None, 8: None})
         # the exact skill replaces the estimate (yellow - 25) where it's known
         th = staticdata.load_thresholds(self.db, info)
-        self.assertEqual(staticdata.estimated_required_skill(th[1]), 125)
+        self.assertEqual(staticdata.estimated_required_skill(th[1]), 90)
         self.assertEqual(staticdata.estimated_required_skill(th[3]), 1)
         self.assertEqual(staticdata.estimated_required_skill(th[4]), 150)  # an item with no skill: the estimate
         self.assertEqual(staticdata.estimated_required_skill(th[8]), 165)  # the recipe item's own skill
         meta = staticdata.load_recipe_meta(self.db, info)
         self.assertEqual((meta[4]["teach_items"], meta[1]["learn"]["how"]), ([9001, 9002], "trainer"))
+
+    def test_required_skill_one_rule(self):
+        """D6: the game's trainer lists, then the Forever client, then classic only up to Forever's yellow."""
+        rs = staticdata.required_skill
+        self.assertEqual(rs(140, False, 90, 120, 125, 175, in_game=True), {"skill": 140, "src": "game", "exact": True})
+        self.assertEqual(rs(0, False, None, None, None, 175, in_game=True)["skill"], 1)  # a trainer teaching it at 0
+        self.assertEqual(rs(None, True, 90, 120, 125, 175), {"skill": 1, "src": "client", "exact": True})
+        self.assertEqual(rs(None, False, 90, 120, 125, 175), {"skill": 90, "src": "item", "exact": True})
+        # the client's minimum rank, never above the recipe's yellow (Heavy Sharpening Stone: 125, above even its grey)
+        self.assertEqual(rs(None, False, None, 125, 125, 100), {"skill": 100, "src": "client", "exact": False})
+        self.assertEqual(rs(None, False, None, 95, 125, 100), {"skill": 95, "src": "client", "exact": False})
+        # classic, only up to Forever's yellow (Heavy Bronze Mace: classic 130)
+        self.assertEqual(rs(None, False, None, 1, 130, 110), {"skill": 110, "src": "cmangos", "exact": False})
+        self.assertEqual(rs(None, False, None, 1, 100, 110), {"skill": 100, "src": "cmangos", "exact": False})
+        self.assertEqual(rs(None, False, None, None, 130, None)["skill"], 130)  # no colours known: classic's
+        self.assertIsNone(rs(None, False, None, 1, None, 110)["skill"])  # nothing: estimated from the colours
+        # the client's minimum rank is capped the same way when it's the estimate's basis
+        self.assertEqual(staticdata.estimated_required_skill((125, 100, 115, 164)), 100)
 
     def test_item_sources_rare_drops_and_chests(self):
         self.db.x("INSERT INTO objects (id, name) VALUES (5, 'Battered Chest')")

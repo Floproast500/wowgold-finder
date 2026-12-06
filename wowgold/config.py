@@ -327,9 +327,12 @@ def validate_profile(p):
                 profs.append({"id": int(x["id"]), "skill": max(0, min(int(x.get("skill") or 0), 1000))})
             except (TypeError, ValueError, KeyError):
                 continue
+        known = m.get("known_recipes")  # (None: not read from Blizzard's API; their skill decides)
         party.append({"name": str(m["name"]).strip()[:40], "surname": str(m.get("surname") or "").strip()[:40],
                       "level": m.get("level") if isinstance(m.get("level"), int) else None,
                       "professions": profs[:12],
+                      "known_recipes": [int(x) for x in known if str(x).isdigit()][:5000]
+                      if isinstance(known, list) else None,
                       "imported_at": m.get("imported_at") if isinstance(m.get("imported_at"), int) else None,
                       "source": m.get("source") if m.get("source") in ("api", "manual", "addon") else "manual"})
     s["party"] = party
