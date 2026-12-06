@@ -177,6 +177,24 @@ class ClientDisconnectTest(unittest.TestCase):
         h._send(200, {"ok": True})  # must not raise
         self.assertTrue(h.close_connection)
 
+    def test_a_connection_reset_before_the_request_is_not_logged(self):
+        """A browser that hangs up while its request is still arriving (e.g. during a restart) logged a
+        traceback from the server's own error handler; any other error still does."""
+        import contextlib
+        import io
+        from wowgold import server
+        srv = server.Server.__new__(server.Server)
+        for exc, logged in ((ConnectionResetError(104, "Connection reset by peer"), False),
+                            (BrokenPipeError(32, "Broken pipe"), False), (ValueError("a real bug"), True)):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                try:
+                    raise exc
+                except Exception:  # noqa: BLE001 - what socketserver does before calling handle_error
+                    srv.handle_error(None, ("127.0.0.1", 1))
+            self.assertEqual("a real bug" in err.getvalue(), logged, type(exc).__name__)
+            self.assertEqual(bool(err.getvalue()), logged, type(exc).__name__)
+
 
 if __name__ == "__main__":
     unittest.main()

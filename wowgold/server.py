@@ -169,6 +169,11 @@ class Server(ThreadingHTTPServer):
     # second copy would silently share the port. Ask for exclusive use there instead.
     allow_reuse_address = sys.platform != "win32"
 
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], CLIENT_GONE):
+            return  # a browser that closed or reloaded before its request arrived: nothing went wrong here
+        super().handle_error(request, client_address)
+
     def server_bind(self):
         if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
