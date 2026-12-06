@@ -436,7 +436,7 @@ def crafting_tab(app, p):
     look = dict(lookahead(p), min_profit_gold=0, min_roi=0)
     markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
     cal = planner.calibration(quest_stats(app.db))
-    thresholds, _meta = app.recipe_data()
+    thresholds, _meta = app.recipe_data(p["faction"])
     prof_ids = {x["name"]: x["id"] for x in app.professions_by_id().values()}
     have = {x["id"]: x["skill"] for x in p["professions"]}
     now = time.time()
@@ -986,7 +986,7 @@ def _item_sources(app, p, m):
     # the Crafting tab has a row for reads as that row (its cost per craft and required skill).
     profs = {pid: x.get("name") for pid, x in app.professions_by_id().items()}
     recipes = staticdata.load_recipes(app.db, [r[0] for r in app.db.rows("SELECT DISTINCT profession_id FROM recipes")])
-    thresholds, rmeta = app.recipe_data()
+    thresholds, rmeta = app.recipe_data(p["faction"])
     recipes = analysis.learnable_recipes(recipes, rmeta, p)
     cm = analysis.CostModel(m, items, recipes, p["faction"], rmeta, owned=p.get("own_materials"),
                             own_value=p.get("own_value", "market"), cut=p["faction_cut"], seen=seen,
@@ -1221,6 +1221,11 @@ def build_data(app, p, user="local"):
                      if (items.get(i) or {}).get("source") in (None, "missing", "forever-db", "recipe"))
     quests, quest_more = quests_export(app, config.for_tab(full, "farming"), names)
     containers = containers_export(app, p, names)
+    # the item view's Used in, Drops in and the words of its fact line (itemview.py); the items it
+    # reads the game text of in the background: the ones with charts the app has none for yet
+    from . import itemview  # (it uses this module)
+    item_view = itemview.data_lua(app, full, names, {int(k.split(":")[0]) for k in charts["items"]
+                                                     if str(k).split(":")[0].isdigit()})
     names = {k: v for k, v in names.items() if isinstance(k, int) and k > 0 and v}
     pr = app.provenance(p)
     return {
@@ -1260,6 +1265,7 @@ def build_data(app, p, user="local"):
         "containers": containers, **world_export(app, p),
         "party": party, "party_failed": ((app.db.kv_get("addon") or {}).get("last_import") or {}).get("party_failed") or [],
         "unknown": unknown,
+        "itemview": item_view,
     }
 
 
@@ -1849,6 +1855,30 @@ def known_recipes(db, rec):
 
 
 ROSTER_RETRY = 6 * 3600  # a party member the app couldn't find is looked up again after this
+TEXT_LINES, TEXT_CHARS = 12, 400  # an item's text the addon read: lines and characters a line kept
+
+
+def import_texts(app, texts, mtime):
+    """The item text your addon read in game (Export.lua: the tooltip's flavor, Use:, Equip:, Chance on
+    hit: and Teaches lines, {[item] = {{line type, text}...}}; {} when the game shows none): WoW:
+    Forever's own words, the item view's description (itemview.description). -> items saved."""
+    if not isinstance(texts, dict):
+        return 0
+    rows = []
+    for iid, lines in texts.items():
+        if not isinstance(iid, int) or iid <= 0:
+            continue
+        lines = list(lines.values()) if isinstance(lines, dict) else lines
+        if not isinstance(lines, list):
+            continue
+        keep = [[x[0], x[1][:TEXT_CHARS]] for x in lines[:TEXT_LINES]
+                if isinstance(x, list) and len(x) == 2 and isinstance(x[0], int) and isinstance(x[1], str) and x[1]]
+        if len(keep) == min(len(lines), TEXT_LINES):  # (nothing odd in it: else left for the next read)
+            rows.append((iid, json.dumps(keep, ensure_ascii=False), int(mtime)))
+    if rows:
+        with app.db.tx():
+            app.db.many("INSERT OR REPLACE INTO item_text_seen (item_id, lines, ts, src) VALUES (?,?,?,'mine')", rows)
+    return len(rows)
 
 
 def import_saved(app, user="local", force=False):
@@ -2024,6 +2054,7 @@ def import_saved(app, user="local", force=False):
                           foreverdb.ITEM_CLASS.get(f[2]) if f else None, sell, binding, ts))
         named += len(rows)
     summary["names"] = named
+    summary["texts"] = import_texts(app, saved.get("texts"), mtime)
     # creature loot, trainers' and merchants' lists the addon read in game (learned.py)
     summary.update(learned.import_saved(app, saved, mtime))
     # settings changed in game (newer than the last ones applied: the web app's changes stay)

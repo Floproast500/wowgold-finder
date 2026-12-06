@@ -528,6 +528,17 @@
       </div>
     </section>
 
+    <!-- the item view's sections (the addon's own switches, in its Settings -> Item view, are the game's) -->
+    <h3 class="group-title">Item view</h3>
+    <section class="card" id="itemview-card">
+      <div class="section-head" title="What an item's view shows"><h3>Sections</h3><span class="section-meta small" id="itemview-msg"></span></div>
+      <div class="grid2">
+        <label class="check" title="An item's own text (or a line of facts) under its name."><input type="checkbox" id="f-item-desc" data-global="item_descriptions"> Item descriptions</label>
+        <label class="check" title="The recipes an item is a material in: what they make, the profession, skill and where to learn it."><input type="checkbox" id="f-item-used" data-global="item_used_in"> Used in</label>
+        <label class="check" title="The zones, dungeons, nodes and chests an item drops in, and the best chance."><input type="checkbox" id="f-item-drops" data-global="item_drops_in"> Drops in</label>
+      </div>
+    </section>
+
     <!-- the addon's Settings -> Advanced: the same names, in its order; each saves as soon as it changes -->
     <h3 class="group-title">Advanced</h3>
     <section class="card" id="costs-card">
@@ -582,6 +593,7 @@
     <div id="d-change"></div>
   </div>
   <div class="d-lines" id="d-lines"></div>
+  <div class="d-desc" id="d-desc"></div>
   <section class="d-section">
     <div class="section-head"><svg class="i lg" aria-hidden="true"><use href="#i-chart"/></svg><h3>Chart</h3><button class="info" popovertarget="pop-chart" aria-label="About: the chart"></button></div>
     <div popover id="pop-chart" class="info-pop"><h4>Chart</h4><p><b>Timeframes</b>: each candle is 1 hour, 3 hours, 12 hours, a day (24h), 3 days or a week. Auto picks the finest one where this item moves or sells. A greyed one had no listing in its window: hover it to see when the item was last listed.</p><p>Candles show the market value (the typical cheapest price); each opens at the close before it. A dotted line carries the price through hours with no listing. Scroll left for older candles: 14 days of hourly ones, 400 days of daily ones. Hours are your local time; days are UTC days and weeks start at the Tuesday reset.</p><p><b>Houses</b>: the first one you pick draws the candles and the numbers in this panel; the others are drawn as lines to compare. Volume shows the units sold, or the units listed.</p></div>
@@ -607,6 +619,14 @@
   <section class="d-section">
     <div class="section-head"><h3>Sources</h3><span class="section-meta">where it comes from</span></div>
     <div id="d-sources" class="d-sources"></div>
+  </section>
+  <section class="d-section" id="d-usedin-sec" hidden>
+    <div class="section-head"><h3>Used in</h3><span class="section-meta">the recipes it goes into, yours first</span></div>
+    <div id="d-usedin" class="d-sources"></div>
+  </section>
+  <section class="d-section" id="d-dropsin-sec" hidden>
+    <div class="section-head"><h3>Drops in</h3><span class="section-meta">where it drops, zone by zone</span></div>
+    <div id="d-dropsin" class="d-sources"></div>
   </section>
   <details class="d-section fold" id="d-more">
     <summary class="section-head"><svg class="i turn-open" aria-hidden="true"><use href="#i-expand"/></svg><h3>More numbers</h3><span class="section-meta">median, high and low, trend, patterns, time of day</span></summary>

@@ -318,12 +318,18 @@ local function own(key, label, tip, onByDefault, apply)
            function(v) ns.db.settings[key] = v if apply then apply(v) end end }
 end
 local function panel() if ns.UpdateAHPanel then ns.UpdateAHPanel() end end
+local function chartRefresh() if ns.ChartRefresh then ns.ChartRefresh() end end
 local INGAME_SWITCHES = {
   { "Tooltips", {
     own("tooltip", "Prices in item tooltips", "Item tooltips show the app's prices, your plan and live scans."),
     own("mobTooltip", "Enemy tooltips", "Hovering an enemy shows its drops, gold and XP an hour, how easy it is and its moves.", true),
     feature("rowTips", "Hover on list rows", "Hovering a row in this window shows more about it."),
     feature("travelTips", "Travel times in tooltips", "Tooltips say how long it takes to get to a place."),
+  } },
+  { "Item view", {
+    feature("itemText", "Item descriptions", "An item's own text (or a line of facts) under its name; read in the background for the app.", chartRefresh),
+    feature("usedIn", "Used in", "The recipes an item is a material in: what they make, the profession, skill and where to learn it.", chartRefresh),
+    feature("dropsIn", "Drops in", "The zones, dungeons, nodes and chests an item drops in, and the best chance.", chartRefresh),
   } },
   { "Auction house", {
     own("ahPanel", "Auction house panel", "The Gold Finder panel beside the auction house: Buy, Sell and Deals.", false, panel),

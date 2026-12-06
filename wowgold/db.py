@@ -9,10 +9,12 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 
 CREATE TABLE IF NOT EXISTS profiles (user TEXT PRIMARY KEY, data TEXT, updated_at INTEGER);
 
+-- text: the game text Blizzard's answer carries (staticdata.item_text: flavor, Use/Equip lines, the slot),
+-- JSON; NULL: asked before the app kept it (staticdata.backfill_item_text asks again)
 CREATE TABLE IF NOT EXISTS items (
     id INTEGER PRIMARY KEY, name TEXT, quality TEXT, level INTEGER, required_level INTEGER,
     item_class TEXT, item_subclass TEXT, sell_price INTEGER, purchase_price INTEGER,
-    purchase_quantity INTEGER, binding TEXT, stackable INTEGER, source TEXT, fetched_at INTEGER);
+    purchase_quantity INTEGER, binding TEXT, stackable INTEGER, source TEXT, fetched_at INTEGER, text TEXT);
 
 CREATE TABLE IF NOT EXISTS professions (
     id INTEGER PRIMARY KEY, name TEXT, type TEXT, tiers TEXT, fetched_at INTEGER);
@@ -190,10 +192,10 @@ CREATE TABLE IF NOT EXISTS zone_info (map_id INTEGER PRIMARY KEY, faction TEXT, 
 CREATE TABLE IF NOT EXISTS mailboxes (id INTEGER PRIMARY KEY, map_id INTEGER, x INTEGER, y INTEGER, cont INTEGER,
     wx REAL, wy REAL, faction TEXT);
 -- the game client's item table (wago.tools ItemSparse): vendor price, binding and lock for items the
--- auction house never showed (quest rewards, what containers hold), and the profession skill an item
--- needs (a recipe item: the skill it's learned at)
+-- auction house never showed (quest rewards, what containers hold), the profession skill an item
+-- needs (a recipe item: the skill it's learned at), its flavor text and its slot (InventoryType)
 CREATE TABLE IF NOT EXISTS client_items (id INTEGER PRIMARY KEY, name TEXT, quality TEXT, sell_price INTEGER,
-    binding TEXT, locked INTEGER, skill_rank INTEGER);
+    binding TEXT, locked INTEGER, skill_rank INTEGER, description TEXT, inv_type INTEGER);
 CREATE TABLE IF NOT EXISTS vendor_items (item_id INTEGER, npc_id INTEGER);
 CREATE INDEX IF NOT EXISTS vendor_items_item ON vendor_items(item_id);
 CREATE TABLE IF NOT EXISTS taxi_nodes (id INTEGER PRIMARY KEY, name TEXT, cont INTEGER, x REAL, y REAL,
@@ -259,6 +261,9 @@ CREATE TABLE IF NOT EXISTS vendor_seen (npc_id INTEGER, item_id INTEGER, price I
 -- where you saw each NPC: the addon notes where you stand when you talk to one (map units 0-1000).
 -- It beats forever-db's spots for that NPC everywhere (places.py)
 CREATE TABLE IF NOT EXISTS npc_seen (npc_id INTEGER PRIMARY KEY, map_id INTEGER, x INTEGER, y INTEGER, ts INTEGER);
+-- an item's text as the game showed it (the addon reads the tooltip: flavor, Use, Equip, Chance on hit,
+-- Teaches): lines JSON [[line type, text]...] ([] = the game has none); src 'mine' (your addon) or 'pack'
+CREATE TABLE IF NOT EXISTS item_text_seen (item_id INTEGER PRIMARY KEY, lines TEXT, ts INTEGER, src TEXT);
 """
 
 
@@ -323,6 +328,14 @@ class DB:
         # 1.12.1: the skill a recipe item needs (filled by the next client-table load)
         if "skill_rank" not in {r[1] for r in conn.execute("PRAGMA table_info(client_items)")}:
             conn.execute("ALTER TABLE client_items ADD COLUMN skill_rank INTEGER")
+        # 1.13: an item's flavor text and slot (the next client-table load), and the game text Blizzard's
+        # item answer carries (new answers; staticdata.backfill_item_text asks again for the older ones)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(client_items)")}
+        for col, kind in (("description", "TEXT"), ("inv_type", "INTEGER")):
+            if col not in cols:
+                conn.execute(f"ALTER TABLE client_items ADD COLUMN {col} {kind}")
+        if "text" not in {r[1] for r in conn.execute("PRAGMA table_info(items)")}:
+            conn.execute("ALTER TABLE items ADD COLUMN text TEXT")
         # 1.12: the first-start setup is for new profiles only. Every profile saved before it existed
         # is set up (a profile saved since always carries the flag, so this touches old ones only).
         for user, data in conn.execute("SELECT user, data FROM profiles WHERE data NOT LIKE '%\"setup_done\"%'").fetchall():

@@ -515,13 +515,75 @@ class Pipeline(unittest.TestCase):
             deals[planner.task_id("disenchant", r)] = r["expected"]
         plan = self.app.run_plan(pp, "gold", party=True)
         tot = plan["totals"]
-        return {"deals": deals, "vendor_buy": vb,
+        return {"deals": deals, "vendor_buy": vb, "facts": self._fact_cases(prof),
                 "deal_mins": {"gold": pd["min_profit_gold"] * analysis.COPPER_PER_GOLD, "roi": pd["min_roi"]},
                 "plan": {"budget": plan["budget"], "gold": pp["min_profit_gold"] * analysis.COPPER_PER_GOLD,
                          "roi": pp["min_roi"], "ids": [t["id"] for t in plan["tasks"]],
                          "units": [t["units"] for t in plan["tasks"]], "ev": [t["expected"] for t in plan["tasks"]],
                          "expected": tot["expected"], "all_sells": tot["all_sells"], "play": tot["play_minutes"],
                          "cost": tot["cost"]}}
+
+    # an item with no game text: its fact line in each of its forms (itemview.fact_line), for the
+    # harness to word the same (ns.FactLine)
+    FACT_CASES = (
+        {}, {"quality": "POOR"}, {"quality": "POOR", "sell": 105},
+        {"quality": "UNCOMMON", "cls": "Armor", "sub": "Leather", "slot": "CHEST", "ilvl": 25, "req": 20},
+        {"quality": "RARE", "cls": "Armor", "sub": "Miscellaneous", "slot": "FINGER", "ilvl": 40, "req": 35},
+        {"quality": "COMMON", "cls": "Armor", "sub": "Cloth", "slot": "CLOAK", "ilvl": 8, "req": 1},
+        {"cls": "Armor", "sub": "Plate"}, {"cls": "Armor", "sub": "Miscellaneous"},
+        {"quality": "EPIC", "cls": "Weapon", "sub": "Staves", "ilvl": 60, "req": 55, "sell": 99999},
+        {"quality": "COMMON", "cls": "Weapon", "sub": "One-Handed Swords", "ilvl": 5}, {"cls": "Weapon"},
+        {"cls": "Recipe", "sub": "Tailoring", "sell": 125}, {"cls": "Consumable", "sub": "Potion", "req": 5, "sell": 10},
+        {"cls": "Trade Goods", "sub": "Cloth", "uses": 23, "profs": ["Tailoring", "First Aid"]},
+        {"cls": "Trade Goods", "sub": "Metal & Stone", "uses": 64,
+         "profs": ["Blacksmithing", "Engineering", "Mining", "Jewelcrafting", "Alchemy"]},
+        {"cls": "Trade Goods", "sub": "Trade Goods", "uses": 1, "profs": ["Cooking"]}, {"uses": 2, "profs": []},
+        {"quality": "COMMON", "cls": "Miscellaneous", "sub": "Junk", "sell": 1234567},
+        {"cls": "Trade Goods", "sub": "Other", "sell": 7},
+    )
+
+    def _fact_cases(self, p):
+        """FACT_CASES and every item the app knows (its own facts), each with the app's words."""
+        from wowgold import itemview
+        out = []
+        for f in list(self.FACT_CASES) + [itemview.item_facts(self.app, p, iid) for iid in sorted(self.app.items())]:
+            lf = {k: v for k, v in f.items() if v is not None and k != "quality"}
+            if f.get("quality") in itemview.QUALITY_IDS:
+                lf["quality"] = itemview.QUALITY_IDS.index(f["quality"])
+            lf["want"] = itemview.fact_line(f) or ""
+            out.append(lf)
+        return out
+
+    def same_item_view(self, out, user):
+        """One number everywhere (BUILD_PLAN §8): the item view's Used in and Drops in in game (the
+        harness prints what the addon works out from Data.lua and Bestiary.lua) are the app's API's
+        (itemview.used_in, drops_in): every row, in order, with its numbers, words and hover."""
+        from wowgold import itemview
+        p = self.app.profile(user)
+        g = "{:g}".format
+        seen = collections.Counter()
+        for x in (y.split("\t")[1:] for y in out.splitlines() if y.startswith("ITEMVIEW\t")):
+            if x[0] == "facts":  # (the harness checked them: as many as the app sent)
+                self.assertEqual(int(x[1]), len(self._fact_cases(p)))
+                seen["facts"] += 1
+                continue
+            iid = int(x[1])
+            if x[0] == "usedin":
+                want = ["|".join(str(v) for v in (
+                    r["recipe_id"], r["item_id"] or "", r["name"], g(r["qty"]), r["profession"], str(r["mine"]).lower(),
+                    r["skill_text"], r["where"], (r["teach"] or {}).get("item_id") or "",
+                    ",".join(f"{o['item_id']}x{g(o['qty'])}" for o in r["others"]), g(r["out_qty"]),
+                    "" if r["expected"] is None else int(r["expected"]))) for r in itemview.used_in(self.app, p, iid)]
+            else:
+                want = ["|".join(str(v) for v in (
+                    r["name"], r["kind"], "" if r["per10k"] is None else r["per10k"],
+                    "nil" if r["verified"] is None else str(r["verified"]).lower(), r["npc"] or "", r["map"] or "",
+                    "~".join(r["tip"]))) for r in itemview.drops_in(self.app, p, iid)]
+            self.assertEqual(x[2:], want, (x[0], iid))
+            seen[x[0]] += 1 if want else 0
+        self.assertEqual(seen["facts"], 1)
+        self.assertGreaterEqual(seen["usedin"], 5, seen)
+        self.assertGreaterEqual(seen["dropsin"], 3, seen)
 
     def _lua_craft_rows(self, rows, only_known):
         """{row id: "now" | "soon"}: Crafting.lua's ns.CraftRows (Lua 5.1) on the rows the app sends,
@@ -634,6 +696,49 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(d["daily"])
         self.assertTrue(d["order_book"])
         self.assertGreater(d["stats"]["trend_per_day"], 0.03)
+
+    def test_item_detail_used_in_drops_in_description(self):
+        """The item view's three sections (each with its switch): the recipes an item goes into (yours
+        first, what each makes, the profession, the skill and where it's learned), where it drops, and
+        its text (else a line of plain facts)."""
+        import fdb_fixture
+        from wowgold import foreverdb, itemview
+        if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):  # (as test_addon_round_trip does)
+            foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+            self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
+        d = self.app.item_detail(self.p, "2840", "home")
+        used = d["used_in"]
+        self.assertTrue(used and d["used_in_shown"] == itemview.USED_IN_SHOWN)
+        bronze = next(r for r in used if r["item_id"] == 2841)
+        self.assertEqual((bronze["name"], bronze["qty"], bronze["profession"]), ("Bronze Bar", 1, "Mining"))
+        self.assertTrue(bronze["mine"] and bronze["skill_text"].lstrip("~").isdigit() and bronze["where"])
+        self.assertEqual([r["recipe_id"] for r in used], [r["recipe_id"] for r in sorted(used, key=itemview.used_in_order)])
+        self.assertIn(3576, [o["item_id"] for o in bronze["others"]])
+        self.assertIsInstance(d["description"]["lines"], list)
+        self.assertIn(d["description"]["kind"], ("game", "forever", "classic", "client", "facts"))
+        ore = self.app.item_detail(self.p, "2770", "home")["drops_in"]
+        self.assertTrue(any(r["kind"] == "mining" and r["tag"] == "assumption" for r in ore), ore)
+        self.assertEqual(ore, sorted(ore, key=itemview.drops_order))
+        for r in ore:
+            self.assertEqual(set(r), {"name", "zone", "kind", "chance", "per10k", "verified", "tag", "npc", "n", "weight",
+                                      "map", "tip", "chance_text"})
+        p = dict(self.p, item_used_in=False, item_drops_in=False, item_descriptions=False)
+        off = self.app.item_detail(p, "2770", "home")
+        self.assertEqual((off["used_in"], off["drops_in"], off["description"]), (None, None, None))
+        # what an item view reads stays in the shared cache: the next item works nothing out again
+        # (else the tables push each other out and every click takes seconds: itemview.CACHE_KEEP)
+        worked, cached = [], self.app.cached
+
+        def spy(key, compute, keep=12):
+            return cached(key, lambda: worked.append(key[0]) or compute(), keep)
+        self.app.cached = spy
+        try:
+            self.app.item_detail(self.p, "2589", "home")
+            worked.clear()
+            self.app.item_detail(self.p, "2840", "home")
+        finally:
+            del self.app.cached
+        self.assertEqual(worked, [])
 
     def test_chart_data(self):
         """GET /api/chart (G2): the candles of a timeframe built like the addon's (charts.build),
@@ -1227,6 +1332,7 @@ class Pipeline(unittest.TestCase):
             self.assertGreaterEqual(compared, 3)
             self.assertGreaterEqual(with_kills, 1)
             self.same_creature_numbers(r.stdout, user)
+            self.same_item_view(r.stdout, user)
             asked = []
             self.app.request_update = lambda: asked.append(1)  # the real one would download and restart
             summary = addon.import_saved(self.app, user)
@@ -1243,6 +1349,20 @@ class Pipeline(unittest.TestCase):
             # the quests you've done (read in game): the web's list hides them like the addon's, with the
             # breadcrumb that leads to one (the addon's own copy keeps every quest: it checks live)
             self.assertEqual(self.app.db.kv_get("quests_done")["ids"], [3000])
+            # the item text read in game (the tooltip's plain lines; none for an item that has none) is the
+            # item view's description, before anything Blizzard's API says; a line the game hid was never kept
+            from wowgold import itemview
+            self.assertGreaterEqual(summary["texts"], 4)
+            seen_text = dict(self.app.db.rows("SELECT item_id, lines FROM item_text_seen WHERE src='mine'"))
+            self.assertEqual(json.loads(seen_text[2770]), [[37, '"Raw copper, mined from the earth."']])
+            self.assertEqual(json.loads(seen_text[2589]), [])
+            self.assertIn(2592, seen_text)  # (read once the game had loaded it)
+            self.assertNotIn(990005, seen_text)
+            self.assertEqual(itemview.description(self.app, p, 2770),
+                             {"lines": ['"Raw copper, mined from the earth."'], "kind": "game", "note": None})
+            self.assertEqual(itemview.description(self.app, p, 118)["lines"],
+                             ["Use: Restores 70 to 90 health.", '"A fixture flavor line."'])
+            self.assertNotIn(2770, itemview.untexted(self.app, [2770, 2840]))
             web = self.app.run_quests(config.for_tab(p, "farming"), level=10)
             self.assertTrue(web["done_known"])
             shown = {qr["name"] for qr in web["rows"]}

@@ -494,6 +494,301 @@ function ns.DroppedByBasis(id, x)
   return ns.DropBasis(x.drop, ns.AppItemName(id), m and ns.MobLevel(m) or 1, m and m.est)
 end
 
+-------------------------------------------------------------------------------
+-- the item view's Used in, Drops in and fact line: the app's rows and words (wowgold/itemview.py
+-- writes Data.lua's itemview; these only unpack, sort and word them as the app does)
+-------------------------------------------------------------------------------
+local function itemView()
+  local d = ns.Data and ns.Data()
+  return d and d.itemview
+end
+
+-- "the zone" or "the zone (mining)" (itemview.row_title)
+local function rowTitle(zone, kind) return kind == "zone" and zone or (zone .. " (" .. kind .. ")") end
+local function label(verified) return verified and "verified" or "assumption" end  -- (staticdata.drop_label)
+local function tipOf(head, lines, n)  -- (itemview._tip)
+  local out = { head }
+  for i = 1, math.min(n, #lines) do out[#out + 1] = lines[i] end
+  if #lines > n then out[#out + 1] = "+" .. (#lines - n) .. " more" end
+  return out
+end
+
+local usedCache
+-- the recipes an item goes into (itemview.used_in): {{recipe, made (nil: an enchant that makes no item),
+-- name, qty (of it a craft), prof, mine (one of your professions), skill, skillText ("~45"), where (where
+-- it's learned), teach (the recipe item), others = {{item, qty}} (the other materials), out}}: your
+-- professions first, then by profession, the skill it needs, the item, the recipe
+function ns.UsedIn(id)
+  local v = itemView()
+  local u = v and v.usedin
+  if not (u and u.r and id) then return {} end
+  if not usedCache or usedCache.of ~= u then
+    local by = {}
+    for rid, s in pairs(u.r) do
+      local seen = {}
+      for _, x in ipairs(ns.Split(ns.Split(s, "|")[7] or "", ";")) do
+        local i = tonumber(x:match("^(%d+)%."))
+        if i and not seen[i] then
+          seen[i] = true
+          by[i] = by[i] or {}
+          by[i][#by[i] + 1] = rid
+        end
+      end
+    end
+    usedCache = { of = u, by = by, rows = {} }
+  end
+  if usedCache.rows[id] then return usedCache.rows[id] end
+  local out = {}
+  for _, rid in ipairs(usedCache.by[id] or {}) do
+    local f = ns.Split(u.r[rid], "|")
+    local made, pi = tonumber(f[1] or ""), tonumber(f[3] or "") or 0
+    local r = { recipe = rid, made = made, name = (f[2] or "") ~= "" and f[2] or (made and ns.AppItemName(made) or ""), qty = 0,
+                prof = (u.p or {})[pi] or "Crafting", mine = (u.mine or {})[pi] and true or false,
+                skillText = f[4] or "", skill = tonumber((f[4] or ""):match("(%d+)")),
+                where = (u.w or {})[tonumber(f[5] or "") or 0] or "", teach = tonumber(f[6] or ""),
+                others = {}, out = tonumber(f[8] or "") or 1 }
+    for _, x in ipairs(ns.Split(f[7] or "", ";")) do
+      local i, q = x:match("^(%d+)%.([%d%.]+)$")
+      i, q = tonumber(i), tonumber(q)
+      if i == id then r.qty = r.qty + (q or 0) elseif i then r.others[#r.others + 1] = { i, q or 0 } end
+    end
+    out[#out + 1] = r
+  end
+  table.sort(out, function(a, b)
+    if a.mine ~= b.mine then return a.mine end
+    if a.prof ~= b.prof then return a.prof < b.prof end
+    local sa, sb = a.skill or 1000000, b.skill or 1000000
+    if sa ~= sb then return sa < sb end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.recipe < b.recipe
+  end)
+  usedCache.rows[id] = out
+  return out
+end
+
+-- (recipes an item is a material in, their professions most first: the fact line's (itemview.material_facts))
+local function materialFacts(id)
+  local count, profs = {}, {}
+  local rows = ns.UsedIn(id)
+  for _, r in ipairs(rows) do
+    if not count[r.prof] then count[r.prof] = 0 profs[#profs + 1] = r.prof end
+    count[r.prof] = count[r.prof] + 1
+  end
+  table.sort(profs, function(a, b)
+    if count[a] ~= count[b] then return count[a] > count[b] end
+    return a < b
+  end)
+  return #rows, profs
+end
+
+local dropsCache
+-- where an item drops, zone by zone (itemview.drops_in): {{name, zone, kind ("zone", "dungeon", "mining",
+-- "herbalism", "fishing", "skinning", "chest"; "world", "level"), per10k (the best chance there), verified,
+-- npc (its best creature), n, weight, map, tip}}: a world or level-wide drop first, then the verified
+-- rates, likeliest first, then where there's most of it. Creatures from Bestiary.lua (ns.DroppedBy, and
+-- the rare recipe drops only the 1.12 tables list), the rest the app's (gathering, fishing, skinning,
+-- chests)
+function ns.DropsIn(id)
+  local v = itemView()
+  local di = v and v.dropsin
+  if not (di and id) then return {} end
+  local b = ns.Bestiary and ns.Bestiary()
+  if not dropsCache or dropsCache.of ~= di or dropsCache.b ~= b or dropsCache.n >= 32 then
+    dropsCache = { of = di, b = b, by = {}, n = 0 }
+  end
+  if dropsCache.by[id] then return dropsCache.by[id] end
+  local n = di.tip or 6
+  local rows = {}
+  local info = ns.ItemInfo(id)
+  if info and info.world then
+    local name = "World drop, level " .. info.world .. "+"
+    rows[#rows + 1] = { name = name, kind = "world", weight = 0, n = 0,
+      tip = { name, "Any creature from level " .. info.world .. " up can drop it, rarely: one creature's rate says nothing." } }
+  else
+    local drops = {}
+    for _, x in ipairs(ns.DroppedBy(id)) do
+      drops[#drops + 1] = { npc = x[1], per10k = x.drop.per10k, verified = x.drop.src == "rec" }
+    end
+    for _, s in ipairs(ns.Split(di.rare and di.rare[id] or "", ";")) do
+      local npc, p = s:match("^(%d+)%.(%d+)$")
+      npc = tonumber(npc)
+      if npc and ns.Mob and ns.Mob(npc) then drops[#drops + 1] = { npc = npc, per10k = tonumber(p), verified = false } end
+    end
+    table.sort(drops, function(a, c)
+      if a.verified ~= c.verified then return a.verified end
+      if a.per10k ~= c.per10k then return a.per10k > c.per10k end
+      return a.npc < c.npc
+    end)
+    if di.lw and di.lw[id] and #drops > 0 then
+      local lo, hi, lines = 1000, 0, { "Creatures of every kind around these levels drop it." }
+      for _, x in ipairs(drops) do
+        local m = ns.Mob(x.npc)
+        local lv = ns.MobLevel(m)
+        lo, hi = math.min(lo, lv), math.max(hi, lv)
+        lines[#lines + 1] = m.name .. " (level " .. lv .. "): " .. ns.ClassicText(x.per10k) .. ", " .. label(x.verified)
+      end
+      local name = lo ~= hi and ("Drops level-wide, levels " .. lo .. "-" .. hi) or ("Drops level-wide, level " .. lo)
+      rows[#rows + 1] = { name = name, kind = "level", per10k = drops[1].per10k, verified = drops[1].verified,
+        npc = drops[1].npc, n = #drops, weight = #drops, tip = tipOf(name, lines, n) }
+    else
+      local groups, order = {}, {}
+      for _, x in ipairs(drops) do
+        local m = ns.Mob(x.npc)
+        local zone, kind = m and m.zone, "zone"
+        if not zone and m and m.dungeon then zone, kind = m.dungeon, "dungeon" end
+        if zone then
+          local k = kind .. "|" .. zone
+          if not groups[k] then
+            groups[k] = { zone = zone, kind = kind, list = {}, map = m.map }
+            order[#order + 1] = k
+          end
+          local g = groups[k]
+          g.list[#g.list + 1] = { x, m }
+        end
+      end
+      for _, k in ipairs(order) do
+        local g = groups[k]
+        local best = g.list[1][1]
+        local lines = {}
+        for _, e in ipairs(g.list) do
+          lines[#lines + 1] = e[2].name .. ": " .. ns.ClassicText(e[1].per10k) .. ", " .. label(e[1].verified)
+        end
+        local name = rowTitle(g.zone, g.kind)
+        rows[#rows + 1] = { name = name, zone = g.zone, kind = g.kind, per10k = best.per10k, verified = best.verified,
+          npc = best.npc, n = #g.list, weight = #g.list, map = g.map, tip = tipOf(name, lines, n) }
+      end
+    end
+  end
+  for _, s in ipairs(di.rows and di.rows[id] or {}) do
+    local f = ns.Split(s, "|")
+    local name = rowTitle(f[1] or "", f[2] or "")
+    local lines = ns.Split(f[7] or "", "~")
+    rows[#rows + 1] = { name = name, zone = f[1], kind = f[2], per10k = tonumber(f[3] or "") or 0, verified = false,
+      map = tonumber(f[4] or ""), npc = tonumber(f[5] or ""), weight = tonumber(f[6] or "") or 0, n = #lines,
+      tip = tipOf(name, lines, n) }
+  end
+  table.sort(rows, function(a, c)
+    local fa, fc = a.kind == "world" or a.kind == "level", c.kind == "world" or c.kind == "level"
+    if fa ~= fc then return fa end
+    if (a.verified and true or false) ~= (c.verified and true or false) then return a.verified and true or false end
+    if (a.per10k or 0) ~= (c.per10k or 0) then return (a.per10k or 0) > (c.per10k or 0) end
+    if a.weight ~= c.weight then return a.weight > c.weight end
+    return a.name < c.name
+  end)
+  dropsCache.by[id], dropsCache.n = rows, dropsCache.n + 1
+  return rows
+end
+
+-- copper in plain words, the fact line's ("1g 20s", "1s 5c": itemview.money_text, ns.Money's plain)
+local function plainMoney(c) return ns.Money(c, true) end
+
+-- an item with no game text: a line of plain facts, the app's words (itemview.fact_line). f: {quality
+-- (the game's 0-7), cls, sub (its type and subtype), ilvl, req, sell, slot (INVTYPE_ without the prefix),
+-- uses, profs}
+function ns.FactLine(f)
+  local v = itemView()
+  local w = v and v.desc
+  if not w then return nil end
+  local cls, sub = f.cls or "", f.sub or ""
+  local generic = w.generic or {}
+  local what = (sub ~= "" and sub ~= cls and not generic[sub]) and sub or cls
+  local uses = f.uses or 0
+  if uses > 0 then
+    local profs, keep = f.profs or {}, w.profs or 3
+    local named = {}
+    for i = 1, math.min(keep, #profs) do named[#named + 1] = profs[i] end
+    local s = table.concat(named, ", ") .. (#profs > keep and (" and " .. (#profs - keep) .. " more") or "")
+    return (what ~= "" and what or "Item") .. ": a material in " .. uses .. " recipe" .. (uses ~= 1 and "s" or "")
+      .. (s ~= "" and (" (" .. s .. ").") or ".")
+  end
+  local sell = f.sell or 0
+  if f.quality == 0 then
+    return sell > 0 and ("Junk: merchants pay " .. plainMoney(sell) .. ".") or "Junk: no merchant buys it."
+  end
+  local q = (w.q or {})[f.quality or -1]
+  local slots = w.slots or {}
+  local gear
+  if cls == "Weapon" then
+    gear = (w.weapons or {})[sub]
+    if not gear then
+      gear = (sub ~= "" and sub or "weapon"):lower()
+      if gear:sub(-1) == "s" then gear = gear:sub(1, -2) end
+    end
+  elseif cls == "Armor" and f.slot and slots[f.slot] then
+    gear = slots[f.slot]
+    if (w.material or {})[f.slot] and sub ~= "" and not generic[sub] and sub ~= cls then gear = sub:lower() .. " " .. gear end
+  elseif cls == "Armor" and sub ~= "" then
+    gear = (not generic[sub] and sub ~= cls) and (sub:lower() .. " armor") or "armor"
+  end
+  if gear then
+    local text = q and (q .. " " .. gear) or (gear:sub(1, 1):upper() .. gear:sub(2))
+    if (f.ilvl or 0) > 0 then text = text .. ", item level " .. f.ilvl end
+    if (f.req or 0) > 1 then text = text .. ", requires level " .. f.req end
+    return text .. "."
+  end
+  if cls == "Recipe" and sub ~= "" then what = sub .. " recipe" end
+  if what == "" then return nil end
+  local text = what
+  if (f.req or 0) > 1 then text = text .. ", requires level " .. f.req end
+  return text .. (sell > 0 and (". Merchants pay " .. plainMoney(sell) .. ".") or ". No merchant buys it.")
+end
+
+-- the facts ns.FactLine reads, from the game (nil until it has loaded the item)
+function ns.ItemFactsFor(id)
+  if not (id and C_Item and C_Item.GetItemInfo) then return nil end
+  local name, _, quality, level, minLevel, kind, sub, _, equip, _, sell = C_Item.GetItemInfo(id)
+  if not name then return nil end
+  local slot = type(equip) == "string" and equip:match("^INVTYPE_(.+)$") or nil
+  local uses, profs = materialFacts(id)
+  return { quality = quality, cls = kind, sub = sub, ilvl = level, req = minLevel, sell = sell, slot = slot,
+           uses = uses, profs = profs }
+end
+
+-- the game's own text for an item, as its tooltip shows it (flavor, Teaches, Use:, Equip:, Chance on hit:
+-- lines): {{type, text, secret}}, and whether every line is plain (a secret one is only ever shown, never
+-- kept or compared); nil while the game hasn't loaded the item (ITEM_DATA_LOAD_RESULT draws it again)
+local LINE_TYPES = Enum and Enum.TooltipDataLineType
+local function lineType(name, n) return LINE_TYPES and LINE_TYPES[name] or n end
+local FLAVOR = lineType("FlavorText", 37)
+local TEXT_TYPES = { [FLAVOR] = true, [lineType("ItemSpellTriggerLearn", 38)] = true, [lineType("ItemSpellTriggerOnUse", 44)] = true,
+                     [lineType("ItemSpellTriggerOnEquip", 45)] = true, [lineType("ItemSpellTriggerOnProc", 46)] = true }
+local textAsked = {}  -- (asked the game once each: an item it can't load isn't asked again and again)
+function ns.ItemTextLines(id)
+  if not (id and C_TooltipInfo and C_TooltipInfo.GetItemByID) then return nil end
+  if C_Item and C_Item.IsItemDataCachedByID and not C_Item.IsItemDataCachedByID(id) then
+    if C_Item.RequestLoadItemDataByID and not textAsked[id] then
+      textAsked[id] = true
+      pcall(C_Item.RequestLoadItemDataByID, id)
+    end
+    return nil
+  end
+  local ok, data = pcall(C_TooltipInfo.GetItemByID, id)
+  if not ok or type(data) ~= "table" or type(data.lines) ~= "table" then return nil end
+  local out, plain = {}, true
+  for _, l in ipairs(data.lines) do
+    local t = ns.Plain(l.type)
+    if TEXT_TYPES[t] then
+      local text = l.leftText
+      if issecretvalue and issecretvalue(text) then
+        out[#out + 1] = { t, text, secret = true }
+        plain = false
+      elseif type(text) == "string" and text ~= "" then
+        out[#out + 1] = { t, text }
+      end
+    end
+  end
+  return out, plain
+end
+
+-- keep an item's text for the app (Export.lua's background reads and the item view): only plain lines
+function ns.SaveItemText(id, lines, plain)
+  if not (ns.db and id and lines and plain and ns.FeatureOn("itemText")) then return end
+  ns.db.texts = ns.db.texts or {}
+  local keep = {}
+  for i, l in ipairs(lines) do keep[i] = { l[1], l[2] } end
+  ns.db.texts[id] = keep
+end
+
 if not CreateFrame then return end
 
 -------------------------------------------------------------------------------
@@ -506,7 +801,7 @@ local MIN_W, MIN_H, FULL_MARGIN = 620, 480, 12
 local PORTRAIT, LINE_H, CELL_W = 64, 14, 150
 local TOP_Y = 36           -- where the portrait and its lines start
 local SECTION_MIN = 96     -- the sections' least height: their labels and three rows (the alert editor fits)
-local SECTION_W = 220      -- a section's least width side by side; narrower windows show one at a time
+local SECTION_W = 256      -- a section's least width (its rows' tags whole); the last column picks the rest
 local WHEN_H = 26          -- the line at the bottom
 local SHORT_KINDS = { below = "Cheapest below", above = "Value above", supply_below = "Listed below", buy_signal = "Buy pattern" }
 local GREY = "|cffaaaaaa"
@@ -721,6 +1016,12 @@ local function detailTop(frame, rightmost, onBack)
       hover:SetPoint("TOPLEFT", fs, "TOPLEFT", 0, 0)
       hover:SetPoint("BOTTOMRIGHT", fs, "BOTTOMRIGHT", 0, 0)
       hover:SetScript("OnEnter", function(self)
+        if fs.itemTip then  -- (the item's own text: its tooltip, all of it)
+          GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+          GameTooltip:SetItemByID(fs.itemTip)
+          GameTooltip:Show()
+          return
+        end
         local t = fs.tip and fs.tip()
         if not t or #t == 0 then return end
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
@@ -738,8 +1039,10 @@ local function detailTop(frame, rightmost, onBack)
     return fs
   end
   -- top:Set(item id, icon, {r, g, b}, rows, width) -> the block's height. A row is {cells = {...}}
-  -- (short facts flowing into as many columns as fit) or {parts = {...}, keep =, tip = fn} (a line
-  -- of its own: parts left out from the end to fit; hover: tip()); row.fs is the line it got
+  -- (short facts flowing into as many columns as fit), {parts = {...}, keep =, tip = fn} (a line
+  -- of its own: parts left out from the end to fit; hover: tip()) or {isSecret = true, secret = text} (a
+  -- line of the game's the addon may only show: set as it is, cut by its width); itemTip: the hover is the item's
+  -- tooltip. row.fs is the line it got
   function top:Set(item, icon, rgb, rows, width)
     p.item = item
     p.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
@@ -763,7 +1066,7 @@ local function detailTop(frame, rightmost, onBack)
           fs:SetPoint("TOPLEFT", frame, "TOPLEFT", x0 + floor(col * cw), -TOP_Y - y)
           fs:SetWidth(floor(wide * cw) - 8)
           fit(fs, { c }, floor(wide * cw) - 8)
-          fs.tip = nil
+          fs.tip, fs.itemTip = nil, nil
           col = col + wide
         end
         if col > 0 then y = y + LINE_H end
@@ -772,8 +1075,8 @@ local function detailTop(frame, rightmost, onBack)
         local fs = line(n)
         fs:SetPoint("TOPLEFT", frame, "TOPLEFT", x0, -TOP_Y - y)
         fs:SetWidth(w)
-        fit(fs, r.parts, w, r.keep)
-        fs.tip = r.tip
+        if r.isSecret then fs:SetText(r.secret) else fit(fs, r.parts, w, r.keep) end  -- (never compared or joined)
+        fs.tip, fs.itemTip = r.tip, r.itemTip
         r.fs = fs
         y = y + LINE_H
       end
@@ -782,7 +1085,7 @@ local function detailTop(frame, rightmost, onBack)
       local fs = top.lines[i]
       fs:SetText("")
       fs:Hide()
-      fs.tip = nil
+      fs.tip, fs.itemTip = nil, nil
     end
     return max(PORTRAIT, y)
   end
@@ -859,8 +1162,36 @@ local function sureParts(c)
   return nil
 end
 
+-- the item's own text under its facts (Item descriptions): the game's tooltip lines (flavor, Teaches,
+-- Use:, Equip:, Chance on hit:), as many as the window's height allows (the rest on hover: the item's
+-- tooltip), else a line of plain facts (the app's words: ns.FactLine). Nothing while the game loads it.
+local function descRows(id, most)
+  if not ns.FeatureOn("itemText") then return {} end
+  local lines, plain = ns.ItemTextLines(id)
+  local out = {}
+  if lines and #lines > 0 then
+    ns.SaveItemText(id, lines, plain)
+    for i = 1, math.min(most, #lines) do
+      local l = lines[i]
+      if l.secret then out[#out + 1] = { isSecret = true, secret = l[2], itemTip = id }
+      else out[#out + 1] = { parts = { (l[1] == FLAVOR and "|cffffd100" or "|cff1eff00") .. l[2] .. "|r" }, itemTip = id } end
+    end
+    return out
+  end
+  if lines then ns.SaveItemText(id, lines, plain) end  -- (the game has none: the app hears so)
+  local facts = ns.ItemFactsFor(id)
+  local text = facts and ns.FactLine(facts)
+  if text then
+    out[1] = { parts = { grey(text) }, fact = text, tip = function() return { "About this item", text } end }
+  end
+  return out
+end
+
 local function topRows(c, facts)
   local rows = { { cells = facts.cells } }
+  local H = f:GetHeight() or MIN_H
+  f.desc = descRows(f.itemID, H >= 600 and 3 or (H >= 540 and 2 or 1))
+  for _, r in ipairs(f.desc) do rows[#rows + 1] = r end
   local w = c and c.w
   if w and w.t and w.t ~= "" then
     local tone = w.tone == "good" and "pos" or (w.tone == "bad" and "neg" or "neutral")
@@ -1032,6 +1363,79 @@ local function sourceRows()
   return rows
 end
 
+-- "+N more" under a long list: a click shows them all (for this item)
+local function moreRow(all, shown, what, key)
+  return { left = grey("+" .. (all - shown) .. " more"), right = "", opens = true,
+    tip = { "+" .. (all - shown) .. " more " .. what, "Click to show all " .. all .. ".", actions = { click = "show them all" } },
+    onClick = function()
+      f.expanded = f.expanded and f.expanded.id == f.itemID and f.expanded or { id = f.itemID }
+      f.expanded[key] = true
+      ns.ChartRefresh()
+    end }
+end
+local function expanded(key) return f.expanded and f.expanded.id == f.itemID and f.expanded[key] end
+local function amount(q) return "x" .. string.format("%g", q or 0) end
+
+-- Used in: what each recipe makes (your faction's), how many of it a craft takes, the profession, the
+-- skill it needs ("~": estimated) and where it's learned, all on the row (the one list that shows it
+-- all); hover: the other materials and the Crafting tab's expected profit; click: the item it makes
+local function usedInRows()
+  local id = f.itemID
+  local all = ns.UsedIn(id)
+  local v = itemView()
+  local n = expanded("usedin") and #all or math.min(#all, v and v.usedin and v.usedin.shown or 5)
+  local rows = {}
+  for i = 1, n do
+    local r = all[i]
+    local skill = r.skillText ~= "" and (" " .. r.skillText) or ""
+    local tip = { r.name, r.prof .. (skill ~= "" and (", skill" .. skill) or "") .. (r.mine and "" or ": not one of your professions"),
+      "Learn it: " .. r.where }
+    if #r.others > 0 then
+      local parts = {}
+      for _, o in ipairs(r.others) do parts[#parts + 1] = string.format("%g", o[2]) .. " " .. ns.AppItemName(o[1]) end
+      tip[#tip + 1] = "Also needs " .. table.concat(parts, ", ")
+    end
+    if r.out ~= 1 then tip[#tip + 1] = "Makes " .. string.format("%g", r.out) .. " a craft" end
+    local ev = ns.RecipeExpected and ns.RecipeExpected(r.recipe)
+    if ev then tip[#tip + 1] = "Crafting's expected profit: " .. ns.Money(ev) end
+    if r.made then tip.actions = { click = "its item view" } end
+    rows[#rows + 1] = { icon = "craft", left = r.name .. "  " .. grey(r.prof .. skill .. "  " .. r.where),
+      right = amount(r.qty), tip = tip, chartItem = r.made, recipe = r.recipe, expected = ev,
+      opens = r.made and true or nil, onClick = r.made and function() ns.OpenChart(ns.ChartKey(r.made)) end or nil }
+  end
+  if n < #all then rows[#rows + 1] = moreRow(#all, n, "recipes", "usedin") end
+  return rows
+end
+
+-- Drops in: a row a zone (or a world or level-wide drop), its best chance and how sure it is; hover:
+-- the creatures (or nodes, pools, chests) there; click: its best creature (or the Gathering tab)
+local FARM_KINDS = { zone = true, dungeon = true, level = true, world = true }
+local function dropsInRows()
+  local id = f.itemID
+  local all = ns.DropsIn(id)
+  local v = itemView()
+  local n = expanded("dropsin") and #all or math.min(#all, v and v.usedin and v.usedin.shown or 5)
+  local rows = {}
+  for i = 1, n do
+    local r = all[i]
+    local tip = {}
+    for k, l in ipairs(r.tip or {}) do tip[k] = l end
+    local click
+    if r.npc and ns.Mob and ns.Mob(r.npc) and ns.ShowCreature then
+      tip.actions = { click = "open its likeliest creature" }
+      click = function() f:Hide() ns.ShowCreature(r.npc) end
+    elseif r.kind == "mining" or r.kind == "herbalism" or r.kind == "fishing" then
+      tip.actions = { click = "open Gathering" }
+      click = function() f:Hide() ns.ShowTab("gathering") end
+    end
+    rows[#rows + 1] = { icon = FARM_KINDS[r.kind] and "farm" or "gather", left = r.name, right = r.per10k and ns.ClassicText(r.per10k) or "",
+      badge = r.verified ~= nil and (r.verified and ns.Badge("kind", "verified") or ns.Badge("unproven", "assumption")) or nil,
+      tip = tip, drop = r, opens = click and true or nil, onClick = click }
+  end
+  if n < #all then rows[#rows + 1] = moreRow(#all, n, "places", "dropsin") end
+  return rows
+end
+
 local SECTIONS = {
   { key = "book", label = "Listings", rows = bookRows, empty = "Nothing listed.",
     tip = function() return { "Listings", "What each auction house had listed at the app's newest snapshot ("
@@ -1042,6 +1446,12 @@ local SECTIONS = {
   { key = "src", label = "Sources", rows = sourceRows, empty = "Nothing in the app's data says where it comes from.",
     tip = function() return { "Sources", "Where it comes from: merchants, crafting, creatures (the chance a kill), "
       .. "world drops, containers and quests." } end },
+  { key = "usedin", feature = "usedIn", label = "Used in", rows = usedInRows, empty = "Not a material in any recipe.",
+    tip = function() return { "Used in", "The recipes it goes into: what each makes, how many it takes, the profession, "
+      .. "the skill it needs and where to learn it. Yours first." } end },
+  { key = "dropsin", feature = "dropsIn", label = "Drops in", rows = dropsInRows, empty = "It drops nowhere the app knows of.",
+    tip = function() return { "Drops in", "Where it drops, zone by zone: the best chance there and whether WoW: Forever's "
+      .. "data verifies it. Gathering, fishing, skinning and chests too." } end },
 }
 
 -------------------------------------------------------------------------------
@@ -1233,6 +1643,33 @@ end
 
 local update
 
+-- the sections shown: every one but those switched off (Settings: Used in, Drops in)
+local function activeSecs()
+  local out = {}
+  for _, s in ipairs(f.secs) do
+    if not s.spec.feature or ns.FeatureOn(s.spec.feature) then out[#out + 1] = s end
+  end
+  return out
+end
+
+-- the choice among the sections that share the last column (one a set of sections, made once)
+local function choiceFor(list)
+  local keys = {}
+  for i, s in ipairs(list) do keys[i] = s.key end
+  local id = table.concat(keys, ",")
+  local c = f.choices[id]
+  if not c then
+    local opts = {}
+    for i, s in ipairs(list) do opts[i] = { value = s.key, label = s.spec.label, tip = s.spec.tip()[2] } end
+    c = ns.Choice(f.sections, nil, opts, function() return f.secPick end, function(v)
+      ns.db.settings.chartSection = v
+      update()
+    end)
+    f.choices[id] = c
+  end
+  return c
+end
+
 -- lays the window out for its size (resizable, and fullscreen) and the height of the lines beside
 -- the portrait
 local function layout(topH)
@@ -1270,22 +1707,42 @@ local function layout(topH)
   f.sections:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, WHEN_H)
   f.sections:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, WHEN_H)
   f.sections:SetHeight(secH)
-  local colW = floor((W - 24 - 16) / 3)
-  local side = colW - 22 >= SECTION_W
-  f.secChoice:SetShown(not side)
-  if not side then f.secChoice:FitWidth(W - 24) end
-  local pick = ns.db.settings.chartSection or "book"
-  for i, s in ipairs(f.secs) do
-    local x = side and (i - 1) * (colW + 8) or 0
-    local w = side and colW or (W - 24)
-    s.label:SetShown(side)
+  -- as many columns as fit (each at least SECTION_W for its rows); with more sections than columns,
+  -- the last column picks one of the rest (remembered)
+  local list = activeSecs()
+  local cols = max(1, min(#list, floor((W - 24 + 8) / (SECTION_W + 22 + 8))))
+  local colW = floor((W - 24 - 8 * (cols - 1)) / cols)
+  local rest = {}
+  for i = cols, #list do rest[#rest + 1] = list[i] end
+  local choice = #rest > 1 and choiceFor(rest) or nil
+  local pick = ns.db.settings.chartSection
+  local found = false
+  for _, s in ipairs(rest) do if s.key == pick then found = true end end
+  f.secPick = found and pick or (rest[1] and rest[1].key)
+  for _, c in pairs(f.choices) do c:SetShown(c == choice) end
+  f.secChoice = choice
+  if choice then
+    choice:ClearAllPoints()
+    choice:SetPoint("TOPLEFT", f.sections, "TOPLEFT", (cols - 1) * (colW + 8), 0)
+    choice:FitWidth(colW - 4)
+    choice:Update()
+  end
+  for _, s in ipairs(f.secs) do
+    s.label:Hide()
+    s.list:Hide()
+  end
+  for i, s in ipairs(list) do
+    local col = min(i, cols)
+    local x = (col - 1) * (colW + 8)
+    local picked = i < cols or not choice or s.key == f.secPick
+    s.label:SetShown(picked and not choice or (picked and i < cols))
     s.label:ClearAllPoints()
     s.label:SetPoint("TOPLEFT", f.sections, "TOPLEFT", x + 4, -4)
-    s.label:SetWidth(w - 26)
-    s.list:SetShown(side or s.key == pick)
+    s.label:SetWidth(colW - 26)
+    s.list:SetShown(picked)
     s.list:ClearAllPoints()
     s.list:SetPoint("TOPLEFT", f.sections, "TOPLEFT", x, -24)
-    s.list:SetPoint("BOTTOMRIGHT", f.sections, "BOTTOMLEFT", x + w - 22, 0)
+    s.list:SetPoint("BOTTOMRIGHT", f.sections, "BOTTOMLEFT", x + colW - 22, 0)
   end
   local short = W < 760
   for _, b in ipairs(f.editor.kind.buttons) do
@@ -1332,8 +1789,11 @@ update = function()
   f.watch:SetAction(watched and "watch" or "watchOff")
   f.watch:SetPressed(watched)
   draw()
-  f.secChoice:Update()
-  for _, s in ipairs(f.secs) do s.list:Set(s.spec.rows(), s.spec.empty) end
+  if f.secChoice then f.secChoice:Update() end
+  for _, s in ipairs(f.secs) do
+    local on = not s.spec.feature or ns.FeatureOn(s.spec.feature)
+    s.list:Set(on and s.spec.rows() or {}, on and s.spec.empty or "")
+  end
   local d = f.sections.details
   if d and d:IsShown() then d:Layout(ns.PageWidth(f.sections)) end
   local r = (ns.Data() or {}).range
@@ -1554,10 +2014,10 @@ local function build()
   f.more:SetPoint("TOP", prevLine, "TOP", 0, 0)
   f.more:SetPoint("RIGHT", f, "RIGHT", -12, 0)
   f.chartOnly[#f.chartOnly + 1] = f.more
-  -- the sections: a label (hover: what it is) and a row list each; one at a time when narrow
+  -- the sections: a label (hover: what it is) and a row list each, side by side as far as they fit;
+  -- the last column picks among the rest (layout: choiceFor)
   f.sections = CreateFrame("Frame", nil, f)
-  f.secs = {}
-  local secOptions = {}
+  f.secs, f.choices = {}, {}
   for i, spec in ipairs(SECTIONS) do
     local s = { key = spec.key, spec = spec }
     s.label = ns.OneLine(ns.Text(f.sections, "GameFontNormal"))
@@ -1565,11 +2025,7 @@ local function build()
     ns.HoverTip(s.label, spec.tip)
     s.list = ns.List(f.sections, 24)
     f.secs[i] = s
-    secOptions[i] = { value = spec.key, label = spec.label, tip = spec.tip()[2] }
   end
-  f.secChoice = ns.Choice(f.sections, nil, secOptions, function() return ns.db.settings.chartSection or "book" end,
-    function(v) ns.db.settings.chartSection = v ~= "book" and v or nil update() end)
-  f.secChoice:SetPoint("TOPLEFT", f.sections, "TOPLEFT", 0, 0)
   -- at the bottom: where the dates are from
   f.when = ns.OneLine(ns.Text(f, "GameFontDisableSmall"))
   f.when:SetPoint("BOTTOMLEFT", 12, 8)
@@ -1604,6 +2060,7 @@ function ns.OpenChart(key, name, opts)
   opts = opts or {}
   key = tostring(key)
   local id = tonumber(key:match("^(%d+)"))
+  if id ~= f.itemID then f.expanded = nil end  -- ("+N more": for the item it was clicked on)
   f.itemID, f.key = id, key
   f.name = name or ns.ItemName(id)
   f.house = opts.house == "blackwater" and "blackwater" or "home"
@@ -1643,6 +2100,15 @@ ns.On("UI_SCALE_CHANGED", refit)
 ns.On("GET_ITEM_INFO_RECEIVED", function(id)
   if f and f:IsShown() and id == f.itemID then update() end
 end)
+-- ...and its text (the description): drawn when the game has it
+ns.On("ITEM_DATA_LOAD_RESULT", function(id, ok)
+  if ok and f and f:IsShown() and id == f.itemID then update() end
+end)
+
+-- draw the open item view again (a switch changed, a list grew)
+function ns.ChartRefresh()
+  if f and f:IsShown() and f.itemID then update() end
+end
 
 ns.On("WGF_READY", function()
   if hooksecurefunc and HandleModifiedItemClick then

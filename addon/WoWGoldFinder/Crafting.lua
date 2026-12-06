@@ -153,6 +153,20 @@ function ns.CraftFor(id, minimums)
   return best
 end
 
+-- a recipe's expected profit as the Crafting tab has it at your Max crafts and Own materials (nil: not
+-- one of your crafts, or no profit there): the item view's Used in hover (the app's itemview.used_in)
+function ns.RecipeExpected(rid)
+  local d = ns.Data() or {}
+  for _, r in ipairs(d.crafting or {}) do
+    if recipeId(r) == rid then
+      ns.CraftAdjust(r)
+      if r.off then return nil end
+      return ns.Expected(r)
+    end
+  end
+  return nil
+end
+
 function ns.CraftSorter(by)
   return function(a, b)
     if by == "each" then return ns.Each(a.task) > ns.Each(b.task) end

@@ -364,7 +364,21 @@ UiMapPoint = { CreateFromCoordinates = function(m, x, y)
 end }
 C_SuperTrack = { SetSuperTrackedUserWaypoint = function() end }
 local askedLinks = {}
-C_TooltipInfo = { GetHyperlink = function(link) askedLinks[#askedLinks + 1] = link return {} end }
+-- an item's tooltip (C_TooltipInfo.GetItemByID): its name, then TOOLTIP_TEXT[id]'s lines ({type, text});
+-- UNCACHED[id]: the game hasn't loaded the item (C_Item.IsItemDataCachedByID), so no text until
+-- ITEM_DATA_LOAD_RESULT. A Copper Ore flavor line, a potion's Use: line, a fixture item the game loads late
+TOOLTIP_TEXT = { [2770] = { { 37, '"Raw copper, mined from the earth."' } },
+                 [118] = { { 44, "Use: Restores 70 to 90 health." }, { 37, '"A fixture flavor line."' } } }
+UNCACHED = { [2592] = true }
+C_TooltipInfo = {
+  GetHyperlink = function(link) askedLinks[#askedLinks + 1] = link return {} end,
+  GetItemByID = function(id)
+    local lines = { { type = 0, leftText = "Item" .. id }, { type = 20, leftText = "Binds when picked up" } }
+    for _, l in ipairs(TOOLTIP_TEXT[id] or {}) do lines[#lines + 1] = { type = l[1], leftText = l[2] } end
+    return { lines = lines }
+  end,
+}
+C_Item.IsItemDataCachedByID = function(id) return not UNCACHED[id] end
 local tickers = {}
 local later = {} -- long timers (timeouts) wait until a scenario runs them
 local function runLater()
@@ -563,10 +577,77 @@ step("cross-surface: creature numbers for the app to compare", function()
   real_print(table.concat(out, "\n"))
 end)
 
+-- one number everywhere, the item view (BUILD_PLAN §8): Used in (each recipe's item, amount, profession,
+-- skill, where to learn it, other materials and Crafting's expected profit) and Drops in (each row's
+-- name, best chance, label, creature and hover) as the addon works them out from Data.lua and
+-- Bestiary.lua, for the app to compare with its API; the fact line for the facts the app sends
+-- (expect.lua), checked here
+step("cross-surface: the item view's Used in, Drops in and fact line", function()
+  local d = WoWGoldFinderData
+  local v = d and d.itemview
+  if not v then error("no itemview in Data.lua") end
+  local ids, seen = {}, {}
+  local function add(i)
+    i = tonumber(i)
+    if i and not seen[i] then seen[i] = true ids[#ids + 1] = i end
+  end
+  for _, s in pairs(v.usedin.r or {}) do for i in (ns.Split(s, "|")[7] or ""):gmatch("(%d+)%.") do add(i) end end
+  for _, t in ipairs({ v.dropsin.rows or {}, v.dropsin.lw or {}, v.dropsin.rare or {}, d.iteminfo or {} }) do
+    for i in pairs(t) do add(i) end
+  end
+  local b = ns.Bestiary()
+  for npc in pairs(b and b.mobs or {}) do
+    for _, x in ipairs(ns.MobDrops(ns.Mob(npc))) do add(x.item) end
+  end
+  table.sort(ids)
+  local out = {}
+  for _, id in ipairs(ids) do
+    local t = { "ITEMVIEW", "usedin", id }
+    for _, r in ipairs(ns.UsedIn(id)) do
+      local others = {}
+      for _, o in ipairs(r.others) do others[#others + 1] = o[1] .. "x" .. string.format("%g", o[2]) end
+      local ev = ns.RecipeExpected(r.recipe)
+      t[#t + 1] = table.concat({ r.recipe, r.made or "", r.name, string.format("%g", r.qty), r.prof, tostring(r.mine), r.skillText,
+        r.where, r.teach or "", table.concat(others, ","), string.format("%g", r.out), ev and string.format("%d", ev) or "" }, "|")
+    end
+    out[#out + 1] = table.concat(t, "\t")
+    t = { "ITEMVIEW", "dropsin", id }
+    for _, r in ipairs(ns.DropsIn(id)) do
+      t[#t + 1] = table.concat({ r.name, r.kind, r.per10k or "", tostring(r.verified), r.npc or "", r.map or "",
+        table.concat(r.tip or {}, "~") }, "|")
+    end
+    out[#out + 1] = table.concat(t, "\t")
+  end
+  local api = arg[4] and dofile(arg[4])
+  local n = 0
+  for _, c in ipairs(api and api.facts or {}) do
+    local got = ns.FactLine(c) or ""
+    if got ~= c.want then error(string.format("fact line: the addon says '%s', the app '%s'", got, c.want)) end
+    n = n + 1
+  end
+  out[#out + 1] = "ITEMVIEW\tfacts\t" .. n
+  real_print(table.concat(out, "\n"))
+end)
+
 step("debug", function() ns.db.debug = true end)
 fire("PLAYER_ENTERING_WORLD")
 fire("GROUP_ROSTER_UPDATE")
 runTickers(3)
+
+-- the game's text of the items the app has none for, read in the background (Item descriptions): the
+-- plain lines kept for the app, an item with none kept as none, one the game loads late read when it has
+step("item text read in the background for the app", function()
+  local t = ns.db.texts or {}
+  if not (t[2770] and #t[2770] == 1 and t[2770][1][1] == 37 and t[2770][1][2] == '"Raw copper, mined from the earth."') then
+    error("Copper Ore's flavor line wasn't kept")
+  end
+  if not (t[118] and #t[118] == 2 and t[118][1][2] == "Use: Restores 70 to 90 health.") then error("the potion's two lines weren't kept") end
+  if not t[2589] or #t[2589] ~= 0 then error("an item the game shows no text for should be kept as none") end
+  if t[2592] then error("an item the game hadn't loaded was kept") end
+  UNCACHED[2592] = nil
+  fire("ITEM_DATA_LOAD_RESULT", 2592, true)
+  if not ns.db.texts[2592] then error("an item read once the game loaded it wasn't kept") end
+end)
 
 step("open quests", function() SlashCmdList.WOWGOLDFINDER("quests") end)
 step("other tabs", function() ns.ShowTab("gathering"); ns.ShowTab("party"); ns.ShowTab("quests") end)
@@ -2610,6 +2691,122 @@ step("item view: timeframes, candles, hover", function()
   local bp = ns.main and ns.main.pages.bestiary
   if cf.shown ~= false or not (bp and bp.detailFrame and bp.detailFrame.shown ~= false) then error("a click on a creature should open it in Enemies") end
   bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
+  -- Used in: the recipes it goes into, yours first. A row shows it all (what it makes, the profession,
+  -- the skill and where to learn it) and how many a craft takes; hover: the other materials; click: the
+  -- item it makes. A long list ends in "+N more" (a click shows them all); an enchant makes no item
+  local function hoverOf(row)
+    GameTooltip.lines, GameTooltip.text = {}, nil
+    row.scripts.OnEnter(row)
+    return plainText((GameTooltip.text or "") .. "\n" .. table.concat(GameTooltip.lines or {}, "\n"))
+  end
+  ns.OpenChart(ns.ChartKey(2840))
+  local uses = ns.UsedIn(2840)
+  if #uses == 0 then error("Copper Bar should be a material in the fixture's recipes") end
+  local urows = rowsOf(secs.usedin)
+  if #urows ~= math.min(#uses, 5) + (#uses > 5 and 1 or 0) then error("Used in shows " .. #urows .. " rows for " .. #uses .. " recipes") end
+  local u1, left = urows[1], plainText(urows[1].left.text or "")
+  if not (left:find(uses[1].name, 1, true) and left:find(uses[1].prof, 1, true) and left:find(uses[1].where, 1, true)
+      and left:find(uses[1].skillText, 1, true)) then
+    error("a Used in row should show the item made, the profession, the skill and where to learn it: " .. left)
+  end
+  if plainText(u1.right.text or "") ~= string.format("x%g", uses[1].qty) then error("a Used in row should show how many it takes: " .. plainText(u1.right.text or "")) end
+  local utip = hoverOf(u1)
+  if not utip:find("Learn it: ", 1, true) or (uses[1].others[1] and not utip:find("Also needs", 1, true)) then error("Used in hover: " .. utip) end
+  u1.scripts.OnClick(u1, "LeftButton")
+  if cf.itemID ~= uses[1].made or cf.shown == false then error("a click on a Used in row should open the item it makes") end
+  local iv = d.itemview
+  local keepUsed = iv.usedin
+  iv.usedin = { p = { "Enchanting", "Tailoring" }, mine = { [2] = true }, shown = keepUsed.shown,
+    w = { "Trainer: Someone, Stormwind City", "Learned with the profession" }, r = {} }
+  iv.usedin.r[990101] = "|Enchant Bracer - Minor Health|1|~1|2||2589.1;10940.1|1"
+  for i = 2, 8 do iv.usedin.r[990100 + i] = "2996||2|~" .. (i * 10) .. "|" .. (i % 2 + 1) .. "||2589." .. i .. ";2320.1|1" end
+  ns.OpenChart(ns.ChartKey(2589))
+  urows = rowsOf(secs.usedin)
+  local more = urows[#urows]
+  if #urows ~= 6 or not plainText(more.left.text or ""):find("+3 more", 1, true) then error("8 recipes: 5 rows and '+3 more', got " .. #urows) end
+  if not plainText(urows[1].left.text or ""):find("Tailoring ~20", 1, true) then error("your professions first, by skill: " .. plainText(urows[1].left.text or "")) end
+  more.scripts.OnClick(more, "LeftButton")
+  urows = rowsOf(secs.usedin)
+  if #urows ~= 8 then error("'+3 more' should show all 8, got " .. #urows) end
+  local enchant = urows[8]
+  if not plainText(enchant.left.text or ""):find("Enchant Bracer - Minor Health  Enchanting ~1", 1, true) or enchant.data.opens then
+    error("an enchant's row: the recipe's name, no item to open: " .. plainText(enchant.left.text or ""))
+  end
+  local etip = hoverOf(enchant)
+  if not etip:find("Also needs 1 " .. ns.AppItemName(10940), 1, true) then error("an enchant's hover should name its other materials: " .. etip) end
+  ns.OpenChart(ns.ChartKey(2840))
+  ns.OpenChart(ns.ChartKey(2589))
+  if #rowsOf(secs.usedin) ~= 6 then error("another item shouldn't keep the list shown in full") end
+  iv.usedin = keepUsed
+  -- Drops in: a row a zone, its best chance and whether WoW: Forever's data verifies it; hover: the
+  -- creatures there; click: the likeliest creature. Nodes open Gathering; a level-wide drop and a world
+  -- drop are one row each
+  local drops = ns.DropsIn(2589)
+  local drows = rowsOf(secs.dropsin)
+  if #drops == 0 or #drows ~= math.min(#drops, 5) + (#drops > 5 and 1 or 0) then error("Drops in shows " .. #drows .. " rows for " .. #drops) end
+  local d1 = drows[1]
+  if plainText(d1.right.text or "") ~= ns.ClassicText(drops[1].per10k) then error("a Drops in row should show its best chance") end
+  if plainText(d1.badge.text or "") ~= (drops[1].verified and "verified" or "assumption") then error("a Drops in row's tag: verified or assumption") end
+  local m1 = ns.Mob(drops[1].npc)
+  if not hoverOf(d1):find(m1.name, 1, true) then error("a Drops in hover should name its creatures") end
+  d1.scripts.OnClick(d1, "LeftButton")
+  if cf.shown ~= false or not (bp.detailFrame and bp.detailFrame.shown ~= false) then error("a click on a Drops in row should open its creature") end
+  bp.detailFrame.back.scripts.OnClick(bp.detailFrame.back)
+  ns.OpenChart(ns.ChartKey(2770))
+  local node
+  for _, row in ipairs(rowsOf(secs.dropsin)) do if row.data.drop and row.data.drop.kind == "mining" then node = row break end end
+  if not node or not plainText(node.left.text or ""):find("(mining)", 1, true) then error("Copper Ore should drop from the fixture's veins") end
+  if not hoverOf(node):find("Copper Vein", 1, true) then error("a node row's hover should name the node") end
+  node.scripts.OnClick(node, "LeftButton")
+  if cf.shown ~= false or ns.main.pages.gathering.shown == false then error("a click on a node row should open Gathering") end
+  local keepDi = iv.dropsin
+  iv.dropsin = { lw = { [2589] = true }, rare = keepDi.rare, rows = keepDi.rows, tip = keepDi.tip }
+  local lw = ns.DropsIn(2589)
+  if #lw ~= 1 or lw[1].kind ~= "level" or not lw[1].name:find("^Drops level%-wide, level") then error("a level-wide drop should be one row: " .. tostring(lw[1] and lw[1].name)) end
+  iv.dropsin = keepDi
+  d.iteminfo[424242] = "|||20"
+  local wd = ns.DropsIn(424242)
+  if not wd[1] or wd[1].name ~= "World drop, level 20+" or wd[1].per10k then error("a world drop should be one row with no chance") end
+  d.iteminfo[424242] = nil
+  -- the item's own text under its facts (the game's tooltip lines; else a line of facts), its hover the
+  -- item's tooltip; nothing while the game loads it, drawn when it has
+  local function topLines()
+    local out = {}
+    for _, fs in ipairs(cf.top.lines) do if fs.shown ~= false then out[#out + 1] = plainText(fs.text or "") end end
+    return table.concat(out, "\n")
+  end
+  ns.OpenChart(ns.ChartKey(2770))
+  if not topLines():find('"Raw copper, mined from the earth."', 1, true) then error("the item view should show the game's flavor text:\n" .. topLines()) end
+  local descFs
+  for _, fs in ipairs(cf.top.lines) do if plainText(fs.text or ""):find("Raw copper", 1, true) then descFs = fs end end
+  GameTooltip:Hide()
+  descFs.hover.scripts.OnEnter(descFs.hover)
+  if not GameTooltip.shown then error("the description's hover should be the item's tooltip") end
+  local keepInfo = C_Item.GetItemInfo
+  C_Item.GetItemInfo = function(id)
+    if id == 2589 then return "Linen Cloth", nil, 1, 5, 0, "Trade Goods", "Cloth", 20, "", nil, 13 end
+    return keepInfo(id)
+  end
+  ns.OpenChart(ns.ChartKey(2589))
+  local fact = ns.FactLine(ns.ItemFactsFor(2589))
+  if not fact or not topLines():find(fact, 1, true) then error("an item with no game text should show its fact line: " .. tostring(fact) .. "\n" .. topLines()) end
+  C_Item.GetItemInfo = keepInfo
+  UNCACHED[990004], TOOLTIP_TEXT[990004] = true, { { 45, "Equip: Increases your lockpicking skill slightly." } }
+  ns.OpenChart("990004")
+  if topLines():find("lockpicking", 1, true) then error("text before the game has loaded the item") end
+  UNCACHED[990004] = nil
+  fire("ITEM_DATA_LOAD_RESULT", 990004, true)
+  if not topLines():find("Equip: Increases your lockpicking skill slightly.", 1, true) then error("the text wasn't drawn when the item loaded:\n" .. topLines()) end
+  if not (ns.db.texts and ns.db.texts[990004] and ns.db.texts[990004][1][2]:find("lockpicking")) then error("a plain line read in game should be kept for the app") end
+  -- a line the game hides just now is only shown: never kept for the app
+  local SECRET, keepSecret = "Use: A hidden line.", issecretvalue
+  issecretvalue = function(v) return v == SECRET end
+  TOOLTIP_TEXT[990005] = { { 44, SECRET } }
+  ns.OpenChart("990005")
+  issecretvalue = keepSecret
+  if not topLines():find(SECRET, 1, true) then error("a secret line should still be shown") end
+  if ns.db.texts and ns.db.texts[990005] then error("a secret line was kept for the app") end
+  TOOLTIP_TEXT[990004], TOOLTIP_TEXT[990005], ns.db.texts[990004] = nil, nil, nil
   ns.OpenChart(key)
   local withStats
   for k in pairs(C.items) do local x = ns.ChartEntry(k) if x.home and x.home.st then withStats = k end end
@@ -4533,6 +4730,10 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
       { CD.eh - 59, 1050, 1000, 4 }, { CD.eh - 10, 900, 880, 2 } }, CD.eh)
     WoWGoldFinderData.iteminfo = WoWGoldFinderData.iteminfo or {}
     WoWGoldFinderData.iteminfo[424242] = "1700000000,12000,11000;;|Bob the Vendor,1500|Tailoring,75,2500|20|2589,550|The Quest;Another Quest|p"
+    TOOLTIP_TEXT[990006] = { { 37, '"An old ring, worn smooth by many fingers over the years, still warm."' },
+      { 45, "Equip: Increases your chance to find hidden things by a small amount when it is dark." },
+      { 46, "Chance on hit: Wounds the target for 20 to 30 damage." }, { 38, "Teaches you how to make it again." } }
+    local iv = WoWGoldFinderData.itemview
     ns.OpenChart(key)
     local cf = _G.WoWGoldFinderChart
     local function checkChart(what)
@@ -4558,7 +4759,7 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
         fail(string.format("the chart is only %dx%d in a %dx%d item view", cf.canvas:GetWidth(), cf.canvas:GetHeight(), cf:GetWidth(), cf:GetHeight()))
       end
       for _, b in ipairs(cf.tf.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
-      if cf.secChoice.shown ~= false then
+      if cf.secChoice and cf.secChoice.shown ~= false then
         narrow = narrow + 1
         for _, b in ipairs(cf.secChoice.buttons) do b.scripts.OnClick(b) checkChart("[" .. plainText(b.text) .. "]") end
         cf.secChoice.buttons[1].scripts.OnClick(cf.secChoice.buttons[1])
@@ -4583,11 +4784,60 @@ step("layout: nothing overlaps, runs off or is cut short, in any state, at any s
         ns.OpenChart(k)
         checkChart("(" .. k .. ")")
       end
+      -- Used in, Drops in and the item's text in each state: every section the last column picks, a long
+      -- list shown in full, an enchant, a level-wide and a world drop, text lines (as many as the height
+      -- allows), a line the game hides, one still loading, a line of facts
+      local function everySection(what)
+        checkChart(what)
+        if cf.secChoice and cf.secChoice.shown ~= false then
+          for _, b in ipairs(cf.secChoice.buttons) do b.scripts.OnClick(b) checkChart(what .. " [" .. plainText(b.text) .. "]") end
+          cf.secChoice.buttons[1].scripts.OnClick(cf.secChoice.buttons[1])
+        end
+      end
+      local function showAll()
+        for _, sec in ipairs(cf.secs) do
+          for _, row in ipairs(sec.list.rows) do
+            if row.shown ~= false and row.data and plainText(row.left.text or ""):find("^%+%d+ more") then row.scripts.OnClick(row, "LeftButton") break end
+          end
+        end
+      end
+      for _, k in ipairs({ 2840, 2770, 118, 990006, 2589 }) do
+        ns.OpenChart(ns.ChartKey(k))
+        everySection("(" .. k .. ")")
+      end
+      local keepUsed, keepDi = iv.usedin, iv.dropsin
+      iv.usedin = { p = { "Enchanting", "Tailoring" }, mine = { [2] = true }, shown = keepUsed.shown,
+        w = { "Trainer: Someone With A Long Name, Stormwind City", "Learned with the profession" }, r = {} }
+      iv.usedin.r[990101] = "|Enchant Bracer - Minor Health|1|~1|2||2589.1;10940.1|1"
+      for j = 2, 12 do iv.usedin.r[990100 + j] = "2996||2|~" .. (j * 10) .. "|" .. (j % 2 + 1) .. "||2589." .. j .. ";2320.1|1" end
+      iv.dropsin = { lw = keepDi.lw, rare = keepDi.rare, tip = keepDi.tip, rows = { [2589] = {} } }
+      for j = 1, 9 do
+        iv.dropsin.rows[2589][j] = "Zone With A Long Name " .. j .. "|" .. (j % 2 == 0 and "fishing" or "chest") .. "|" .. (j * 50)
+          .. "|1429||" .. j .. "|Something: " .. (j / 2) .. "% a catch~Another line"
+      end
+      ns.OpenChart(ns.ChartKey(2589))
+      everySection("(long lists)")
+      showAll()
+      everySection("(long lists in full)")
+      iv.dropsin = { lw = { [2589] = true }, rare = keepDi.rare, tip = keepDi.tip, rows = keepDi.rows }
+      ns.OpenChart(ns.ChartKey(2589))
+      everySection("(level-wide)")
+      iv.usedin, iv.dropsin = keepUsed, keepDi
+      local SECRET, keepSecret = "Use: A hidden line the game shows.", issecretvalue
+      issecretvalue = function(v) return v == SECRET end
+      TOOLTIP_TEXT[990005], UNCACHED[990007] = { { 44, SECRET } }, true
+      ns.OpenChart("990005")
+      checkChart("(a hidden line)")
+      ns.OpenChart("990007")
+      checkChart("(text loading)")
+      issecretvalue = keepSecret
+      UNCACHED[990007] = nil
     end
     if narrow == 0 or wide == 0 then fail("the sweep should see the sections both side by side and one at a time") end
     ns.ChartFullscreen(false)
     UIParent:SetSize(keepUI[1], keepUI[2])
     C["990001"], C["990002"], WoWGoldFinderData.iteminfo[424242] = nil, nil, nil
+    TOOLTIP_TEXT[990005], TOOLTIP_TEXT[990006] = nil, nil
     ns.db.settings.chartTF = nil
     cf:Hide()
   end
@@ -6124,7 +6374,33 @@ step("every switch in Settings turns its feature off and on again", function()
     local r = panel.list.rows[1]
     return r and r.shown ~= false and plainText(r.left.text) or ""
   end
+  -- an item view section (Used in, Drops in): offered (its label, or a button of the last column's
+  -- choice) and with rows, or neither
+  local function itemSection(id, key)
+    ns.OpenChart(ns.ChartKey(id))
+    local cf = _G.WoWGoldFinderChart
+    local n, offered = 0, false
+    for _, s in ipairs(cf.secs) do
+      if s.key == key then
+        for _, row in ipairs(s.list.rows) do if row.shown ~= false and row.data then n = n + 1 end end
+        offered = s.label.shown ~= false
+      end
+    end
+    for _, b in ipairs(cf.secChoice and cf.secChoice.buttons or {}) do if b.value == key and b.shown ~= false then offered = true end end
+    cf:Hide()
+    if (n > 0) ~= offered then error(key .. ": " .. n .. " rows, " .. (offered and "offered" or "not offered")) end
+    return offered
+  end
   local PROBES = {
+    itemText = function()
+      ns.OpenChart(ns.ChartKey(2770))
+      local cf, found = _G.WoWGoldFinderChart, false
+      for _, fs in ipairs(cf.top.lines) do if fs.shown ~= false and plainText(fs.text or ""):find("Raw copper", 1, true) then found = true end end
+      cf:Hide()
+      return found
+    end,
+    usedIn = function() return itemSection(2840, "usedin") end,
+    dropsIn = function() return itemSection(2770, "dropsin") end,
     tooltip = function() return tip(anyId):find("WoW Gold Finder") ~= nil end,
     mobTooltip = function()
       GameTooltip.lines = {}

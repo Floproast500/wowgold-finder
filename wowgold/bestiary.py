@@ -311,6 +311,12 @@ def drop_basis(src, seen, of, yours=0, how=None, classic=None, factor=None, name
     return why
 
 
+def rare_recipe_basis(per10k):
+    """The hover of a rare recipe drop only forever-db's 1.12 tables list (recipe_sources: under its
+    0.5% floor, so no creature's loot list has it): the item view's Drops in (ns.RareRecipeBasis)."""
+    return f"Assumption: {NO_DATA}. Classic 1.12 rate {classic_text(per10k)} for this rare recipe."
+
+
 def drop_parts(d):
     """(how, classic rate x 10000, factor x 1000) of one of load()'s drops: what an assumption's hover
     says it was made from (None for a verified rate, or one with no estimate)."""

@@ -33,7 +33,7 @@ MARKET_KV = ("rulesets:%", "house_index:%", "last_refresh", "last_refresh:%", "f
 # (learned_pack: which pack of in-game facts was merged; a fresh install merges the shipped one again)
 CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_error", "thresholds_error",
             "nav_error", "recipe_meta_error", "bonus_names_error", "item_sparse_error", "papertrade_error",
-            "learned_pack",
+            "learned_pack", "item_text_logged",
             "shared:%")  # this copy's shared-prices state (switch, downloads, checks)
 # yours, not the market's: your profile (character, gold, where you are, party), alerts, quest
 # results, kill speed, XP, bags, the spots you gathered, your Plan's paper trades, your play sessions
@@ -41,9 +41,10 @@ CACHE_KV = ("wdt:%", "terrain:%", "terrain_error", "terrain_wanted", "foreverdb_
 # names of players in your party or raid. A fresh install starts without them. What your addon
 # recorded at trainers, merchants and corpses (with when) is yours too: the shipped pack
 # (learned.json.gz) carries the same facts, timeless. So is where you saw each NPC (npc_seen):
-# the places you've been, never shipped.
+# the places you've been, never shipped, and the item text it read in game (item_text_seen).
 PERSONAL_TABLES = ("profiles", "alert_events", "node_seen", "stop_visits", "plan_log", "own_buys",
-                   "loot_seen", "trainer_services", "vendor_seen", "sessions", "my_auctions", "npc_seen")
+                   "loot_seen", "trainer_services", "vendor_seen", "sessions", "my_auctions", "npc_seen",
+                   "item_text_seen")
 PERSONAL_KV = ("addon", "alert_state:%", "alerts_stamp", "alerts_error", "quest_results", "combat_stats", "xp_state",
                "xp_calibration", "bag_items", "chart_wanted", "update_check", "update_result", "flights", "prof_caps",
                "party_roster_tried", "my_auctions_ids:%", "records_off", "quests_done")

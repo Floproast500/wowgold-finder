@@ -293,6 +293,22 @@ class Recipes(unittest.TestCase):
         where = staticdata.item_sources(self.db, {9100, 9101, 9102})
         self.assertEqual(where, {9100: "Drops from Pip Quickwit (0.3%)", 9101: "In a Battered Chest"})
 
+    def test_item_sources_your_faction_and_how_sure_a_drop_is(self):
+        """PvP: a merchant of the other faction won't trade with you, so isn't where to get it. A drop
+        is its likeliest creature as Enemies has it, with the bestiary's label (verified / assumption)."""
+        self.assertEqual(staticdata.item_sources(self.db, {9002}, faction="horde"), {9002: "Sold by Pip Quickwit"})
+        self.assertEqual(staticdata.item_sources(self.db, {9002}, faction="alliance"), {})
+        self.db.x("INSERT INTO vendor_items (npc_id, item_id) VALUES (77, 9002)")
+        self.assertEqual(staticdata.item_sources(self.db, {9002}, faction="alliance"), {})  # (not "Sold by a merchant")
+        drops = {9002: [(0.25, 77, True, None)]}
+        self.assertEqual(staticdata.item_sources(self.db, {9002}, "alliance", drops),
+                         {9002: "Drops from Pip Quickwit (25.0%, verified)"})
+        self.assertEqual(staticdata.item_sources(self.db, {9002}, "alliance", {9002: [(0.003, 77, False, None)]}),
+                         {9002: "Drops from Pip Quickwit (0.3%, assumption)"})
+        self.assertEqual(staticdata.learn_info(self.db, "alliance", drops)[4]["where"],
+                         "Drops from Pip Quickwit (25.0%, verified)")
+        self.assertEqual(staticdata.learn_info(self.db)[4]["where"], "Sold by Pip Quickwit")  # (no faction: as before)
+
     def test_known_recipes_from_the_profession_window(self):
         known = addon.known_recipes(self.db, {164: [5001, 5004, 99999, "x"], 0: [5002]})
         self.assertEqual(known, {164: [1, 2, 4]})

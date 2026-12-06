@@ -366,6 +366,9 @@ ol.steps li { margin: 3px 0; }
 .d-line .swatch { margin-right: 4px; }
 .d-line.main b { text-decoration: underline; text-underline-offset: 3px; }
 .d-line .caution { color: var(--caution); }
+.d-desc { margin: -4px 0 10px; font-size: var(--fs-md); }
+.d-desc .flavor { color: var(--gold); }
+.d-desc .spell { color: var(--q-uncommon); }
 .chart-hover { min-height: 1.5em; margin: 6px 0 0; color: var(--muted); }
 .chart-hover b { color: var(--text); }
 .seg button.greyed { opacity: .45; cursor: default; }

@@ -197,7 +197,7 @@ Its tabs, the same in the web app and the addon:
 | **Farming** | Creatures by gold or XP an hour at the player's level (drops at recorded rates, money, kill speed), plus XP quests. |
 | **Enemies** | An encyclopedia of every creature: drops, zones, moves, 3D model; track or farm one. |
 | **Market** | Patterns, gainers, losers, fastest sellers, most listed, a watchlist, price alerts. Click an item for its item view. |
-| **Item view** | Every item has one. Price, sales and charts at 1h · 3h · 12h · 1d · 3d · 1w for all three houses. For never-listed items: why, the vendor price, binding, craft cost and where it drops. The web app also has a year of daily history and every listing. |
+| **Item view** | Every item has one. Price, sales and charts at 1h · 3h · 12h · 1d · 3d · 1w for all three houses. The item's own text (else a line of plain facts). **Used in**: the recipes it goes into, with the profession, skill and where to learn each. **Drops in**: where it drops, zone by zone, with the best chance and whether WoW: Forever's data verifies it. For never-listed items: why, the vendor price, binding, craft cost and where it drops. The web app also has a year of daily history and every listing. |
 | **My Character** | Import, professions, own materials, party members. |
 | **Settings** | Global options only: price date range, AH cuts and deposits, the other faction's AH, a switch for every feature, updates, the API key, the addon, phone access, background collection. Tab-specific filters live on their tabs. |
 
@@ -210,8 +210,8 @@ Addons have no internet, so they exchange files:
   `Bestiary.lua` and `Nav.lua`. WoW reads them at login or `/reload`. From 1.12 the addon reloads itself when the
   player is AFK and out of combat, and the "prices are old" note has a one-click Update.
 - **Addon → app:** the addon saves `WTF/Account/<account>/SavedVariables/WoWGoldFinder.lua`: skills, level, zone,
-  gold, bags and bank, party names, quest results, purchases and recorded facts. WoW writes it at `/reload` or logout,
-  and the app reads it within a minute.
+  gold, bags and bank, party names, quest results, purchases, recorded facts and item text. WoW writes it at `/reload`
+  or logout, and the app reads it within a minute.
 - **New addon files need a full WoW restart.** `/reload` only re-reads files that existed at launch.
 
 ### Prices: your own checks and the shared feed (1.12+)

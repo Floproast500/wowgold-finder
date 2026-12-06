@@ -292,6 +292,54 @@ ns.On("ITEM_DATA_LOAD_RESULT", function(id, ok)
   end
 end)
 
+-- the game text of the items the app shows but has none for (Data.lua's itemview.untexted): their
+-- tooltip's flavor, Use:, Equip:, Chance on hit: and Teaches lines, plain ones only (Chart.lua
+-- ns.ItemTextLines), for the item view's description in the app (Item descriptions)
+local textPending, textTicker, textPruned = {}, nil, false
+local function learnText(id)
+  if not ns.ItemTextLines then return true end
+  local lines, plain = ns.ItemTextLines(id)
+  if not lines then return false end
+  ns.SaveItemText(id, lines, plain)
+  return true
+end
+ns.On("WGF_READY", function()
+  if not ns.FeatureOn("itemText") then ns.db.texts = nil return end
+  local d = ns.Data()
+  local v = d and d.itemview
+  if not v or not v.untexted then return end
+  ns.db.texts = ns.db.texts or {}
+  local want, queue = {}, {}
+  for _, id in ipairs(v.untexted) do
+    want[id] = true
+    if not ns.db.texts[id] then queue[#queue + 1] = id end
+  end
+  if not textPruned then  -- (once a session: what the app has taken is left out, so the file stays small)
+    textPruned = true
+    for id in pairs(ns.db.texts) do
+      if not want[id] then ns.db.texts[id] = nil end
+    end
+  end
+  if textTicker then textTicker:Cancel() textTicker = nil end
+  local i = 0
+  if #queue == 0 or not C_Timer then return end
+  textTicker = C_Timer.NewTicker(0.25, function(ticker)
+    if not ns.FeatureOn("itemText") then ticker:Cancel() return end
+    for _ = 1, 10 do
+      i = i + 1
+      local id = queue[i]
+      if not id then ticker:Cancel() return end
+      if not learnText(id) then textPending[id] = true end
+    end
+  end)
+end)
+ns.On("ITEM_DATA_LOAD_RESULT", function(id, ok)
+  if ok and textPending[id] then
+    textPending[id] = nil
+    learnText(id)
+  end
+end)
+
 -------------------------------------------------------------------------------
 -- what the game's windows show: the recipes you know (a profession window), what a trainer
 -- teaches and what a merchant sells. The app reads them back.

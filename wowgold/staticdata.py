@@ -34,6 +34,31 @@ def _ref_id(v):
 
 # ---- items ----------------------------------------------------------------------
 
+def item_text(d):
+    """The game text in Blizzard's item answer, as the server renders it (never worked out from the
+    client's spell tables: their numbers can be wrong for WoW: Forever), as JSON: {"d": the flavor
+    text, "s": its Use: / Equip: / Chance on hit: lines, "inv": its slot (inventory type)}; "{}" when
+    it has none. A field the answer lacks is left out (which ones WoW: Forever's namespace fills isn't
+    documented)."""
+    preview = d.get("preview_item") if isinstance(d.get("preview_item"), dict) else {}
+    out = {}
+    flavor = _name(d.get("description")) or _name(preview.get("description"))
+    if isinstance(flavor, str) and flavor.strip():
+        out["d"] = flavor.strip()
+    lines = []
+    for sp in preview.get("spells") or ():
+        t = _name(sp.get("description")) if isinstance(sp, dict) else None
+        if isinstance(t, str) and t.strip() and t.strip() not in lines:
+            lines.append(t.strip())
+    if lines:
+        out["s"] = lines
+    inv = d.get("inventory_type") if isinstance(d.get("inventory_type"), dict) else preview.get("inventory_type")
+    inv = inv.get("type") if isinstance(inv, dict) else None
+    if isinstance(inv, str) and inv:
+        out["inv"] = inv
+    return json.dumps(out, separators=(",", ":"), ensure_ascii=False)
+
+
 def parse_item(d, source):
     preview = d.get("preview_item") or {}
     return (
@@ -51,10 +76,13 @@ def parse_item(d, source):
         1 if d.get("is_stackable") else 0,
         source,
         int(time.time()),
+        item_text(d),
     )
 
 
-ITEM_INSERT = "INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+ITEM_COLUMNS = ("id, name, quality, level, required_level, item_class, item_subclass, sell_price, purchase_price, "
+                "purchase_quantity, binding, stackable, source, fetched_at")
+ITEM_INSERT = f"INSERT OR REPLACE INTO items ({ITEM_COLUMNS}, text) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
 
 
 def missing_item_ids(db, ids):
@@ -93,7 +121,7 @@ def sync_items(client, db, ids, progress=None):
                 if e.status != 404:
                     raise
         return (iid, f"Item #{iid}", "COMMON", None, None, None, None, 0, 0, 1, None, 0,
-                "missing", int(time.time()))
+                "missing", int(time.time()), None)
 
     # save in batches so progress survives a restart and names appear as they arrive
     saved, first_error = 0, None
@@ -115,6 +143,41 @@ def sync_items(client, db, ids, progress=None):
     from . import foreverdb
     foreverdb.apply_item_names(db)  # names for the ones Blizzard doesn't know
     return saved
+
+
+TEXT_BACKFILL = 750  # items asked again an hour for the game text older answers didn't keep (~18,000: a day)
+
+
+def backfill_item_text(client, db, ids=(), limit=TEXT_BACKFILL, log=None):
+    """Items Blizzard's API answered before the app kept the game text in the answer (items.text
+    NULL; such items are never asked again otherwise): ask the same namespace again (WoW: Forever's,
+    or Classic Era's for the items only it knows) for up to `limit` of them, WoW: Forever's and the
+    ones in ids (on an auction house, in a recipe) first. The first batch logs a one-line count of
+    what came back. A lookup that fails is tried again next time. -> items asked."""
+    src = dict(db.rows("SELECT id, source FROM items WHERE source IN ('forever', 'classic') AND text IS NULL"))
+    first = set(ids or ())
+    todo = sorted(src, key=lambda i: (src[i] != "forever", i not in first, i))[:max(0, limit)]
+    if not todo:
+        return 0
+
+    def fetch(iid):
+        kind = "static" if src[iid] == "forever" else "static-classic1x"
+        return parse_item(client.get_json(f"/data/wow/item/{iid}", kind), src[iid])
+
+    results = client.get_many(todo, fetch, workers=6)
+    got = [r for r in results.values() if not isinstance(r, Exception)]
+    gone = [(iid,) for iid, r in results.items() if isinstance(r, ApiError) and r.status == 404]
+    with db.tx():
+        db.many(ITEM_INSERT, got)
+        db.many("UPDATE items SET text='{}' WHERE id=? AND text IS NULL", gone)  # (gone now: the old answer stays)
+    if log and not db.kv_get("item_text_logged"):
+        texts = [json.loads(r[-1]) for r in got]
+        left = db.scalar("SELECT COUNT(*) FROM items WHERE source IN ('forever', 'classic') AND text IS NULL")
+        log(f"Item text: asked {len(todo)} items again: {sum(1 for t in texts if t.get('d'))} with flavor text, "
+            f"{sum(1 for t in texts if t.get('s'))} with Use or Equip lines, {sum(1 for t in texts if t.get('inv'))} "
+            f"with a slot; {len(gone)} gone from the API, {len(results) - len(got) - len(gone)} failed; {left} still to ask")
+        db.kv_set("item_text_logged", int(time.time()))
+    return len(todo)
 
 
 QUEST_API_RETRY_DAYS = 7  # ask again about quests the API didn't know (Blizzard keeps adding Forever data)
@@ -203,7 +266,7 @@ def load_items(db):
     """Every item the game has: what Blizzard's API said, then the game client's item table (name,
     quality, vendor price, binding: as good as the API's), then forever-db's (name, quality, class and
     levels; no vendor price: the addon reads that in game) for the ones neither knows."""
-    items = {r["id"]: dict(r) for r in db.q("SELECT * FROM items")}
+    items = {r["id"]: dict(r) for r in db.q(f"SELECT {ITEM_COLUMNS} FROM items")}  # (not the text: itemtext's)
 
     def unknown(it):
         return it is None or not it.get("name") or it.get("source") == "missing"
@@ -509,7 +572,10 @@ def sync_skill_thresholds(db, force=False):
             client_facts.append((iid, r.get("Display_lang") or None, quality.get(_int(r.get("OverallQualityID"))),
                                  0 if (_int(r.get("Flags_1")) & 0xFFFFFFFF) & NO_VENDOR_VALUE else _int(r.get("SellPrice")),
                                  binding.get(_int(r.get("Bonding"))), 1 if _int(r.get("LockID")) else 0,
-                                 _int(r.get("RequiredSkillRank")) if "RequiredSkillRank" in r else None))
+                                 _int(r.get("RequiredSkillRank")) if "RequiredSkillRank" in r else None,
+                                 # its flavor text ("": read, it has none) and its slot
+                                 (r.get("Description_lang") or "").strip() if "Description_lang" in r else None,
+                                 _int(r.get("InventoryType")) if "InventoryType" in r else None))
     except Exception as e:  # noqa: BLE001 - optional extras
         db.kv_set("item_sparse_error", str(e))
     with db.tx():
@@ -521,7 +587,8 @@ def sync_skill_thresholds(db, force=False):
             db.many("INSERT OR IGNORE INTO no_vendor VALUES (?)", no_vendor)
             db.kv_set("no_vendor_checked", int(time.time()))
             db.x("DELETE FROM client_items")
-            db.many("INSERT OR REPLACE INTO client_items VALUES (?,?,?,?,?,?,?)", client_facts)
+            db.many("INSERT OR REPLACE INTO client_items (id, name, quality, sell_price, binding, locked, skill_rank, "
+                    "description, inv_type) VALUES (?,?,?,?,?,?,?,?,?)", client_facts)
         # items Blizzard's API doesn't know (404): take name/prices from the game client
         for iid, in db.q("SELECT id FROM items WHERE source='missing'"):
             c = client_items.get(iid)
@@ -654,10 +721,19 @@ def _pct(ch):
     return f"{ch * 100:.1f}%" if ch >= 0.001 else "under 0.1%"
 
 
-def item_sources(db, ids):
+def drop_label(verified):
+    """The word every drop rate carries (the bestiary's: Enemies, Sources, Drops in, the learn note)."""
+    return "verified" if verified else "assumption"
+
+
+def item_sources(db, ids, faction=None, drop_of=None):
     """{item: where to get it, in a few words} for the items in ids, best first: sold by a merchant
     (forever-db's lists or one the addon saw in game), a quest reward, the likeliest creature drop
-    (however rare), a chest or other object, a container, a world drop. Items with none are left out."""
+    (however rare), a chest or other object, a container, a world drop. Items with none are left out.
+
+    faction: merchants of the other faction are left out (they won't trade with you). drop_of:
+    {item: [(chance, creature, verified, ...)]} best first (App.droppers: the creatures you can fight,
+    their rates as Enemies has them): the drop is its first, with its label (verified / assumption)."""
     ids = {i for i in ids if isinstance(i, int)}
     if not ids:
         return {}
@@ -674,13 +750,18 @@ def item_sources(db, ids):
     for sql in ("SELECT id, name FROM creatures", "SELECT id, name FROM npcs"):
         for i, n in rows(sql, 0):
             names.setdefault(i, n)
+    foe = set()
+    if faction:  # the other faction's merchants: forever-db's creature factions
+        them = "H" if faction == "alliance" else "A"
+        foe = {r[0] for r in rows(f"SELECT id FROM creatures WHERE fac='{them}'", 0)}
     out = {}
     for iid, npc in rows("SELECT item_id, npc_id FROM vendor_seen WHERE item_id IN ({ids}) UNION ALL "
                          "SELECT item_id, npc_id FROM vendor_items WHERE item_id IN ({ids})", 2):
-        if iid not in out and names.get(npc):
+        if iid not in out and names.get(npc) and npc not in foe:
             out[iid] = f"Sold by {names[npc]}"
-    for iid in {r[0] for r in rows("SELECT item_id FROM vendor_items WHERE item_id IN ({ids})")} - set(out):
-        out[iid] = "Sold by a merchant"
+    for iid, npc in rows("SELECT item_id, npc_id FROM vendor_items WHERE item_id IN ({ids})"):
+        if iid not in out and npc not in foe:
+            out[iid] = "Sold by a merchant"
     quests = dict(rows("SELECT id, name FROM quests", 0))
     for iid, qid in rows("SELECT item_id, quest_id FROM quest_rewards WHERE item_id IN ({ids})"):
         out.setdefault(iid, f"Quest reward: {quests[qid]}" if quests.get(qid) else "Quest reward")
@@ -688,14 +769,20 @@ def item_sources(db, ids):
         for x in json.loads(items or "[]"):
             if x and x[0] in ids:
                 out.setdefault(x[0], f"Quest reward: {quests[qid]}" if quests.get(qid) else "Quest reward")
-    best = {}
-    for iid, npc, ch in rows("SELECT item_id, npc_id, chance FROM creature_drops WHERE item_id IN ({ids}) UNION ALL "
-                             "SELECT item_id, source_id, chance FROM recipe_sources WHERE kind='c' "
-                             "AND item_id IN ({ids})", 2):
-        if names.get(npc) and (ch or 0) > best.get(iid, (-1, None))[0]:
-            best[iid] = (ch or 0, npc)
-    for iid, (ch, npc) in best.items():
-        out.setdefault(iid, f"Drops from {names[npc]} ({_pct(ch)})" if ch else f"Drops from {names[npc]}")
+    if drop_of is not None:
+        for iid in ids:
+            first = (drop_of.get(iid) or (None,))[0]
+            if first and names.get(first[1]):
+                out.setdefault(iid, f"Drops from {names[first[1]]} ({_pct(first[0])}, {drop_label(first[2])})")
+    else:
+        best = {}
+        for iid, npc, ch in rows("SELECT item_id, npc_id, chance FROM creature_drops WHERE item_id IN ({ids}) UNION ALL "
+                                 "SELECT item_id, source_id, chance FROM recipe_sources WHERE kind='c' "
+                                 "AND item_id IN ({ids})", 2):
+            if names.get(npc) and (ch or 0) > best.get(iid, (-1, None))[0]:
+                best[iid] = (ch or 0, npc)
+        for iid, (ch, npc) in best.items():
+            out.setdefault(iid, f"Drops from {names[npc]} ({_pct(ch)})" if ch else f"Drops from {names[npc]}")
     objects = dict(rows("SELECT id, name FROM objects", 0))
     for iid, oid in rows("SELECT item_id, source_id FROM recipe_sources WHERE kind='o' AND item_id IN ({ids}) "
                          "ORDER BY chance DESC"):
@@ -708,12 +795,13 @@ def item_sources(db, ids):
     return out
 
 
-def learn_info(db):
+def learn_info(db, faction=None, drop_of=None):
     """{recipe id: {"how": "trainer" | "quest" | "auto" | "item" | "missing" | None, "skill": the skill it
     needs (required_skill's rule; None: estimate it from the skill-up colours), "src": where that skill
     is from ("game": a trainer's list the addon read, "client", "item": the recipe item's required skill,
     "cmangos"), "exact": WoW: Forever's own number (else an estimate, shown with "~"), "item": the
-    recipe item to get, "where": where that item comes from}} for every recipe.
+    recipe item to get, "where": where that item comes from (item_sources: faction and drop_of are
+    its)}} for every recipe.
 
     "missing": every item that teaches it is absent from the WoW: Forever client (Classic Era or
     Season of Discovery leftovers in Blizzard's API), so it can't be learned on Forever."""
@@ -738,7 +826,7 @@ def learn_info(db):
     if on_forever:  # ...and WoW: Forever's own items the client table lacks: in Forever's API, or seen in game
         on_forever |= {r[0] for r in db.q("SELECT id FROM items WHERE source IN ('forever', 'addon') UNION "
                                           "SELECT item_id FROM vendor_seen")}
-    where = item_sources(db, {i for rid, _p, _n in recipes for i in teach.get(rid, ())})
+    where = item_sources(db, {i for rid, _p, _n in recipes for i in teach.get(rid, ())}, faction, drop_of)
     rank = dict(db.q("SELECT id, skill_rank FROM client_items WHERE skill_rank > 0"))  # a recipe item's skill
     out = {}
     for rid, _pid, _name in recipes:

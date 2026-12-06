@@ -194,7 +194,8 @@ class VendorValue(unittest.TestCase):
         from wowgold import analysis, config, staticdata
         db = temp_db()
         now = int(time.time())
-        db.x("INSERT INTO items VALUES (5530, 'Blinding Powder', 'COMMON', 34, 0, 'Miscellaneous', 'Junk', 125, 500, 1, "
+        db.x("INSERT INTO items (id, name, quality, level, required_level, item_class, item_subclass, sell_price, "
+             "purchase_price, purchase_quantity, binding, stackable, source, fetched_at) VALUES (5530, 'Blinding Powder', 'COMMON', 34, 0, 'Miscellaneous', 'Junk', 125, 500, 1, "
              "NULL, 1, 'forever', ?)", (now,))
         db.x("INSERT INTO snapshots VALUES ('us', 113, 'commodities', ?, ?, 1, 3600)", (now, now))
         db.x("INSERT INTO listings VALUES ('us', 113, 'commodities', 1, 5530, '5530', 200, 100, 'VERY_LONG')")

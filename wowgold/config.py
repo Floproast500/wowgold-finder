@@ -124,7 +124,12 @@ PROFILE_DEFAULTS = {
     # the first-start setup (ruleset, faction, API key) was done or skipped: a new profile sees it
     # once (profiles saved before it existed are marked done by db.py's migration)
     "setup_done": False,
+    # the item view's sections, each with its switch (Settings -> Item view; the addon has its own)
+    "item_used_in": True,       # Used in: the recipes it goes into
+    "item_descriptions": True,  # its game text, else a line of plain facts
+    "item_drops_in": True,      # Drops in: where it drops, zone by zone
 }
+ITEM_VIEW_SWITCHES = ("item_used_in", "item_descriptions", "item_drops_in")
 
 KILL_RATE = 40  # kills an hour, for skinning, until your own are measured
 MIN_TABS = ("crafting", "deals", "plan")                  # tabs with their own Min profit and Min return
@@ -307,6 +312,8 @@ def validate_profile(p):
     s["use_known_recipes"] = bool(s.get("use_known_recipes"))
     s["setup_done"] = s.get("setup_done") is True
     s["track_other_faction"] = bool(s.get("track_other_faction", True))
+    for k in ITEM_VIEW_SWITCHES:
+        s[k] = bool(s.get(k, True))
     alerts = []
     for a in (s.get("alerts") or [])[:200]:
         try:

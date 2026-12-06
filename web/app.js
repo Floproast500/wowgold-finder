@@ -2167,10 +2167,12 @@ function clearDrawer(title) {
     $('#d-name').textContent = title;
     $('#d-sub').innerHTML = '';
   }
-  ['#d-range', '#d-price', '#d-change', '#d-lines', '#d-stats-more', '#d-signals', '#d-chart', '#d-hover', '#d-legend', '#d-alert-list', '#d-book', '#d-book-house', '#d-profile', '#d-alert-msg', '#d-sources', '#d-interval', '#d-where-body']
+  ['#d-range', '#d-price', '#d-change', '#d-lines', '#d-stats-more', '#d-signals', '#d-chart', '#d-hover', '#d-legend', '#d-alert-list', '#d-book', '#d-book-house', '#d-profile', '#d-alert-msg', '#d-sources', '#d-interval', '#d-where-body', '#d-desc', '#d-usedin', '#d-dropsin']
     .forEach((s) => { $(s).innerHTML = ''; });
   $('#d-book-ts').textContent = '';
   $('#d-where').hidden = true;
+  $('#d-usedin-sec').hidden = true;
+  $('#d-dropsin-sec').hidden = true;
   $('#d-star').setAttribute('aria-pressed', 'false');
 }
 
@@ -2232,6 +2234,9 @@ function renderDrawer() {
   dr.bookHouse = dr.houses.includes(dr.bookHouse) && d.compare?.[dr.bookHouse] ? dr.bookHouse : dr.house;
   renderBookFor(d, dr.bookHouse);
   renderSources(d);
+  renderUsedIn(d);
+  renderDropsIn(d);
+  renderDescription(d);
   renderItemAlerts();
   hourProfile($('#d-profile'), d.profile, '');
 }
@@ -2522,10 +2527,75 @@ function renderLines(d) {
   $('#d-lines').innerHTML = lines.join('');
 }
 
+// a row of the drawer's sections (Sources, Used in, Drops in): the name left, one number right, at most
+// one tag, more on hover (tip: plain text, its lines joined by line breaks)
+function sectionRow(left, right, tip, tag = '') {
+  return `<div class="row-item"${tip ? ` title="${esc(tip)}"` : ''}><div class="row-main"><span>${left}</span></div>${tag}<span class="row-num">${right}</span></div>`;
+}
+// "+3 more" under a long list (Used in, Drops in): a click shows them all, for this item
+function moreRow(all, shown, what, key) {
+  return `<div class="row-item more"><button type="button" class="btn ghost small" data-act="more" data-arg="${esc(key)}" title="Show all ${all} ${esc(what)}">+${all - shown} more</button></div>`;
+}
+
+// the item's own text under its lines (Item descriptions): the game's words (gold flavor, green Use: and
+// Equip: lines), else Blizzard's, else a line of plain facts (grey); three lines, the rest on hover
+function renderDescription(d) {
+  const x = d.description, el = $('#d-desc');
+  if (!x || !(x.lines || []).length) { el.innerHTML = ''; return; }
+  const facts = x.kind === 'facts';
+  const shown = x.lines.slice(0, 3).map((l) => `<div class="${facts ? 'muted' : /^"/.test(l) ? 'flavor' : 'spell'}">${esc(l)}</div>`);
+  if (x.lines.length > 3) shown.push(`<div class="muted small">+${x.lines.length - 3} more lines (hover)</div>`);
+  if (x.note) shown.push(`<div class="muted small">${esc(x.note)}</div>`);
+  el.innerHTML = `<div title="${esc(x.lines.join('\n'))}">${shown.join('')}</div>`;
+}
+
+// Used in: the recipes it goes into, yours first. A row shows all of it (the approved exception to one
+// number): the item made, the profession, the skill ("~": estimated) and where to learn the recipe, and
+// how many a craft takes; hover: the other materials and Crafting's expected profit; click: the item
+// it makes (an enchant makes none). The addon's ns.UsedIn rows, word for word
+function renderUsedIn(d) {
+  const sec = $('#d-usedin-sec');
+  if (!d.used_in) { sec.hidden = true; return; }
+  sec.hidden = false;
+  const all = d.used_in, dr = state.drawer;
+  const n = dr?.more?.usedin ? all.length : Math.min(all.length, d.used_in_shown || 5);
+  const rows = all.slice(0, n).map((r) => {
+    const skill = r.skill_text ? ` ${r.skill_text}` : '';
+    const tip = [r.name, `${r.profession}${skill ? `, skill${skill}` : ''}${r.mine ? '' : ': not one of your professions'}`, `Learn it: ${r.where}`];
+    if (r.others.length) tip.push(`Also needs ${r.others.map((o) => `${o.qty} ${o.name}`).join(', ')}`);
+    if (r.out_qty !== 1) tip.push(`Makes ${r.out_qty} a craft`);
+    if (r.expected != null) tip.push(`Crafting's expected profit: ${moneyText(r.expected)}`);
+    const name = r.item_id ? `<span class="item" data-item="${esc(r.item_id)}">${esc(r.name)}</span>` : esc(r.name);
+    return sectionRow(`${name} ${grey(esc(`${r.profession}${skill}  ${r.where}`))}`, `x${r.qty}`, tip.join('\n'));
+  });
+  if (n < all.length) rows.push(moreRow(all.length, n, 'recipes', 'usedin'));
+  $('#d-usedin').innerHTML = rows.join('') || '<p class="muted small">Not a material in any recipe.</p>';
+}
+
+// Drops in: a row a zone (or a world or level-wide drop), its best chance and whether WoW: Forever's data
+// verifies it; hover: the creatures (or nodes, pools, chests) there; click: its likeliest creature, or
+// Gathering for nodes and fishing (the addon's ns.DropsIn rows)
+function renderDropsIn(d) {
+  const sec = $('#d-dropsin-sec');
+  if (!d.drops_in) { sec.hidden = true; return; }
+  sec.hidden = false;
+  const all = d.drops_in, dr = state.drawer;
+  const n = dr?.more?.dropsin ? all.length : Math.min(all.length, d.used_in_shown || 5);
+  const rows = all.slice(0, n).map((r) => {
+    let name = esc(r.name);
+    if (r.npc && ['zone', 'dungeon', 'level'].includes(r.kind)) name = `<span class="item" data-creature="${esc(r.npc)}">${name}</span>`;
+    else if (['mining', 'herbalism', 'fishing'].includes(r.kind)) name = `<span class="item" data-act="go" data-arg="gathering">${name}</span>`;
+    const tag = r.tag ? badge(r.verified ? 'kind' : 'unproven', esc(r.tag)) : '';
+    return sectionRow(name, r.chance_text || '', (r.tip || []).join('\n'), tag);
+  });
+  if (n < all.length) rows.push(moreRow(all.length, n, 'places', 'dropsin'));
+  $('#d-dropsin').innerHTML = rows.join('') || '<p class="muted small">It drops nowhere the app knows of.</p>';
+}
+
 // Sources: where the item comes from, as rows (name left, number right, more on hover)
 function renderSources(d) {
   const s = d.sources || {};
-  const row = (left, right, tip) => `<div class="row-item"${tip ? ` title="${esc(tip)}"` : ''}><div class="row-main"><span>${left}</span></div><span class="row-num">${right}</span></div>`;
+  const row = sectionRow;
   const chance = (x) => `${(x * 100).toFixed(x < 0.01 ? 2 : 1)}%`;
   const rows = [];
   if (s.vendor) rows.push(row(`${esc(s.vendor.name)} ${grey('sells it')}`, money(s.vendor.price), 'A merchant sells it for this'));
@@ -3071,6 +3141,11 @@ function doAct(act, arg) {
   else if (act === 'restart') appAction('restart');
   else if (act === 'deal') { setOpt('deal', arg, false); showTab('deals'); }
   else if (act === 'reload-page') location.reload();
+  else if (act === 'go') { closeDrawer(); showTab(arg); } // (from the item view: Drops in's nodes open Gathering)
+  else if (act === 'more' && state.drawer?.data) { // "+N more" in the item view: all of that list
+    state.drawer.more = { ...(state.drawer.more || {}), [arg]: true };
+    if (arg === 'usedin') renderUsedIn(state.drawer.data); else renderDropsIn(state.drawer.data);
+  }
 }
 
 function renderWarnings(st) {

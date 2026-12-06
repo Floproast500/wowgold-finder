@@ -13,8 +13,8 @@ import traceback
 import urllib.parse
 
 from . import (addon, alerts, analysis, auctions, bestiary, charts, config, containers, farming, feed,
-               foreverdb, gathering, learned, papertrade, places, planner, questtime, service, snapshot, staticdata,
-               terrain, travel, trends, updater, world)
+               foreverdb, gathering, itemview, learned, papertrade, places, planner, questtime, service, snapshot,
+               staticdata, terrain, travel, trends, updater, world)
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .db import DB
 
@@ -312,6 +312,11 @@ class App:
         except Exception:  # noqa: BLE001 - never let this stop price collection
             traceback.print_exc()
         self.after_new_data(tracked)
+        try:  # the item text older answers didn't keep: a share each hour, after the new prices are out
+            self.job.update(message="Looking up item descriptions", done=0, total=0)
+            staticdata.backfill_item_text(client, self.db, ids, log=print)
+        except Exception:  # noqa: BLE001 - never let this stop price collection
+            traceback.print_exc()
 
     def sync_feed(self, tracked=None, keep=None, has_key=None):
         """Fill hours of the past 7 days this copy lacks from the shared prices (when they're on).
@@ -371,6 +376,9 @@ class App:
         # (1.12.1: the skill each recipe item needs)
         missing_extras = missing_extras or not self.db.scalar(
             "SELECT 1 FROM client_items WHERE skill_rank IS NOT NULL LIMIT 1")
+        # (1.13: each item's flavor text and slot, for the item view's description)
+        missing_extras = missing_extras or not self.db.scalar(
+            "SELECT 1 FROM client_items WHERE inv_type IS NOT NULL LIMIT 1")
         stale = meta.get("fetched_at", 0) < time.time() - staticdata.THRESHOLD_REFRESH_DAYS * 86400
         vendor_flags_missing = not self.db.kv_get("no_vendor_checked")  # added in 1.7.2: fetch right away
         client = stale or vendor_flags_missing or (missing_extras and meta.get("extras_checked", 0) < time.time() - 86400)
@@ -888,13 +896,16 @@ class App:
         rows.sort(key=lambda r: r["expected"], reverse=True)
         return rows
 
-    def recipe_data(self):
+    def recipe_data(self, faction=None):
         """(skill thresholds, with the exact skill where it's known; recipe meta, with where each recipe
         is learned), cached until the client tables, forever-db, the recipe list or what the addon read
-        at trainers and merchants change."""
+        at trainers and merchants change. faction: where a recipe item comes from is yours (merchants
+        that trade with you; creature drops as Enemies rates them, labelled: droppers)."""
         key = json.dumps([self.db.kv_get("thresholds_meta"), self.db.kv_get("foreverdb_meta"),
-                          self.db.scalar("SELECT COUNT(*) FROM recipes"), staticdata.learn_stamp(self.db)], default=str)
-        learn = self.cached(("learn", key), lambda: staticdata.learn_info(self.db))
+                          self.db.scalar("SELECT COUNT(*) FROM recipes"), staticdata.learn_stamp(self.db), faction]
+                         + (list(self._bestiary_key()) if faction else []), default=str)
+        learn = self.cached(("learn", key), lambda: staticdata.learn_info(
+            self.db, faction, self.droppers(faction) if faction else None))
         thresholds = self.cached(("thresholds", key), lambda: staticdata.load_thresholds(self.db, learn))
         rmeta = self.cached(("recipe_meta", key), lambda: staticdata.load_recipe_meta(self.db, learn))
         return thresholds, rmeta
@@ -903,7 +914,7 @@ class App:
         m = self.market(p, "home")
         prof_ids = [x["id"] for x in p["professions"]]
         recipes = staticdata.load_recipes(self.db, prof_ids)
-        thresholds, rmeta = self.recipe_data()
+        thresholds, rmeta = self.recipe_data(p["faction"])
         # every profitable craft, then your minimums on expected profit (D1: what sells within 48
         # hours), the best craft under them on the same number
         rows, meta = analysis.crafting(m, self.items(), recipes, thresholds, dict(p, min_profit_gold=0, min_roi=0),
@@ -981,7 +992,7 @@ class App:
         items = self.items()
         recipes = staticdata.load_recipes(self.db, [x["id"] for x in p["professions"]])
         meta_key = json.dumps(self.db.kv_get("thresholds_meta"))
-        thresholds, rmeta = self.recipe_data()
+        thresholds, rmeta = self.recipe_data(p["faction"])
         craftable, _ = analysis.craftable_recipes(recipes, thresholds, p, rmeta)
         model = analysis.CostModel(m, items, [r for r, _req, _k in craftable], p["faction"], rmeta,
                                    owned=p["own_materials"], own_value=p["own_value"], cut=p["faction_cut"],
@@ -1640,6 +1651,11 @@ class App:
             "liquid": key in self._liquid(m),
             "data_range": self.provenance(p),
             "sources": self.item_sources(p, iid),
+            # the item view's own sections (itemview.py), each off with its switch (Settings -> Item view)
+            "description": itemview.description(self, p, iid) if p["item_descriptions"] else None,
+            "used_in": itemview.used_in(self, p, iid) if p["item_used_in"] else None,
+            "drops_in": itemview.drops_in(self, p, iid) if p["item_drops_in"] else None,
+            "used_in_shown": itemview.USED_IN_SHOWN,
         }
 
     def chart_data(self, p, key, house_label="home", tf="auto"):
@@ -1730,27 +1746,63 @@ class App:
         if valuer.unit(iid)[2] == "world":
             return []
         name = (valuer.items.get(iid) or {}).get("name") or f"Item #{iid}"
-        idx = data.get("_by_item")
-        if idx is None:
-            idx = collections.defaultdict(list)
-            for nid, ds in data["drops"].items():
-                for d in ds:
-                    idx[d[0]].append((round(d[1], 4), nid, d))
-            data["_by_item"] = idx
         out = []
-        for ch, nid, d in sorted(idx.get(iid, ()), key=lambda x: (x[2][2] != "rec", -x[0], x[1])):
-            c = data["creatures"].get(nid)
-            if ch <= 0 or not c or not bestiary.hostile(c, p["faction"], bestiary.has_loot(data, nid)):
-                continue
-            how, classic, factor = bestiary.drop_parts(d)
-            sure = d[2] == "rec"
-            out.append({"npc": nid, "name": c["name"], "chance": ch, "verified": sure,
-                        "tag": "verified" if sure else "assumption",
-                        "basis": bestiary.drop_basis(d[2], d[3], d[4], d[5] if len(d) > 5 else 0, how, classic, factor,
-                                                     name, bestiary.level_of(c), c.get("est"), int(round(ch * 10000)))})
+        for ch, nid, sure, d in self.droppers(p["faction"]).get(iid, ()):
+            if d is None:
+                continue  # (a rare recipe drop only the 1.12 tables list: Drops in has those)
+            out.append(self.drop_row(data, nid, ch, d, name))
             if len(out) >= limit:
                 break
         return out
+
+    def drop_row(self, data, nid, ch, d, name):
+        """One creature's chance to drop an item, as Sources and Drops in show it: {npc, name, chance,
+        verified, tag, basis (its creature view's words)}. d: bestiary.load's drop; None: a rare recipe
+        drop only forever-db's 1.12 tables list (recipe_sources), an assumption at their chance."""
+        c = data["creatures"][nid]
+        if d is None:
+            return {"npc": nid, "name": c["name"], "chance": ch, "verified": False, "tag": "assumption",
+                    "basis": bestiary.rare_recipe_basis(int(round(ch * 10000)))}
+        how, classic, factor = bestiary.drop_parts(d)
+        sure = d[2] == "rec"
+        return {"npc": nid, "name": c["name"], "chance": ch, "verified": sure, "tag": staticdata.drop_label(sure),
+                "basis": bestiary.drop_basis(d[2], d[3], d[4], d[5] if len(d) > 5 else 0, how, classic, factor,
+                                             name, bestiary.level_of(c), c.get("est"), int(round(ch * 10000)))}
+
+    def droppers(self, faction):
+        """{item: [(chance, creature, verified, drop)]}: every creature you can fight that drops each
+        item, the verified rates first (bestiary.drop_verified: seen 5+ times on that creature), each
+        group likeliest first, then by creature: the order Sources, Drops in and the learn note share
+        (the addon's ns.DroppedBy sorts Bestiary.lua's the same). drop: bestiary.load's, its rate as
+        the creature's Enemies view has it; None: a rare recipe drop only forever-db's 1.12 tables list
+        (recipe_sources, under its 0.5% floor), an assumption at their chance."""
+        def compute():
+            data = self.bestiary_data()
+            idx, have = collections.defaultdict(list), set()
+            fight = {}
+
+            def ok(nid):
+                if nid not in fight:
+                    c = data["creatures"].get(nid)
+                    fight[nid] = bool(c) and bestiary.hostile(c, faction, bestiary.has_loot(data, nid))
+                return fight[nid]
+            for nid, ds in data["drops"].items():
+                if not ok(nid):
+                    continue
+                for d in ds:
+                    ch = round(d[1], 4)
+                    if ch > 0:
+                        idx[d[0]].append((ch, nid, d[2] == "rec", d))
+                        have.add((d[0], nid))
+            for iid, nid, ch in self.db.rows("SELECT item_id, source_id, chance FROM recipe_sources WHERE kind='c'"):
+                ch = round(ch or 0, 4)
+                if ch > 0 and (iid, nid) not in have and ok(nid):
+                    idx[iid].append((ch, nid, False, None))
+                    have.add((iid, nid))
+            for v in idx.values():
+                v.sort(key=lambda x: (not x[2], -x[0], x[1]))
+            return dict(idx)
+        return self.cached(("droppers", faction) + self._bestiary_key(), compute, keep=16)
 
     def search_items(self, p, q, limit=60):
         home = self.market(p, "home")

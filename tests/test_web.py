@@ -367,7 +367,7 @@ class WebHelpers(unittest.TestCase):
                          "world": 10, "drops": [{"npc": 3, "name": "Flesh Eater", "chance": 0.25}],
                          "containers": [{"id": 900030, "name": "Sack", "chance": 0.055}], "quests": ["The Defias Brotherhood"]}}
         out = self.js(KIT + FORMAT + ("function lastListedText", "BIND_TEXT", "grey", "function itemFactsLine", "function renderLines",
-                                      "function renderSources"),
+                                      "function sectionRow", "function renderSources"),
                       f"const d = {json.dumps(d)};"
                       f"\nstate.drawer = {{ key: '2589', house: 'home', chart: {{ houses: {{ other: {{ last: [{now - 3 * 86400 - now % 86400}, 990] }} }} }} }};"
                       "\nout.facts = itemFactsLine(d); renderLines(d); out.lines = $('#d-lines').innerHTML;"
@@ -391,6 +391,63 @@ class WebHelpers(unittest.TestCase):
         self.assertIn('data-creature="3" data-creature-name="Flesh Eater"', out["sources"])
         self.assertIn('data-item="900030"', out["sources"])
         self.assertIn("Binds when picked up", out["none"])
+
+    def test_item_drawer_used_in_drops_in_description(self):
+        """The item view's three sections, as the addon has them (its words, its order, from the API):
+        Used in rows show all of it (the item made, the profession, the skill, where to learn it, the
+        amount), five then "+N more"; Drops in rows a zone, its chance and its label; the item's text
+        (flavor gold, Use: lines green, a fact line grey), three lines then the rest on hover; a section
+        switched off isn't there."""
+        used = [{"recipe_id": 10 + i, "item_id": 2996 if i else None, "name": "Bolt of Linen Cloth" if i else "Enchant Bracer",
+                 "qty": 2, "profession": "Tailoring" if i else "Enchanting", "mine": bool(i), "skill_text": f"~{i * 10 + 1}",
+                 "where": "Trainer: Someone, Stormwind City", "others": [{"item_id": 2320, "name": "Coarse Thread", "qty": 1}] if i == 1 else [],
+                 "out_qty": 1, "expected": 1250 if i == 1 else None} for i in (1, 2, 3, 4, 5, 6, 0)]  # (the API's order)
+        drops = [{"name": "Westfall", "kind": "zone", "npc": 2003, "verified": True, "tag": "verified", "chance_text": "100.0%",
+                  "tip": ["Westfall", "Hogger: 100.0%, verified"]},
+                 {"name": "Elwynn Forest (mining)", "kind": "mining", "npc": None, "verified": False, "tag": "assumption",
+                  "chance_text": "45.0%", "tip": ["Elwynn Forest (mining)", "Copper Vein: 45.0% a node, 5 here"]},
+                 {"name": "World drop, level 20+", "kind": "world", "npc": None, "verified": None, "tag": None, "chance_text": "",
+                  "tip": ["World drop, level 20+"]}]
+        d = {"used_in": used, "used_in_shown": 5, "drops_in": drops,
+             "description": {"lines": ['"Old."', "Use: Heals.", "Equip: Shines.", "Chance on hit: Burns."], "kind": "game", "note": None}}
+        out = self.js(KIT + FORMAT + ("grey", "function sectionRow", "function moreRow", "function renderDescription",
+                                      "function renderUsedIn", "function renderDropsIn"),
+                      f"const d = {json.dumps(d)};"
+                      "\nrenderUsedIn(d); out.used = $('#d-usedin').innerHTML; out.usedHidden = $('#d-usedin-sec').hidden;"
+                      "\nstate.drawer.more = { usedin: true }; renderUsedIn(d); out.all = $('#d-usedin').innerHTML;"
+                      "\nrenderDropsIn(d); out.drops = $('#d-dropsin').innerHTML;"
+                      "\nrenderDescription(d); out.desc = $('#d-desc').innerHTML;"
+                      "\nrenderDescription({ description: { lines: ['Cloth. Merchants pay 13c.'], kind: 'facts' } }); out.facts = $('#d-desc').innerHTML;"
+                      "\nrenderUsedIn({ used_in: null }); out.off = $('#d-usedin-sec').hidden;"
+                      "\nrenderDropsIn({ drops_in: [] }); out.none = $('#d-dropsin').innerHTML;",
+                      pre="const state = { drawer: { key: '2589' }, status: { profile: {} } };")
+        rows = re.findall(r'<div class="row-item"( title="[^"]*")?><div class="row-main"><span>(.*?)</span></div>(.*?)<span class="row-num">(.*?)</span></div>',
+                          out["used"])
+        self.assertEqual([(visible_text(r[1]), r[3]) for r in rows][:2],
+                         [("Bolt of Linen Cloth Tailoring ~11 Trainer: Someone, Stormwind City", "x2"),
+                          ("Bolt of Linen Cloth Tailoring ~21 Trainer: Someone, Stormwind City", "x2")])
+        self.assertEqual(len(rows), 5)
+        self.assertIn("+2 more", out["used"])
+        self.assertFalse(out["usedHidden"])
+        self.assertIn("Also needs 1 Coarse Thread&#10;Crafting&#39;s expected profit: 12s 50c".replace("&#39;", "'"),
+                      out["used"].replace("\n", "&#10;").replace("&#39;", "'"))
+        self.assertIn('data-item="2996"', out["used"])
+        self.assertNotIn("+2 more", out["all"])
+        self.assertIn("Enchant Bracer Enchanting ~1", visible_text(out["all"]))
+        self.assertIn(": not one of your professions", out["all"])
+        drop_rows = re.findall(r'<div class="row-main"><span>(.*?)</span></div>(.*?)<span class="row-num">(.*?)</span>', out["drops"])
+        self.assertEqual([(visible_text(a), visible_text(b), c) for a, b, c in drop_rows],
+                         [("Westfall", "verified", "100.0%"), ("Elwynn Forest (mining)", "assumption", "45.0%"),
+                          ("World drop, level 20+", "", "")])
+        self.assertIn('data-creature="2003"', out["drops"])
+        self.assertIn('data-act="go" data-arg="gathering"', out["drops"])
+        self.assertIn('<div class="flavor">"Old."</div><div class="spell">Use: Heals.</div><div class="spell">Equip: Shines.</div>',
+                      out["desc"].replace("&quot;", '"'))
+        self.assertNotIn("Burns", visible_text(out["desc"]))
+        self.assertIn("Chance on hit: Burns.", out["desc"])  # (on hover)
+        self.assertIn('<div class="muted">Cloth. Merchants pay 13c.</div>', out["facts"])
+        self.assertTrue(out["off"])
+        self.assertIn("It drops nowhere the app knows of.", out["none"])
 
     def test_header_says_when_the_app_stops_answering(self):
         """Two failed polls in a row: the data bar says when the app was last heard from and a

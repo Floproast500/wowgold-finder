@@ -307,6 +307,10 @@ def sync_static(db, client, work, snapshot_dir, deadline, houses, region, now):
             n = staticdata.sync_items(client, db, staticdata.missing_item_ids(db, ids)[:ITEMS_PER_RUN])
             if n:
                 log(f"looked up {n} items")
+            # what's left of the day's lookups: the item text older answers didn't keep (copies without
+            # a key get it with the base's items)
+            if time.time() < deadline and n < ITEMS_PER_RUN:
+                staticdata.backfill_item_text(client, db, ids, limit=ITEMS_PER_RUN - n, log=log)
         except ApiError as e:
             if e.status in (401, 403):
                 raise

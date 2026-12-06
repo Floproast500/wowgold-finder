@@ -70,7 +70,8 @@ class ForeverDbTest(unittest.TestCase):
     def test_sync_names_items_the_api_lacks(self):
         db = temp_db()
         now = int(time.time())
-        db.many("INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+        db.many("INSERT INTO items (id, name, quality, level, required_level, item_class, item_subclass, sell_price, "
+                "purchase_price, purchase_quantity, binding, stackable, source, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
             (900001, "Item #900001", "COMMON", None, None, None, None, 0, 0, 1, None, 0, "missing", now),
             (900002, "Item #900002", "COMMON", None, None, None, None, 0, 0, 1, None, 0, "missing", now),
             (2770, "Copper Ore", "COMMON", 10, None, "Trade Goods", None, 5, 0, 1, None, 1, "forever", now)])
