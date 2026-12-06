@@ -320,18 +320,56 @@ local function satisfied(t, skills)
   return true
 end
 
-local ROI_CAP, CONCENTRATION, SOLID_EVIDENCE = 1.0, 0.5, 10
+-- the Plan's rules: the app sends planner.py's own (Data.lua plan_rules); these are the same numbers
+local RULES = { roi_cap = 1.0, concentration = 0.5, solid = 10, salvage = 0.7, demand_h = 48, quick_h = 24, max = 200, trip = 20 }
+local function rule(k)
+  local r = WoWGoldFinderData and WoWGoldFinderData.plan_rules
+  local v = r and r[k]
+  if v == nil then v = RULES[k] end
+  return v
+end
+ns.PlanRule = rule
 
--- expected profit: the app's estimate (what's likely to sell, minus deposits) when present
+-- expected profit: the app's estimate (what's likely to sell within 2 days, after the cut and the
+-- deposits you can expect to lose): the profit every list, tooltip and plan shows
 function ns.Expected(t)
   return t.ev or (t.profit or 0) * (t.fill or 1)
 end
 
--- "  (+1g 20s if it all sells)" when some of it might not sell (else "")
+-- expected profit as a share of what it spends (nil when it spends nothing): the return the
+-- minimums judge and the rows show (planner.expected_return)
+function ns.Return(t)
+  local cost = t and t.cost or 0
+  if cost <= 0 then return nil end
+  return ns.Expected(t) / cost
+end
+
+-- under minimums (planner.meets_minimums): expected to lose money, or under the minimum profit
+-- (copper) or the minimum return
+function ns.UnderMins(t, gold, roi)
+  local ev = ns.Expected(t)
+  if ev <= 0 or ev < (gold or 0) then return true end
+  local r = ns.Return(t)
+  return (roi or 0) > 0 and r ~= nil and r < roi
+end
+
+-- "  (+1g 20s if it all sells)" when some of it might not sell (else ""); never for gathering and
+-- farming, where the gap is how your quests went, not what sells (planner.if_all_sells)
+local MEASURED = { gather = true, farm = true }
 function ns.IfAllSells(t)
-  local all = t and t.profit or 0
+  if not t or MEASURED[t.kind] then return "" end
+  local all = t.profit or 0
   if all <= ns.Expected(t) + 0.5 then return "" end
-  return string.format("  |cffaaaaaa(+%s if it all sells)|r", ns.Money(all))
+  return string.format("  |cffaaaaaa(%s if it all sells)|r", ns.SignedMoney(all, true))
+end
+local function allSells(t) return MEASURED[t.kind] and ns.Expected(t) or (t.profit or 0) end
+
+-- money with its sign, green for a gain and red for a loss: "+1g 20s", "-64s 24c"
+function ns.SignedMoney(c, plain)
+  local v = floor((c or 0) + 0.5)
+  local text = (v >= 0 and "+" or "") .. ns.Money(v, plain)  -- (ns.Money writes the minus itself)
+  if plain then return text end
+  return (v >= 0 and "|cff40ff40" or "|cffff6060") .. text .. "|r"
 end
 
 function ns.TaskScore(t, mode, ctx)
@@ -343,10 +381,11 @@ function ns.TaskScore(t, mode, ctx)
     play = play + (ctx.travel and ctx.travel(t.map, wp and wp[1] or 500, wp and wp[2] or 500) or ZONE_TRAVEL)
   end
   if mode == "gold" then
+    -- (what costs nothing has no return on gold: the app's gold Plan leaves it out too)
     local need = (t.cost or 0) + (t.dep or 0)
-    if need <= 0 then return nil end
+    if (t.cost or 0) <= 0 or need <= 0 then return nil end
     -- returns above 100% are mostly estimation error: don't let them win on their own
-    return min(expected / need, ROI_CAP) / max(1, (t.sell_h or 48) / 24)
+    return min(expected / need, rule("roi_cap")) / max(1, (t.sell_h or 48) / 24)
   elseif mode == "hour" then
     return expected / max(play, 1) * 60
   end
@@ -372,54 +411,200 @@ function ns.PaperText(pp)
     pp.days or 7, ns.Money((pp.cost or 0) / plans), made >= 0 and "+" or "", ns.Money(made), vs, pp.in_profit or 0, pp.trades)
 end
 
--- ctx: {budget = copper, skills = {prof = skill} of everyone present, map = current map,
---       unproven = bool, max = n}. -> chosen tasks, totals
+-- expected profit and the share sold of a task (cost, fill) with demand dm within `hours`: what
+-- sells at the net price, the rest at SALVAGE of what it cost, less the cost and the deposits you
+-- can expect to lose (planner._ev)
+local function demandEV(t, dm, hours)
+  local units = dm.units or 1
+  local sold = ns.ExpectedSold(units, dm.ahead or 0, dm.rate or 0, dm.phi or 3, hours)
+  local cost = t.cost or 0
+  local value = sold * (dm.net or 0) + (units - sold) * (cost / units) * rule("salvage") - cost - (dm.dl or 0)
+  return (t.fill or 1) * value, sold / units
+end
+
+-- a smaller copy of a task: have/need of it in whole units (planner._scale, the same arithmetic: the
+-- gold for exactly 250 buys 250, never 249): cost, profit, deposit and every step's amount in
+-- proportion, expected profit worked out again (fewer units sell through faster)
+local function part(v, units, n) return floor((v or 0) * units / n) end
+function ns.ScaleTask(t, have, need)
+  local n = max(t.units or 1, 1)
+  local units = max(1, part(have, n, need))
+  local s = {}
+  for k, v in pairs(t) do s[k] = v end
+  s.units, s.partial = units, true
+  s.cost, s.profit, s.dep = part(t.cost, units, n), part(t.profit, units, n), part(t.dep, units, n)
+  if t.dm then
+    local dm = {}
+    for k, v in pairs(t.dm) do dm[k] = v end
+    dm.units = max(1, part(t.dm.units, units, n))
+    dm.dl = (t.dm.dl or 0) * units / n
+    s.dm = dm
+    local ev, st = demandEV(s, dm, rule("demand_h"))
+    local ev24 = demandEV(s, dm, rule("quick_h"))
+    local cal = t.cal or 1
+    s.ev, s.st, s.ev24 = floor(ev * cal + 0.5), st, floor(ev24 * cal + 0.5)
+  else
+    -- (from the numbers the app's expected profit is made of, so the copper is the app's too)
+    local ev = (t.profit or 0) * (t.fill or 1) * (t.cal or 1)
+    s.ev = floor(ev * units / n + 0.5)
+    s.ev24 = floor(ev * min(1, 24 / max(t.sell_h or 48, 0.25)) * units / n + 0.5)
+  end
+  s.steps = {}
+  for i, st in ipairs(t.steps or {}) do
+    local c = {}
+    for k, v in pairs(st) do c[k] = v end
+    if c.qty then c.qty = max(1, part(st.qty, units, n)) end
+    s.steps[i] = c
+  end
+  return s
+end
+
+-- The app's Plan (planner.plan), live: the same picks, scaling and totals for the same tasks, for
+-- the gold you have now. ctx: {budget = copper, skills = {prof = skill} of everyone present, map =
+-- current map, travel = fn, unproven = bool, max = n, gold = min profit (copper), roi = min return}.
+-- -> chosen tasks, totals
 function ns.Plan(tasks, mode, ctx)
   ctx = ctx or {}
+  local minGold, minRoi = ctx.gold or 0, ctx.roi or 0
   local pool = {}
-  for _, t in ipairs(tasks or {}) do
+  for i, t in ipairs(tasks or {}) do
     -- unproven gear is never planned: its "value" is only some seller's asking price
-    if (t.verified or (ctx.unproven and not t.gear)) and ns.Expected(t) > 0 and satisfied(t, ctx.skills or {}) then
+    if (t.verified or (ctx.unproven and not t.gear)) and not ns.UnderMins(t, minGold, minRoi) and satisfied(t, ctx.skills or {}) then
       local s, tie = ns.TaskScore(t, mode, ctx)
-      if s then pool[#pool + 1] = { t = t, s = s, tie = tie or 0 } end
+      if s then pool[#pool + 1] = { t = t, s = s, tie = tie or 0, i = i } end
     end
   end
-  table.sort(pool, function(a, b) if a.s ~= b.s then return a.s > b.s end return a.tie > b.tie end)
+  -- best first; ties keep the app's order (the order of the tasks it sends)
+  table.sort(pool, function(a, b)
+    if a.s ~= b.s then return a.s > b.s end
+    if a.tie ~= b.tie then return a.tie > b.tie end
+    return a.i < b.i
+  end)
   local budget = ctx.budget or 0
+  local most = ctx.max or rule("max")
   local chosen, used, left = {}, {}, budget
-  local totals = { cost = 0, profit = 0, play = 0, slowest = 0, deposits = 0, ev24 = 0, skipped = {} }
+  local totals = { cost = 0, profit = 0, promised = 0, play = 0, slowest = 0, deposits = 0, ev24 = 0, skipped = {} }
+  local function skip(t, why)
+    if #totals.skipped < 8 then totals.skipped[#totals.skipped + 1] = { task = t, why = why } end
+  end
+  local trips, trip = 0, nil
   for _, e in ipairs(pool) do
     local t = e.t
-    if #chosen >= (ctx.max or 10) then
-      if #totals.skipped < 8 then totals.skipped[#totals.skipped + 1] = { task = t, why = "the list is full" } end
+    if #chosen >= most then
+      skip(t, "the list is full")
       break
     end
     local clash = false
     for _, k in ipairs(t.keys or {}) do if used[k] then clash = true end end
     local need = (t.cost or 0) + (t.dep or 0) -- the deposit to post is paid up front too
+    -- thin evidence: don't put more than half your gold into one task
     local limit = left
-    local capped = (t.neff or 0) < SOLID_EVIDENCE
-    if capped then limit = min(left, budget * CONCENTRATION) end
-    if clash or need > limit then
-      if #totals.skipped < 8 then
-        totals.skipped[#totals.skipped + 1] = { task = t, why = clash and "uses the same listings or buyers as a picked task"
-          or (need > left and "costs more than you have left") or "too much gold on thin sales evidence" }
+    if (t.neff or 0) < rule("solid") then limit = min(left, budget * rule("concentration")) end
+    local pick = not clash and t or nil
+    if pick and need > limit then
+      pick = nil
+      -- shrink it to fit the gold left, when it can be split and still clears your minimums
+      if t.scal and limit > 0 and need > 0 then
+        local s = ns.ScaleTask(t, limit, need)
+        if (s.cost or 0) + (s.dep or 0) <= limit and not ns.UnderMins(s, max(minGold, 1), minRoi) then pick = s end
       end
+    end
+    if not pick then
+      skip(t, clash and "uses the same listings or buyers as a picked task"
+        or (need > left and "costs more than you have left") or "too much gold on thin sales evidence")
     else
-      chosen[#chosen + 1] = t
-      for _, k in ipairs(t.keys or {}) do used[k] = true end
-      left = left - need
-      totals.cost = totals.cost + (t.cost or 0)
-      totals.deposits = totals.deposits + (t.dep or 0)
-      totals.profit = totals.profit + ns.Expected(t)
-      totals.promised = (totals.promised or 0) + (t.profit or 0)
-      totals.play = totals.play + (t.play or 0)
-      totals.slowest = max(totals.slowest, t.sell_h or 0)
-      totals.ev24 = totals.ev24 + (t.ev24 or 0)
+      chosen[#chosen + 1] = pick
+      for _, k in ipairs(pick.keys or {}) do used[k] = true end
+      left = left - (pick.cost or 0) - (pick.dep or 0)
+      totals.cost = totals.cost + (pick.cost or 0)
+      totals.deposits = totals.deposits + (pick.dep or 0)
+      totals.profit = totals.profit + ns.Expected(pick)
+      totals.promised = totals.promised + allSells(pick)
+      totals.play = totals.play + (pick.play or 0)
+      totals.slowest = max(totals.slowest, pick.sell_h or 0)
+      totals.ev24 = totals.ev24 + (pick.ev24 or 0)
+      if pick.kind == "cross" then
+        trips = trips + 1
+        trip = trip or pick.trip or rule("trip")
+      end
     end
   end
+  -- one Blackwater trip carries every Cross-AH task (to 2 places, as the app's)
+  totals.play = floor((totals.play - max(0, trips - 1) * (trip or rule("trip"))) * 100 + 0.5) / 100
   totals.left = left
   return chosen, totals
+end
+
+-- everything the plan buys, per auction house and item, at the lowest limit of the tasks that buy
+-- it (planner.shopping_list): the AH panel's Buy list and the tooltip's "Your plan"
+function ns.PlanShopping(chosen)
+  local out, at = {}, {}
+  for _, t in ipairs(chosen or {}) do
+    for _, st in ipairs(t.steps or {}) do
+      if st["do"] == "buy" and st.item then
+        local k = (st.house or "home") .. ":" .. st.item
+        local row = at[k]
+        if not row then
+          row = { item = st.item, house = st.house or "home", qty = 0, max = st.max, tasks = {} }
+          at[k] = row
+          out[#out + 1] = row
+        elseif st.max then
+          row.max = row.max and min(row.max, st.max) or st.max
+        end
+        row.qty = row.qty + (st.qty or 0)
+        row.tasks[#row.tasks + 1] = t.id
+      end
+    end
+  end
+  return out
+end
+
+-- keep or repost, and the Plan's sell-through: how many of `units` sell within `hrs` with `ahead`
+-- cheaper units listed first, when buyers take perDay on average in bursts (negative binomial,
+-- variance phi x mean; planner.py's expected_sold)
+local function erf(x)  -- (Abramowitz and Stegun 7.1.26)
+  local sign = x < 0 and -1 or 1
+  x = math.abs(x)
+  local t = 1 / (1 + 0.3275911 * x)
+  local y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * math.exp(-x * x)
+  return sign * y
+end
+local function normTail(mu, sd, c)  -- E[(X - c)+] for X ~ Normal(mu, sd)
+  if sd <= 0 then return math.max(0, mu - c) end
+  local z = (c - mu) / sd
+  local pdf = math.exp(-z * z / 2) / math.sqrt(2 * math.pi)
+  local cdf = 0.5 * (1 + erf(z / math.sqrt(2)))
+  return sd * pdf + (mu - c) * (1 - cdf)
+end
+
+function ns.ExpectedSold(units, ahead, perDay, phi, hrs)
+  if not units or units <= 0 or not perDay or perDay <= 0 or not hrs or hrs <= 0 then return 0 end
+  ahead = ahead or 0
+  local mu = perDay * hrs / 24
+  phi = math.max(1, phi or 1)
+  if mu > 40 then
+    local sd = math.sqrt(phi * mu)
+    return math.max(0, normTail(mu, sd, ahead) - normTail(mu, sd, ahead + units))
+  end
+  local pmf, step
+  if phi <= 1.0001 then
+    pmf = math.exp(-mu)
+    step = function(k) return mu / (k + 1) end
+  else
+    local r = mu / (phi - 1)
+    local q = r / (r + mu)
+    pmf = q ^ r
+    step = function(k) return (k + r) / (k + 1) * (1 - q) end
+  end
+  local total, cdf, k = 0, 0, 0
+  while k < ahead + units do
+    cdf = cdf + pmf
+    if k >= ahead then total = total + math.max(0, 1 - cdf) end
+    if 1 - cdf < 1e-7 then break end
+    pmf = pmf * step(k)
+    k = k + 1
+  end
+  return math.min(units, total)
 end
 
 -- how your finished quests went, per kind: {kind = {n, est, actual}} (the app adjusts its
@@ -452,19 +637,29 @@ function ns.TaskSorter(by)
   end
 end
 
--- the one number a task's row shows: the one its list is sorted by
+-- a craft's expected profit per craft (the batch's, shared out)
+function ns.Each(t)
+  return ns.Expected(t) / math.max(t.crafts or 1, 1)
+end
+
+-- the one number a task's row shows: the one its list is sorted by (a loss in red, never "+-")
 function ns.TaskNumber(t, by)
   local profit = ns.Expected(t)
-  if by == "hour" then return "|cff40ff40+" .. ns.Money(profit * 60 / math.max(t.play or 5, 1)) .. "/h|r" end
+  if by == "hour" then
+    local h = profit * 60 / math.max(t.play or 5, 1)
+    local text = ns.SignedMoney(h)
+    return text:sub(1, -3) .. "/h|r"
+  end
   if by == "cost" then
     local c = (t.cost or 0) + (t.dep or 0)
     return c > 0 and ns.Money(c) or "free"
   end
   if by == "soon" then return (t.sell_h and t.sell_h <= 0) and "instant" or ns.Hours(t.sell_h) end
-  if by == "roi" and t.roi then return string.format("%d%%", math.floor(t.roi * 100 + 0.5)) end
+  local r = ns.Return(t)
+  if by == "roi" and r then return string.format("%d%%", math.floor(r * 100 + 0.5)) end
   if by == "rpd" and t.rpd then return string.format("%.1f%%/day", t.rpd * 100) end
-  if by == "each" and t.each then return ns.Money(t.each) .. " each" end
-  return "|cff40ff40+" .. ns.Money(profit) .. "|r"
+  if by == "each" and t.crafts then return ns.Money(ns.Each(t)) .. " each" end
+  return ns.SignedMoney(profit)
 end
 
 -------------------------------------------------------------------------------

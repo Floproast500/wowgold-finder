@@ -301,6 +301,8 @@ def vendor_buys(m, items, s, vendors, cut, blackwater=False, stock=None):
             "sold_per_day": m.sold_per_day.get(key), "days_to_sell": _days_to_sell(units, rate),
             "listed": m.quantity(key), "min_price": m.min_price(key), "verified": True,
             "vendors": places[:4], "vendor_count": len(places),
+            # (expected profit: what sells within 48 hours after the units listed cheaper, as Cross-AH)
+            **_demand_fields(m, key, price * (1 - cut), m.queue_ahead(key, price)),
             **_evidence_fields(m, key),
         })
         out.append(row)
@@ -380,10 +382,11 @@ def arbitrage(buy_m, sell_m, items, s, sell_cut, direction, sell_blackwater=Fals
         net = sell * (1 - sell_cut)
         dep = _deposit(iid, items, s, sell_blackwater)
         post_hours = s["post_hours"]
+        short_post = False
         if sell_blackwater and net and dep / net > DEPOSIT_HEAVY and post_hours > SHORT_POST_HOURS:
             # Blackwater deposits are 3x the faction rate: shorter postings tie up less gold
             # (relisting more often loses the same deposit on average)
-            post_hours = SHORT_POST_HOURS
+            post_hours, short_post = SHORT_POST_HOURS, True
             s = dict(s, post_hours=post_hours)
             dep = _deposit(iid, items, s, sell_blackwater)
         rate = sell_m.rate_lower(key)
@@ -392,23 +395,40 @@ def arbitrage(buy_m, sell_m, items, s, sell_cut, direction, sell_blackwater=Fals
         else:  # unproven: no more than has actually been seen selling there (or 1)
             max_units = max(1, (sell_m.sold.get(key) or {}).get("units", 0))
         _comp, ahead = sell_m.competitor_price(key)
-        hours = (ahead + max_units) / rate * 24 if rate else None
-        dep_each = dep * _relists(hours, s)
-        # every unit bought must clear the minimum return on its own
-        max_price = (net - dep_each) / (1 + min_roi)
-        if lad[0][0] > max_price:
+
+        def unit_limit(n):
+            """The most a unit may cost when n are bought: it still makes your minimum return after
+            the deposits those n risk (fewer units sell sooner and risk less). It was worked out for
+            the most that might be bought, so one listing that clears it on its own got no row."""
+            hours = (ahead + n) / rate * 24 if rate else None
+            return (net - dep * _relists(hours, s)) / (1 + min_roi)
+
+        if lad[0][0] > unit_limit(1):
             continue
+        # every unit bought clears your minimum return (cheapest first), with the deposits of the
+        # units actually bought
+        partial = buy_m.feed_of.get(key) == "commodities"
         units = cost = 0
         price = None
-        for units, cost, _i, price, _f in _walk(lad, budget, buy_m.feed_of.get(key) == "commodities",
-                                                 max_price=max_price, max_units=max_units, extra_per_unit=dep):
-            pass
+        for u, c, _i, p, _f in _walk(lad, budget, partial, max_price=unit_limit(1), max_units=max_units,
+                                     extra_per_unit=dep):
+            if p > unit_limit(u):
+                # at this price only fewer units clear it: as many of them as do
+                lo, hi = 0, (u - units) if partial else 0
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    lo, hi = (mid, hi) if p <= unit_limit(units + mid) else (lo, mid - 1)
+                if lo:
+                    units, cost, price = units + lo, cost + p * lo, p
+                break
+            units, cost, price = u, c, p
         if not units:
             continue
         hours = (ahead + units) / rate * 24 if rate else None
         dep_loss = units * dep * _relists(hours, s)
         profit = units * net - cost - dep_loss
-        if profit < min_profit or profit / cost < min_roi:
+        # and the row itself, on its own final numbers
+        if profit <= 0 or profit < min_profit or profit / cost < min_roi:
             continue
         spd = sell_m.sold_per_day.get(key)
         row = _base(key, iid, items)
@@ -420,7 +440,7 @@ def arbitrage(buy_m, sell_m, items, s, sell_cut, direction, sell_blackwater=Fals
             "sold_price": sell_m.sold_price.get(key), "other_faction_price": other_price,
             "days_to_sell": _days_to_sell(ahead + units, rate if rate is not None else spd),
             "price_source": _price_source(sell_m, key), "verified": evidence == "sold" and not suspect,
-            "cross_check": suspect, "post_hours": post_hours,
+            "cross_check": suspect, "post_hours": post_hours, "short_post": short_post,
             # how fast cheap listings vanish, judged against what it sells for at the other house
             "gone_rate": _gone(buy_m, key, lad[0][0], sell),
             "buy_time_left": (getattr(buy_m, "cheapest_tl", {}) or {}).get(key),

@@ -1210,6 +1210,76 @@ step("deals tab", function()
   ns.db.settings.unproven = false
 end)
 
+-- the app's own numbers (tests/test_pipeline.py writes what its API gave as the 4th argument)
+local API = arg[4] and dofile(arg[4])
+step("one profit everywhere (D1): each Deals row shows the app's expected profit; the minimums judge it", function()
+  if not API then return end
+  local m = ns.Minimums("deals")
+  if math.abs(m.gold - API.deal_mins.gold) > 0.5 or math.abs(m.roi - API.deal_mins.roi) > 1e-9 then
+    error("the game's Deals minimums aren't the app's")
+  end
+  ns.ShowTab("deals")
+  local page = ns.main.pages.deals
+  local same, shown = 0, 0
+  for _, view in ipairs({ "flips", "vendor", "cross", "disenchant" }) do
+    for _, t in ipairs(d.deals[view] or {}) do
+      local want = API.deals[t.id]
+      -- the app's rows are the ones over your minimums; the rest it sends only for a lower minimum
+      if (want ~= nil) == ns.DealUnder(t) then error(view .. " " .. t.id .. ": over the minimums in one, not the other") end
+      if want then
+        if ns.Expected(t) ~= want then error(string.format("%s %s: %s in game, %s in the app", view, t.id, ns.Expected(t), want)) end
+        same = same + 1
+      end
+    end
+    ns.db.settings.dealView, ns.db.settings.dealWhere, ns.db.settings.dealSort, ns.db.settings.unproven = view, "all", "profit", true
+    ns.RefreshOpen()
+    for _, row in ipairs(page.list.rows or {}) do
+      local t = row.shown ~= false and row.data and row.data.share
+      if t and API.deals[t.id] and not t.live then
+        local text = row.right and (row.right.text or row.right)
+        if text ~= ns.SignedMoney(API.deals[t.id]) then error(view .. " row " .. t.id .. " shows " .. tostring(text)) end
+        shown = shown + 1
+      end
+    end
+  end
+  for _, r in ipairs(d.deals.vendor_buy or {}) do
+    local want = API.vendor_buy[r.item .. ":" .. r.house]
+    if (want ~= nil) == ns.DealUnder(r) then error("vendor buy " .. r.item .. ": over the minimums in one, not the other") end
+    if want and ns.Expected(r) ~= want then error("vendor buy " .. r.item .. ": " .. ns.Expected(r) .. " in game, " .. want .. " in the app") end
+  end
+  if same == 0 or shown == 0 then error("no deal to compare with the app's: " .. same .. " " .. shown) end
+  ns.db.settings.dealView, ns.db.settings.unproven = "flips", false
+end)
+
+step("the in-game Plan is the app's (D3): same tasks, units, profit, play time; the AH Buy list is its shopping", function()
+  if not API then return end
+  local e = API.plan
+  local skills = {}  -- everyone in the party (the app's party Plan)
+  for _, t in ipairs(d.tasks or {}) do for _, prof in ipairs(t.needs or {}) do skills[prof] = 300 end end
+  local chosen, tot = ns.Plan(d.tasks, "gold", { budget = e.budget, skills = skills, gold = e.gold, roi = e.roi })
+  local got = {}
+  for i, t in ipairs(chosen) do got[i] = t.id end
+  if table.concat(got, ",") ~= table.concat(e.ids, ",") then
+    error("game plan " .. table.concat(got, ",") .. " / app plan " .. table.concat(e.ids, ","))
+  end
+  if #chosen == 0 then error("the app's Plan is empty: nothing to compare") end
+  for i, t in ipairs(chosen) do
+    if t.units ~= e.units[i] or ns.Expected(t) ~= e.ev[i] then
+      error(string.format("%s: %d units, %s in game; %d, %s in the app", t.id, t.units, ns.Expected(t), e.units[i], e.ev[i]))
+    end
+  end
+  if tot.profit ~= e.expected or tot.promised ~= e.all_sells or tot.cost ~= e.cost or math.abs(tot.play - e.play) > 1e-6 then
+    error(string.format("totals: %s %s %s %s in game, %s %s %s %s in the app", tot.profit, tot.promised, tot.cost, tot.play,
+      e.expected, e.all_sells, e.cost, e.play))
+  end
+  -- what it buys, merged per house and item, is the AH panel's Buy list and the tooltip's "Your plan"
+  local n = 0
+  for _, s in ipairs(ns.PlanShopping(chosen)) do n = n + s.qty end
+  local want = 0
+  for _, t in ipairs(chosen) do for _, st in ipairs(t.steps) do if st["do"] == "buy" then want = want + (st.qty or 0) end end end
+  if n ~= want then error("shopping list " .. n .. " of " .. want) end
+end)
+
 step("market tab", function()
   if not d.market or not d.names then error("no market data or names from the app") end
   ns.ShowTab("market")
@@ -4987,9 +5057,11 @@ step("the AH panel stays on your view and counts the deals (M14); Buy rows say p
   local subs = {}
   for _, r in ipairs(panel.list.rows) do if r.shown ~= false then subs[#subs + 1] = r.data and r.data.sub or "" end end
   local all = table.concat(subs, "\n")
-  if #(WoWGoldFinderData.shopping or {}) > 0 and not all:find("app plan %(return on gold%)") then error("Buy rows don't say they're the app's plan: " .. all) end
+  local homeBuys = 0
+  for _, s in ipairs(ns.CurrentPlan(true).shopping) do if s.house == "home" then homeBuys = homeBuys + 1 end end
+  if homeBuys > 0 and not all:find("your plan: buy") then error("Buy rows don't say they're your plan's: " .. all) end
   for _, line in ipairs(subs) do
-    if line ~= "" and not (line:find("app plan") or line:find("your quest")) then error("a Buy row without its source: " .. line) end
+    if line ~= "" and not (line:find("your plan") or line:find("your quest")) then error("a Buy row without its source: " .. line) end
   end
   fire("AUCTION_HOUSE_CLOSED")
 end)
@@ -5388,7 +5460,8 @@ step("every switch in Settings turns its feature off and on again", function()
   local bwId = priced(function(_, id) local b = ns.Price(id, true) return b and (b.sale or b.mv) end)
   local craftId
   for k in pairs(d.crafts or {}) do craftId = k break end
-  local shopId = d.shopping and d.shopping[1] and d.shopping[1].item
+  local plan = ns.CurrentPlan(true)
+  local shopId = plan and plan.shopping[1] and plan.shopping[1].item
   if not craftId or not shopId then error("no craft or shopping item in the app's data for the tooltip checks") end
   -- a quest to point at (a manual step: it never finishes by itself), one whose steps are done
   local probe = { id = "probe:switches", title = "Probe", kind = "flip", map = MAP, waypoints = { { 100, 100 }, { 900, 900 } },

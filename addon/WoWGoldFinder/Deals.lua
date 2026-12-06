@@ -36,7 +36,8 @@ local SOURCE_TEXT = { sales = "what buyers paid", history = "the usual price (hi
 local function dealLines(t, view)
   local out = {}
   local nums = {}
-  if t.roi then nums[#nums + 1] = string.format("return %d%%", math.floor(t.roi * 100 + 0.5)) end
+  local r = ns.Return(t)
+  if r then nums[#nums + 1] = string.format("return %d%%", math.floor(r * 100 + 0.5)) end
   if t.rpd then nums[#nums + 1] = string.format("%.1f%% a day", t.rpd * 100) end
   if t.days then nums[#nums + 1] = "sells in ~" .. ns.Hours(t.days * 24) end
   if #nums > 0 then out[#out + 1] = table.concat(nums, "  -  ") end
@@ -122,7 +123,7 @@ local function dealSub(t, view)
   local sub = {}
   local buy = t.buy or (t.steps and t.steps[1] and t.steps[1].max)
   if view == "vendor" then
-    sub[#sub + 1] = string.format("buy %d under %s, a merchant pays %s", t.units or 0, ns.Money((t.vendor or 1) - 1), ns.Money(t.vendor or 0))
+    sub[#sub + 1] = string.format("buy %d at %s or less, a merchant pays %s", t.units or 0, ns.Money((t.vendor or 1) - 1), ns.Money(t.vendor or 0))
   elseif view == "disenchant" then
     sub[#sub + 1] = string.format("buy %d at %s or less, materials worth ~%s each", t.units or 0, ns.Money(buy or 0), ns.Money(t.de or 0))
   else
@@ -131,17 +132,18 @@ local function dealSub(t, view)
   if t.house then sub[#sub + 1] = view == "cross" and (HOUSE_NAME[t.house] .. " -> " .. (t.house == "home" and "Blackwater" or ns.FactionAH()))
     or HOUSE_NAME[t.house] end
   if t.spd then sub[#sub + 1] = string.format("%g sold/day", t.spd) end
-  if t.roi then sub[#sub + 1] = string.format("%d%% return", math.floor(t.roi * 100 + 0.5)) end
+  local r = ns.Return(t)
+  if r then sub[#sub + 1] = string.format("%d%% return", math.floor(r * 100 + 0.5)) end
   if view ~= "vendor" and view ~= "disenchant" then
     sub[#sub + 1] = (t.sell_h and t.sell_h <= 0) and "sells instantly" or ("sells within " .. ns.Hours(t.sell_h))
   end
   return table.concat(sub, "  -  ")
 end
 
--- is a deal under the Deals tab's minimum profit or return? (the app sends deals under them too,
--- after the others, so a lower minimum shows more at once as well)
+-- is a deal under the Deals tab's minimum profit or return? Judged on expected profit, as the app
+-- does (the app sends deals under them too, after the others, so a lower minimum shows more at once)
 function ns.DealUnder(t)
-  return ns.UnderMinimums("deals", t.profit, t.cost, t.roi)
+  return ns.UnderMinimums("deals", t)
 end
 
 -- "1g / 15% minimums" (the ones that are set)
@@ -201,8 +203,9 @@ local function taskRows(page, view)
   end
   local by = ns.db.settings.dealSort or "profit"
   if by == "roi" or by == "rpd" then
+    local function v(t) if by == "roi" then return ns.Return(t) or 0 end return t.rpd or 0 end
     table.sort(list, function(a, b)
-      if (a[by] or 0) ~= (b[by] or 0) then return (a[by] or 0) > (b[by] or 0) end
+      if v(a) ~= v(b) then return v(a) > v(b) end
       return ns.Expected(a) > ns.Expected(b)
     end)
   else
@@ -358,20 +361,24 @@ local function vendorBuyRows(page)
   for _, r in ipairs(d.vendor_buy or {}) do
     local name = r.name or ns.ItemName(r.item)
     local found, here = q == "" or name:lower():find(q, 1, true), where == "all" or r.house == where
-    local low = ns.UnderMinimums("deals", r.profit, r.cost)
+    local low = ns.DealUnder(r)
     if found and here and low then under = under + 1 end
     if found and not here and not low then elsewhere = elsewhere + 1 end
     if here and found and not low then
       local at = r.at and r.at[1]
       local tip = { name, string.format("Buy %d from a vendor at %s each (%s in all), post at %s on %s.", r.units or 0, ns.Money(r.vendor),
         ns.Money(r.cost or 0), ns.Money(r.sell), HOUSE_NAME[r.house] or r.house),
-        string.format("About %g sold a day%s.", r.spd or 0, r.days and (", sells in ~" .. ns.Hours(r.days * 24)) or "") }
+        string.format("About %g sold a day%s.", r.spd or 0, r.days and (", sells in ~" .. ns.Hours(r.days * 24)) or ""),
+        string.format("|cff40ff40Expected profit: %s|r%s", ns.SignedMoney(ns.Expected(r), true), ns.IfAllSells(r)) }
+      if r.st and r.st < 0.95 then
+        tip[#tip + 1] = ns.Tone("neutral", string.format("About %d%% likely sells within 2 days (listings ahead of yours, bursty sales).", math.floor(r.st * 100 + 0.5)))
+      end
       tip[#tip + 1] = string.format("Sold by %d vendor%s, for example:", r.n or #(r.at or {}), (r.n or 0) == 1 and "" or "s")
       for _, v in ipairs(r.at or {}) do tip[#tip + 1] = string.format("  %s (%s)", v[1], v[2] ~= "" and v[2] or "?") end
       ns.TipFooter(tip, { click = "pin the first vendor on your map" })
       rows[#rows + 1] = {
         icon = "vendor",
-        left = name, right = "|cff40ff40+" .. ns.Money(r.profit or 0) .. "|r", badge = ns.Badge("kind", HOUSE_NAME[r.house]),
+        left = name, right = ns.TaskNumber(r, "profit"), badge = ns.Badge("kind", HOUSE_NAME[r.house]),
         sub = string.format("vendor %s -> sells %s  -  %d units  -  %s%s", ns.Money(r.vendor), ns.Money(r.sell), r.units or 0,
           at and at[1] or "?", at and at[2] ~= "" and (", " .. at[2]) or ""),
         tip = tip, chartItem = r.item,

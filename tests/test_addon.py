@@ -144,6 +144,152 @@ class KillTimeParityTest(unittest.TestCase):
             self.assertAlmostEqual(g, w, places=4)
 
 
+class PlanParityTest(unittest.TestCase):
+    """D3: the in-game Plan is the app's Plan. Core.lua's ns.Plan, on the tasks Data.lua carries
+    (addon._compact_task), picks the same tasks in the same order as planner.plan for the same
+    gold, mode and minimums, scales them to the same whole units (steps too: 250 of 1164, never
+    249), and gets the same expected profit (to the copper), cost, "if it all sells" and play
+    time (one Blackwater trip for every Cross-AH task). Its shopping list is planner.shopping_list."""
+
+    @staticmethod
+    def tasks(seed):
+        import random
+        from wowgold import planner
+        rng = random.Random(seed)
+        trip = rng.choice([20, 23.5, 41.25])
+        out = []
+        for i in range(48):
+            kind = rng.choice(["flip", "flip", "cross", "cross", "craft", "vendor", "gather"])
+            if kind == "gather":
+                out.append({"id": f"gather:{i}", "kind": kind, "title": f"Loop {i}", "detail": "", "cost": 0,
+                            "profit": rng.randint(2_000, 90_000), "units": 1, "play_minutes": 60,
+                            "hours_to_sell": 0, "fill": 1.0, "verified": True, "buy": [], "sell": [],
+                            "scalable": False, "steps": [{"do": "gather", "zone": "Durotar", "map_id": 1411}]})
+                continue
+            units = rng.choice([1, 2, 5, 20, 60, 250, 1164])
+            each = rng.randint(20, 9_000)
+            cost = units * each
+            profit = int(cost * rng.uniform(-0.1, 1.6))
+            house = "blackwater" if kind == "cross" else rng.choice(["home", "blackwater"])
+            key = f"{rng.randint(1, 30)}"
+            t = {"id": f"{kind}:{i}", "kind": kind, "title": f"Task {i}", "detail": "", "cost": cost, "profit": profit,
+                 "units": units, "play_minutes": 5 + (10 + trip if kind == "cross" else 0),
+                 "hours_to_sell": rng.choice([None, 0.5, 2, 12, 30, 96]),
+                 "fill": rng.choice([1.0, round(rng.uniform(0.3, 1), 4)]),  # (planner._fill: 4 places)
+                 "verified": rng.random() > 0.15, "gear": rng.random() < 0.1, "dep": rng.choice([0, 0, units * rng.randint(1, 60)]),
+                 "n_eff": rng.choice([0, 3, 12, 40]), "scalable": units > 1, "item_id": 1000 + int(key),
+                 "buy": [(house, key)], "sell": [("home" if kind == "cross" else house, key)],
+                 "steps": [{"do": "buy", "house": house, "item_id": 1000 + int(key), "key": key, "qty": units, "max_price": each},
+                           {"do": "post", "house": "home", "item_id": 1000 + int(key), "key": key, "qty": units,
+                            "price": each * 2}]}
+            if kind == "cross":
+                t["trip_minutes"] = trip
+            if rng.random() < 0.7:
+                n = units * rng.choice([1, 1, 5]) if kind == "craft" else units
+                # (as planner._row_extras makes it from a finder row)
+                t["demand"] = {"units": n, "ahead": rng.choice([0, 3, 40, 400]), "rate": round(rng.uniform(0.02, 300), 4),
+                               "phi": rng.choice([1.0, 3.0, 6.47]), "net_unit": round((cost + profit) / n, 2),
+                               "dep_loss": rng.randint(0, 400)}
+            out.append(t)
+        planner.score_tasks(out)
+        planner.calibrate(out, {"craft": 0.85, "gather": 1.2})
+        return out
+
+    def test_lua_plan_is_the_apps_plan(self):
+        import json
+        from wowgold import planner
+        lua = shutil.which("lua5.1")
+        if not lua:
+            self.skipTest("lua5.1 not installed")
+        rules = {"roi_cap": planner.ROI_CAP, "concentration": planner.CONCENTRATION, "solid": planner.SOLID_EVIDENCE,
+                 "salvage": planner.SALVAGE, "demand_h": planner.DEMAND_HOURS, "quick_h": planner.QUICK_HOURS,
+                 "max": planner.MAX_TASKS, "trip": planner.BLACKWATER_TRIP}
+        cases, want = [], []
+        lines = ["CreateFrame = function() end",
+                 "WoWGoldFinderData = { plan_rules = " + luaparse.dumps(rules) + " }",
+                 "local ns = {}",
+                 "assert(loadfile(" + json.dumps(str(ADDON / "Core.lua")) + "))('WoWGoldFinder', ns)",
+                 "local function run(tasks, mode, budget, gold, roi, tag)",
+                 "  local chosen, tot = ns.Plan(tasks, mode, { budget = budget, gold = gold, roi = roi })",
+                 "  for _, t in ipairs(chosen) do",
+                 "    local q = {}",
+                 "    for _, st in ipairs(t.steps or {}) do q[#q + 1] = st.qty or 0 end",
+                 "    print(string.format('T %s %s %d %d %d %d %s', tag, t.id, t.units, t.cost, ns.Expected(t), t.ev24 or 0, table.concat(q, ',')))",
+                 "  end",
+                 "  for _, s in ipairs(ns.PlanShopping(chosen)) do",
+                 "    print(string.format('B %s %s:%d %d %d', tag, s.house, s.item, s.qty, s.max or 0))",
+                 "  end",
+                 "  print(string.format('S %s %d %d %d %.4f %d %s', tag, tot.cost, tot.profit, tot.promised, tot.play, tot.left, (ns.Minutes(tot.play):gsub(' ', '_'))))",
+                 "end"]
+        for seed in (1, 2, 3, 4):
+            tasks = self.tasks(seed)
+            lines.append(f"local tasks{seed} = " + luaparse.dumps([addon._compact_task(t) for t in tasks]))
+            for mode in planner.MODES:
+                for budget in (4_000, 60_000, 700_000, 9_000_000, 400_000_000):
+                    for gold, roi in ((0, 0), (2_000, 0), (0, 0.15), (5_000, 0.3)):
+                        tag = f"{seed}/{mode}/{budget}/{gold}/{roi}"
+                        cases.append(tag)
+                        want.append(planner.plan([dict(t) for t in tasks], budget, mode, False, gold, min_roi=roi))
+                        lines.append(f"run(tasks{seed}, {json.dumps(mode)}, {budget}, {gold}, {roi}, {json.dumps(tag)})")
+        out = subprocess.run([lua, "-"], input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        got = {tag: {"tasks": [], "shop": [], "totals": None} for tag in cases}
+        for line in out.stdout.splitlines():
+            f = line.split()
+            if f[0] == "T":
+                got[f[1]]["tasks"].append((f[2], int(f[3]), int(f[4]), int(f[5]), int(f[6]), [int(x) for x in f[7].split(",") if x]))
+            elif f[0] == "B":
+                got[f[1]]["shop"].append((f[2], int(f[3]), int(f[4])))
+            elif f[0] == "S":
+                got[f[1]]["totals"] = (int(f[2]), int(f[3]), int(f[4]), float(f[5]), int(f[6]), f[7].replace("_", " "))
+        scaled = crosses = 0
+        for tag, plan in zip(cases, want):
+            g = got[tag]
+            self.assertEqual([x[0] for x in g["tasks"]], [t["id"] for t in plan["tasks"]], tag)
+            for (tid, units, cost, ev, ev24, qty), t in zip(g["tasks"], plan["tasks"]):
+                self.assertEqual((units, cost), (t["units"], t["cost"]), (tag, tid))
+                self.assertEqual(qty, [st.get("qty", 0) for st in t["steps"]], (tag, tid))
+                self.assertEqual((ev, ev24), (planner.copper(t["expected"]), planner.copper(t["profit_24h"])), (tag, tid))
+                scaled += bool(t.get("partial"))
+            self.assertEqual(g["shop"], [(f"{s['house']}:{s['item_id']}", s["qty"], s["max_price"]) for s in plan["shopping"]], tag)
+            cost, expected, promised, play, left, minutes = g["totals"]
+            tot = plan["totals"]
+            self.assertEqual((cost, left, expected, promised), (tot["cost"], tot["idle_gold"], tot["expected"], tot["all_sells"]), tag)
+            # play time (one Blackwater trip for all): the same minutes, so the same "about X an hour"
+            self.assertAlmostEqual(play, tot["play_minutes"], places=6, msg=tag)
+            m = tot["play_minutes"]  # (web/app.js minutesText)
+            web = f"{int(m // 60)}h {int(m % 60 + 0.5)}m" if m >= 60 else f"{int(m + 0.5)} min"
+            self.assertEqual(minutes, web, tag)
+            crosses += sum(t["kind"] == "cross" for t in plan["tasks"]) > 1
+        self.assertGreater(scaled, 20)  # the scaling is exercised, not just whole tasks
+        self.assertGreater(crosses, 10)  # and plans with several Cross-AH tasks (one trip)
+
+    def test_a_loss_reads_as_one(self):
+        """A task expected to lose money shows "-64s 24c" in red (it showed "+-64s 24c"), a gain
+        "+1g 20s" in green; under the minimums whatever "if it all sells" says."""
+        lua = shutil.which("lua5.1")
+        if not lua:
+            self.skipTest("lua5.1 not installed")
+        prog = ("CreateFrame = function() end\nlocal ns = {}\n"
+                f"assert(loadfile({str(ADDON / 'Core.lua')!r}))('WoWGoldFinder', ns)\n"
+                "print(ns.TaskNumber({ ev = -6424, profit = 49684 }))\n"
+                "print(ns.TaskNumber({ ev = 12000 }))\n"
+                "print(ns.SignedMoney(-6424, true), ns.SignedMoney(0, true))\n"
+                "print(ns.TaskNumber({ ev = -6424, play = 30 }, 'hour'))\n"
+                "print(ns.UnderMins({ ev = -6424, profit = 49684, cost = 10000 }, 0, 0),"
+                " ns.UnderMins({ ev = 2000, profit = 9000, cost = 10000 }, 0, 0.15),"
+                " ns.UnderMins({ ev = 2000, profit = 9000, cost = 10000 }, 0, 0.21))\n")
+        out = subprocess.run([lua, "-"], input=prog, capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        loss, gain, plain, hour, under = out.stdout.splitlines()
+        self.assertTrue(loss.startswith("|cffff6060-64"), loss)
+        self.assertEqual(re.sub(r"\|c\w{8}|\|r", "", loss), "-64s 24c")
+        self.assertTrue(gain.startswith("|cff40ff40+1"), gain)
+        self.assertEqual(plain, "-64s 24c\t+0c")
+        self.assertEqual(re.sub(r"\|c\w{8}|\|r", "", hour), "-1g 28s/h")
+        self.assertEqual(under, "true\tfalse\ttrue")
+
+
 class PlainTextTest(unittest.TestCase):
     """F4: what a player reads never asks for a manual step or a wait: no "/reload", "Setup ->",
     "Settings ->", "check back", "restart WoW", "later" or "yet" in the addon's strings (the harness

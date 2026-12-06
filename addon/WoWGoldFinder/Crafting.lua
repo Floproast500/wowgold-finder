@@ -52,12 +52,12 @@ local function filters()
   return { known = get("use_known_recipes") ~= false, gold = m.gold, roi = m.roi }
 end
 
--- is a craft under your minimums? The app's rule: its return is under the minimum, or the whole
--- batch makes less than the minimum profit
+-- is a craft under your minimums? The app's rule (planner.meets_minimums): the whole batch's
+-- expected profit (what sells within 2 days) is under the minimum profit, or under the minimum
+-- return on what its materials cost, or it's expected to lose money
 function ns.CraftUnder(r, f)
   f = f or filters()
-  local total = r.total or (r.each or 0) * (r.crafts or 1)
-  return (r.roi ~= nil and r.roi < f.roi) or (total < f.gold and (r.crafts or 1) > 0)
+  return ns.UnderMins(r, f.gold, f.roi)
 end
 
 -- a craft at your Max crafts and Own materials. The app sends each craft worked out at the Max
@@ -136,7 +136,7 @@ function ns.CraftRows(show, byId, byName, unproven, q)
           left.known = left.known + 1
         elseif ns.CraftUnder(r, f) then
           left.under = left.under + 1
-          if not left.best or (r.total or 0) > (left.best.total or 0) then left.best = r end
+          if not left.best or ns.Expected(r) > ns.Expected(left.best) then left.best = r end
         else
           out[#out + 1] = { task = r, skill = skill, away = away, color = ns.RecipeColor(r, skill) }
         end
@@ -148,8 +148,9 @@ end
 
 function ns.CraftSorter(by)
   return function(a, b)
-    if by == "each" then return (a.task.each or 0) > (b.task.each or 0) end
-    if by == "roi" and (a.task.roi or 0) ~= (b.task.roi or 0) then return (a.task.roi or 0) > (b.task.roi or 0) end
+    if by == "each" then return ns.Each(a.task) > ns.Each(b.task) end
+    local ra, rb = ns.Return(a.task) or 0, ns.Return(b.task) or 0
+    if by == "roi" and ra ~= rb then return ra > rb end
     if by == "rpd" and (a.task.rpd or 0) ~= (b.task.rpd or 0) then return (a.task.rpd or 0) > (b.task.rpd or 0) end
     if by == "skillup" then
       local ra, rb = SKILLUP_RANK[a.color or "grey"] or 5, SKILLUP_RANK[b.color or "grey"] or 5
@@ -191,7 +192,7 @@ local function filterNote(left)
   if left.under > 0 then
     local b = left.best
     parts[#parts + 1] = string.format("%d craft%s under your %s%s", left.under, left.under == 1 and "" or "s", minimumsText(),
-      b and string.format(" (best: %s %s)", b.recipe or b.title or "?", ns.Money(b.total or 0)) or "")
+      b and string.format(" (best: %s %s)", b.recipe or b.title or "?", ns.Money(ns.Expected(b))) or "")
   end
   if left.known > 0 then
     parts[#parts + 1] = string.format("%d recipe%s you don't know", left.known, left.known == 1 and "" or "s")
@@ -252,8 +253,9 @@ local function build(page)
         left.under == 1 and "s" or "", minimumsText())
       local b = left.best
       if b then
-        out[#out + 1] = string.format("Best: %s, +%s for %d craft%s%s.", b.recipe or b.title or "?", ns.Money(b.total or 0), b.crafts or 1,
-          (b.crafts or 1) == 1 and "" or "s", b.roi and string.format(", a %d%% return", math.floor(b.roi * 100 + 0.5)) or "")
+        local r = ns.Return(b)
+        out[#out + 1] = string.format("Best: %s, %s for %d craft%s%s.", b.recipe or b.title or "?", ns.SignedMoney(ns.Expected(b), true), b.crafts or 1,
+          (b.crafts or 1) == 1 and "" or "s", r and string.format(", a %d%% return", math.floor(r * 100 + 0.5)) or "")
       end
       out[#out + 1] = "Min profit and Min return show them."
     end
@@ -305,8 +307,8 @@ local function craftTip(e, active)
       lines[#lines + 1] = "|cffff9933You don't know this recipe: learn it from your trainer.|r"
     end
   end
-  lines[#lines + 1] = string.format("|cff40ff40Expected profit: +%s|r for %d craft%s (%s each)%s%s", ns.Money(ns.Expected(t)),
-    t.crafts or 1, (t.crafts or 1) == 1 and "" or "s", ns.Money(t.each or 0), ns.IfAllSells(t),
+  lines[#lines + 1] = string.format("|cff40ff40Expected profit: %s|r for %d craft%s (%s each)%s%s", ns.SignedMoney(ns.Expected(t), true),
+    t.crafts or 1, (t.crafts or 1) == 1 and "" or "s", ns.Money(ns.Each(t)), ns.IfAllSells(t),
     t.verified and "" or "  |cffff9933(unproven: priced from asking prices)|r")
   if t.sell then
     lines[#lines + 1] = string.format("Sells for %s each%s", ns.Money(t.sell), t.spd and string.format(", about %g sold a day", t.spd) or "")
@@ -316,7 +318,8 @@ local function craftTip(e, active)
   -- the app's numbers: output, return, how fast it sells, what's listed, deposit risk
   local nums = {}
   if (t.out or 1) > 1 then nums[#nums + 1] = string.format("makes %d per craft", t.out) end
-  if t.roi then nums[#nums + 1] = string.format("return %d%%", math.floor(t.roi * 100 + 0.5)) end
+  local ret = ns.Return(t)
+  if ret then nums[#nums + 1] = string.format("return %d%%", math.floor(ret * 100 + 0.5)) end
   if t.rpd then nums[#nums + 1] = string.format("%.1f%% a day", t.rpd * 100) end
   if t.days then nums[#nums + 1] = "sells in ~" .. ns.Hours(t.days * 24) end
   if #nums > 0 then lines[#lines + 1] = table.concat(nums, "  -  ") end
@@ -463,7 +466,7 @@ local function refresh(page)
     if e.away > 0 then
       sub[#sub + 1] = ns.Tone("neutral", string.format("at %s %d (+%d)", t.prof or "skill", t.skill or 0, e.away))
     end
-    sub[#sub + 1] = string.format("%d x, %s each", t.crafts or 1, ns.Money(t.each or 0))
+    sub[#sub + 1] = string.format("%d x, %s each", t.crafts or 1, ns.Money(ns.Each(t)))
     sub[#sub + 1] = (t.cost or 0) > 0 and ("materials " .. ns.Money(t.cost)) or "no materials to buy"
     if t.to == "Vendor" then
       sub[#sub + 1] = "sell to a vendor"

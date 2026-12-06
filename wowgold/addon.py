@@ -306,15 +306,27 @@ def _compact_task(t):
             s["items"] = list(st["items"])
         steps.append(s)
     out = {"id": t["id"], "kind": t["kind"], "title": t["title"], "cost": int(t["cost"]), "profit": int(t["profit"]),
-           "ev": int(t["expected"]), "ev24": int(t["profit_24h"]), "dep": int(t.get("dep") or 0),
+           # expected profit to the copper, as the app's API and web show it (planner.annotate)
+           "ev": planner.copper(t["expected"]), "ev24": planner.copper(t["profit_24h"]), "dep": int(t.get("dep") or 0),
            # gathering: the session alone (the addon adds the way there from where you are now)
-           "play": round(t["play_minutes"] - (t.get("trip_minutes") or 0 if t["kind"] == "gather" else 0), 1),
-           "sell_h": round(t["hours_to_sell_est"], 1), "fill": round(t["fill"], 2),
+           "play": round(t["play_minutes"] - (t.get("trip_minutes") or 0 if t["kind"] == "gather" else 0), 2),
+           "sell_h": round(t["hours_to_sell_est"], 4), "fill": round(t["fill"], 4),
            "verified": bool(t["verified"]), "steps": steps, "gear": bool(t.get("gear")),
            "neff": round(t.get("n_eff") or 0, 1),
            "st": round(t["sell_through"], 2) if t.get("sell_through") is not None else None,
            "cal": t.get("calibration"),
-           "keys": sorted({f"{h}:{k}" for h, k in t["buy"] + t["sell"]})}
+           "keys": sorted({f"{h}:{k}" for h, k in t["buy"] + t["sell"]}),
+           # for scaling a task to the gold you have, in game (planner._scale = Core.lua ns.ScaleTask)
+           "units": t["units"]}
+    if t.get("scalable"):
+        out["scal"] = True
+    d = t.get("demand")
+    if d:
+        # the planner's own numbers (fill and rate to the 4 places Data.lua keeps: ns.ScaleTask gets its results)
+        out["dm"] = {"units": d["units"], "ahead": d["ahead"], "rate": d["rate"], "phi": d["phi"],
+                     "net": d["net_unit"], "dl": d["dep_loss"]}
+    if t["kind"] == "cross":
+        out["trip"] = t.get("trip_minutes")  # one Blackwater trip carries every Cross-AH task of a plan
     if t.get("item_id"):
         out["item"] = t["item_id"]
     need = [t["profession"]] if t.get("profession") else (t.get("professions") or [])
@@ -378,7 +390,8 @@ def crafting_tab(app, p):
         if r["recipe_id"] in more:  # for a higher Max crafts in game
             ur, ut = more[r["recipe_id"]]
             c["up"] = {"crafts": int(ur["crafts"]), "each": int(ur["profit"]), "total": int(ur["total_profit"]), "cost": int(ut["cost"]),
-                       "profit": int(ut["profit"]), "ev": int(ut["expected"]), "ev24": int(ut["profit_24h"]),
+                       "profit": int(ut["profit"]), "ev": planner.copper(ut["expected"]),
+                       "ev24": planner.copper(ut["profit_24h"]),
                        "dep": int(ut.get("dep") or 0)}
             if ur.get("roi") is not None:
                 c["up"]["roi"] = round(ur["roi"], 3)
@@ -456,10 +469,10 @@ def _deal(t, r, names):
 
 def with_under(over, under, cap=UNDER_MINIMUM_ROWS):
     """The rows over your minimums, then up to `cap` of the rows only a zero minimum lets in
-    (most profit first): the in-game tab hides or shows those by your minimums at once."""
+    (most expected profit first): the in-game tab hides or shows those by your minimums at once."""
     ident = lambda r: (r.get("direction"), r.get("key"), r.get("item_id"))  # noqa: E731
     have = {ident(r) for r in over}
-    extra = sorted((r for r in under if ident(r) not in have), key=lambda r: -(r.get("profit") or 0))
+    extra = sorted((r for r in under if ident(r) not in have), key=lambda r: -(r.get("expected", r.get("profit")) or 0))
     return list(over) + extra[:cap]
 
 
@@ -475,19 +488,19 @@ def deals_tab(app, p, names):
     def both(run):
         over = run(p)
         return over if lowest else with_under(over, run(p0))
-    markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
-    now = time.time()
-    stats = planner.calibration(quest_stats(app.db))
 
     def convert(results, rows):
-        tasks = planner.tasks_from(results, markets, now)
-        planner.calibrate(tasks, stats)
+        # the same tasks as the Plan's (the real Blackwater trip, your quest record)
+        tasks = app.deal_tasks(p, results).values()
         by_key = {(t["kind"], t.get("house"), t["key"]): t for t in tasks}
         out = []
         for kind, house, r in rows:
             t = by_key.get((kind, house, r["key"]))
             if t:
-                out.append(_deal(t, r, names))
+                c = _deal(t, r, names)
+                if r.get("expected") is not None:  # the row's own expected profit (D1), as the app shows it
+                    c["ev"], c["ev24"] = r["expected"], r.get("profit_24h", c["ev24"])
+                out.append(c)
         return out
 
     out = {}
@@ -537,11 +550,12 @@ def deals_tab(app, p, names):
             names[r["item_id"]] = r.get("name")
             vb.append({"item": r["item_id"], "name": r.get("name"), "house": h, "units": r["units"],
                        "vendor": r["vendor_price"], "sell": r["sell_price"], "cost": r["cost"], "profit": r["profit"],
+                       "ev": r["expected"], "st": r.get("sell_through"),
                        "spd": round(r.get("sold_per_day") or 0, 1), "days": r.get("days_to_sell"),
                        "n": r.get("vendor_count"),
                        "at": [[v["name"], v.get("zone") or "", v.get("map_id") or 0, round(v.get("x") or 0), round(v.get("y") or 0)]
                               for v in r.get("vendors") or []]})
-    out["vendor_buy"] = sorted(vb, key=lambda r: -r["profit"])
+    out["vendor_buy"] = sorted(vb, key=lambda r: -r["ev"])
     return out
 
 
@@ -1004,16 +1018,16 @@ def build_data(app, p, user="local"):
         for rows in extra.values():
             rows.sort(key=lambda t: -(t.get("expected") or 0))
             tasks += rows[:UNDER_MINIMUM_ROWS]
+    # in the pool's own order: the in-game Plan (Core.lua ns.Plan) breaks ties as the app's does
     pick = {}
-    for key in ("return_per_day", "gold_per_hour", "profit_24h"):
-        ranked = sorted((t for t in tasks if t.get(key) is not None), key=lambda t: t[key] or 0, reverse=True)
-        for t in ranked:
-            pick[t["id"]] = t
-    solo_plan = app.run_plan(p, "gold")
+    for t in tasks:
+        pick.setdefault(t["id"], t)
     crafting_rows, _meta = app.run_crafting(p)
     crafts = {}
     for r in crafting_rows:
-        crafts.setdefault(r["item_id"], {"cost": r["cost"], "profit": r["profit"], "recipe": r["recipe"]})
+        # per craft: cost, and the expected profit (D1) of the batch the Crafting tab plans, per craft
+        crafts.setdefault(r["item_id"], {"cost": r["cost"], "profit": planner.copper(r["expected"] / max(r["crafts"] or 1, 1)),
+                                         "recipe": r["recipe"]})
 
     g = app.run_gathering(p, party=True)
     solo = app.run_gathering(p)
@@ -1107,9 +1121,13 @@ def build_data(app, p, user="local"):
         "cut": p["faction_cut"], "bw_cut": p["blackwater_cut"],
         "prices": prices, "bw": price_table(bw, None),
         "tasks": [_compact_task(t) for t in pick.values()],
+        # the Plan's rules (planner.py), so the in-game Plan is the app's: it picks, scales and
+        # totals the same tasks the same way, live for your gold (its shopping list is the AH Buy
+        # list and the tooltip's "Your plan")
+        "plan_rules": {"roi_cap": planner.ROI_CAP, "concentration": planner.CONCENTRATION,
+                       "solid": planner.SOLID_EVIDENCE, "salvage": planner.SALVAGE, "demand_h": planner.DEMAND_HOURS,
+                       "quick_h": planner.QUICK_HOURS, "max": planner.MAX_TASKS, "trip": planner.BLACKWATER_TRIP},
         "paper": papertrade.summary(app.db, user),
-        "shopping": [{"item": s["item_id"], "house": s["house"], "qty": s["qty"], "max": s["max_price"]}
-                     for s in solo_plan["shopping"]],
         "crafts": crafts,
         "crafting": crafting_tab(app, full), "crafting_meta": crafting_meta(app, full),
         "deals": deals, "market": market, "farming": farm,

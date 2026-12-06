@@ -218,6 +218,58 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual((t["units"], t["cost"], t["profit"]), (4, 400, 200))
         self.assertEqual(t["steps"][0]["qty"], 4)
 
+    def test_scaled_to_whole_units_with_fresh_rates(self):
+        """The gold for exactly 250 of 1164 buys 250 (units, steps and shopping list; float maths
+        made it 249), and the scaled task's gold an hour and return a day are its own."""
+        for units, n in ((250, 1164), (7, 9), (1, 3)):
+            t = task(1, n * 37, n * 10, units=n, hours=48)
+            t["n_eff"] = 20
+            out = planner.plan([t], units * 37, "gold")
+            s = out["tasks"][0]
+            self.assertEqual((s["units"], s["cost"], s["profit"]), (units, units * 37, units * 10))
+            self.assertEqual([st["qty"] for st in s["steps"]], [units])
+            self.assertEqual(out["shopping"][0]["qty"], units)
+            self.assertIn(f"(scaled to {units} of {n} to fit your gold)", s["detail"])
+            self.assertAlmostEqual(s["gold_per_hour"], s["expected"] / s["play_minutes"] * 60)
+            self.assertAlmostEqual(s["return_per_day"], min(s["expected"] / s["cost"], planner.ROI_CAP) / 2)
+            self.assertLess(s["gold_per_hour"], t["gold_per_hour"])
+
+    def test_minimums_judge_expected_profit(self):
+        """D1: the minimums judge what's expected to sell (not "if it all sells"), the return too,
+        and a task expected to lose money is never planned."""
+        t = task(1, 1000, 1000)
+        t["expected"], t["fill"] = 300, 0.3
+        planner._rates(t)
+        ids = lambda **kw: [x["id"] for x in planner.plan([dict(t)], 10_000, "gold", **kw)["tasks"]]  # noqa: E731
+        self.assertEqual(ids(min_profit=500), [])
+        self.assertEqual(ids(min_profit=300), ["t1"])
+        self.assertEqual(ids(min_roi=0.31), [])
+        self.assertEqual(ids(min_roi=0.3), ["t1"])
+        self.assertTrue(planner.meets_minimums(t, 300, 0.3))
+        self.assertFalse(planner.meets_minimums(dict(t, expected=-1), 0, 0))
+        self.assertFalse(planner.meets_minimums(dict(t, expected=0), 0, 0))
+        # if it all sells: the trades' full profit, gathering's expected (its gap is how quests went)
+        g = task(2, 0, 600, kind="gather", buy=[], sell=[])
+        g["expected"] = 480
+        out = planner.plan([dict(t), g], 10_000, "hour")
+        self.assertEqual((out["totals"]["expected"], out["totals"]["all_sells"]), (780, 1480))
+        self.assertEqual((planner.if_all_sells(t), planner.if_all_sells(g)), (1000, None))
+
+    def test_cross_tasks_take_the_real_trip_and_say_big_deposits_only_when_so(self):
+        """One argument gives every Cross-AH task the way to Blackwater from where you are (the Plan's
+        and the Deals' tasks alike); "(big deposits)" only when the deposits did shorten the posting."""
+        row = {"direction": "blackwater_to_home", "key": "7", "item_id": 7, "name": "Iron Ore", "units": 5, "buy_up_to": 100,
+               "sell_price": 200, "cost": 400, "profit": 300, "days_to_sell": 1, "verified": True, "post_hours": 8}
+        short = dict(row, key="8", item_id=8, direction="home_to_blackwater", short_post=True)
+        ts = {t["key"]: t for t in planner.tasks_from({"arbitrage": [row, short], "blackwater_trip": 33.5},
+                                                      {"home": None, "blackwater": None}, time.time())}
+        self.assertEqual((ts["7"]["trip_minutes"], ts["7"]["play_minutes"]), (33.5, 2 * planner.AH_VISIT + 33.5))
+        self.assertIn("about 33.5 min there and back", ts["7"]["detail"])
+        self.assertNotIn("big deposits", ts["7"]["detail"])  # 8 hours chosen in Settings: not the deposits' doing
+        self.assertIn("posting for 8 hours (big deposits)", ts["8"]["detail"])
+        flat = planner.tasks_from({"arbitrage": [row]}, {"home": None, "blackwater": None}, time.time())[0]
+        self.assertEqual(flat["trip_minutes"], planner.BLACKWATER_TRIP)  # where you are isn't known: a flat guess
+
     def test_modes(self):
         gather = task(9, 0, 600, kind="gather", play=60, buy=[], sell=[])
         quick = task(1, 1000, 300, hours=2, play=30)
