@@ -252,6 +252,9 @@ function UnitIsDead(u) return u == "target" and TARGET_DEAD or false end
 function GetMoney() return MONEY end
 PLAYER_LEVEL = 34
 function UnitLevel(u) if u == "player" then return PLAYER_LEVEL end if u == "target" then return TARGET_LEVEL or 30 end return 30 end
+-- a target's health and mana (TARGET_HP unset: the game's per-cent 100, which the addon ignores)
+function UnitHealthMax(u) if u == "target" then return TARGET_HP or 100 end return 100 end
+function UnitPowerMax(u) if u == "target" then return TARGET_MP or 0 end return 0 end
 function UnitFactionGroup() return "Horde" end
 PLAYER_CLASS, PLAYER_RACE = 1, 2  -- a Warrior, an Orc
 function UnitClass(u) if u == "player" then return "Warrior", "WARRIOR", PLAYER_CLASS end end
@@ -486,6 +489,63 @@ local function farmIt(page, row)
   if f.shown ~= false or page.listView.shown == false then error("the arrow back should bring the list back") end
   return f
 end
+
+-- one number everywhere: what the addon works out from Data.lua and Bestiary.lua for creatures, at
+-- the app's level and with nothing measured yet (test_pipeline compares each line with the app's API):
+-- the Farming Gold list, the encyclopedia's rows, every drop and its basis, who drops an item, the XP
+-- and time-to-level formulas
+step("cross-surface: creature numbers for the app to compare", function()
+  local b, fd = ns.Bestiary(), WoWGoldFinderData and WoWGoldFinderData.farming
+  if not b or not fd or #fd.rows == 0 then error("no Bestiary.lua or Farming rows from the app") end
+  local me = ns.Char()  -- (kill speed and XP are kept per character)
+  local keepLevel, keepCombat, keepCal = PLAYER_LEVEL, me.combat, me.xpCal
+  -- (nothing measured; a check on real data passes in the app's measured kill speed and XP)
+  me.combat, me.xpCal = CROSS_COMBAT, CROSS_XPCAL
+  local out = {}
+  local function put(...)
+    local t = { "CROSS" }
+    for i = 1, select("#", ...) do t[#t + 1] = tostring((select(i, ...))) end
+    out[#out + 1] = table.concat(t, "\t")
+  end
+  PLAYER_LEVEL = fd.level
+  put("farmlevel", fd.level)
+  for _, r in ipairs(fd.rows) do
+    local kills = ns.FarmRate(r, fd.level)
+    put("farm", r.npc, r.value, string.format("%.3f", kills), string.format("%.1f", r.value * kills), ns.BasisText(r.kills))
+  end
+  PLAYER_LEVEL = b.level
+  put("moblevel", b.level)
+  local items = {}
+  for npc in pairs(b.mobs) do
+    local m = ns.Mob(npc)
+    local row = ns.MobRow(m, b.level, 0)
+    put("mob", npc, m.value, row.xp, string.format("%.3f", row.kills), string.format("%.1f", row.gold), ns.BasisText(m.kills))
+    for _, d in ipairs(ns.MobDrops(m)) do
+      put("drop", npc, d.item, math.floor(d.chance * 10000 + 0.5), ns.DropBasis(d))
+      items[d.item] = true
+    end
+  end
+  for item in pairs(items) do
+    local by = {}
+    for i, x in ipairs(ns.DroppedBy(item)) do
+      if i <= 8 then by[#by + 1] = x[1] .. ":" .. math.floor(x[2] * 10000 + 0.5) end
+    end
+    put("droppedby", item, table.concat(by, ","))
+  end
+  for _, lv in ipairs({ 1, 5, 10, 20, 28, 38, 45, 60 }) do
+    for mob = math.max(1, lv - 14), lv + 6 do
+      for rank = 0, 1 do put("killxp", mob, lv, rank, ns.KillXP(mob, lv, rank)) end
+    end
+  end
+  for _, v in ipairs({ { 185, 1.1 }, { 185, 0.97 }, { 259, 1 }, { 333, 1.25 }, { 101, 0.5 } }) do put("scaled", v[1], v[2], ns.ScaledXP(v[1], v[2])) end
+  for _, v in ipairs({ { 49897, 4580, 10941, 247 }, { 1000, 900, 100, 10 }, { 5000, 0, 1234, 77 }, { 7777, 20000, 3333, 150 } }) do
+    put("level", v[1], v[2], v[3], string.format("%.6f", ns.LevelTime(v[1], v[2], v[3])), v[4], ns.KillsToLevel(v[1], v[2], v[4]))
+    local rate, mins = ns.RestedRate(v[3], v[2])
+    put("rested", v[3], v[2], rate or "", mins and string.format("%.4f", mins) or "")
+  end
+  PLAYER_LEVEL, me.combat, me.xpCal = keepLevel, keepCombat, keepCal
+  real_print(table.concat(out, "\n"))
+end)
 
 step("debug", function() ns.db.debug = true end)
 fire("PLAYER_ENTERING_WORLD")
@@ -1843,7 +1903,8 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   local B = WoWGoldFinderBestiary
   if type(B) ~= "table" or not B.mobs then error("no Bestiary.lua from the app") end
   -- the XP formula matches the app's
-  local want = { { 28, 28, 0, 185 }, { 30, 28, 0, 204 }, { 25, 28, 0, 135 }, { 28, 28, 1, 370 }, { 20, 28, 0, 0 }, { 33, 28, 0, 222 } }
+  local want = { { 28, 28, 0, 185 }, { 30, 28, 0, 204 }, { 25, 28, 0, 134 }, { 28, 28, 1, 370 }, { 20, 28, 0, 0 }, { 33, 28, 0, 222 },
+                 { 36, 38, 0, 195 }, { 39, 38, 0, 247 }, { 41, 38, 0, 270 }, { 55, 60, 0, 243 } }
   for _, w in ipairs(want) do
     local got = ns.KillXP(w[1], w[2], w[3])
     if got ~= w[4] then error(string.format("KillXP(%d, %d, %d) = %s, want %d", w[1], w[2], w[3], tostring(got), w[4])) end
@@ -1862,8 +1923,14 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   if map ~= 1436 or #spots == 0 then error("spots not decoded") end
   PLAYER_LEVEL = 10
   local row = ns.MobRow(thug, 10, 0)
-  if row.kills <= 0 or row.xp <= 0 or row.xpRested ~= row.xpH then error("row at level 10 wrong") end
-  if ns.MobRow(thug, 10, 1e9).xpRested ~= 2 * row.xpH then error("rested should double kill XP") end
+  if row.kills <= 0 or row.xp <= 0 or row.xpH ~= row.xp * row.kills then error("row at level 10 wrong") end
+  -- rested: twice the XP an hour until the pool is spent; the time to level counts it once
+  local rate, mins = ns.RestedRate(row.xpH, row.xpH / 2)
+  if ns.RestedRate(row.xpH, 0) or rate ~= 2 * row.xpH or math.abs(mins - 30) > 1e-6 then error("rested should double kill XP for its pool") end
+  if math.abs(ns.LevelTime(49897, 4580, 10941) - 45317 / 10941) > 1e-9 or ns.KillsToLevel(49897, 4580, 247) ~= 184
+     or ns.KillsToLevel(1000, 900, 10) ~= 50 then
+    error("time and kills to level: rested XP counts once, never more than half the way")
+  end
   -- the tab: every filter and sort
   ns.ShowTab("bestiary")
   local page = ns.main.pages.bestiary
@@ -2020,7 +2087,7 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
     if shownRows(fp.list) == 0 then error("XP view empty sorted by " .. by) end
   end
   if not fp.xpSort.shown or fp.sort.shown then error("XP view shows the gold sorts") end
-  local a, b = { xp = 10, kills = 50, gold = 1, xpRested = 500 }, { xp = 30, kills = 20, gold = 9, xpRested = 600 }
+  local a, b = { xp = 10, kills = 50, gold = 1, xpH = 500 }, { xp = 30, kills = 20, gold = 9, xpH = 600 }
   if not ns.XP_SORTS.kills(a, b) or ns.XP_SORTS.kill(a, b) or ns.XP_SORTS.gold(a, b) or ns.XP_SORTS.xp(a, b) then error("XP sorts wrong") end
   ns.db.settings.farmXpSort = nil
   -- planning ahead
@@ -4046,9 +4113,8 @@ step("one creature view: Enemies and Farming show the same sections and whole dr
       local row = s.drops[i]
       if row.tip ~= d.item or plainText(row.left) ~= plainText(ns.ItemName(d.item)) then error(where .. ": drop " .. i .. " isn't " .. tostring(d.item)) end
       if not (row.badge and row.right and row.tagHelp and row.sub) then error(where .. ": drop " .. i .. " isn't a shared drop row") end
-      if not (row.sub:find("recorded", 1, true) or row.sub:find("classic data", 1, true) or row.sub:find("few kills", 1, true)
-              or row.sub:find("addon records", 1, true)) then
-        error(where .. ": drop " .. i .. "'s hover doesn't say where its chance comes from: " .. row.sub)
+      if not row.sub:find(ns.DropBasis(d), 1, true) then
+        error(where .. ": drop " .. i .. "'s hover doesn't say where its chance comes from (" .. ns.DropBasis(d) .. "): " .. row.sub)
       end
     end
   end
@@ -4074,6 +4140,20 @@ step("one creature view: Enemies and Farming show the same sections and whole dr
     local withStats = shown(fp.detailFrame)
     m.health, m.mana = nil, nil
     if withStats.facts[2] ~= "Health 1,234." then error("the stats line should follow the level line: " .. tostring(withStats.facts[2])) end
+    -- the app's estimate says "about"; what you read in game at its level replaces it
+    m.health, m.mana, m.healthEst = 1902, 300, true
+    ns.RefreshOpen()
+    local about = shown(fp.detailFrame).facts[2]
+    ns.db.mobStats = ns.db.mobStats or {}
+    local keepStats = ns.db.mobStats[npc]
+    ns.db.mobStats[npc] = { [m.max] = "2473.0" }
+    ns.RefreshOpen()
+    local mine = shown(fp.detailFrame).facts[2]
+    ns.db.mobStats[npc] = keepStats
+    m.health, m.mana, m.healthEst = nil, nil, nil
+    if about ~= "Health about 1,902, mana 300." or mine ~= "Health 2,473." then
+      error("stats: the estimate says about, yours replaces it: " .. tostring(about) .. " / " .. tostring(mine))
+    end
     fp.detailFrame.back.scripts.OnClick(fp.detailFrame.back)
     ns.ShowCreature(npc)
     local enemy = shown(bp.detailFrame)
@@ -6186,12 +6266,18 @@ step("every switch in Settings turns its feature off and on again", function()
       ns.db.mobFacts = ns.db.mobFacts or {}
       local keep = ns.db.mobFacts[2000]
       ns.db.mobFacts[2000] = nil
-      TARGET_GUID, TARGET_LEVEL = "Creature-0-1-2-3-2000-0003", 12
+      ns.db.mobStats = ns.db.mobStats or {}
+      local keepStats = ns.db.mobStats[2000]
+      ns.db.mobStats[2000] = nil
+      TARGET_GUID, TARGET_LEVEL, TARGET_HP, TARGET_MP = "Creature-0-1-2-3-2000-0003", 12, 2473, 0
       fire("PLAYER_TARGET_CHANGED")
-      TARGET_GUID, TARGET_LEVEL = nil, nil
-      local recorded = ns.db.mobFacts[2000] == "0.12.12"
-      ns.db.mobFacts[2000] = keep  -- leave the record as it was
-      return recorded
+      TARGET_GUID, TARGET_LEVEL, TARGET_HP, TARGET_MP = nil, nil, nil, nil
+      local recorded = ns.db.mobFacts[2000] == "0.12.12" and (ns.db.mobStats[2000] or {})[12] == "2473.0"
+      local any = ns.db.mobFacts[2000] ~= nil or ns.db.mobStats[2000] ~= nil
+      ns.db.mobFacts[2000], ns.db.mobStats[2000] = keep, keepStats  -- leave the records as they were
+      -- (on: both recorded; off: neither)
+      if ns.FeatureOn("recordCreatures") then return recorded end
+      return any
     end,
     recordModels = function()
       local npc = modelless()[1]  -- (the first one's model was noted above)

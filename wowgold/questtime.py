@@ -157,20 +157,21 @@ class Estimator:
     def _lv(self, c):
         return max(1, min(c["max"] or c["min"] or self.level, 83))
 
-    def kill_seconds(self, c, n, mid, count):
-        """Seconds for n kills of creature c (count spawn points on map mid), or None for a group
-        fight (elite, dungeon). The XP view's kill model."""
+    def kill_seconds(self, c, n, mid, count, pts):
+        """Seconds for n kills of creature c (its spawn points pts on map mid; count: those and
+        others' that drop the same), or None for a group fight (elite, dungeon). A kill takes what
+        it takes on Farming and Enemies: the walk between its own spawns (bestiary.walk_seconds)."""
         if c["rank"] in bestiary.ELITE or c.get("dungeon"):
             return None
         lv = self._lv(c)
         fight = farming.fight_seconds(lv, self.level, self.ratio)
-        walk = bestiary._spacing(self.zones.get(mid), count) / farming.RUN_YARDS_S
+        walk = bestiary.walk_seconds(self.zones.get(mid), mid, pts)
         # the same kill time as Farming and Enemies: measured, it keeps this creature's own walk
         per = farming.kill_seconds(fight, farming.LOOT_SECONDS, walk, self.measured)
         return self._repeat(per, n, count, c["respawn"] or farming.RESPAWN_SECONDS)
 
-    def use_seconds(self, mid, n, count):
-        walk = bestiary._spacing(self.zones.get(mid), count) / farming.RUN_YARDS_S
+    def use_seconds(self, mid, n, count, pts):
+        walk = bestiary.walk_seconds(self.zones.get(mid), mid, pts)
         return self._repeat(OBJECT_SECONDS + walk, n, count, farming.RESPAWN_SECONDS)
 
     def _creature(self, cid, n, near, near_map, more=0):
@@ -180,7 +181,7 @@ class Estimator:
         if not area:
             return None
         mid, pts = area
-        s = self.kill_seconds(c, n, mid, len(pts) + more)
+        s = self.kill_seconds(c, n, mid, len(pts) + more, pts)
         return None if s is None else (s, mid, pts, c["name"], self._fights(c, n))
 
     def _fights(self, c, n):
@@ -195,7 +196,7 @@ class Estimator:
         if not area or not name:
             return None
         mid, pts = area
-        return self.use_seconds(mid, n, len(pts)), mid, pts, name, (0.0, None)
+        return self.use_seconds(mid, n, len(pts), pts), mid, pts, name, (0.0, None)
 
     def _spawn_count(self, kind, sid):
         by_map = (self.b["spawns"] if kind == "c" else self.q["object_spawns"]).get(sid) or {}

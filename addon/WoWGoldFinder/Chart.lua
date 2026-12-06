@@ -465,16 +465,18 @@ function ns.DroppedBy(id)
       local drops = type(s) == "string" and s:match(pat)
       if drops and drops ~= "" then
         for item, ch in drops:gmatch("(%d+)%.(%d+)[^;]*") do
-          item = tonumber(item)
-          local l = dropIndex.by[item]
-          if not l then l = {} dropIndex.by[item] = l end
-          l[#l + 1] = { npc, tonumber(ch) / 10000 }
+          item, ch = tonumber(item), tonumber(ch)
+          if ch > 0 then
+            local l = dropIndex.by[item]
+            if not l then l = {} dropIndex.by[item] = l end
+            l[#l + 1] = { npc, ch / 10000 }
+          end
         end
       end
     end
   end
   local out = dropIndex.by[id] or {}
-  table.sort(out, function(a, c) return a[2] > c[2] end)
+  table.sort(out, function(a, c) if a[2] ~= c[2] then return a[2] > c[2] end return a[1] < c[1] end)
   return out
 end
 

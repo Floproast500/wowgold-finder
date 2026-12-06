@@ -27,6 +27,7 @@ if not os.environ.get("WOWGOLD_TESTING"):
         os.environ.pop(k, None)
     os.environ["WOWGOLD_FOREVERDB_URL"] = ""  # never download community data in tests
     os.environ["WOWGOLD_TERRAIN_BUNDLE"] = ""  # tests bring their own terrain
+    os.environ["WOWGOLD_CLASSIC_CREATURES"] = ""  # nor classic creature tables (forever-db's fixture rows stand in)
     os.environ["WOWGOLD_FEED_API"] = ""  # never ask the real GitHub for shared prices
     os.environ["WOWGOLD_FEED_BUNDLE"] = ""  # nor read a bundled starter base
     os.environ["WOWGOLD_WOW_DIR"] = os.path.join(TMP, "no-wow-here")  # never touch your real WoW folder
@@ -46,5 +47,7 @@ if "wowgold.foreverdb" in sys.modules:
     sys.modules["wowgold.foreverdb"].URL = os.environ.get("WOWGOLD_FOREVERDB_URL", "")
 if "wowgold.feed" in sys.modules:
     sys.modules["wowgold.feed"].API = os.environ.get("WOWGOLD_FEED_API", "")
+if "wowgold.config" in sys.modules:
+    sys.modules["wowgold.config"].CLASSIC_CREATURES_PATH = os.environ.get("WOWGOLD_CLASSIC_CREATURES", "")
 if "wowgold.terrain" in sys.modules:
     sys.modules["wowgold.terrain"].BUNDLE_PATH = os.environ.get("WOWGOLD_TERRAIN_BUNDLE", "")

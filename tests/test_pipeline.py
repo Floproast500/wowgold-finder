@@ -34,7 +34,9 @@ os.environ["WOWGOLD_API_BASE"] = BASE
 os.environ["WOWGOLD_OAUTH_URL"] = BASE + "/token"
 os.environ["WOWGOLD_WAGO_BASE"] = BASE
 
-from wowgold import analysis, auctions, config, luaparse, tracker, trends  # noqa: E402
+import collections  # noqa: E402
+
+from wowgold import analysis, auctions, config, farming, luaparse, tracker, trends  # noqa: E402
 from wowgold.app import App  # noqa: E402
 
 # Other test modules may have imported wowgold.config first (with the real Blizzard URLs and
@@ -839,13 +841,84 @@ class Pipeline(unittest.TestCase):
         self.assertFalse(any(z.get("party") for z in data["gather"]["zones"].values()))
         self.assertNotIn("leveling_party", data["gather"])
 
+    def same_creature_numbers(self, out, user):
+        """One number everywhere (BUILD_PLAN §8, D4): what the addon works out from Data.lua and
+        Bestiary.lua (the harness prints it, at the app's level with nothing measured) is what the
+        app's API shows: the Farming Gold list, each creature (Enemies, the creature view), each drop's
+        chance and basis, who drops an item, and the XP and time-to-level formulas."""
+        from wowgold import bestiary
+        lines = [x.split("\t")[1:] for x in out.splitlines() if x.startswith("CROSS\t")]
+        p = self.app.profile(user)
+        pf, pe = config.for_tab(p, "farming"), config.for_tab(p, "enemies")
+        combat = self.app.db.kv_get("combat_stats")
+        measured = bool(combat and (combat.get("kills") or 0) >= 10)  # (the addon had none measured)
+        xs = self.app.xp_state(p)
+        same_xp = xs["ratio"] == 1.0
+        level = {x[0]: int(x[1]) for x in lines if x[0] in ("farmlevel", "moblevel")}
+        farm = {r["npc_id"]: r for r in self.app.run_farming(pf, level["farmlevel"], below=farming.EXPORT_BELOW,
+                                                             above=farming.EXPORT_ABOVE, top=160)["rows"]}
+        seen = collections.Counter()
+        details = {}
+        for x in lines:
+            kind = x[0]
+            seen[kind] += 1
+            if kind == "farm":
+                r = farm[int(x[1])]
+                self.assertEqual((int(x[2]), x[5]), (r["value_kill"], r["basis"]), x)
+                if not measured:
+                    self.assertAlmostEqual(float(x[3]), r["kills_h"], delta=0.06, msg=x)
+                    self.assertAlmostEqual(float(x[4]), r["gold_h"], delta=max(2.0, r["kills_h"]), msg=x)
+            elif kind in ("mob", "drop"):
+                nid = int(x[1])
+                if nid not in details:
+                    details[nid] = self.app.creature_detail(pe, nid, level["moblevel"])
+                d = details[nid]
+                if kind == "mob":
+                    self.assertAlmostEqual(int(x[2]), d["value_kill"], delta=1, msg=x)  # (its parts are rounded)
+                    self.assertEqual(x[6], d["basis"], x)
+                    if same_xp:
+                        self.assertEqual(int(x[3]), d["xp"], x)
+                    if not measured:
+                        self.assertAlmostEqual(float(x[4]), d["kills_h"], delta=0.06, msg=x)
+                        self.assertAlmostEqual(float(x[5]), d["gold_h"], delta=max(2.0, d["kills_h"]), msg=x)
+                else:
+                    drop = next(y for y in d["drops"] if y["item_id"] == int(x[2]))
+                    self.assertEqual((int(x[3]), x[4]), (int(round(drop["chance"] * 10000)), drop["basis"]), x)
+            elif kind == "droppedby":
+                api = ",".join(f"{y['npc']}:{int(round(y['chance'] * 10000))}" for y in self.app.dropped_by(pe, int(x[1])))
+                self.assertEqual(x[2] if len(x) > 2 else "", api, x)
+            elif kind == "killxp":
+                self.assertEqual(int(x[4]), bestiary.kill_xp(int(x[1]), int(x[2]), int(x[3])), x)
+            elif kind == "scaled":
+                self.assertEqual(int(x[3]), bestiary.scaled_xp(int(x[1]), float(x[2])), x)
+            elif kind == "level":
+                to_level, rested, xp_h, xp = int(x[1]), int(x[2]), int(x[3]), int(x[5])
+                self.assertAlmostEqual(float(x[4]), bestiary.level_hours(to_level, rested, xp_h), places=5)
+                self.assertEqual(int(x[6]), bestiary.kills_to_level(to_level, rested, xp), x)
+            elif kind == "rested":
+                rr = bestiary.rested_rate(int(x[1]), int(x[2]))
+                self.assertEqual(x[3:], [str(rr[0]), f"{rr[1]:.4f}"] if rr else ["", ""])
+        self.assertTrue(seen["farm"] and seen["mob"] and seen["drop"] and seen["droppedby"], seen)
+        self.assertGreater(seen["killxp"], 250)
+        # in the app: a creature's gold an hour is one number on the Gold list, the XP list ("gold too")
+        # and its creature view opened from Farming
+        xp = {r["npc_id"]: r for r in self.app.run_xp(pf, level["farmlevel"])["rows"]}
+        self.assertTrue([nid for nid in farm if nid in xp])
+        keys = ("gold_h", "value_kill", "kills_h", "xp_h", "basis")
+        for nid in farm:
+            view = self.app.creature_detail(pf, nid, level["farmlevel"])
+            want = [farm[nid][k] for k in keys]
+            self.assertEqual([view[k] for k in keys], want, nid)
+            if nid in xp:
+                self.assertEqual([xp[nid][k] for k in keys], want, nid)
+
     def test_addon_round_trip(self):
         """App writes Data.lua -> the addon runs (stubbed WoW, Lua 5.1) -> WoW-style
         SavedVariables -> the app imports skills, zone, gold, materials and quest results."""
         import shutil
         import subprocess
         import fdb_fixture
-        from wowgold import addon, foreverdb, staticdata
+        from wowgold import addon, bestiary, foreverdb, staticdata
         lua = shutil.which("lua5.1")
         if not lua:
             self.skipTest("lua5.1 not installed")
@@ -1016,6 +1089,7 @@ class Pipeline(unittest.TestCase):
                 with_kills += 1 if want["kill_xp"] > 0 and want.get("xp_h") else 0
             self.assertGreaterEqual(compared, 3)
             self.assertGreaterEqual(with_kills, 1)
+            self.same_creature_numbers(r.stdout, user)
             asked = []
             self.app.request_update = lambda: asked.append(1)  # the real one would download and restart
             summary = addon.import_saved(self.app, user)
@@ -1038,6 +1112,21 @@ class Pipeline(unittest.TestCase):
             self.assertTrue({"The Defias Brotherhood", "Breadcrumb to the Defias"} <= set(api_quests))
             self.assertFalse({"The Defias Brotherhood", "Breadcrumb to the Defias"} & shown, shown)
             self.assertIn(3000, {qr[0] for qr in addon.build_data(self.app, p)["quests"]})
+            # the XP list's time to level: at your own level only (planning ahead: you don't have that XP to go)
+            xs, pf = self.app.xp_state(p), config.for_tab(p, "farming")
+            kept = self.app.db.kv_get("xp_state")
+            if xs["xp_max"] is None:  # (the addon's XP is an older level's than the profile's: none to go yet)
+                self.assertIsNone(self.app.run_xp(pf)["to_level"])
+                self.app.db.kv_set("xp_state", dict(kept or {}, level=xs["level"], xp=1200, xp_max=7000, rested=900))
+                xs = self.app.xp_state(p)
+            own = self.app.run_xp(pf)
+            self.assertEqual(own["to_level"], xs["xp_max"] - xs["xp"])
+            self.assertTrue(all(r["level_h"] == bestiary.level_hours(own["to_level"], xs["rested"], r["xp_h"])
+                                for r in own["rows"]))
+            ahead = self.app.run_xp(pf, xs["level"] + 5)
+            self.assertIsNone(ahead["to_level"])
+            self.assertTrue(all(r["level_h"] is None for r in ahead["rows"]))
+            self.app.db.kv_set("xp_state", kept)
             self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (1, 2))  # your class and race in game
             self.assertEqual(self.app.db.scalar("SELECT object_id FROM node_seen"), 1732)  # a node you mined
             # I5: the recipes you know (a profession window), a trainer's and a merchant's lists

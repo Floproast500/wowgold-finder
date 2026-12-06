@@ -4,8 +4,8 @@
   discount included).
 - Money per kill: the copper you looted, shown next to forever-db's coin range, and in gold an
   hour from learned.MONEY_KILLS kills.
-- Drop rates: for a creature forever-db recorded under learned.BLEND_BELOW kills, your kills and
-  drops pooled with its.
+- Drop rates: your kills and drops pooled with forever-db's recorded ones (bestiary.load), each
+  drop saying how many of the kills are yours.
 With no records, or with their record switch off in game, every number stays as it was."""
 import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
@@ -89,7 +89,7 @@ class OwnLoot(unittest.TestCase):
     def farm(self):
         data = farming.load(self.db)
         rows = farming.farming(self.m, p2.FarmingTest.ITEMS, data, self.geo, p2.profile(faction="horde", node_competition=0.5),
-                               10, 0.05)
+                               10, 0.05, creatures=bestiary.load(self.db))
         return {r["npc_id"]: r for r in rows}
 
     def creature(self, full=True):
@@ -119,41 +119,46 @@ class OwnLoot(unittest.TestCase):
     def test_money_you_looted(self):
         self.record(10, {}, money=1350, money_kills=9)  # 1s 50c a kill, but only 9 kills
         before, beast = self.farm()[THUG], self.creature()
-        self.assertEqual(before["money_yours"], [150, 9])
+        self.assertNotIn("money_yours", before)  # (the creature view's line only)
         self.assertEqual((before["money"], before["money_estimated"]), (40, False))  # too few: forever-db's
         self.assertEqual((beast["money_yours"], beast["money"], beast["money_range"]), ([150, 9], 40, [10, 80]))
         self.record(10, {}, money=1500, money_kills=10)  # the 10th: yours counts
         thug, beast = self.farm()[THUG], self.creature()
-        self.assertEqual((thug["money"], thug["money_estimated"], thug["money_range"]), (150, False, [10, 80]))
+        self.assertEqual((thug["money"], thug["money_estimated"]), (150, False))
         self.assertGreater(thug["gold_h"], before["gold_h"])
         self.assertEqual((beast["money"], beast["money_yours"]), (150, [150, 10]))
         self.assertNotIn("money_yours", self.creature(full=False))  # (the detail only)
 
-    def test_drops_pooled_where_forever_db_has_few(self):
+    def test_drops_pooled_with_forever_dbs(self):
         before = self.farm()[THUG]
         self.record(10, {2589: 5, 2770: 2})  # 10 kills: 5 Linen Cloth, 2 Copper Ore (forever-db has none)
         thug = self.farm()[THUG]
         linen = next(d for d in thug["drops"] if d["item_id"] == 2589)
         ore = next(d for d in thug["drops"] if d["item_id"] == 2770)
         self.assertEqual((linen["seen"], linen["of"], linen["yours"]), (17, 30, 10))  # (12 + 5) in (20 + 10)
-        self.assertAlmostEqual(linen["rate"], 17 / (30 + farming.PRIOR_KILLS), places=4)
+        self.assertAlmostEqual(linen["chance"], 17 / (30 + farming.PRIOR_KILLS), places=4)
         self.assertEqual((ore["seen"], ore["of"], ore["yours"]), (2, 30, 10))
-        self.assertEqual(thug["kills_recorded"], 30)
+        self.assertEqual((thug["kills_recorded"], thug["kills_yours"], thug["basis"]), (30, 10, "30 kills"))
+        self.assertIn("10 yours", thug["basis_tip"])
         self.assertNotEqual(thug["item_value"], before["item_value"])
         # the creature view: the same pooled counts, each drop saying how many kills are yours
         drops = {x["item_id"]: x for x in self.creature()["drops"]}
         self.assertEqual((drops[2589]["seen"], drops[2589]["of"], drops[2589]["yours"], drops[2589]["src"]), (17, 30, 10, "rec"))
-        self.assertEqual((drops[2770]["seen"], drops[2770]["of"], drops[2770]["src"]), (2, 30, learned.OWN_SRC))
+        self.assertEqual((drops[2770]["seen"], drops[2770]["of"], drops[2770]["src"]), (2, 30, "rec"))
+        self.assertEqual(drops[2589]["basis"], "17 of 30 kills, 10 yours")
         self.assertAlmostEqual(drops[2589]["chance"], round(17 / (30 + farming.PRIOR_KILLS), 4))
 
-    def test_forever_db_with_50_kills_stays(self):
+    def test_your_kills_count_where_forever_db_has_many(self):
+        """Every recorded kill corrects the estimate: yours count however many forever-db has."""
         self.db.x("UPDATE mobs SET kills=60 WHERE id=?", (THUG,))
         self.db.x("UPDATE mob_drops SET kills=60 WHERE npc_id=?", (THUG,))
         self.db.x("UPDATE creatures SET kills=60 WHERE id=?", (THUG,))
         farm, data = self.farm(), copy.deepcopy(bestiary.load(self.db)["drops"])
         self.record(10, {2589: 5, 2770: 2})
-        self.assertEqual(self.farm(), farm)
-        self.assertEqual(bestiary.load(self.db)["drops"], data)
+        self.assertNotEqual(self.farm()[THUG]["item_value"], farm[THUG]["item_value"])
+        pooled = {d[0]: d for d in bestiary.load(self.db)["drops"][THUG]}
+        self.assertEqual(pooled[2770][3:6], (2, 70, 10))  # 2 seen in 60 + 10 kills, 10 of them yours
+        self.assertNotEqual(bestiary.load(self.db)["drops"], data)
 
     def test_export_to_the_addon(self):
         """Bestiary.lua's coin field carries your money (~copper.kills) and a pooled drop your kills
@@ -165,7 +170,7 @@ class OwnLoot(unittest.TestCase):
                 s.db, s.m, s.geo_ = db, m, geo
 
             def xp_state(s, p):
-                return {"level": 10}
+                return {"level": 10, "ratio": 1.0}
 
             def bestiary_data(s):
                 return bestiary.load(s.db)
@@ -180,12 +185,12 @@ class OwnLoot(unittest.TestCase):
         p = p2.profile(faction="horde")
         plain = addon.bestiary_lua(app, p)["mobs"][THUG].split("|")
         self.assertEqual(plain[19], "10.80")
-        self.assertTrue(all(len(d.split(".")) == 7 for d in plain[12].split(";")))
+        self.assertTrue(all(len(d.split(".")) == 10 for d in plain[12].split(";")))
         self.record(10, {2589: 5}, money=1000, money_kills=10)
         mine = addon.bestiary_lua(app, p)["mobs"][THUG].split("|")
         self.assertEqual(mine[19], "10.80~100.10")
         linen = next(d for d in mine[12].split(";") if d.startswith("2589."))
-        self.assertEqual(linen.split(".")[4:], ["17", "30", "0", "10"])
+        self.assertEqual(linen.split(".")[4:], ["17", "30", "0", "10", "", ""])
 
 
 

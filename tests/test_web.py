@@ -752,7 +752,7 @@ class WebHelpers(unittest.TestCase):
                   "rows": [{"id": 9, "name": "Kill boars", "level": 37, "min_level": 30, "xp": 2000, "xp_full": 2000,
                             "giver": {"npc": 5, "name": "Grunt", "zone": "Z", "x": 100, "y": 200}}]}
         names = KIT + FORMAT + TABLE + ("function addonHeard", "function xpStateText", "function xpInfo", "function creatureButton", "function trackButton",
-                                        "function farmEmpty", "function dropsText", "function hoursText", "function tripCols", "function zoneFlag", "function mailText", "mapPos", "function questStopsText", "function questDetail", "function loadFarming")
+                                        "function farmEmpty", "function dropsText", "function basisTag", "function restedText", "function minutesText", "function hoursText", "function tripCols", "function zoneFlag", "function mailText", "mapPos", "function questStopsText", "function questDetail", "function loadFarming")
         out = self.js(names,
                       "out.never = xpStateText({ level: 37 });"
                       "\nstate.status.addon = { imported_at: 1, saved_at: 1 }; out.heard = xpStateText({ level: 37 });"
@@ -916,7 +916,9 @@ class WebHelpers(unittest.TestCase):
         mob = {"npc_id": 2, "name": "Plainstrider", "sub": "Beast", "zone": "The Barrens", "zone_flag": "contested", "spawns": 40,
                "kills_recorded": 30, "mailbox": {"zone": "The Barrens", "x": 520, "y": 300, "yards": 400}, "min_level": 12, "max_level": 14,
                "value_kill": 500, "money": 200, "money_estimated": True, "kills_h": 40, "kill_s": 90, "measured": True,
-               "limited_by": "kill speed", "gold_h": 20000, "xp": 150, "xp_h": 6000, "xp_h_rested": 12000,
+               "limited_by": "kill speed", "gold_h": 20000, "xp": 150, "xp_h": 6000, "rested_xp_h": 12000, "rested_min": 25,
+               "level_h": 0.7, "level_kills": 27, "basis": "30 kills",
+               "basis_tip": "Drop rates: the classic 1.12 loot tables, corrected by 30 recorded kills.",
                "drops": [{"name": "Plainstrider Meat", "rate": 0.5}, {"name": "Feather", "rate": 0.3}], "trip": trip}
         quests = {"level": 37, "has_data": True, "to_level": 5000, "xp_state": {"level": 37, "ts": 1},
                   "rows": [{"id": 9, "name": "Kill boars", "level": 37, "min_level": 30, "later": True, "xp": 1500, "xp_full": 2000,
@@ -939,8 +941,8 @@ class WebHelpers(unittest.TestCase):
             "function provenOnly", "function sellCell", "function depositCell", "GATHER_IDS", "function trainList", "function craftReagents",
             "function craftExpand", "function craftEmpty", "function hideSubCards", "SUB_CARDS", "SUB_TEXT", "function loadCrafting",
             "function addonHeard", "function xpStateText", "function xpInfo", "function creatureButton", "function trackButton", "function farmEmpty",
-            "function dropsText", "function tripCols", "function zoneFlag", "function mailText", "mapPos", "function questStopsText",
-            "function questDetail", "function loadFarming", "function stillListed", "function goneTag", "likelyGone", "PRICE_SOURCE",
+            "function dropsText", "function basisTag", "function restedText", "function tripCols", "function zoneFlag", "function mailText",
+            "mapPos", "function questStopsText", "function questDetail", "function loadFarming", "function stillListed", "function goneTag", "likelyGone", "PRICE_SOURCE",
             "function sourceCell", "function dealExpand", "function loadFlips")
         body = ("await loadFlips(); out.flips = $('#flips-table').innerHTML;"
                 "\nawait loadPlan(); out.plan = $('#plan-table').innerHTML; out.shopping = $('#shopping-table').innerHTML; out.leftout = $('#leftout-table').innerHTML;"
@@ -1431,7 +1433,8 @@ class ServerPages(unittest.TestCase):
             def run_xp(self, p, level=None, top=30):
                 self.xp_tops.append(top)
                 rows = [{"npc_id": i, "name": f"Mob {i}", "xp_h": 5000 - i, "xp": i % 7, "kills_h": i % 50,
-                         "gold_h": i, "trip": {"min": i} if i % 2 else None} for i in range(min(top, 130))]
+                         "level_h": 9000 / (5000 - i), "gold_h": i, "trip": {"min": i} if i % 2 else None}
+                        for i in range(min(top, 130))]
                 return {"rows": rows, "level": 10, "has_data": True, "to_level": 9000}
 
             def run_holidays(self):

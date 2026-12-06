@@ -984,27 +984,26 @@ class App:
         return self.cached(("mobs", meta, json.dumps(learned.loot_stamp(self.db))), lambda: farming.load(self.db), keep=16)
 
     def run_farming(self, p, level=None, below=farming.LEVEL_BELOW, above=farming.LEVEL_ABOVE, top=40):
-        """The best creatures to farm at your level (or the level given)."""
+        """The best creatures to farm at your level (or the level given): the encyclopedia's numbers
+        (bestiary.entry), the same as Enemies' and the XP list's."""
         m = self.market(p, "home")
-        level = int(level or self.xp_state(p)["level"])
-        skin = next((x["skill"] for x in p["professions"] if x["id"] == 393), 0)
+        xs = self.xp_state(p)
+        level = int(level or xs["level"])
         combat = self.db.kv_get("combat_stats")
-        key = ("farming", p["region"], m.ts, level, below, above, top, skin, p["faction"], p["faction_cut"],
-               p["node_competition"], json.dumps(combat, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")),
-               self.where_key(p))
+        key = ("farming", p["region"], m.ts, level, below, above, top, self._valuer_key(p), p["faction"],
+               p["node_competition"], json.dumps(combat, sort_keys=True), json.dumps(xs, sort_keys=True),
+               self.where_key(p), self._bestiary_key())
 
         def compute():
-            data = self.mob_data()
+            data = self.bestiary_data()
             geo = self.geo()
-            rows = farming.farming(m, self.items(), data, geo, p, level, p["faction_cut"], combat, skin,
-                                   below=below, above=above, top=top,
-                                   opened=containers.opened_values(self.run_containers(p)["by_id"]))
+            rows = bestiary.gold_farm(data, self._valuer(p), geo, p, level, combat, below, above, top,
+                                      xs["ratio"], xs["rested"])
             for r in rows:
                 self._zone_extras(r, p, geo, r.get("waypoints"))
             self.add_trips(p, rows)
-            return {"rows": rows, "level": level, "has_data": bool(data["mobs"]), "combat": farming.combat_view(combat),
+            return {"rows": rows, "level": level, "has_data": bool(data["creatures"]), "combat": farming.combat_view(combat),
                     "foreverdb": self.db.kv_get("foreverdb_meta"), "zones_for_level": self.zones_for_level(p, level)}
-        key += (self._fdb_key(), json.dumps(learned.loot_stamp(self.db)))
         return self.cached(key, compute)
 
     def _zone_extras(self, r, p, geo, waypoints=None):
@@ -1024,19 +1023,39 @@ class App:
                                      p["faction"])
 
     # ---- encyclopedia of creatures and the XP view ----------------------------------------
-    def bestiary_data(self):
+    def _bestiary_key(self):
+        """Cache key part for the creature data: forever-db, the moves, facts, health and mana the
+        addon saw, your loot records."""
         meta = json.dumps(self.db.kv_get("foreverdb_meta"))
         spells = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(n), 0) FROM mob_spells", default="0")
         facts = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(MAX(ts), 0) FROM creature_facts", default="0")
-        loot = json.dumps(learned.loot_stamp(self.db))
-        return self.cached(("bestiary", meta, spells, facts, loot), lambda: bestiary.load(self.db), keep=16)
+        stats = self.db.scalar("SELECT COUNT(*) || ':' || COALESCE(MAX(ts), 0) FROM creature_stats", default="0")
+        return (meta, spells, facts, stats, json.dumps(learned.loot_stamp(self.db)))
+
+    def bestiary_data(self):
+        return self.cached(("bestiary",) + self._bestiary_key(), lambda: bestiary.load(self.db), keep=16)
+
+    def _class_id(self, p):
+        return (p.get("character") or {}).get("class_id")
+
+    def _skinning(self, p):
+        return next((x["skill"] for x in p["professions"] if x["id"] == 393), 0)
+
+    def _valuer_key(self, p):
+        m = self.market(p, "home")
+        return (p["region"], m.ts, m.since, m.until, p["faction_cut"], self._fdb_key(),
+                json.dumps(learned.loot_stamp(self.db)), self._skinning(p), self._class_id(p))
 
     def _valuer(self, p):
+        """What a kill is worth to you (one valuation for every creature list): your auction
+        prices, your Skinning skill, the containers your class can open."""
         m = self.market(p, "home")
-        return self.cached(("valuer", p["region"], m.ts, m.since, m.until, p["faction_cut"], self._fdb_key(),
-                            json.dumps(learned.loot_stamp(self.db))),
+        return self.cached(("valuer",) + self._valuer_key(p),
                            lambda: bestiary.Valuer(m, self.items(), p["faction_cut"], self.mob_data(),
-                                                   containers.opened_values(self.run_containers(p)["by_id"])))
+                                                   containers.opened_values(self.run_containers(p)["by_id"],
+                                                                            self._class_id(p)),
+                                                   self.geo().get("skins"), self._skinning(p),
+                                                   self.bestiary_data()["nocoin"]))
 
     def xp_state(self, p):
         """Your level, XP and rested pool (from the addon; the profile's level otherwise) and how
@@ -1058,10 +1077,9 @@ class App:
         xs = self.xp_state(p)
         level = int(level or xs["level"])
         combat = self.db.kv_get("combat_stats")
-        key = ("bestiary-list", p["region"], self.market(p, "home").ts, level, q, lo, hi, rank, zone, kind, sort, then,
-               has_drops, p["faction"], p["faction_cut"], p["node_competition"], json.dumps(combat, sort_keys=True),
-               json.dumps(xs, sort_keys=True), json.dumps(self.db.kv_get("foreverdb_meta")),
-               json.dumps(learned.loot_stamp(self.db)))
+        key = ("bestiary-list", level, q, lo, hi, rank, zone, kind, sort, then,
+               has_drops, p["faction"], self._valuer_key(p), p["node_competition"], json.dumps(combat, sort_keys=True),
+               json.dumps(xs, sort_keys=True), self._bestiary_key())
 
         def compute():
             data = self.bestiary_data()
@@ -1093,9 +1111,9 @@ class App:
         xs = self.xp_state(p)
         level = int(level or xs["level"])
         combat = self.db.kv_get("combat_stats")
-        key = ("xp", p["region"], self.market(p, "home").ts, level, top, p["faction"], p["node_competition"],
+        key = ("xp", level, top, p["faction"], p["node_competition"], self._valuer_key(p),
                json.dumps(combat, sort_keys=True), json.dumps(xs, sort_keys=True),
-               json.dumps(self.db.kv_get("foreverdb_meta")), self.where_key(p), json.dumps(learned.loot_stamp(self.db)))
+               self.where_key(p), self._bestiary_key())
 
         def compute():
             data = self.bestiary_data()
@@ -1104,8 +1122,10 @@ class App:
             for r in rows:
                 self._zone_extras(r, p, self.geo())
             self.add_trips(p, rows)
-            # XP to your next level: only at your own level (planning ahead, it isn't that level's)
             to_level = (xs["xp_max"] - xs["xp"]) if level == xs["level"] and xs.get("xp_max") and xs.get("xp") is not None else None
+            for r in rows:  # how long to the next level on this creature, and how many kills
+                r["level_h"] = bestiary.level_hours(to_level, xs["rested"], r["xp_h"])
+                r["level_kills"] = bestiary.kills_to_level(to_level, xs["rested"], r["xp"])
             # no rows can mean "no creature data" or "nothing around this level": the page tells them apart
             return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level, "combat": farming.combat_view(combat),
                     "has_data": bool(data["creatures"]), "zones_for_level": self.zones_for_level(p, level)}
@@ -1631,9 +1651,31 @@ class App:
         out["containers"] = [{"id": int(c), "name": (items.get(int(c)) or {}).get("name") or f"Item #{c}", "chance": int(ch) / 10000}
                              for c, ch in (b.split(",") for b in f[3].split(";") if b)]
         out["quests"] = [q for q in f[4].split(";") if q]
-        out["drops"] = [{"npc": n, "name": name, "chance": ch} for n, name, ch in self.db.rows(
-            "SELECT d.npc_id, c.name, d.chance FROM creature_drops d JOIN creatures c ON c.id=d.npc_id "
-            "WHERE d.item_id=? AND d.chance>0 ORDER BY d.chance DESC LIMIT 8", (iid,))]
+        out["drops"] = self.dropped_by(p, iid)
+        return out
+
+    def dropped_by(self, p, iid, limit=8):
+        """The creatures that drop an item, likeliest first: each one's chance a kill as its creature
+        view has it (bestiary.load's blend), the ones you can fight (the addon's ns.DroppedBy lists the
+        same: Bestiary.lua's). A random world drop: none (one creature's rate for it says nothing)."""
+        data = self.bestiary_data()
+        if self._valuer(p).unit(iid)[2] == "world":
+            return []
+        idx = data.get("_by_item")
+        if idx is None:
+            idx = collections.defaultdict(list)
+            for nid, ds in data["drops"].items():
+                for d in ds:
+                    idx[d[0]].append((round(d[1], 4), nid))
+            data["_by_item"] = idx
+        out = []
+        for ch, nid in sorted(idx.get(iid, ()), key=lambda x: (-x[0], x[1])):
+            c = data["creatures"].get(nid)
+            if ch <= 0 or not c or not bestiary.hostile(c, p["faction"], bestiary.has_loot(data, nid)):
+                continue
+            out.append({"npc": nid, "name": c["name"], "chance": ch})
+            if len(out) >= limit:
+                break
         return out
 
     def search_items(self, p, q, limit=60):

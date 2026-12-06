@@ -34,8 +34,8 @@ function ns.Bestiary()
   return nil
 end
 
--- one creature: name, levels, rank, zone, money and item value a kill, walk, respawn cap
--- (name|sub|min|max|rank|type|map|spawns|money|items|walk|cap|drops|spots|moves|dungeon|reaction)
+-- one creature: name, levels, rank, zone, money, item and skinning value a kill, walk, respawn cap, its
+-- health and mana, the kills its drop rates rest on (the app's bestiary_lua lists every field)
 function ns.Mob(npc)
   local b = ns.Bestiary()
   local s = b and b.mobs[npc]
@@ -51,8 +51,13 @@ function ns.Mob(npc)
     moneyEst = (f[9] or ""):find("e", 1, true) ~= nil, items = num(10) or 0, walk = num(11), cap = num(12),
     dungeon = str(16), reaction = ({ n = "neutral", A = "Alliance", H = "Horde" })[f[17] or ""] or "hostile",
     family = str(18), respawn = num(19), note = str(21), kills = num(22) or 0, world = num(23) or 0,
+    skin = num(26) or 0, handling = num(27), yours = num(29) or 0, proven = num(30),
     raw = { drops = f[13], spots = f[14], moves = f[15], zones = f[24], elsewhere = f[25] },
   }
+  -- health and mana at its level: what the addon read in game, else the classic table's x Forever's
+  -- factor ("~": an estimate)
+  local hp, mp, est = (f[28] or ""):match("^(%d+)%.(%d+)(~?)$")
+  if hp then m.health, m.mana, m.healthEst = tonumber(hp), tonumber(mp), est == "~" end
   -- the coin range (forever-db), then ~ the money you looted: copper a kill . kills
   local coin, mine = (f[20] or ""):match("^([^~]*)~?(.*)$")
   local lo, hi = (coin or ""):match("^(%d+)%.(%d+)$")
@@ -61,7 +66,7 @@ function ns.Mob(npc)
   if each then m.looted = { tonumber(each), tonumber(kills) } end
   m.min, m.max = m.min or m.max, m.max or m.min
   m.zone = m.map and b.zones and b.zones[m.map] or nil
-  m.value = m.money + m.items
+  m.value = m.money + m.items + m.skin
   cache[npc] = m
   return m
 end
@@ -95,7 +100,9 @@ function ns.MobTypes()
   return out
 end
 
--- what it drops: {{item, chance, unit (value of one), src, seen, of, grey}}, most valuable first
+-- what it drops: {{item, chance, unit (value of one), src (est / blend / rec: ns.DropBasis), seen, of, grey,
+-- yours, each (worth of one at your kills an hour, when it's less than unit: more than the market takes),
+-- classic (the classic tables' chance x 10000)}}, most valuable first
 function ns.MobDrops(m)
   if m.drops then return m.drops end
   local out = {}
@@ -105,10 +112,13 @@ function ns.MobDrops(m)
     if id then
       out[#out + 1] = { item = id, chance = (tonumber(p[2]) or 0) / 10000, unit = tonumber(p[3]) or 0, src = p[4],
                         seen = tonumber(p[5] or ""), of = tonumber(p[6] or ""), grey = p[7] == "1",
-                        yours = tonumber(p[8] or "") }  -- (of the kills, yours)
+                        yours = tonumber(p[8] or ""), each = tonumber(p[9] or ""),  -- (of the kills, yours)
+                        classic = tonumber(p[10] or "") }
+      local d = out[#out]
+      d.value = d.chance * (d.each or d.unit)  -- a kill's worth of it
     end
   end
-  table.sort(out, function(a, b) return a.chance * a.unit > b.chance * b.unit end)
+  table.sort(out, function(a, b) return a.value > b.value end)
   m.drops = out
   return out
 end
@@ -210,22 +220,31 @@ function ns.GreyLevel(level)
   return level - 9
 end
 
--- XP for one kill at your level, before the rested bonus
+-- XP for one kill at your level, before the rested bonus: the server's whole-number formula (the
+-- app's bestiary.kill_xp is the same)
 function ns.KillXP(mobLevel, level, rank)
   if not mobLevel or not level or mobLevel <= ns.GreyLevel(level) then return 0 end
   local base = level * 5 + 45
   local xp
-  if mobLevel >= level then xp = base * (1 + 0.05 * math.min(4, mobLevel - level))
-  else xp = base * (1 - (level - mobLevel) / ns.ZeroDifference(level)) end
-  xp = math.max(0, xp)
+  if mobLevel >= level then xp = math.floor((math.floor(base * (20 + math.min(4, mobLevel - level)) / 10) + 1) / 2)
+  else
+    local zd = ns.ZeroDifference(level)
+    xp = math.max(0, math.floor(base * (zd + mobLevel - level) / zd))
+  end
   if ELITE[rank or 0] then xp = xp * 2 end
-  return math.floor(xp + 0.5)
+  return xp
 end
 
--- what your kills really give compared with the formula (1 until measured)
+-- XP a kill scaled by what your kills really give, rounded half up (bestiary.scaled_xp)
+function ns.ScaledXP(xp, ratio)
+  return math.floor(xp * (ratio or 1) + 0.5)
+end
+
+-- what your kills really give compared with the formula (1 until measured), to 3 decimals as the
+-- app has it (app.xp_state)
 function ns.XPRatio()
   local c = ns.Mine("xpCal")
-  if c and (c.kills or 0) >= MIN_XP_KILLS and c.ratio then return c.ratio, c.kills end
+  if c and (c.kills or 0) >= MIN_XP_KILLS and c.ratio then return math.floor(c.ratio * 1000 + 0.5) / 1000, c.kills end
   return 1, c and c.kills or 0
 end
 
@@ -251,7 +270,68 @@ function ns.Rested()
   return type(r) == "number" and r or 0
 end
 
-function ns.WithRest(xpH, rested) return xpH + math.min(rested or 0, xpH) end
+-- rested XP doubles kill XP and each kill's bonus comes out of the pool: (XP an hour while rested,
+-- minutes the pool lasts) at xpH XP an hour, or nil (bestiary.rested_rate)
+function ns.RestedRate(xpH, rested)
+  if not rested or rested <= 0 or not xpH or xpH <= 0 then return nil end
+  return 2 * xpH, rested / xpH * 60
+end
+
+-- "21,882 an hour for the next 25 min", or nil when not rested
+function ns.RestedText(xpH, rested)
+  local rate, mins = ns.RestedRate(xpH, rested)
+  if not rate then return nil end
+  return string.format("%s an hour for the next %s", ns.Thousands(math.floor(rate + 0.5)), ns.Minutes(mins))
+end
+
+-- hours to the next level at xpH XP an hour: the rested pool is worth its size once, or covers half the
+-- way (bestiary.level_hours)
+function ns.LevelTime(toLevel, rested, xpH)
+  if not toLevel or toLevel <= 0 or not xpH or xpH <= 0 then return nil end
+  return math.max(toLevel - (rested or 0), toLevel / 2) / xpH
+end
+
+-- kills to the next level at xp a kill (bestiary.kills_to_level)
+function ns.KillsToLevel(toLevel, rested, xp)
+  if not toLevel or toLevel <= 0 or not xp or xp <= 0 then return nil end
+  return math.ceil(math.max(toLevel - (rested or 0), toLevel / 2) / xp - 1e-9)
+end
+
+-- what a creature's drop rates rest on: "estimate" (the classic tables alone) or "N kills" (recorded
+-- kills correct them): the tag, the same words as the app's (bestiary.basis_text)
+function ns.BasisText(kills)
+  if (kills or 0) > 0 then return ns.Thousands(kills) .. " kills" end
+  return "estimate"
+end
+function ns.BasisTag(kills)
+  if (kills or 0) > 0 then return ns.Badge("kind", ns.BasisText(kills)) end
+  return ns.Badge("unproven", "estimate")
+end
+
+-- the same in plain words, for a hover (bestiary.basis_tip)
+function ns.BasisTip(kills, yours)
+  if (kills or 0) <= 0 then
+    return "Drop rates: an estimate from the classic 1.12 loot tables, scaled to what players saw on other creatures."
+  end
+  return string.format("Drop rates: the classic 1.12 loot tables, corrected by %s recorded kills%s.", ns.Thousands(kills),
+    (yours or 0) > 0 and string.format(" (%s yours)", ns.Thousands(yours)) or "")
+end
+
+-- a classic rate (chance a kill x 10000) as a hover shows it: "84.8%", "0.75%" (bestiary.classic_text)
+function ns.ClassicText(classic)
+  return string.format(classic >= 100 and "%.1f%%" or "%.2f%%", classic / 100)
+end
+
+-- where one drop's chance comes from, for its hover (bestiary.drop_basis): the estimate (the classic
+-- tables' rate, scaled to what players saw on other creatures) and the kills correcting it
+function ns.DropBasis(d)
+  local yours = (d.yours or 0) > 0 and string.format(", %s yours", ns.Thousands(d.yours)) or ""
+  local cl = (d.classic or 0) > 0 and (ns.ClassicText(d.classic) .. " in the classic tables") or "the classic tables"
+  if d.src == "est" then return string.format("estimate (%s, scaled to what players saw)", cl) end
+  local kills = ns.Thousands(d.seen or 0) .. " of " .. ns.Thousands(d.of or 0) .. " kills" .. yours
+  if d.src == "rec" then return kills end
+  return string.format("estimate (%s) corrected by %s", cl, kills)
+end
 
 -- (score, label): lower is easier. Level gap and elite status matter most, then fight time.
 function ns.Ease(mobLevel, level, rank, fight)
@@ -272,11 +352,11 @@ ns.EASE_COLOR = { Easy = "40ff40", Fair = "ffff40", Hard = "ff9933", ["Very hard
 function ns.MobRate(m, level, comp)
   local model = (ns.Bestiary() or {}).model or {}
   local c = ns.Combat and ns.Combat()
-  local lv = m.max or m.min or level
+  local lv = m.max or m.min or 1  -- (no level known: 1, as the app has it)
   local fight = (ns.FightSeconds and ns.FightSeconds(lv, level, c and c.ratio or 1) or 15)
     * (ELITE[m.rank] and (model.elite_hp or 3) or 1)
-  -- (the app's kill time: looting, then this creature's own walk to the next one)
-  local perKill = ns.KillSeconds(fight, model.loot_s or 3, m.walk or 5, c, model.rest, model.measured_walk)
+  -- (the app's kill time: looting (and skinning), then this creature's own walk to the next one)
+  local perKill = ns.KillSeconds(fight, m.handling or model.loot_s or 3, m.walk or 5, c, model.rest, model.measured_walk)
   local bySpeed = 3600 / perKill
   -- only ever inside a dungeon (no spawn point outside): not something to farm
   if m.dungeon and (m.spawns or 0) == 0 and (m.raw.zones or "") == "" then return 0, fight, perKill, "dungeon" end
@@ -288,12 +368,12 @@ end
 
 function ns.MobRow(m, level, rested, comp)
   local kills, fight, perKill, limit = ns.MobRate(m, level, comp)
-  local lv = m.max or m.min or level
+  local lv = m.max or m.min or 1  -- (no level known: 1, as the app has it)
   local xp = ns.KillXPNow(lv, level, m.rank)
   local score, label = ns.Ease(lv, level, m.rank, fight)
   local xpH = xp * kills
   return { m = m, kills = kills, fight = fight, perKill = perKill, limit = limit, gold = m.value * kills,
-           xp = xp, xpH = xpH, xpRested = ns.WithRest(xpH, rested or 0), ease = score, easeLabel = label }
+           xp = xp, xpH = xpH, ease = score, easeLabel = label }
 end
 
 -- every creature matching a filter, as rows at your level
@@ -337,9 +417,9 @@ function ns.MobRows(level, f)
 end
 
 function ns.MobSorter(by, thenBy)
-  thenBy = thenBy == "xp" and "xpRested" or "gold"
+  thenBy = thenBy == "xp" and "xpH" or "gold"
   if by == "gold" then return function(a, b) return a.gold > b.gold end end
-  if by == "xp" then return function(a, b) return a.xpRested > b.xpRested end end
+  if by == "xp" then return function(a, b) return a.xpH > b.xpH end end
   if by == "level" then return function(a, b)
     local la, lb = a.m.max or 0, b.m.max or 0
     if la ~= lb then return la < lb end
@@ -390,7 +470,7 @@ function ns.MobQuest(m, goldH)
   return {
     id = "farm:" .. m.npc .. ":" .. (map or 0), kind = "farm", npc = m.npc, title = "Farm " .. m.name .. " in " .. (m.zone or "?"),
     map = map, zone = m.zone, waypoints = ns.MobRoute(m, map, spots), spots = spots, profit = math.floor(goldH or 0), cost = 0, play = 60,
-    verified = false,
+    verified = (m.proven or 0) >= 0.5,  -- (the Gold list's rule, ns.FarmQuest)
     steps = { { ["do"] = "farm", npc = m.npc, name = m.name, map = map, zone = m.zone, minutes = 60, items = items } },
   }
 end
@@ -489,23 +569,26 @@ local function unitLines(tt, guid)
   else
     tt:AddLine("Moves seen: none", 0.6, 0.6, 0.6)
   end
-  tt:AddDoubleLine("Each kill", ns.Money(m.value) .. (m.moneyEst and " (est.)" or ""), 0.85, 0.75, 0.45, 1, 1, 1)
+  tt:AddDoubleLine("Each kill", ns.Money(m.value) .. " (" .. ns.BasisText(m.kills) .. ")", 0.85, 0.75, 0.45, 1, 1, 1)
   local drops = ns.MobDrops(m)
   for i = 1, math.min(MAX_TIP_DROPS, #drops) do
     local d = drops[i]
     tt:AddDoubleLine(string.format("  %s  %s%%", ns.ItemName(d.item), d.chance >= 0.1 and string.format("%.0f", d.chance * 100)
         or string.format("%.1f", d.chance * 100)),
-      d.unit > 0 and (ns.Money(d.chance * d.unit * r.kills) .. "/h") or "-", 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+      d.value > 0 and (ns.Money(d.value * r.kills) .. "/h") or "-", 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
   end
   if #drops > MAX_TIP_DROPS then tt:AddLine(string.format("  +%d more (/wgf enemies)", #drops - MAX_TIP_DROPS), 0.6, 0.6, 0.6) end
   if m.money > 0 then
     tt:AddDoubleLine("  Money", ns.Money(m.money * r.kills) .. "/h", 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
   end
+  if (m.skin or 0) > 0 then
+    tt:AddDoubleLine("  Skinning", ns.Money(m.skin * r.kills) .. "/h", 0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+  end
   tt:AddDoubleLine("Gold an hour", ns.Money(r.gold), 0.85, 0.75, 0.45, 0.25, 1, 0.25)
   if r.xp > 0 then
-    local rested = ns.Rested()
-    tt:AddDoubleLine(string.format("XP: %d a kill", r.xp), rested > 0 and string.format("%d/h (%d rested)", r.xpH, r.xpRested)
-      or string.format("%d an hour", r.xpH), 0.85, 0.75, 0.45, 0.6, 0.8, 1)
+    tt:AddDoubleLine(string.format("XP: %d a kill", r.xp), string.format("%s an hour", ns.Thousands(r.xpH)), 0.85, 0.75, 0.45, 0.6, 0.8, 1)
+    local rested = ns.RestedText(r.xpH, ns.Rested())
+    if rested then tt:AddLine("  Rested: " .. rested, 0.6, 0.8, 1) end
   else
     tt:AddLine("No XP at your level", 0.5, 0.5, 0.5)
   end
@@ -616,6 +699,21 @@ local function recordUnit(unit)
   lo, hi = tonumber(lo), tonumber(hi)
   local fact = string.format("%d.%d.%d", rank, math.min(lo or lv, lv), math.max(hi or lv, lv))
   if fact ~= have then all[npc] = fact end
+  -- its health and mana at this level (max values, read out of combat; the game hides them in a
+  -- fight, and 100 is health in per cent only): they replace the app's estimate. "health.mana" by level
+  if not (InCombatLockdown and InCombatLockdown()) then
+    local okh, hp = pcall(UnitHealthMax, unit)
+    hp = okh and ns.Plain(hp) or nil
+    if type(hp) == "number" and hp > 0 and hp ~= 100 then
+      local okm, mp = pcall(UnitPowerMax or UnitManaMax, unit, 0)
+      mp = okm and ns.Plain(mp) or nil
+      local stats = ns.db.mobStats or {}
+      ns.db.mobStats = stats
+      local t = stats[npc] or {}
+      stats[npc] = t
+      t[lv] = string.format("%d.%d", hp, (type(mp) == "number" and mp > 0) and mp or 0)
+    end
+  end
 end
 ns.RecordUnit = recordUnit
 ns.On("PLAYER_TARGET_CHANGED", function() recordUnit("target") end)

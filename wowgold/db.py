@@ -208,6 +208,10 @@ CREATE TABLE IF NOT EXISTS holidays (id INTEGER PRIMARY KEY, name TEXT, hours TE
 CREATE TABLE IF NOT EXISTS creature_facts (npc_id INTEGER PRIMARY KEY, rank INTEGER, min_lv INTEGER, max_lv INTEGER,
     ts INTEGER);
 CREATE TABLE IF NOT EXISTS mob_spells (npc_id INTEGER, spell TEXT, n INTEGER, ts INTEGER, PRIMARY KEY (npc_id, spell));
+-- enemies' health and mana the addon read in game (UnitHealthMax / UnitPowerMax out of combat), by level:
+-- they replace the classic estimate (classic_creatures.json.gz x bestiary.FOREVER_HP)
+CREATE TABLE IF NOT EXISTS creature_stats (npc_id INTEGER, level INTEGER, hp INTEGER, mp INTEGER, ts INTEGER,
+    PRIMARY KEY (npc_id, level));
 -- the 3D model (display ID) the addon saw on creatures you targeted or moused over, for the ones the
 -- shipped table (creature_displays.json.gz) has none for: WoW: Forever's own creatures
 CREATE TABLE IF NOT EXISTS creature_models (npc_id INTEGER PRIMARY KEY, display_id INTEGER, ts INTEGER);

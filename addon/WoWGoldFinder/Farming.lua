@@ -109,12 +109,12 @@ function ns.QuestRows(level, by)
   return out
 end
 
--- how the XP list is ordered
+-- how the XP list is ordered (by XP an hour, like the app's)
 ns.XP_SORTS = {
-  xp = function(a, b) return a.xpRested > b.xpRested end,
-  kill = function(a, b) if a.xp ~= b.xp then return a.xp > b.xp end return a.xpRested > b.xpRested end,
-  kills = function(a, b) if a.kills ~= b.kills then return a.kills > b.kills end return a.xpRested > b.xpRested end,
-  gold = function(a, b) if a.gold ~= b.gold then return a.gold > b.gold end return a.xpRested > b.xpRested end,
+  xp = function(a, b) return a.xpH > b.xpH end,
+  kill = function(a, b) if a.xp ~= b.xp then return a.xp > b.xp end return a.xpH > b.xpH end,
+  kills = function(a, b) if a.kills ~= b.kills then return a.kills > b.kills end return a.xpH > b.xpH end,
+  gold = function(a, b) if a.gold ~= b.gold then return a.gold > b.gold end return a.xpH > b.xpH end,
 }
 
 -------------------------------------------------------------------------------
@@ -501,7 +501,8 @@ local function farmLines(e, level)
     L.respawns = ns.Tone("caution", string.format("Limited by respawns: %d spawns on the loop, about %.0f kills an hour.", r.spawns or 0, ns.SpawnCap(r.cap, nil, "farming_competition") or 0))
   end
   L.notes = {}
-  if (r.kills or 0) < 15 then L.notes[#L.notes + 1] = ns.Tone("caution", "Few recorded kills: the drop rates are rough.") end
+  L.basis = ns.BasisTip(r.kills, r.yours)
+  if (r.proven or 0) < 0.5 then L.notes[#L.notes + 1] = ns.Tone("caution", "Most of its value is at prices nobody has paid.") end
   L.notes[#L.notes + 1] = zoneNote(r.map)
   local mail = r.mail
   if mail then
@@ -520,13 +521,14 @@ local function farmTip(e, level)
   lines[#lines + 1] = L.gold
   lines[#lines + 1] = L.kill
   lines[#lines + 1] = " "
-  lines[#lines + 1] = string.format("Drops (from %d recorded kills):", r.kills or 0)
+  lines[#lines + 1] = string.format("Drops (%s):", ns.BasisText(r.kills))
   for _, dr in ipairs(r.drops or {}) do
     lines[#lines + 1] = string.format("  %s: %.0f%% of kills, %s a kill", ns.ItemName(dr[1]), dr[2] * 100, ns.Money(dr[3]))
   end
   if (r.world or 0) > 0 then
     lines[#lines + 1] = string.format("  Random world drops: %s a kill (pooled over every recorded kill at this level)", ns.Money(r.world))
   end
+  lines[#lines + 1] = ns.Tone("neutral", L.basis)
   lines[#lines + 1] = " "
   lines[#lines + 1] = L.time
   if L.respawns then lines[#lines + 1] = L.respawns end
@@ -553,33 +555,31 @@ local function goldView(page, e, level)
   extra[#extra + 1] = L.mail
   local m = ns.Mob(r.npc)
   if m then
-    local rested = ns.Rested()
-    local mr = ns.MobRow(m, level, rested, "farming_competition")
+    local mr = ns.MobRow(m, level, ns.Rested(), "farming_competition")
     local _, ease = ns.Ease(m.max or m.min or level, level, m.rank, e.fight)
-    local xpH = mr.xp * e.kills
     local k = { kills = e.kills, fight = e.fight, perKill = e.perKill, limit = e.limit, gold = e.gold, easeLabel = ease,
-                xp = mr.xp, xpH = xpH, xpRested = ns.WithRest(xpH, rested),
+                xp = mr.xp, xpH = mr.xp * e.kills,
                 value = r.value or 0, money = r.money or 0, moneyEst = r.money_est and true or false, items = r.items or 0, skin = r.skin }
     if f:ShowMob(r.npc, level, k, extra) then return end
   end
   -- (a creature the encyclopedia doesn't have: what the app sent with its row)
   local facts = {
     string.format("Level %d%s (%s for you). %s", r.min or 0, (r.max and r.max ~= r.min) and ("-" .. r.max) or "", L.con, L.spawns),
-    L.gold .. ".", L.kill .. ".", L.time }
+    L.gold .. ".", L.kill .. ".", L.basis, L.time }
   if L.respawns then facts[#facts + 1] = L.respawns end
   for _, l in ipairs(extra) do facts[#facts + 1] = l end
   local drops = {}
-  for _, dr in ipairs(r.drops or {}) do drops[#drops + 1] = ns.DropRow(dr[1], dr[2], dr[3], e.kills, "recorded") end
-  f:Open(r.npc, { title = r.name, facts = facts, drops = drops,
-    dropsNote = { string.format("Recorded: from %d kills by players.", r.kills or 0) } })
+  for _, dr in ipairs(r.drops or {}) do drops[#drops + 1] = ns.DropRow(dr[1], dr[2], dr[3], e.kills, ns.BasisText(r.kills)) end
+  f:Open(r.npc, { title = r.name, facts = facts, drops = drops, dropsNote = { L.basis } })
 end
 
 -- what the XP view knows about a creature (r: ns.MobRow at your level), its hover
 local function xpLines(r, rested)
   local m = r.m
+  local more = ns.RestedText(r.xpH, rested)
   return {
-    string.format("|cff9fd0ff%d XP a kill x %.0f kills an hour = %d XP an hour|r%s", r.xp, r.kills, r.xpH,
-      rested > 0 and string.format(" (%d while your rested XP lasts)", r.xpRested) or ""),
+    string.format("|cff9fd0ff%d XP a kill x %.0f kills an hour = %s XP an hour|r%s", r.xp, r.kills, ns.Thousands(r.xpH),
+      more and ("; rested: " .. more) or ""),
     string.format("A kill takes about %.0f s (%.0f s fighting)%s.", r.perKill, r.fight, r.limit == "respawns" and ", limited by respawns" or ""),
     string.format("Loot on the way: %s an hour.", ns.Money(r.gold)),
     string.format("%s: %d spawn points.", m.zone or "?", m.spawns or 0),
@@ -655,15 +655,15 @@ local function xpRefresh(page)
     local q = ns.MobQuest(m, r.gold)
     local active = ns.db.quests[q.id]
     local col = ns.ConColor(m.max or m.min, level)
-    local hours = toLevel and r.xpRested > 0 and toLevel / r.xpRested or nil
+    local hours = ns.LevelTime(toLevel, rested, r.xpH)
     out[#out + 1] = {
       icon = "xp",
       left = string.format("|cff%02x%02x%02x%s|r", col[1] * 255, col[2] * 255, col[3] * 255, m.name),
       right = ns.Tone("info", xpBy == "kill" and string.format("%d XP a kill", r.xp) or xpBy == "kills" and string.format("%.0f kills/h", r.kills)
-        or xpBy == "gold" and (ns.Money(r.gold) .. "/h") or string.format("%d XP/h", r.xpRested)),
+        or xpBy == "gold" and (ns.Money(r.gold) .. "/h") or string.format("%s XP/h", ns.Thousands(r.xpH))),
       badge = active and ns.Badge("active") or (hours and string.format("level in %s", ns.Hours(hours)) or nil),
       sub = string.format("level %s  -  %s%s  -  %.0f kills/h  -  %d XP a kill%s  -  %s/h in loot", ns.MobLevelText(m), m.zone or "?", ns.ZoneFlagText(m.map), r.kills, r.xp,
-        toLevel and r.xp > 0 and string.format(" (%d kills to level)", math.ceil(toLevel / (r.xp * (rested > 0 and 2 or 1)))) or "",
+        toLevel and r.xp > 0 and string.format(" (%d kills to level)", ns.KillsToLevel(toLevel, rested, r.xp)) or "",
         ns.Money(r.gold)),
       tip = ns.TipFooter({ string.format("%s  (level %s)", m.name, ns.MobLevelText(m)), unpack(xpLines(r, rested)) },
         { click = "details, model and drops", shift = "post it to party chat" }),
@@ -922,8 +922,7 @@ local function refresh(page)
       left = string.format("|cff%02x%02x%02x%s|r", col[1] * 255, col[2] * 255, col[3] * 255, r.name),
       right = by == "kill" and ("|cff40ff40" .. ns.Money(r.value or 0) .. " a kill|r") or by == "sure" and string.format("%d kills", r.kills or 0)
         or ("|cff40ff40" .. ns.Money(e.gold) .. "/h|r"),
-      badge = active and ns.Badge("active") or ((r.kills or 0) < 15 and ns.Badge("warn", "few recorded"))
-        or ((r.proven or 0) < 0.5 and ns.Badge("unproven", "unproven prices")) or nil,
+      badge = active and ns.Badge("active") or ns.BasisTag(r.kills),
       sub = string.format("level %s  -  %s%s  -  %.0f kills/h  -  %s a kill  -  %s", (r.max and r.max ~= r.min) and ((r.min or 0) .. "-" .. r.max) or (r.min or r.max or "?"), r.zone or "?", ns.ZoneFlagText(r.map), e.kills, ns.Money(r.value or 0), table.concat(tops, ", ")),
       tip = farmTip(e, level), share = q, opens = true,
       onClick = function()
@@ -932,8 +931,8 @@ local function refresh(page)
       end,
     }
   end
-  page.list:Set(rows, (ns.db.settings.farmBand or "level") == "easy" and "No easy creatures with recorded loot near your level."
-    or "No creatures with recorded loot around your level.")
+  page.list:Set(rows, (ns.db.settings.farmBand or "level") == "easy" and "No easy creatures to farm near your level."
+    or "No creatures to farm around your level.")
 end
 
 ns.AddTab("farming", "Farming", build, refresh, 2.2)

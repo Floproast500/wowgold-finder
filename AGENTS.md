@@ -312,7 +312,7 @@ Addons have no internet, so they exchange files:
 - Blizzard's API (auctions, items, recipes, quests).
 - wago.tools (game-client tables).
 - forever-db (GPL-3.0: names, nodes, spawns, creatures, drops, quests).
-- cMaNGOS classic-db (GPL-3.0: vendor stock, recipe teachers, creature models).
+- cMaNGOS classic-db (GPL-3.0: vendor stock, recipe teachers, creature models, creature loot tables and health).
 - TradingView Lightweight Charts (Apache 2.0), qrcode-generator (MIT).
 
 Not affiliated with Blizzard Entertainment.

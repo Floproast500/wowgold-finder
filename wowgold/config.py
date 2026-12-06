@@ -21,6 +21,8 @@ WEB_DIR = ROOT / "web"
 VENDOR_ITEMS_PATH = ROOT / "wowgold" / "vendor_items.json"
 VENDOR_STOCK_PATH = ROOT / "wowgold" / "vendor_stock.json"
 CREATURE_DISPLAYS_PATH = ROOT / "wowgold" / "creature_displays.json.gz"
+# the classic 1.12 creature numbers (tools/build_classic_creatures.py); "" = none (tests bring their own)
+CLASSIC_CREATURES_PATH = os.environ.get("WOWGOLD_CLASSIC_CREATURES", str(ROOT / "wowgold" / "classic_creatures.json.gz"))
 FOREVER_DATA_PATH = ROOT / "wowgold" / "forever_data.json"
 
 MODE = os.environ.get("WOWGOLD_MODE", "local").lower()          # local | server

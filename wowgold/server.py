@@ -64,7 +64,7 @@ XP_SORTS = {
     "xp_h": lambda r: r.get("xp_h"),
     "xp": lambda r: r.get("xp"),
     "kills_h": lambda r: r.get("kills_h"),
-    "to_level": lambda r: 1 / r["xp_h"] if r.get("xp_h") else None,
+    "to_level": lambda r: r.get("level_h"),
     "gold_h": lambda r: r.get("gold_h"),
     "max_level": lambda r: r.get("max_level"),
     "name": lambda r: (r.get("name") or "").lower(),
@@ -525,7 +525,9 @@ class Handler(BaseHTTPRequestHandler):
                 out.update(_page(out["rows"], qs, "bestiary", out.get("total")))
                 return data(out)
             if route == ("GET", "/api/creature"):
-                c = app.creature_detail(config.for_tab(p, "enemies"), _int(qs.get("id"), 0, 0, 10 ** 7), _int(qs.get("level"), 0, 0, 80) or None)
+                # opened from Farming: at Farming's competition (the numbers of the row it was opened from)
+                tab = "farming" if qs.get("tab") == "farming" else "enemies"
+                c = app.creature_detail(config.for_tab(p, tab), _int(qs.get("id"), 0, 0, 10 ** 7), _int(qs.get("level"), 0, 0, 80) or None)
                 return data(c) if c else self._send(404, {"error": "unknown creature"})
             if route == ("GET", "/api/xp"):
                 out = dict(app.run_xp(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None,
