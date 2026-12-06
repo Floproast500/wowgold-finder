@@ -15,7 +15,7 @@ import unittest  # noqa: E402
 from pathlib import Path  # noqa: E402
 from unittest import mock  # noqa: E402
 
-from wowgold import addon, feed, itemview, staticdata  # noqa: E402
+from wowgold import addon, bestiary, feed, itemview, staticdata  # noqa: E402
 from wowgold.blizzard import ApiError  # noqa: E402
 from wowgold.db import DB  # noqa: E402
 
@@ -215,6 +215,46 @@ class Words(unittest.TestCase):
         self.assertEqual([r["name"] for r in sorted(rows, key=itemview.drops_order)], ["d", "c", "a", "b"])
         self.assertEqual([itemview.row_title("Westfall", "zone"), itemview.row_title("Deadmines", "dungeon")],
                          ["Westfall", "Deadmines (dungeon)"])
+
+
+class GeoApp:
+    """Just what static_drops reads: a database and the gathering geography."""
+
+    def __init__(self, geo):
+        self.db, self._geo = fresh_db(), geo
+
+    def geo(self):
+        return self._geo
+
+    def cached(self, key, compute, keep=0):
+        return compute()
+
+    def _fdb_key(self):
+        return "test"
+
+
+class StaticDrops(unittest.TestCase):
+    def test_a_source_once_a_zone_by_its_name_and_rate(self):
+        """Drops in's hover names a pool, node or creature to skin once a zone: forever-db has several of
+        one name (pools, creatures); those of one rate are one line, their spots added up, and a
+        different rate stays its own line."""
+        coyote = {"name": "Coyote"}
+        app = GeoApp({"zones": {1436: {"name": "Westfall"}}, "zone_by_name": {}, "nodes": {}, "loot": {}, "spawns": {},
+                      "pool_spawns": {1436: [(1, 0, 0), (1, 1, 1), (2, 5, 5)]},
+                      "pools": {o: {"name": "Oily Blackmouth School", "loot": {6358: 0.85}} for o in (1, 2)},
+                      "npc_spawns": {1436: {10: 4, 11: 2, 12: 3}},
+                      "skins": {10: [(2318, 0.4)], 11: [(2318, 0.4)], 12: [(2318, 0.3)]},
+                      "npcs": {10: coyote, 11: coyote, 12: coyote}})
+        rows = itemview.static_drops(app)["by_item"]
+        fish, = rows[6358]
+        self.assertEqual((fish["kind"], fish["spots"], fish["lines"]),
+                         ("fishing", 3, [itemview.source_line("Oily Blackmouth School", 8500, "a catch", n=3)]))
+        skin, = rows[2318]
+        self.assertEqual((skin["kind"], skin["npc"], skin["spots"], skin["lines"]),
+                         ("skinning", 10, 9, [itemview.source_line("Coyote", 4000, "a skin"),
+                                              itemview.source_line("Coyote", 3000, "a skin")]))
+        self.assertEqual(itemview.source_line("Open water", 500, "a catch", " (skill 75)"),
+                         f"Open water: {bestiary.classic_text(500)} a catch (skill 75)")
 
 
 if __name__ == "__main__":

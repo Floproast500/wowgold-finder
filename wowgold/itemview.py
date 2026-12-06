@@ -226,9 +226,15 @@ def _creature_line(name, per10k, verified):
     return f"{name}: {bestiary.classic_text(per10k)}, {staticdata.drop_label(verified)}"
 
 
+def source_line(name, per10k, what, suffix="", n=None):
+    """A Drops in hover line for a node, pool, creature to skin or chest: "Oily Blackmouth School:
+    85.0% a catch, 67 here" (n: how many there; None: not counted, e.g. a skin)."""
+    return f"{name}: {bestiary.classic_text(per10k)} {what}" + ("" if n is None else f", {n:,} here") + suffix
+
+
 def chest_line(name, per10k, n):
     """A chest's hover line in Drops in (the addon's the same, from Data.lua's chests)."""
-    return f"{name}: {bestiary.classic_text(per10k)} a chest, {n:,} here"
+    return source_line(name, per10k, "a chest", n=n)
 
 
 def chest_table(app, zname):
@@ -273,15 +279,19 @@ def static_drops(app):
         zname.update({mid: z["name"] for mid, z in geo["zones"].items()})
         acc = collections.defaultdict(dict)  # item -> (zone, kind) -> row
 
-        def add(iid, mid, kind, per10k, text, npc=None, spots=0):
+        def add(iid, mid, kind, per10k, name, what, n=None, suffix="", npc=None, spots=0):
+            """A source in a zone's row; sources of one name and rate are one hover line (forever-db has
+            several pools, creatures and chests of one name; a zone's name can cover two maps), their
+            counts added up."""
             zone = zname.get(mid)
             if not zone or per10k <= 0:
                 return
             r = acc[iid].setdefault((zone, kind), {"zone": zone, "kind": kind, "per10k": 0, "map": mid, "npc": None,
-                                                   "lines": [], "spots": 0})
+                                                   "lines": {}, "spots": 0})
             if per10k > r["per10k"]:
                 r["per10k"], r["map"], r["npc"] = per10k, mid, npc
-            r["lines"].append((per10k, text))
+            k = (name, per10k, what, suffix)
+            r["lines"][k] = None if n is None else (r["lines"].get(k) or 0) + n
             r["spots"] += spots
         # gathering nodes: each kind's loot (gathering.node_loot), where its objects grow
         by_name = collections.defaultdict(set)
@@ -294,7 +304,7 @@ def static_drops(app):
             for iid, ch in loot.items():
                 per = int(round(ch * 10000))
                 for mid, n in count.items():
-                    add(iid, mid, prof.lower(), per, f"{node}: {bestiary.classic_text(per)} a node, {n:,} here", spots=n)
+                    add(iid, mid, prof.lower(), per, node, "a node", n, spots=n)
         # fishing: pools, and open water by zone
         for mid, pts in geo.get("pool_spawns", {}).items():
             count = collections.Counter(o for o, _x, _y in pts)
@@ -302,15 +312,13 @@ def static_drops(app):
                 pool = geo["pools"].get(oid) or {}
                 for iid, ch in (pool.get("loot") or {}).items():
                     per = int(round((ch or 0) * 10000))
-                    add(iid, mid, "fishing", per, f"{pool.get('name') or 'A pool'}: {bestiary.classic_text(per)} a catch, "
-                                                  f"{n:,} here", spots=n)
+                    add(iid, mid, "fishing", per, pool.get("name") or "A pool", "a catch", n, spots=n)
         for tier in gathering.data()["fishing"]["tiers"]:
             for zone in tier["zones"]:
                 mid = geo["zone_by_name"].get(zone)
                 for iid, share in tier["catch"]:
                     per = int(round(share * 10000))
-                    add(iid, mid, "fishing", per, f"Open water: {bestiary.classic_text(per)} a catch "
-                                                  f"(skill {tier['skill']})")
+                    add(iid, mid, "fishing", per, "Open water", "a catch", suffix=f" (skill {tier['skill']})")
         # skinning: the creature's main zone (where the Gathering tab counts it)
         home = {}
         for mid, counts in geo["npc_spawns"].items():
@@ -323,8 +331,8 @@ def static_drops(app):
                 continue
             for iid, ch in skins:
                 per = int(round((ch or 0) * 10000))
-                add(iid, home[nid][1], "skinning", per, f"{npc.get('name') or 'A creature'}: {bestiary.classic_text(per)} "
-                                                        "a skin", npc=nid, spots=home[nid][0])
+                add(iid, home[nid][1], "skinning", per, npc.get("name") or "A creature", "a skin", npc=nid,
+                    spots=home[nid][0])
         # chests and other objects (forever-db's recipe sources)
         chests, of = chest_table(app, zname)
         for iid, cs in of.items():
@@ -334,12 +342,13 @@ def static_drops(app):
                 for zone, mid, n in at:
                     same.setdefault((zone, name, per), [mid, 0])[1] += n
             for (_zone, name, per), (mid, n) in same.items():
-                add(iid, mid, "chest", per, chest_line(name, per, n), spots=n)
+                add(iid, mid, "chest", per, name, "a chest", n, spots=n)
         out = {}
         for iid, rows in acc.items():
             lst = []
             for r in rows.values():
-                r["lines"] = [t for _p, t in sorted(r["lines"], key=lambda x: (-x[0], x[1]))]
+                lines = [(k[1], source_line(*k, n=n)) for k, n in r["lines"].items()]
+                r["lines"] = [t for _p, t in sorted(lines, key=lambda x: (-x[0], x[1]))]
                 lst.append(r)
             out[iid] = lst
         return {"by_item": out, "chests": (chests, of)}

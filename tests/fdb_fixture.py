@@ -181,6 +181,10 @@ DATA["spz"].update({"o2843": {"1436": [100, 100, 200, 200], "1429": [300, 300], 
                     "o2844": {"1429": [500, 500, 510, 510, 520, 520]},
                     "o2845": {"1429": [600, 600]}})
 DATA["umap"]["1999"] = ["Westfall", 1436, 5, 2]
+# a second pool of the same name and catch in Westfall (Drops in: one line, its spots added up)
+DATA["obj"]["180583"] = ["Oily Blackmouth School"]
+DATA["odrop"]["6358"] = DATA["odrop"]["6358"] + [[180583, 8500]]
+DATA["spz"]["o180583"] = {"1436": [400, 900, 450, 905, 500, 900]}
 # travel: world bounds of each map (client UiMapAssignment) and Shortest Path Forever's flight
 # masters, flight paths (measured seconds), docks and a zeppelin timetable (milliseconds)
 DATA["umap"].update({"1411": ["Durotar", 1414, 3, 2], "1446": ["Tanaris", 1414, 3, 2],

@@ -733,6 +733,10 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(chest[0]["tip"][1:], [itemview.chest_line("Battered Chest", 300, 2),
                                                itemview.chest_line("Solid Chest", 300, 3)])
         self.assertEqual(chest[1]["tip"][1:], [itemview.chest_line("Battered Chest", 300, 3)])
+        # ...and a pool: two of one name and catch in Westfall, one line (then open water's)
+        fish = next(r for r in itemview.drops_in(self.app, self.p, 6358) if r["name"] == "Westfall (fishing)")
+        self.assertEqual((fish["weight"], fish["tip"][1]), (8, itemview.source_line("Oily Blackmouth School", 8500, "a catch", n=8)))
+        self.assertEqual([t for t in fish["tip"] if t.startswith("Oily")], [fish["tip"][1]])
         lua = itemview.drops_in_lua(self.app, self.p)
         self.assertEqual(lua["chestOf"][900010], "2843.300;2844.300;2845.300")
         self.assertFalse(any("|chest|" in s for rs in lua["rows"].values() for s in rs))
