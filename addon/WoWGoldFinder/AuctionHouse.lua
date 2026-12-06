@@ -766,6 +766,27 @@ local function releaseSellTab(item, k, loc)
   end
 end
 
+-- ...and a slot whose item has gone since (posted, sold, moved or used up: 6 Dec, a reagent-bag
+-- slot after posts) trips the same code on the auction house's next "ready". When the bags change,
+-- the tab lets go of a slot that no longer holds its item. (Only with Buy and Post on: they're what
+-- empties those slots under it.)
+local function releaseGoneItems()
+  local f = AuctionHouseFrame
+  if type(f) ~= "table" or not (f.IsShown and f:IsShown()) or not ns.FeatureOn("ahTrade") then return end
+  if not (C_Item and C_Item.DoesItemExist) then return end
+  for _, key in ipairs({ "CommoditiesSellFrame", "ItemSellFrame" }) do
+    local sf = f[key]
+    if type(sf) == "table" and type(sf.GetItem) == "function" and type(sf.SetItem) == "function" then
+      local ok, held = pcall(sf.GetItem, sf)
+      if ok and held then
+        local okE, there = pcall(C_Item.DoesItemExist, held)
+        if okE and not ns.Plain(there) then pcall(sf.SetItem, sf, nil) end
+      end
+    end
+  end
+end
+ns.On("BAG_UPDATE_DELAYED", releaseGoneItems)
+
 local function confirmPost(p)
   local ah = C_AuctionHouse
   local f = (p.k == "commodity" and ah.ConfirmPostCommodity) or (p.k == "item" and ah.ConfirmPostItem) or nil

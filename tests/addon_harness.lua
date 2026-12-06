@@ -4319,6 +4319,31 @@ step("Buy and Post buttons: one click, one purchase or post; never over the limi
     error("posting gear held in Blizzard's Sell tab should clear the tab first")
   end
   fire("AUCTION_HOUSE_AUCTION_CREATED", 101)
+  -- the Sell tab still holding a slot whose item has gone (6 Dec: a reagent-bag slot after posts, then
+  -- Blizzard's own code failed on the next "ready") lets go when the bags change; a slot that still
+  -- holds its item keeps it; nothing with the auction house closed or Buy and Post off
+  local keepExists = C_Item.DoesItemExist
+  C_Item.DoesItemExist = function(loc) return not (type(loc) == "table" and loc.gone) end
+  local function stale()
+    AuctionHouseFrame.CommoditiesSellFrame.held = { bagID = 5, slotIndex = 1, item = 2770, gone = true }
+    AuctionHouseFrame.ItemSellFrame.held = { bagID = 2, slotIndex = 2, item = 990003 }
+    return #sellCalls
+  end
+  local before = stale()
+  AuctionHouseFrame.shown = false
+  fire("BAG_UPDATE_DELAYED")
+  AuctionHouseFrame.shown = true
+  if #sellCalls ~= before then error("Blizzard's Sell tab was touched with the auction house closed") end
+  ns.SetFeature("ahTrade", false)
+  fire("BAG_UPDATE_DELAYED")
+  ns.SetFeature("ahTrade", true)
+  if #sellCalls ~= before then error("Blizzard's Sell tab was touched with Buy and Post off") end
+  fire("BAG_UPDATE_DELAYED")
+  if #sellCalls ~= before + 1 or sellCalls[#sellCalls][1] ~= "commodities" or sellCalls[#sellCalls][2] ~= nil then
+    error("Blizzard's Sell tab should let go of a slot whose item has gone")
+  end
+  if AuctionHouseFrame.ItemSellFrame.held == nil then error("the Sell tab let go of a slot that still holds its item") end
+  C_Item.DoesItemExist = keepExists
   AuctionHouseFrame.CommoditiesSellFrame, AuctionHouseFrame.ItemSellFrame = keepTabs[1], keepTabs[2]
   C_Item.GetItemID = keepGetID
 
