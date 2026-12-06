@@ -11,10 +11,16 @@ What it keeps (forever-db has none of it for creatures players recorded, and no 
           MaNGOS's rules (an ungrouped entry rolls alone; a group drops at most one of its items:
           the ones with a chance first, else one of its equal-chanced ones; a reference rolls its
           whole table `maxcount` times at the entry's chance). Quest-only entries (negative chance)
-          and chances under 0.5% (random world drops) are left out, like forever-db's own table.
+          are left out, and chances under 0.5% (random world drops), like forever-db's own table,
+          except greys (Quality 0): they're kept down to 0.05%, as the big reference tables of greys
+          give each one well under 0.5% but together they're worth a lot (bestiary.estimate)
   nocoin  creatures whose loot never has money (MaxLootGold 0)
   stats   {creature: [lowest level, highest, health at the lowest, at the highest, mana at the lowest,
           at the highest]}: in between, health and mana go up evenly with the level (MaNGOS)
+  info    {creature: [CreatureType, Family]} for every cMaNGOS creature (bestiary.estimate: Forever's
+          level-wide items, similar creatures by zone and type)
+  words   {name word: {CreatureType: votes}} from cMaNGOS's names (bestiary.type_votes): the type a
+          Forever creature's name says, when cMaNGOS doesn't have it
 """
 import argparse
 import gzip
@@ -28,11 +34,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 from build_vendor_stock import download, read_tables  # noqa: E402  (the same dump and parser)
+from wowgold import bestiary  # noqa: E402  (its name words and type votes)
 
 OUT = ROOT / "wowgold" / "classic_creatures.json.gz"
-TABLES = ("creature_template", "creature_loot_template", "reference_loot_template")
-MIN_CHANCE = 50     # per 10000: 0.5% (foreverdb.MIN_DB_CHANCE)
+TABLES = ("creature_template", "creature_loot_template", "reference_loot_template", "item_template")
+MIN_CHANCE = 0.005       # 0.5% (foreverdb.MIN_DB_CHANCE)
+GREY_MIN_CHANCE = 0.0005  # greys down to 0.05%
 MAX_DEPTH = 5       # references inside references
+NO_VOTE_TYPES = (0, 10, 11)  # no type, "Not specified", totems: their names say nothing of a type
 
 
 def _int(v):
@@ -94,12 +103,25 @@ class Rates:
         return self.memo[e]
 
 
+def greys(tables):
+    """Items of Quality 0 (grey: a merchant buys them)."""
+    cols, rows = tables["item_template"]
+    ix = {c: i for i, c in enumerate(cols)}
+    return {_int(r[ix["entry"]]) for r in rows if _int(r[ix["Quality"]]) == 0}
+
+
+def _name(raw):
+    """A name as the dump quotes it ('Ragged Ol\\' Gnoll'), plain."""
+    return raw.strip().strip("'").replace("\\'", "'")
+
+
 def build(tables):
     cols, rows = tables["creature_template"]
     ix = {c: i for i, c in enumerate(cols)}
     clt = loot_rows(tables, "creature_loot_template")
     rates = Rates(loot_rows(tables, "reference_loot_template"))
-    loot, nocoin, stats = {}, [], {}
+    grey = greys(tables)
+    loot, nocoin, stats, info, named = {}, [], {}, {}, []
     for r in rows:
         nid = _int(r[ix["Entry"]])
         if not nid:
@@ -107,15 +129,22 @@ def build(tables):
         g = lambda c: _int(r[ix[c]])  # noqa: E731
         stats[nid] = [g("MinLevel"), g("MaxLevel"), g("MinLevelHealth"), g("MaxLevelHealth"), g("MinLevelMana"),
                       g("MaxLevelMana")]
+        info[nid] = [g("CreatureType"), g("Family")]
+        if g("CreatureType") not in NO_VOTE_TYPES:
+            named.append((_name(r[ix["Name"]]), g("CreatureType")))
         if g("MaxLootGold") <= 0:
             nocoin.append(nid)
         lid = g("LootId")
         if lid:
-            got = {i: round(p * 10000) for i, p in rates.table(clt.get(lid, [])).items() if round(p * 10000) >= MIN_CHANCE}
+            got = {i: round(p * 10000) for i, p in rates.table(clt.get(lid, [])).items()
+                   if p >= MIN_CHANCE or (i in grey and p >= GREY_MIN_CHANCE)}
             if got:
                 loot[nid] = got
+    votes = bestiary.type_votes(named)
     return {"loot": {str(k): {str(i): p for i, p in sorted(v.items())} for k, v in sorted(loot.items())},
-            "nocoin": sorted(nocoin), "stats": {str(k): v for k, v in sorted(stats.items())}}
+            "nocoin": sorted(nocoin), "stats": {str(k): v for k, v in sorted(stats.items())},
+            "info": {str(k): v for k, v in sorted(info.items())},
+            "words": {w: {str(t): n for t, n in sorted(v.items())} for w, v in sorted(votes.items())}}
 
 
 def main(argv=None):
@@ -135,7 +164,8 @@ def main(argv=None):
     data = gzip.compress(json.dumps(out, separators=(",", ":")).encode(), 9, mtime=0)
     Path(a.out).write_bytes(data)
     print(f"{a.out}: {len(out['loot'])} creatures with loot ({sum(len(v) for v in out['loot'].values())} rows), "
-          f"{len(out['nocoin'])} with no money, {len(out['stats'])} with stats; {len(data) // 1024} KB")
+          f"{len(out['nocoin'])} with no money, {len(out['stats'])} with stats, {len(out['info'])} typed, "
+          f"{len(out['words'])} name words; {len(data) // 1024} KB")
 
 
 if __name__ == "__main__":

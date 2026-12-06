@@ -78,11 +78,14 @@ class Dungeons(unittest.TestCase):
         self.assertEqual(data["entrances"][1581], (1436, 425, 717))
 
         class V:
-            def loot(self, drops, lv, kills_h=None):
+            def loot(self, drops, lv, kills_h=None, est=None):
                 return [], 5000.0, 0.0
 
             def money(self, c, lv):
                 return 100, True
+
+            def money_basis(self, c):
+                return "guess", 0
 
             def skin(self, nid, lv):
                 return 0
@@ -95,16 +98,24 @@ class Dungeons(unittest.TestCase):
 
 class RuledOut(unittest.TestCase):
     def test_a_classic_rate_the_kills_rule_out(self):
+        """An item its estimate has but 50+ recorded kills never dropped: left out when the estimate
+        would have shown at least once with 99% odds; else kept, an assumption pulled toward none
+        (6 Dec: a rate not verified is an assumption, never hidden)."""
         db = fresh_db("r.db")
-        db.x("INSERT INTO creatures (id, name, min_lv, max_lv, rank, kills) VALUES (2376, 'Torn Fin Oracle', 30, 31, 0, 53)")
+        db.x("INSERT INTO creatures (id, name, min_lv, max_lv, rank, kills) VALUES (2376, 'Torn Fin Oracle', 30, 31, 0, 100)")
         db.many("INSERT INTO creature_drops VALUES (?,?,?,?,?,?)", [
-            (2376, 774, 0.45, "db", None, None),     # 45%, never seen in 53 kills: wrong
-            (2376, 3818, 0.02, "db", None, None),    # 2%: 34% odds of none in 53 kills, kept
-            (2376, 5500, 0.2, "rec", 11, 53),        # recorded: kept
+            (2376, 774, 0.45, "db", None, None),     # 45% in classic, about 5% scaled, never in 100 kills: out
+            (2376, 3818, 0.02, "db", None, None),    # 2% in classic, 1% scaled: none in 100 has 37% odds, kept
+            (2376, 5500, 0.2, "rec", 11, 100),       # seen 11 times: verified, 11 of 100
         ])
         data = bestiary.load(db)
-        self.assertEqual(data["ruled_out"], {(2376, 774): (0.45, 53)})
-        self.assertEqual(sorted(d[0] for d in data["drops"][2376]), [3818, 5500])
+        cal = data["calibration"]
+        self.assertEqual(data["ruled_out"], {(2376, 774): (cal[774] * 0.45, 100)})
+        drops = {d[0]: d for d in data["drops"][2376]}
+        self.assertEqual(sorted(drops), [3818, 5500])
+        self.assertEqual(drops[5500][1:3], (11 / 100, "rec"))
+        self.assertEqual(drops[3818][2:5], ("blend", 0, 100))
+        self.assertAlmostEqual(drops[3818][1], bestiary.BLEND_KILLS * cal[3818] * 0.02 / (bestiary.BLEND_KILLS + 100))
 
     def test_few_kills_rule_out_nothing(self):
         db = fresh_db("r2.db")

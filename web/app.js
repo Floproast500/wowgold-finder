@@ -1276,10 +1276,14 @@ function questDetail(r) {
   return parts.join(''); // the row's facts above it say the rest
 }
 
-// a creature's drop-rate basis as its one tag: "estimate" (the classic tables alone) or "N kills"
-// (recorded kills correct them), the plain words on hover: the addon's ns.BasisTag
+// a creature's basis as its one tag: "verified" (WoW: Forever's data verifies 80% of its value a kill)
+// or "assumption", the plain words on hover: the addon's ns.BasisTag
 function basisTag(r) {
-  return badge(r.kills_recorded ? 'kind' : 'unproven', esc(r.basis || 'estimate'), r.basis_tip || '');
+  return badge(r.verified ? 'kind' : 'unproven', esc(r.basis || 'assumption'), r.basis_tip || '');
+}
+// money a kill's basis after it: " (assumption)" with why on hover, nothing when verified (ns.MoneyNote)
+function moneyNote(r) {
+  return r.money_basis ? ` <span title="${esc(r.money_tip || '')}">(${esc(r.money_basis)})</span>` : '';
 }
 // rested XP doubles kill XP until the pool is spent: "21,882 an hour for the next 25 min" (ns.RestedText)
 function restedText(r) {
@@ -1387,7 +1391,7 @@ async function loadFarming(force) {
   table('farming', d.rows, [
     { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${basisTag(r)}<span class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${num(r.spawns)} spawns${r.mailbox ? ` · ${mailText(r.mailbox)}` : ''}</span>` },
     { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
-    { k: 'value_kill', label: 'Per kill', minor: true, num: true, fmt: (r) => `${money(r.value_kill)}<span class="sub">${money(r.money)} coin${r.money_estimated ? ' (estimate)' : ''}${r.skin_value ? ` · ${money(r.skin_value)} skinning` : ''}</span>` },
+    { k: 'value_kill', label: 'Per kill', minor: true, num: true, fmt: (r) => `${money(r.value_kill)}<span class="sub">${money(r.money)} coin${moneyNote(r)}${r.skin_value ? ` · ${money(r.skin_value)} skinning` : ''}</span>` },
     { k: 'kills_h', label: 'Kills / hour', minor: true, num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${esc(r.limited_by)}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'drops', label: 'Best drops', minor: true, fmt: (r) => dropsText(r) },
@@ -2526,7 +2530,8 @@ function renderSources(d) {
   const rows = [];
   if (s.vendor) rows.push(row(`${esc(s.vendor.name)} ${grey('sells it')}`, money(s.vendor.price), 'A merchant sells it for this'));
   if (s.craft) rows.push(row(`${esc(s.craft.profession)}${s.craft.skill ? ` ${s.craft.skill_exact === false ? '~' : ''}${s.craft.skill}` : ''} ${grey('crafts it')}`, money(s.craft.cost), 'What the materials cost now: yours first, then bought, from a merchant or crafted, the cheapest. ~ = skill estimated from game data'));
-  (s.drops || []).forEach((x) => rows.push(row(`<span class="item" data-creature="${esc(x.npc)}" data-creature-name="${esc(x.name)}">${esc(x.name)}</span> ${grey('drops it')}`, chance(x.chance), 'Chance a kill. Click for its drops, spawns and more')));
+  // (the verified rates first: the app's dropped_by; where each chance comes from on hover, like the addon's)
+  (s.drops || []).forEach((x) => rows.push(row(`<span class="item" data-creature="${esc(x.npc)}" data-creature-name="${esc(x.name)}">${esc(x.name)}</span> ${grey('drops it')}`, chance(x.chance), `${x.basis || ''} Click for its drops, spawns and more`)));
   if (s.world) rows.push(row(`World drop ${grey(`from creatures of level ${s.world} and up`)}`, '', 'A random drop from any creature of about this level'));
   (s.containers || []).forEach((x) => rows.push(row(`<span class="item" data-item="${esc(x.id)}">${esc(x.name)}</span> ${grey('holds it')}`, chance(x.chance), 'Chance an opened one has it. Click to open its view')));
   (s.quests || []).forEach((q) => rows.push(row(`${esc(q)} ${grey('quest reward')}`, '', '')));
@@ -3277,9 +3282,10 @@ function renderCreature(c) {
     `${easeTag(c)} <span class="muted">${c.fight_s}s fights, ${c.kill_s}s a kill (${esc(c.limited_by)})</span>`,
     `<b class="up">${money(c.gold_h)}</b> an hour <span class="muted">· ${moneyText(c.value_kill)} a kill · ${num(c.kills_h)} kills an hour</span>`,
     c.xp ? `<b class="xp">${num(c.xp_h)} XP</b> an hour <span class="muted">· ${num(c.xp)} a kill${restedText(c) ? ` · rested: ${restedText(c)}` : ''}</span>` : '<span class="muted">No XP at your level</span>',
-    `${money(c.money)} coin <span class="muted">${c.money_range ? `${moneyText(c.money_range[0])}–${moneyText(c.money_range[1])}` : c.money_estimated ? 'an estimate' : ''}</span>${c.skin_value ? ` · ${money(c.skin_value)} skinning` : ''}`,
+    `${money(c.money)} coin <span class="muted">${c.money_range ? `${moneyText(c.money_range[0])}–${moneyText(c.money_range[1])}` : ''}${moneyNote(c)}</span>${c.skin_value ? ` · ${money(c.skin_value)} skinning` : ''}`,
     c.health ? `Health ${c.stats_estimated ? 'about ' : ''}${num(c.health)}${c.mana ? `, mana ${num(c.mana)}` : ''}` : '',
     c.basis_tip ? `<span class="muted">${esc(c.basis_tip)}</span>` : '',
+    c.money_tip ? `<span class="muted">${esc(c.money_tip)}</span>` : '',
     c.money_yours ? `<span class="muted">Money you looted: ${moneyText(c.money_yours[0])} a kill (${num(c.money_yours[1])} ${c.money_yours[1] === 1 ? 'kill' : 'kills'})</span>` : '',
     `<span class="muted">Lives in ${zones || '—'}${c.respawn_s ? ` · respawns in about ${Math.round(c.respawn_s / 60)} min` : ''}</span>`,
   ];

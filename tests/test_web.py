@@ -753,7 +753,7 @@ class WebHelpers(unittest.TestCase):
                   "rows": [{"id": 9, "name": "Kill boars", "level": 37, "min_level": 30, "xp": 2000, "xp_full": 2000,
                             "giver": {"npc": 5, "name": "Grunt", "zone": "Z", "x": 100, "y": 200}}]}
         names = KIT + FORMAT + TABLE + ("function addonHeard", "function xpStateText", "function xpInfo", "function creatureButton", "function trackButton",
-                                        "function farmEmpty", "function dropsText", "function basisTag", "function restedText", "function minutesText", "function hoursText", "function tripCols", "function zoneFlag", "function mailText", "mapPos", "function questStopsText", "function questDetail", "function loadFarming")
+                                        "function farmEmpty", "function dropsText", "function basisTag", "function moneyNote", "function restedText", "function minutesText", "function hoursText", "function tripCols", "function zoneFlag", "function mailText", "mapPos", "function questStopsText", "function questDetail", "function loadFarming")
         out = self.js(names,
                       "out.never = xpStateText({ level: 37 });"
                       "\nstate.status.addon = { imported_at: 1, saved_at: 1 }; out.heard = xpStateText({ level: 37 });"
@@ -918,8 +918,9 @@ class WebHelpers(unittest.TestCase):
                "kills_recorded": 30, "mailbox": {"zone": "The Barrens", "x": 520, "y": 300, "yards": 400}, "min_level": 12, "max_level": 14,
                "value_kill": 500, "money": 200, "money_estimated": True, "kills_h": 40, "kill_s": 90, "measured": True,
                "limited_by": "kill speed", "gold_h": 20000, "xp": 150, "xp_h": 6000, "rested_xp_h": 12000, "rested_min": 25,
-               "level_h": 0.7, "level_kills": 27, "basis": "30 kills",
-               "basis_tip": "Drop rates: the classic 1.12 loot tables, corrected by 30 recorded kills.",
+               "level_h": 0.7, "level_kills": 27, "basis": "Forever: 30 kills", "verified": True,
+               "basis_tip": "Drop rates: verified in 30 WoW: Forever kills.", "money_basis": "assumption",
+               "money_tip": "Assumption: only 2 WoW: Forever kills so far, not enough to verify. Money: a guess for its level.",
                "drops": [{"name": "Plainstrider Meat", "rate": 0.5}, {"name": "Feather", "rate": 0.3}], "trip": trip}
         quests = {"level": 37, "has_data": True, "to_level": 5000, "xp_state": {"level": 37, "ts": 1},
                   "rows": [{"id": 9, "name": "Kill boars", "level": 37, "min_level": 30, "later": True, "xp": 1500, "xp_full": 2000,
@@ -942,7 +943,7 @@ class WebHelpers(unittest.TestCase):
             "function provenOnly", "function sellCell", "function depositCell", "GATHER_IDS", "function trainList", "function craftReagents",
             "function profitCell", "function ifAllSellsFact", "function craftExpand", "function craftEmpty", "function hideSubCards", "SUB_CARDS", "SUB_TEXT", "function loadCrafting",
             "function addonHeard", "function xpStateText", "function xpInfo", "function creatureButton", "function trackButton", "function farmEmpty",
-            "function dropsText", "function basisTag", "function restedText", "function tripCols", "function zoneFlag", "function mailText",
+            "function dropsText", "function basisTag", "function moneyNote", "function restedText", "function tripCols", "function zoneFlag", "function mailText",
             "mapPos", "function questStopsText", "function questDetail", "function loadFarming", "function stillListed", "function goneTag", "likelyGone", "PRICE_SOURCE",
             "function sourceCell", "function dealExpand", "function loadFlips")
         body = ("await loadFlips(); out.flips = $('#flips-table').innerHTML;"
@@ -962,6 +963,10 @@ class WebHelpers(unittest.TestCase):
                 self.assertEqual(html.count('<tr class="expand">'), len(table_rows(html)), where)
         self.assertIn("Grunt · Durotar", out["farm_quests"])       # the giver: on hover and in the drill-down
         self.assertIn("Drops, spawns and more", out["farm_gold"])    # the creature's page, from its drill-down
+        # verified drop rates (its tag), an assumed money a kill (said after it, why on hover)
+        self.assertIn("Forever: 30 kills", out["farm_gold"])
+        self.assertIn('title="Assumption: only 2 WoW: Forever kills so far, not enough to verify. Money: a guess for its level.">(assumption)',
+                      out["farm_gold"])
         self.assertIn("Track in game", out["farm_xp"])
         self.assertIn("needs more gold than is left", out["leftout"])
         self.assertIn("likely gone", out["flips"])

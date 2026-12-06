@@ -161,11 +161,14 @@ class QuestTimes(unittest.TestCase):
         """5c5e781's parity, kept: a quest kill walks between the creature's own spawns, as on the
         Enemies tab and Farming (bestiary.entry), not across the zone's area."""
         class V:
-            def loot(self, drops, lv, kills_h=None):
+            def loot(self, drops, lv, kills_h=None, est=None):
                 return [], 0.0, 0.0
 
             def money(self, c, lv):
                 return 0, False
+
+            def money_basis(self, c):
+                return "guess", 0
 
             def skin(self, nid, lv):
                 return 0.0

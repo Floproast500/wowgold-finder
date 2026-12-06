@@ -21,7 +21,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import addon, bestiary, config, feed, papertrade, remote, service, tracker, updater
+from . import addon, bestiary, config, farming, feed, papertrade, remote, service, tracker, updater
 from .app import App
 from .blizzard import ApiError, AuthError, BlizzardClient
 from .version import VERSION  # noqa: F401  (also read by tools and the installer)
@@ -48,7 +48,7 @@ def _int(v, default, lo, hi):
 # rows a page of the Enemies, Market and Farming lists (the addon's pages are the same size)
 PAGE_LIMITS = {"bestiary": 80, "market": 60, "farming": 40, "xp": 40}
 # Farming's creatures from the app: its best this many around your level (the addon gets as many)
-FARMING_TOP = 160
+FARMING_TOP = farming.GOLD_TOP  # (the game's Gold list is as long)
 # the orders the Farming list takes from the page: a row's value (rows without one go last)
 FARMING_SORTS = {
     "gold_h": lambda r: r.get("gold_h"),
@@ -81,14 +81,18 @@ def _page(rows, qs, kind, total=None):
     return {"rows": rows[offset:offset + limit], "total": total, "offset": offset, "limit": limit}
 
 
-def _sorted(rows, qs, sorts):
+def _sorted(rows, qs, sorts, by_gold=()):
     """The rows in the order the query asks (`sort`, a key of `sorts`, highest first; `asc=1`
-    lowest first), rows without a value last; as they came for any other order."""
+    lowest first), rows without a value last; as they came for any other order. A creature list
+    ordered by gold (a key in by_gold) has the verified creatures first, each group in the order
+    asked (bestiary.rank_key)."""
     val = sorts.get(qs.get("sort"))
     if not val:
         return rows
-    have = [r for r in rows if val(r) is not None]
-    return sorted(have, key=val, reverse=qs.get("asc") != "1") + [r for r in rows if val(r) is None]
+    have = sorted((r for r in rows if val(r) is not None), key=val, reverse=qs.get("asc") != "1")
+    if qs.get("sort") in by_gold:
+        have.sort(key=lambda r: not r.get("verified"))  # (stable: each group keeps the order asked)
+    return have + [r for r in rows if val(r) is None]
 
 
 def _pattern_profit(r, want="all"):
@@ -512,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == ("GET", "/api/farming"):
                 out = dict(app.run_farming(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None,
                                            top=FARMING_TOP))
-                out.update(_page(_sorted(out["rows"], qs, FARMING_SORTS), qs, "farming"))
+                out.update(_page(_sorted(out["rows"], qs, FARMING_SORTS, bestiary.GOLD_SORTS), qs, "farming"))
                 out["top"] = FARMING_TOP
                 return data(out)
             if route == ("GET", "/api/bestiary"):
@@ -532,7 +536,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == ("GET", "/api/xp"):
                 out = dict(app.run_xp(config.for_tab(p, "farming"), _int(qs.get("level"), 0, 0, 80) or None,
                                       top=bestiary.XP_TOP))
-                out.update(_page(_sorted(out["rows"], qs, XP_SORTS), qs, "xp"))
+                out.update(_page(_sorted(out["rows"], qs, XP_SORTS, bestiary.GOLD_SORTS), qs, "xp"))
                 out["top"] = bestiary.XP_TOP
                 return data(out)
             if route == ("GET", "/api/quests"):

@@ -321,7 +321,8 @@ def classic_creatures():
     """The shipped classic 1.12 creature numbers (classic_creatures.json.gz, built from cMaNGOS
     classic-db by tools/build_classic_creatures.py): {"loot": {creature: {item: chance a kill}},
     "nocoin": {creatures whose loot never has money}, "stats": {creature: (lowest level, highest,
-    health at each, mana at each)}}; all empty when the file can't be read."""
+    health at each, mana at each)}, "info": {creature: (type, family)}, "words": {name word: {type
+    name: votes}} (bestiary.estimate)}; all empty when the file can't be read."""
     global _CLASSIC
     if _CLASSIC is None:
         try:
@@ -329,11 +330,15 @@ def classic_creatures():
                 raise OSError("no classic creature table")
             with open(config.CLASSIC_CREATURES_PATH, "rb") as f:
                 d = json.loads(gzip.decompress(f.read()))
+            from .bestiary import TYPE_NAMES
             _CLASSIC = {"loot": {int(k): {int(i): p / 10000 for i, p in v.items()} for k, v in (d.get("loot") or {}).items()},
                         "nocoin": {int(x) for x in d.get("nocoin") or ()},
-                        "stats": {int(k): tuple(int(x) for x in v) for k, v in (d.get("stats") or {}).items()}}
+                        "stats": {int(k): tuple(int(x) for x in v) for k, v in (d.get("stats") or {}).items()},
+                        "info": {int(k): tuple(int(x) for x in v) for k, v in (d.get("info") or {}).items()},
+                        "words": {w: {TYPE_NAMES[int(t)]: n for t, n in v.items() if int(t) in TYPE_NAMES}
+                                  for w, v in (d.get("words") or {}).items()}}
         except (OSError, EOFError, zlib.error, ValueError, TypeError, AttributeError):
-            _CLASSIC = {"loot": {}, "nocoin": set(), "stats": {}}
+            _CLASSIC = {"loot": {}, "nocoin": set(), "stats": {}, "info": {}, "words": {}}
     return _CLASSIC
 
 # ---- professions & recipes --------------------------------------------------------

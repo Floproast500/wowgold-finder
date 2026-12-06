@@ -49,7 +49,7 @@ local function mobTip(r, level)
     r.easeLabel, r.perKill, r.fight)
   lines[#lines + 1] = string.format("|cff40ff40%s an hour|r (%.0f kills, %s a kill)%s", ns.Money(r.gold), r.kills, ns.Money(m.value),
     r.limit == "respawns" and "  |cffff9933limited by respawns|r" or "")
-  lines[#lines + 1] = "|cffaaaaaa" .. ns.BasisTip(m.kills, m.yours) .. "|r"
+  lines[#lines + 1] = "|cffaaaaaa" .. ns.BasisTip(m.share, m.kills, m.yours, m.est) .. "|r"
   if r.xp > 0 then
     local rested = ns.RestedText(r.xpH, ns.Rested())
     lines[#lines + 1] = string.format("|cff9fd0ff%d XP a kill, %s an hour|r%s", r.xp, ns.Thousands(r.xpH),
@@ -74,7 +74,11 @@ end
 -- (ns.DropRow). It covers the page's list (page.listView) until the arrow back.
 -------------------------------------------------------------------------------
 local MODEL_W, MODEL_H = 190, 200
-local DROPS_NOTE = "Each chance starts from the classic 1.12 loot tables; the kills players recorded correct it."
+-- (verified: seen the app's verified_drops times on the creature, ns.DropVerified)
+local function dropsNote()
+  return string.format("A chance seen %d or more times on this creature is verified: what its WoW: Forever kills dropped. Any other is an assumption.",
+    ns.VerifyModel().verified_drops or 5)
+end
 
 -- one drop in a creature's Drops: its name, the gold an hour it makes at your kill speed, its chance
 -- a kill as the tag; the rest on hover (more: where the chance comes from). A click: its details
@@ -96,7 +100,7 @@ function ns.MobDropRows(m, killsH)
   for _, d in ipairs(ns.MobDrops(m)) do
     rows[#rows + 1] = ns.DropRow(d.item, d.chance, d.value, killsH,
       string.format("%s each%s  -  %s", d.unit > 0 and ns.Money(d.unit) or "no price", d.grey and " (vendor)" or "",
-        ns.DropBasis(d)))
+        ns.DropBasis(d, ns.AppItemName(d.item), ns.MobLevel(m), m.est)))
   end
   return rows
 end
@@ -124,7 +128,7 @@ end
 -- its facts, the same lines on every tab: what it is and where it lives, how it goes for you,
 -- what it makes an hour, its XP and moves. k: its numbers at your level and kill speed (ns.MobRow's,
 -- or Farming's from the app: kills, fight, perKill, limit, gold, easeLabel, xp, xpH; value,
--- money, moneyEst, items, skin when they're the app's); extra: the tab's own lines, last
+-- money, moneyEst, items, skin, share when they're the app's); extra: the tab's own lines, last
 local function creatureFacts(m, level, k, extra)
   local _, spots = ns.MobSpots(m)
   local lines = {}
@@ -141,17 +145,18 @@ local function creatureFacts(m, level, k, extra)
   if m.note then lines[#lines + 1] = ns.Tone("info", "Note: " .. m.note) end
   lines[#lines + 1] = string.format("For you (level %d): |cff%s%s|r. A kill takes about %.0f s (%.0f s fighting%s).", level,
     ns.EASE_COLOR[k.easeLabel] or "ffffff", k.easeLabel or "?", k.perKill, k.fight, ns.Combat and ns.Combat() and ", from your fights" or "")
-  local moneyEst = k.moneyEst
-  if moneyEst == nil then moneyEst = m.moneyEst end
-  lines[#lines + 1] = string.format("|cff40ff40%s an hour|r: %.0f kills x %s (%s money%s, %s items%s)%s.", ns.Money(k.gold), k.kills,
+  -- (money's basis: Farming's row when it sent one, else the encyclopedia's)
+  local how, mk = k.moneyHow or m.moneyHow, k.moneyKills or m.moneyKills
+  lines[#lines + 1] = string.format("|cff40ff40%s an hour|r: %.0f kills x %s (%s money%s%s, %s items%s)%s.", ns.Money(k.gold), k.kills,
     ns.Money(k.value or m.value), ns.Money(k.money or m.money),
-    moneyEst and " (estimate for its level)" or (m.coin and string.format(" (%s-%s)", ns.Money(m.coin[1]), ns.Money(m.coin[2])) or ""),
+    m.coin and string.format(" (%s-%s)", ns.Money(m.coin[1]), ns.Money(m.coin[2])) or "", ns.MoneyNote(how, mk),
     ns.Money(k.items or m.items), (k.skin or 0) > 0 and (", " .. ns.Money(k.skin) .. " skinning") or "",
     k.limit == "respawns" and ", |cffff9933limited by respawns|r" or "")
   local looted = ns.MobLootedText(m)
   if looted then lines[#lines + 1] = "|cffaaaaaa" .. looted .. "|r" end
-  lines[#lines + 1] = string.format("|cffaaaaaa%s%s|r", ns.BasisTip(m.kills, m.yours),
+  lines[#lines + 1] = string.format("|cffaaaaaa%s%s|r", ns.BasisTip(k.share or m.share, m.kills, m.yours, m.est),
     (m.world or 0) > 0 and string.format(" Plus random world drops worth about %s a kill.", ns.Money(m.world)) or "")
+  lines[#lines + 1] = "|cffaaaaaa" .. ns.MoneyTip(how, mk, m.est) .. "|r"
   if (k.xp or 0) > 0 then
     local ratio, kills = ns.XPRatio()
     local rested = ns.RestedText(k.xpH, ns.Rested())
@@ -253,7 +258,7 @@ function ns.CreatureView(page)
     local m = ns.Mob(npc)
     if not m then return false end
     self:Open(npc, { title = string.format("%s%s", m.name, m.sub and ("  |cffaaaaaa<" .. m.sub .. ">|r") or ""),
-      facts = creatureFacts(m, level, k, extra), drops = ns.MobDropRows(m, k.kills), dropsNote = { DROPS_NOTE } })
+      facts = creatureFacts(m, level, k, extra), drops = ns.MobDropRows(m, k.kills), dropsNote = { dropsNote() } })
     return true
   end
   function f:Close()
@@ -433,7 +438,7 @@ local function refresh(page)
       icon = "farm",
       badge = string.format("|cff%s%s|r", ns.EASE_COLOR[r.easeLabel] or "ffffff", tag),
       sub = string.format("level %s  -  %s  -  %.0f kills/h  -  %s a kill (%s)  -  %s%s", ns.MobLevelText(m), m.zone or "?", r.kills, ns.Money(m.value),
-        ns.BasisText(m.kills), r.xp > 0 and (r.xp .. " XP") or "no XP", #tops > 0 and ("  -  " .. table.concat(tops, ", ")) or ""),
+        ns.BasisText(m.share), r.xp > 0 and (r.xp .. " XP") or "no XP", #tops > 0 and ("  -  " .. table.concat(tops, ", ")) or ""),
       tip = mobTip(r, level), opens = true,
       onClick = function()
         if IsShiftKeyDown() then ns.TrackCreature(m.npc) else showDetail(page, m.npc) end

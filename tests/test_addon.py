@@ -358,6 +358,10 @@ class PlainTextTest(unittest.TestCase):
              "nothing bought yet", "nothing posted yet", "No answer from the auction house yet",
              "The game hasn't loaded this item yet", "/wgf reload")
     STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+    # the user's own words for a number WoW: Forever's data doesn't verify (6 Dec: "labelled as an
+    # assumption and that data for it doesnt exist yet"): these two phrases only, taken out before the
+    # check (bestiary.NO_DATA, TOO_LITTLE; Mobs.lua's twins)
+    USER_WORDS = ("too little WoW: Forever data yet", "no WoW: Forever data yet")
 
     def test_no_manual_steps_or_waits_in_addon_text(self):
         bad = []
@@ -368,9 +372,35 @@ class PlainTextTest(unittest.TestCase):
                 if line.strip().startswith("--"):
                     continue
                 for s in self.STRING.findall(line):
+                    for w in self.USER_WORDS:
+                        s = s.replace(w, "")
                     if self.BAD.search(s) and not any(a in s for a in self.ALLOW) and s != "later":  # ("later": a tag colour)
                         bad.append(f"{f.name}:{i}: {s}")
         self.assertEqual(bad, [])
+
+    def test_the_users_words_are_the_apps(self):
+        """The two phrases the lints let through are the app's, word for word."""
+        from wowgold import bestiary
+        self.assertEqual(self.USER_WORDS, (bestiary.TOO_LITTLE, bestiary.NO_DATA))
+        mobs = (ADDON / "Mobs.lua").read_text()
+        for w in self.USER_WORDS:
+            self.assertIn(f'"{w}"', mobs)
+
+
+class GoldRowsTest(unittest.TestCase):
+    def test_each_bands_best_for_your_level_and_the_next_three(self):
+        """addon.gold_rows: the Gold list rows Data.lua carries, each band's best GOLD_TOP (the app's
+        order) at your level and up to 3 more, so the game's list is the web's at each of them."""
+        from wowgold import farming
+        rows = [{"npc_id": lv * 100 + i, "max_level": lv, "min_level": lv} for lv in range(1, 60) for i in range(4)]
+        keep = {r["npc_id"] for r in addon.gold_rows(rows, 30, top=2)}
+        for lv in range(30, 30 + farming.EXPORT_LEVELS):
+            for lo, hi in ((lv - farming.LEVEL_BELOW, lv + farming.LEVEL_ABOVE), (lv - farming.EASY_BELOW, lv - farming.EASY_ABOVE)):
+                band = [r["npc_id"] for r in rows if lo <= r["max_level"] <= hi]
+                self.assertTrue(set(band[:2]) <= keep, (lv, lo, hi))
+        self.assertNotIn(3002, keep)  # the 3rd at level 30: in no band's best 2
+        self.assertEqual([r["npc_id"] for r in addon.gold_rows(rows, 30, top=2)], sorted(keep))  # in the app's order
+        self.assertEqual(len(addon.gold_rows(rows, 30, top=1000)), len([r for r in rows if 20 <= r["max_level"] <= 35]))
 
 
 class FolderDetectionTest(unittest.TestCase):

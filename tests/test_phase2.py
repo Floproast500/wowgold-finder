@@ -478,32 +478,40 @@ class FarmingTest(unittest.TestCase):
         self.assertIn("Stormwind Guard", rows)  # friendly to the Alliance: fair game for the Horde
         self.assertNotIn("Stormwind Guard", self.rows(faction="alliance"))
         self.assertNotIn("Hogger", rows)       # elite
-        # 3 recorded kills: listed all the same, the basis saying how few
-        self.assertEqual((rows["Few Records"]["basis"], rows["Defias Thug"]["basis"]), ("3 kills", "20 kills"))
+        # 3 recorded kills: listed all the same, as an assumption; the Thug's drops (seen 5+ times) and
+        # money (coin from 10+ kills) are verified
+        self.assertEqual((rows["Few Records"]["basis"], rows["Defias Thug"]["basis"]), ("assumption", "verified"))
+        self.assertIn("Assumption: too little WoW: Forever data yet (3 kills", rows["Few Records"]["basis_tip"])
         self.assertNotIn("Defias Thug", self.rows(level=20))  # 10 levels below: out of the band
 
     def test_value_of_a_kill(self):
         r = self.rows()["Defias Thug"]
         linen = next(d for d in r["drops"] if d["item_id"] == 2589)
-        self.assertAlmostEqual(linen["chance"], 12 / 25)  # no classic rate: 12 drops in 20 kills, shrunk by 5 pseudo-kills
-        self.assertEqual((linen["src"], linen["basis"]), ("rec", "12 of 20 kills"))
+        self.assertAlmostEqual(linen["chance"], 12 / 20)  # verified (seen 5+ times): 12 drops in 20 kills, as it is
+        self.assertEqual((linen["src"], linen["basis"]), ("rec", "Verified: seen 12 times in 20 WoW: Forever kills."))
         self.assertAlmostEqual(linen["unit"], 95)        # net of the 5% cut
         fang = next(d for d in r["drops"] if d["item_id"] == 5000)
         self.assertEqual(fang["unit"], 50)               # grey: what a merchant pays
         self.assertFalse(any(d["item_id"] == 900003 for d in r["drops"]))  # a world drop: pooled instead
         self.assertGreater(r["world_value"], 0)  # (its value: the world drops of its level, at a discount)
-        # a green that isn't a world drop (the creature's own) keeps its recorded rate
+        # a green that isn't a world drop (the creature's own) keeps its recorded drops: seen 3 times in
+        # 30 kills, no estimate has it: an assumption, 3 / (30 + PRIOR_KILLS)
         golem = self.rows()["Harvest Golem"]
         belt = next(d for d in golem["drops"] if d["item_id"] == 900004)
-        self.assertAlmostEqual(belt["chance"], 3 / 35, places=4)
+        self.assertAlmostEqual(belt["chance"], 3 / (30 + farming.PRIOR_KILLS), places=4)
+        self.assertEqual(belt["src"], "few")
         self.assertEqual(belt["unit"], 300)
         self.assertEqual(r["money"], 40)
         self.assertFalse(r["money_estimated"])
-        # money: none recorded in 30 kills means it drops none; with fewer kills, an estimate for its level
-        self.assertEqual((golem["money"], golem["money_estimated"]), (0, False))
+        # money: none recorded in 30 kills means it drops none (verified); with fewer kills, a guess for
+        # its level (an assumption)
+        self.assertEqual((golem["money"], golem["money_estimated"], golem["money_basis"]), (0, False, ""))
+        self.assertEqual(golem["money_tip"], "Verified: no coin in 30 WoW: Forever kills.")
         guard = self.rows()["Stormwind Guard"]  # 10 kills, no money recorded
         self.assertTrue(guard["money_estimated"])
         self.assertGreater(guard["money"], 0)
+        self.assertEqual((guard["money_basis"], guard["money_tip"]),
+                         ("assumption", "Assumption: no WoW: Forever data yet. A guess for its level."))
         self.assertAlmostEqual(r["value_kill"], round(40 + r["item_value"]), delta=1)
 
     def test_world_drops_and_quest_items(self):
@@ -547,11 +555,14 @@ class FarmingTest(unittest.TestCase):
         data = {"drops": {}, "spawns": {1: {1: camp}, 2: {1: spread}}, "dungeons": {}, "zone_names": {}, "spells": {}}
 
         class Valuer:
-            def loot(self, drops, lv, kills_h=None):
+            def loot(self, drops, lv, kills_h=None, est=None):
                 return [], 0.0, 0.0
 
             def money(self, c, lv):
                 return 100, False
+
+            def money_basis(self, c):
+                return "rec", 30
 
             def skin(self, nid, lv):
                 return 0.0

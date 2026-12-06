@@ -4,8 +4,9 @@ A creature's numbers (what a kill is worth, kills an hour, its loop) are the enc
 (bestiary.entry: one valuation for Farming, Enemies, the XP list, tooltips and quests); this module
 holds the kill-time model they share and the pooled money and world-drop values by level.
 
-  value of a kill = money + for every item: its drop rate (classic 1.12 rates corrected by recorded
-                    kills) x what one is worth to you (net auction price with demand caps; greys
+  value of a kill = money + for every item: its drop rate (what WoW: Forever kills dropped once it
+                    was seen 5+ times there, else an assumption: the estimate, corrected by the kills
+                    there are; bestiary.load) x what one is worth to you (net auction price with demand caps; greys
                     and anything the auction house doesn't want: what a merchant pays) + skinning
   kills an hour   = time per kill (fight + loot + walk to the next one, plus resting) or how fast
                     its spawns come back, whichever is slower
@@ -19,6 +20,9 @@ from . import gathering, learned
 
 LEVEL_BELOW, LEVEL_ABOVE = 6, 2    # creatures this far below / above your level are listed
 EXPORT_BELOW, EXPORT_ABOVE = 10, 5  # sent to the addon (it filters by your live level)
+EASY_BELOW, EASY_ABOVE = 10, 3     # the addon's "easy" band: this far below you
+EXPORT_LEVELS = 4                  # the Gold list sent for your level and the next 3 (addon.gold_rows)
+GOLD_TOP = 160                     # the Gold list's length, in the app and the game
 PRIOR_KILLS = 5                    # an item no classic table has: drops / (kills + this many)
 RESPAWN_SECONDS = 300              # normal creatures in Classic: about 5 minutes
 LOOT_SECONDS = 3
