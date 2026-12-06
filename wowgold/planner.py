@@ -12,6 +12,7 @@ Three ways to rank:
 """
 import math
 
+from . import auctions
 from .timefmt import minutes_text
 
 MODES = ("gold", "hour", "quick")
@@ -47,7 +48,7 @@ def _fill(m, key, price, now, time_left=None, trip=0, listings=None):
             p = 0.0
         elif time_left == "MEDIUM":
             p *= 0.5
-    return p
+    return round(p, 4)  # (as Data.lua carries it: the in-game Plan scales tasks with the same number)
 
 
 def _norm_tail(mu, sd, c):
@@ -144,7 +145,7 @@ def tasks_from(results, markets, now, members=None):
             "title": f"Carry {r['name']} from {'Blackwater' if b == 'blackwater' else 'your faction AH'} to "
                      f"{'Blackwater' if s == 'blackwater' else 'your faction AH'}",
             "detail": f"Buy {r['units']} at or under {r['buy_up_to']}c, sell at {r['sell_price']}c"
-                      + (f", posting for {r['post_hours']} hours (big deposits)" if r.get("post_hours") == 8 else "")
+                      + (f", posting for {r['post_hours']} hours (big deposits)" if r.get("short_post") else "")
                       + bw_text,
             "units": r["units"], "cost": r["cost"], "profit": r["profit"],
             "play_minutes": AH_VISIT * 2 + bw, "trip_minutes": bw, "hours_to_sell": _hours(r.get("days_to_sell")),
@@ -287,11 +288,90 @@ def score_tasks(tasks):
         else:
             t["expected"] = t["profit"] * t["fill"]
             t["profit_24h"] = t["expected"] * min(1.0, 24 / max(hrs, 0.25))
-        t["gold_per_hour"] = t["expected"] / max(t["play_minutes"], 1) * 60
-        days = max(1.0, hrs / 24)
-        need = t["cost"] + t["dep"]
-        t["return_per_day"] = (min(t["expected"] / need, ROI_CAP) / days) if need else None
+        _rates(t)
     return tasks
+
+
+def _rates(t):
+    """Gold per hour of play and return per day (expected profit on the gold and deposit it ties
+    up, per day until it's sold, capped at ROI_CAP): from the task's expected profit, so a scaled
+    or calibrated task gets them worked out again, never stale."""
+    t["gold_per_hour"] = t["expected"] / max(t["play_minutes"], 1) * 60
+    days = max(1.0, t["hours_to_sell_est"] / 24)
+    need = t["cost"] + t.get("dep", 0)
+    t["return_per_day"] = (min(t["expected"] / need, ROI_CAP) / days) if need else None
+    return t
+
+
+def copper(v):
+    """Copper to show: half up, as the game rounds (Lua floor(v + 0.5)), so 3830.5 reads 3831 on
+    every surface (Python's round() would make it 3830 here and 3831 in game). The one rounding
+    helper is auctions.copper; this is it, by the name the Plan's code uses."""
+    return auctions.copper(v)
+
+
+def expected_return(t):
+    """Expected profit as a share of what the task spends (None when it spends nothing): the
+    return the minimums judge (on the expected profit to the copper, as every surface shows it)."""
+    return copper(t["expected"]) / t["cost"] if t.get("cost") else None
+
+
+def meets_minimums(t, min_profit=0, min_roi=0):
+    """D1: a deal, craft or task is over your minimums when it is expected to make money (what
+    sells within DEMAND_HOURS, after the cut and the deposits you can expect to lose), at least
+    min_profit (copper) of it, and at least min_roi of what it spends. "If it all sells" never
+    decides: a deal that only pays if everything sells is under them. Judged on the expected profit
+    to the copper, the number every surface shows (Data.lua's ev: Core.lua ns.UnderMins judges the same
+    one, so a minimum of exactly 6s 18c lets in what reads 6s 18c everywhere)."""
+    ev = copper(t["expected"])
+    if ev <= 0 or ev < min_profit:
+        return False
+    r = expected_return(t)
+    return not (min_roi and r is not None and r < min_roi)
+
+
+def if_all_sells(t):
+    """The profit if every unit sells (the hover's "if it all sells"), or None when that isn't
+    what the gap is: gathering and farming are scaled by how your quests went, not by sales."""
+    return None if t["kind"] in MEASURED_KINDS else t["profit"]
+
+
+def annotate(row, t):
+    """Copy a task's expected-profit numbers onto the finder row it came from, so the API, the
+    web tables, Data.lua and the Plan all read the same ones: expected (to the copper, as the
+    addon gets it), the chance the cheap listings are still there, the share expected to sell
+    within DEMAND_HOURS, the profit within a day, return per day and the expected return."""
+    row["expected"] = copper(t["expected"])
+    row["fill"] = round(t["fill"], 3)
+    row["sell_through"] = round(t["sell_through"], 3) if t.get("sell_through") is not None else None
+    row["profit_24h"] = copper(t["profit_24h"])
+    row["return_per_day"] = t["return_per_day"]
+    row["expected_roi"] = row["expected"] / t["cost"] if t.get("cost") else None
+    return row
+
+
+def task_id(kind, row, house=None):
+    """The id tasks_from gives the task it makes from a finder row."""
+    if kind == "flips":
+        return f"flip:{house}:{row['key']}"
+    if kind == "vendor":
+        return f"vendor:{house}:{row['key']}"
+    if kind == "arbitrage":
+        return f"cross:{row['direction']}:{row['key']}"
+    if kind == "crafting":
+        return f"craft:{row['recipe_id']}"
+    if kind == "disenchant":
+        return f"de:{row['key']}"
+    raise ValueError(kind)
+
+
+def row_value(row, cost):
+    """Expected profit of a finder row that isn't a task (goods bought from an NPC vendor): the
+    tasks' demand model (_ev). -> (expected, sell_through), or (None, None) without sales data."""
+    d = _row_extras(row).get("demand")
+    if not d or not cost:
+        return None, None
+    return _ev({"cost": cost, "fill": 1.0}, d, DEMAND_HOURS)
 
 
 def _row_extras(r, units=None):
@@ -301,7 +381,8 @@ def _row_extras(r, units=None):
            "n_eff": r.get("n_eff")}
     if r.get("net_unit") and r.get("rate_lower") is not None:
         ext["demand"] = {"units": units or r.get("units") or 1, "ahead": r.get("ahead") or 0,
-                         "rate": r.get("rate_lower") or 0, "phi": r.get("phi") or 3.0,
+                         # (to 4 places, as Data.lua carries it: the in-game Plan works with the same rate)
+                         "rate": round(r.get("rate_lower") or 0, 4), "phi": r.get("phi") or 3.0,
                          "net_unit": r["net_unit"], "dep_loss": r.get("deposit") or 0}
     return ext
 
@@ -349,10 +430,8 @@ def calibrate(tasks, factors):
             continue
         t["calibration"] = round(f, 2)
         t["expected"] *= f
-        t["gold_per_hour"] *= f
         t["profit_24h"] *= f
-        if t.get("return_per_day") is not None:
-            t["return_per_day"] *= f
+        _rates(t)
     return tasks
 
 
@@ -364,30 +443,46 @@ def _score(t, mode):
     return (t["profit_24h"], -t["hours_to_sell_est"])
 
 
-def _scale(t, frac):
-    units = max(1, math.floor(t["units"] * frac))
-    f = units / t["units"]
-    s = dict(t, units=units, cost=round(t["cost"] * f), profit=round(t["profit"] * f),
-             dep=round(t.get("dep", 0) * f), partial=True)
+def _part(v, units, n):
+    """v x units / n, rounded down, in whole numbers where v is one (250 of 1164 is 250, never
+    249.99... -> 249). Lua's math.floor(v * units / n) gives the same for the sizes the game has."""
+    return int(v) * units // n if float(v).is_integer() else math.floor(v * units / n)
+
+
+def _scale(t, have, need):
+    """A smaller copy of a task, have/need of it, to fit the gold left (the addon's Core.lua
+    ns.ScaleTask does the same arithmetic): whole units (the gold for exactly 250 buys 250, never
+    249); cost, profit, deposit and every step's amount in proportion; expected profit worked out
+    again (fewer units sell through faster); the rates recomputed."""
+    n = t["units"]
+    units = max(1, _part(have, n, need))
+    s = dict(t, units=units, cost=_part(t["cost"], units, n), profit=_part(t["profit"], units, n),
+             dep=_part(t.get("dep", 0), units, n), partial=True)
     if t.get("demand"):  # fewer units sell through faster: recompute rather than scale
-        d = dict(t["demand"], units=max(1, math.floor(t["demand"]["units"] * f)), dep_loss=t["demand"]["dep_loss"] * f)
+        d = dict(t["demand"], units=max(1, _part(t["demand"]["units"], units, n)),
+                 dep_loss=t["demand"]["dep_loss"] * units / n)
         s["demand"] = d
         s["expected"], s["sell_through"] = _ev(s, d, DEMAND_HOURS)
         s["profit_24h"], _st = _ev(s, d, QUICK_HOURS)
-        s["gold_per_hour"] = s["expected"] / max(s["play_minutes"], 1) * 60
+        if t.get("calibration"):
+            s["expected"] *= t["calibration"]
+            s["profit_24h"] *= t["calibration"]
     else:
-        s["expected"], s["profit_24h"] = t["expected"] * f, t["profit_24h"] * f
-    s["steps"] = [dict(st, qty=max(1, math.floor(st["qty"] * f))) if "qty" in st else st for st in t["steps"]]
-    s["detail"] = t["detail"] + f" (scaled to {units} of {t['units']} to fit your gold)"
+        s["expected"], s["profit_24h"] = t["expected"] * units / n, t["profit_24h"] * units / n
+    _rates(s)
+    s["steps"] = [dict(st, qty=max(1, _part(st["qty"], units, n))) if "qty" in st else st for st in t["steps"]]
+    s["detail"] = t["detail"] + f" (scaled to {units} of {n} to fit your gold)"
     return s
 
 
-def plan(tasks, budget, mode="gold", include_unproven=False, min_profit=0, max_tasks=MAX_TASKS):
+def plan(tasks, budget, mode="gold", include_unproven=False, min_profit=0, max_tasks=MAX_TASKS, min_roi=0):
     """Greedy pick: best-scoring tasks first, skipping ones that would use listings or buyers
-    a chosen task already uses; shrink a task to fit the gold left when it can be split."""
+    a chosen task already uses; shrink a task to fit the gold left when it can be split. Tasks
+    under your minimums (on expected profit: meets_minimums) never count. The addon's Plan
+    (Core.lua ns.Plan) is the same algorithm, run live on the same tasks."""
     mode = mode if mode in MODES else "gold"
     pool = [t for t in tasks if (t["verified"] or (include_unproven and not t.get("gear")))
-            and t["expected"] > 0 and t["profit"] >= min_profit and not (mode == "gold" and not t["cost"])]
+            and meets_minimums(t, min_profit, min_roi) and not (mode == "gold" and not t["cost"])]
     pool.sort(key=lambda t: _score(t, mode), reverse=True)
     chosen, skipped, used = [], [], set()
     left = budget
@@ -403,8 +498,8 @@ def plan(tasks, budget, mode="gold", include_unproven=False, min_profit=0, max_t
         limit = left if (t.get("n_eff") or 0) >= SOLID_EVIDENCE else min(left, budget * CONCENTRATION)
         if need > limit:
             if t["scalable"] and limit > 0 and need:
-                s = _scale(t, limit / need)
-                if s["cost"] + s.get("dep", 0) <= limit and s["profit"] >= max(min_profit, 1):
+                s = _scale(t, limit, need)
+                if s["cost"] + s.get("dep", 0) <= limit and meets_minimums(s, max(min_profit, 1), min_roi):
                     t = s
                 else:
                     skipped.append({"id": t["id"], "title": t["title"], "why": "not enough gold left"})
@@ -421,10 +516,13 @@ def plan(tasks, budget, mode="gold", include_unproven=False, min_profit=0, max_t
     totals = {
         "cost": sum(t["cost"] for t in chosen), "profit": sum(t["profit"] for t in chosen),
         "deposits": sum(t.get("dep", 0) for t in chosen),
-        "expected": round(sum(t["expected"] for t in chosen)),
-        # one Blackwater trip carries every cross-AH task
-        "play_minutes": round(sum(t["play_minutes"] for t in chosen) - max(0, trips - 1) * bw),
-        "idle_gold": max(0, left), "profit_24h": round(sum(t["profit_24h"] for t in chosen)),
+        # each task's expected profit to the copper (as every surface shows it), added up
+        "expected": sum(copper(t["expected"]) for t in chosen),
+        "all_sells": sum(t["profit"] if if_all_sells(t) is not None else copper(t["expected"]) for t in chosen),
+        # one Blackwater trip carries every cross-AH task (to the 2 places Data.lua sends each task's
+        # with: the web and the game both round it for show, and "an hour" divides by this)
+        "play_minutes": round(sum(t["play_minutes"] for t in chosen) - max(0, trips - 1) * bw, 2),
+        "idle_gold": max(0, left), "profit_24h": sum(copper(t["profit_24h"]) for t in chosen),
         "slowest_hours": max((t["hours_to_sell_est"] for t in chosen), default=0),
     }
     return {"mode": mode, "budget": budget, "tasks": chosen, "skipped": skipped, "totals": totals,

@@ -102,7 +102,9 @@ end
 function ns.ShareLines(t)
   local lines = {}
   local summary = string.format("[Gold Finder] %s%s", t.title or "", t.zone and (" - " .. t.zone) or "")
-  if t.profit and t.profit > 0 then summary = summary .. " (~" .. ns.Money(t.profit, true) .. ")" end
+  -- the expected profit, as the row shows it
+  local ev = (t.profit or t.ev) and ns.Expected(t)
+  if ev and ev > 0 then summary = summary .. " (~" .. ns.Money(ev, true) .. ")" end
   lines[1] = plain(summary):sub(1, 250)
   local parts = {}
   for i, st in ipairs(t.steps or {}) do parts[#parts + 1] = i .. ") " .. plain(ns.StepText and ns.StepText(st, t) or st["do"]) end

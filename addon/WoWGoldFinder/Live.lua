@@ -234,7 +234,8 @@ function ns.LiveItems()
     end
   end
   local d = ns.Data() or {}
-  for _, s in ipairs(d.shopping or {}) do
+  local plan = ns.CurrentPlan and ns.CurrentPlan()
+  for _, s in ipairs(plan and plan.shopping or {}) do
     if s.house == house then add(s.item, s.max) end
   end
   local tasks = {}
@@ -282,14 +283,16 @@ end
 -- a task as it stands right now: nil (+ what's left) if its cheap listings are gone,
 -- a smaller copy if only some are left, or the task itself if it hasn't been checked
 function ns.ApplyLive(t, house)
-  local scale, checked, gone = 1, false, nil
+  local scale, have, need, checked, gone = 1, 1, 1, false, nil
   for _, st in ipairs(t.steps or {}) do
     if st["do"] == "buy" and st.house == house and st.item then
       local l = ns.LiveFor(st.item, house)
       if l then
         checked = true
         if l.units <= 0 then gone = gone or { item = st.item, cheapest = l.cheapest, limit = st.max } end
-        if (st.qty or 1) > 0 and l.units < (st.qty or 1) then scale = math.min(scale, l.units / st.qty) end
+        if (st.qty or 1) > 0 and l.units < (st.qty or 1) and l.units / st.qty < scale then
+          scale, have, need = l.units / st.qty, l.units, st.qty  -- (the units left of the ones it buys)
+        end
       end
     end
   end
@@ -300,7 +303,13 @@ function ns.ApplyLive(t, house)
   local expected = ns.Expected(t) / math.max(t.fill or 1, 0.05)  -- the listings are there: no need to discount
   c.live, c.fill = true, 1
   c.ev = math.floor(expected * scale)
-  if scale < 1 then
+  if scale < 1 and t.units and ns.ScaleTask then
+    -- only some left: the Plan's own scaling (fewer units sell through faster)
+    c.ev, c.ev24 = math.floor(expected + 0.5), t.ev24 and math.floor(t.ev24 / math.max(t.fill or 1, 0.05) + 0.5)
+    local s = ns.ScaleTask(c, have, need)
+    s.live, s.fill = true, 1
+    return s
+  elseif scale < 1 then
     c.partial = true
     c.cost = math.floor((t.cost or 0) * scale)
     c.dep = math.floor((t.dep or 0) * scale)

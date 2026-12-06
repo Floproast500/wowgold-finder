@@ -976,7 +976,7 @@ end
 -- play: the task's minutes for you (ns.TaskPlay: gathering adds the way there)
 local function taskTip(t, who, active, play)
   local lines = { t.title or "?" }
-  lines[#lines + 1] = string.format("|cff40ff40Expected profit: +%s|r%s%s", ns.Money(ns.Expected(t)), ns.IfAllSells(t),
+  lines[#lines + 1] = string.format("Expected profit: %s%s%s", ns.SignedMoney(ns.Expected(t)), ns.IfAllSells(t),
     t.verified and "" or ("  " .. ns.Tone("caution", "(unproven: priced from asking prices)")))
   if (t.cost or 0) > 0 then
     lines[#lines + 1] = "Costs: " .. ns.Money(t.cost) .. ((t.dep or 0) > 0 and ("  + " .. ns.Money(t.dep) .. " deposit (back when it sells)") or "")
@@ -1031,6 +1031,59 @@ local function statusText(livecount, gone)
 end
 ns.PlanStatusText = statusText
 
+-- The in-game Plan, as the Plan tab shows it: the app's Plan (planner.plan, ported in Core.lua
+-- ns.Plan) run live on the app's tasks for your ranking, who it's for, unproven, the gold you let
+-- it spend and the Plan's minimums (on expected profit); the game's word on what vendors buy; live
+-- prices at an auction house. Its shopping list is the AH panel's Buy list and the tooltip's "Your
+-- plan". fresh: work it out again (else what was worked out a moment ago for the same choices).
+-- -> {chosen, totals, tasks, gone, live, under, members, who, party, mode, budget, shopping}
+local planCache, planKey, planAt
+function ns.CurrentPlan(fresh)
+  if not ns.HasData() then return nil end
+  local d = ns.Data()
+  local mode = ns.PlanMode()
+  local party = ns.db.settings.party and true or false
+  local budget = ns.Budget and ns.Budget() or GetMoney()
+  local m = ns.Minimums("plan")
+  local map = C_Map.GetBestMapForUnit("player")
+  local house = ns.House and ns.House() or "home"
+  local competition = ns.CompetitionScale and ns.CompetitionScale("gathering_competition") or 1
+  local key = table.concat({ tostring(d.generated), mode, tostring(party), tostring(ns.db.settings.unproven), tostring(budget),
+    tostring(m.gold), tostring(m.roi), tostring(map), house, tostring(competition) }, "|")
+  local now = GetTime and GetTime() or time()
+  if not fresh and planCache and planKey == key and now - planAt < 5 then return planCache end
+  local members = party and ns.PartyMembers() or { { name = UnitName("player"), skills = select(2, ns.Professions()), me = true } }
+  local skills, who = ns.PartySkills(members)
+  local tasks, gone, livecount, under = {}, {}, 0, 0
+  for _, task in ipairs(d.tasks or {}) do
+    -- gathering loops as the Gathering tab has them: yours or your party's, at your Competition
+    local t = task
+    if t.kind == "gather" and ns.GatherTaskAt then t = ns.GatherTaskAt(t, party) end
+    -- under the Plan's Min profit or Min return: left out at once (counted for the empty list)
+    local low = ns.UnderMins(t, m.gold, m.roi)
+    if low and (t.verified or ns.db.settings.unproven) then under = under + 1 end
+    -- the game has the final word on what vendors buy: drop vendor tasks it says can't be sold
+    -- ...and live prices (checked at an auction house) beat the app's hourly data
+    if not low and not (t.kind == "vendor" and ns.VendorPrice(t.item) == 0) then
+      local now2, why = t, nil
+      if ns.ApplyLive then now2, why = ns.ApplyLive(t, house) end
+      if now2 then
+        tasks[#tasks + 1] = now2
+        if now2.live then livecount = livecount + 1 end
+      else
+        gone[#gone + 1] = { task = t, why = why }
+      end
+    end
+  end
+  -- (no 12-task cap: your gold decides how many fit, like the app's Plan)
+  local chosen, totals = ns.Plan(tasks, mode, { budget = budget, skills = skills, map = map, unproven = ns.db.settings.unproven,
+    gold = m.gold, roi = m.roi, travel = ns.TravelTo and ns.TravelTo() })
+  planCache = { chosen = chosen, totals = totals, tasks = tasks, gone = gone, live = livecount, under = under, members = members,
+                who = who, party = party, mode = mode, budget = budget, shopping = ns.PlanShopping(chosen) }
+  planKey, planAt = key, now
+  return planCache
+end
+
 local function refresh(page)
   page.rank:Update()
   page.who:Update()
@@ -1050,38 +1103,10 @@ local function refresh(page)
     page.list:Set({}, { title = "No data from the app.", body = "The best gold-making tasks for you show here." })
     return
   end
-  local mode = ns.PlanMode()
-  local party = ns.db.settings.party and true or false
-  local members = party and ns.PartyMembers() or { { name = UnitName("player"), skills = select(2, ns.Professions()), me = true } }
-  local skills, who = ns.PartySkills(members)
-  local map = C_Map.GetBestMapForUnit("player")
-  -- the game has the final word on what vendors buy: drop vendor tasks it says can't be sold
-  -- ...and live prices (checked at an auction house) beat the app's hourly data
-  local house = ns.House and ns.House() or "home"
-  local tasks, gone, livecount, under = {}, {}, 0, 0
-  for _, task in ipairs(ns.Data().tasks or {}) do
-    -- gathering loops as the Gathering tab has them: yours or your party's, at your Competition
-    local t = task
-    if t.kind == "gather" and ns.GatherTaskAt then t = ns.GatherTaskAt(t, party) end
-    -- under the Plan's Min profit or Min return: left out at once (counted for the empty list)
-    local low = ns.UnderMinimums("plan", t.profit, t.cost)
-    if low and (t.verified or ns.db.settings.unproven) then under = under + 1 end
-    if not low and not (t.kind == "vendor" and ns.VendorPrice(t.item) == 0) then
-      local now, why = t, nil
-      if ns.ApplyLive then now, why = ns.ApplyLive(t, house) end
-      if now then
-        tasks[#tasks + 1] = now
-        if now.live then livecount = livecount + 1 end
-      else
-        gone[#gone + 1] = { task = t, why = why }
-      end
-    end
-  end
-  local chosen, totals = ns.Plan(tasks, mode, {
-    -- no 12-task cap (gold sat idle above ~20g): your gold decides how many fit, like the app's Plan
-    budget = ns.Budget and ns.Budget() or GetMoney(), skills = skills, map = map, unproven = ns.db.settings.unproven, max = 200,
-    travel = ns.TravelTo and ns.TravelTo(),
-  })
+  local cp = ns.CurrentPlan(true)
+  local mode, party, members, who = cp.mode, cp.party, cp.members, cp.who
+  local tasks, gone, livecount, under = cp.tasks, cp.gone, cp.live, cp.under
+  local chosen, totals = cp.chosen, cp.totals
   page.totals = totals
   if #chosen > 0 then
     -- the glance; within a day, if it all sells, how soon and what's left over are in the hover
@@ -1114,7 +1139,7 @@ local function refresh(page)
       rows[#rows + 1] = {
         icon = "quest",
         left = t.title or "?",
-        right = ns.Tone("neutral", "+" .. ns.Money(ns.Expected(t), true)),
+        right = ns.Tone("neutral", ns.SignedMoney(ns.Expected(t), true)),
         badge = ns.Badge("later", "left out"),
         sub = "left out: " .. sk.why,
         color = { 0.75, 0.75, 0.75 },

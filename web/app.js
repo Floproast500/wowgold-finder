@@ -811,6 +811,19 @@ function sourceCell(r) {
   else if (r.exposure_h && !r.sales_seen) extra = ` <span class="muted" title="Listed for this long while the app watched, with no sale at a market price">0 sales in ${Math.round(r.exposure_h)}h</span>`;
   return `<span class="${r.price_source === 'sales' ? 'up' : 'muted'}" title="${esc(tip)}">${esc(label)}</span>${extra}`;
 }
+// D1: every list's profit is the expected profit (what sells within 2 days, after the cut and the
+// deposits you can expect to lose: the app works it out once, the game shows the same); "if it all
+// sells" is on hover and in the details. each: the number per craft (a craft's batch shared out).
+function profitCell(r, each) {
+  const all = r.total_profit ?? r.profit; // the whole row's, if it all sells
+  const n = each ? r.crafts || 1 : 1;
+  const tip = all != null && r.expected != null && all > r.expected + 0.5 ? ` title="If it all sells: ${esc(moneyText(all / n))}${each ? ' each' : ''}"` : '';
+  return `<b${tip}>${money(r.expected / n)}</b>`;
+}
+function ifAllSellsFact(r) {
+  const all = r.total_profit ?? r.profit;
+  return all != null && r.expected != null && all > r.expected + 0.5 ? ['If it all sells', money(all)] : null;
+}
 function depositCell(r) {
   if (!r.deposit) return '<span class="muted">—</span>';
   return `<span title="Expected deposit lost on postings that expire before selling (deposit to post: ${esc(moneyText(r.deposit_reserve || 0))}, refunded on sale)">${money(r.deposit)}</span>`;
@@ -870,8 +883,8 @@ async function loadCrafting(force) {
       { k: 'away', label: 'At skill', num: true, title: 'The skill this recipe needs (~ = estimated from game data), and how many points away that is', fmt: (r) => `${r.skill_exact === false ? '~' : ''}${r.required_skill}<span class="sub">+${r.away} from ${r.have}</span>` },
       { k: 'cost', label: 'Cost per craft', minor: true, num: true, fmt: (r) => money(r.cost) },
       { k: 'sell_price', label: 'Sells for', minor: true, num: true, fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)}${badge('kind', 'vendor')}` : sellCell(r.sell_price, r) },
-      { k: 'profit', label: 'Profit per craft', num: true, fmt: (r) => money(r.profit) },
-      { k: 'total_profit', label: 'Total profit', num: true, minor: true, fmt: (r) => `<b>${money(r.total_profit)}</b>` },
+      { k: 'profit', label: 'Profit per craft', num: true, sortVal: (r) => r.expected / (r.crafts || 1), fmt: (r) => profitCell(r, true) },
+      { k: 'expected', label: 'Total profit', num: true, minor: true, title: 'Expected: what sells within 2 days, after the cut and deposits (hover: if it all sells)', fmt: (r) => profitCell(r) },
       { k: 'days_to_sell', label: 'Time to sell', num: true, minor: true, fmt: (r) => (r.sell_to === 'Vendor' ? '<span class="muted">instant</span>' : days(r)) },
     ], {
       rowId: (r) => r.recipe_id, defaultSort: { k: 'away', asc: true }, searchText: craftText, expand: craftExpand,
@@ -894,12 +907,12 @@ async function loadCrafting(force) {
       { k: 'required_skill', label: 'Skill', num: true, minor: true, title: '~ = estimated from game data. A tick = your imported character knows it.', fmt: (r) => r.known ? `<span class="up" title="Known recipe">${icon('done')}</span>` : r.required_skill != null ? `${r.skill_exact === false ? '~' : ''}${r.required_skill}` : '<span class="muted">?</span>' },
       { k: 'cost', label: 'Cost per craft', minor: true, num: true, fmt: (r) => money(r.cost) },
       { k: 'sell_price', label: 'Sells for', minor: true, num: true, title: 'Per item. Profit is after the auction house cut.', fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)}${badge('kind', 'vendor')}` : sellCell(r.sell_price, r) },
-      { k: 'profit', label: 'Profit per craft', num: true, title: 'After the auction house cut', fmt: (r) => money(r.profit) },
+      { k: 'profit', label: 'Profit per craft', num: true, title: 'Expected, after the auction house cut (hover: if it all sells)', sortVal: (r) => r.expected / (r.crafts || 1), fmt: (r) => profitCell(r, true) },
       { k: 'crafts', label: 'Crafts', minor: true, num: true, fmt: (r) => `<span title="Limited by ${esc(r.limited_by)}">${r.crafts}</span>${r.cooldown_h ? badge('warn', `every ${r.cooldown_h >= 24 ? Math.round(r.cooldown_h / 24 * 10) / 10 + 'd' : r.cooldown_h + 'h'}`, r.cooldown_group ? 'Shares its cooldown with other ' + r.cooldown_group + ' recipes' : 'Cooldown') : ''}` },
-      { k: 'total_profit', label: 'Total profit', num: true, fmt: (r) => `<b>${money(r.total_profit)}</b>` },
+      { k: 'expected', label: 'Total profit', num: true, title: 'Expected: what sells within 2 days, after the cut and deposits (hover: if it all sells)', fmt: (r) => profitCell(r) },
       { k: 'days_to_sell', label: 'Time to sell', minor: true, num: true, fmt: (r) => (r.sell_to === 'Vendor' ? '<span class="muted">instant</span>' : days(r)) },
     ], {
-      rowId: (r) => r.recipe_id, defaultSort: { k: 'total_profit', asc: false }, searchText: craftText,
+      rowId: (r) => r.recipe_id, defaultSort: { k: 'expected', asc: false }, searchText: craftText,
       empty: craftEmpty(d, shown), pinFirst: (r) => r.verified, expand: craftExpand,
     });
   }
@@ -936,6 +949,9 @@ function stepText(st, t) {
     case 'buy': return `Buy <b>${num(st.qty)}</b> × ${it(st.item_id)} at or under ${money(st.max_price)} <span class="muted">(${houseName(st.house)})</span>`;
     case 'post': return `Post <b>${num(st.qty)}</b> at ${money(st.price)} <span class="muted">(${houseName(st.house)})</span>`;
     case 'craft': return `Craft <b>${num(st.qty)}</b> × ${esc(st.recipe)}`;
+    case 'have': return `Use <b>${num(st.qty)}</b> × ${it(st.item_id)} from your bags`;
+    case 'vendor_buy': return `Buy <b>${num(st.qty)}</b> × ${it(st.item_id)} from a vendor (${money(st.price)} each)`;
+    case 'learn': return st.item_id ? `Learn ${esc(st.recipe)}: buy ${it(st.item_id)} for ${money(st.max_price)} or less <span class="muted">(${houseName(st.house)})</span>` : `Learn ${esc(st.recipe)} from your profession trainer`;
     case 'vendor': return `Sell <b>${num(st.qty)}</b> to any vendor`;
     case 'disenchant': return `Disenchant all <b>${num(st.qty)}</b> and sell the materials`;
     case 'gather': return `Go to <b>${esc(st.zone)}</b> and follow the loop for ${st.minutes} minutes`;
@@ -975,7 +991,7 @@ async function loadPlan(force) {
   $('#plan-summary').hidden = !d.tasks.length;
   $('#plan-summary').innerHTML = d.tasks.length ? `
     <div class="stat"><span>${icon('buy')}Spend</span><b>${money(t.cost)}</b><small>${t.deposits ? `<span title="Deposits come back when it sells">+ ${money(t.deposits)} deposits</span> · ` : ''}of ${money(d.budget)}</small></div>
-    <div class="stat"><span>${icon('gold')}Expected profit${live ? '' : ` <span class="muted">(prices from ${fmtDay(dr.to || dr.newest)})</span>`} ${expInfo}</span><b class="up">+${money(t.expected)}</b><small>${[t.profit > t.expected ? `+${money(t.profit)} if it all sells` : '', t.profit_24h ? `${money(t.profit_24h)} within a day` : ''].filter(Boolean).join(' · ')}</small></div>
+    <div class="stat"><span>${icon('gold')}Expected profit${live ? '' : ` <span class="muted">(prices from ${fmtDay(dr.to || dr.newest)})</span>`} ${expInfo}</span><b class="up">+${money(t.expected)}</b><small>${[t.all_sells > t.expected ? `+${money(t.all_sells)} if it all sells` : '', t.profit_24h ? `${money(t.profit_24h)} within a day` : ''].filter(Boolean).join(' · ')}</small></div>
     <div class="stat"><span>${icon('time')}Play time</span><b>${minutesText(t.play_minutes)}</b><small>${t.expected && t.play_minutes ? `${money(t.expected / t.play_minutes * 60)} per hour` : ''}</small></div>
     <div class="stat"><span>${icon('time')}All sold within</span><b>${hoursText(t.slowest_hours)}</b><small>${t.idle_gold > 0 ? `${money(t.idle_gold)} left over` : 'all your gold at work'}</small></div>` : '';
   $('#plan-foot').hidden = !d.tasks.length;
@@ -989,7 +1005,7 @@ async function loadPlan(force) {
     { k: 'title', label: 'Task', sortVal: (r) => r.title, fmt: (r) => `<span class="kind-icon" title="${esc(KIND[r.kind]?.[0] || r.kind)}">${icon(KIND[r.kind]?.[1] || 'gold')}</span>${taskTitle(r)}${r.partial ? badge('warn', 'partial', 'Scaled down to fit your gold') : ''}${r.verified ? '' : badge('unproven', 'unproven')}<span class="sub">${esc(r.detail.replace(/(\d+)c/g, (m0, c) => moneyText(Number(c))))}</span>` },
     ...(solo ? [] : [{ k: 'who', label: 'Who', fmt: (r) => (r.who || []).map((w) => `${esc(w.member)}${w.profession ? ` <span class="muted small">${esc(w.profession)}</span>` : ''}`).join('<br>') }]),
     { k: 'cost', label: 'Cost', num: true, fmt: (r) => (r.cost ? money(r.cost) : '<span class="muted">free</span>') },
-    { k: 'expected', label: 'Profit', num: true, info: '<p>Expected profit: what is likely to sell within 2 days, after the cut and deposits. Below it: the profit if it all sells. A % is the chance the cheap listings are still there; ×number means your past quests of this kind adjusted it.</p>', fmt: (r) => `<b>${money(r.expected)}</b>${r.fill < 0.95 ? ` <span class="muted small" title="Chance the cheap listings are still there">${Math.round(r.fill * 100)}%</span>` : ''}${r.calibration ? ` <span class="muted small" title="Adjusted by how your past quests of this kind went">×${r.calibration}</span>` : ''}${r.profit > r.expected + 0.5 ? `<span class="sub">+${money(r.profit)} if it all sells</span>` : ''}` },
+    { k: 'expected', label: 'Profit', num: true, info: '<p>Expected profit: what is likely to sell within 2 days, after the cut and deposits. Below it: the profit if it all sells. A % is the chance the cheap listings are still there; ×number means your past quests of this kind adjusted it.</p>', fmt: (r) => `<b>${money(r.expected)}</b>${r.fill < 0.95 ? ` <span class="muted small" title="Chance the cheap listings are still there">${Math.round(r.fill * 100)}%</span>` : ''}${r.calibration ? ` <span class="muted small" title="Adjusted by how your past quests of this kind went">×${r.calibration}</span>` : ''}${r.kind !== 'gather' && r.profit > r.expected + 0.5 ? `<span class="sub">+${money(r.profit)} if it all sells</span>` : ''}` },
     { k: 'gold_per_hour', label: 'Per hour played', num: true, minor: true, fmt: (r) => money(r.gold_per_hour) },
     { k: 'play_minutes', label: 'Play time', num: true, minor: true, fmt: (r) => minutesText(r.play_minutes) },
     { k: 'hours_to_sell_est', label: 'Sold within', minor: true, num: true, sortVal: (r) => r.hours_to_sell, fmt: (r) => `${hoursText(r.hours_to_sell)}${r.sell_through != null && r.sell_through < 0.95 ? `<span class="sub" title="Share expected to sell within 2 days, given the listings ahead of yours and how bursty sales are">${Math.round(r.sell_through * 100)}% sells in 2 days</span>` : ''}` },
@@ -1160,10 +1176,10 @@ async function loadFlips(force) {
     { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => `${num(r.units)}<span class="sub">${r.listings} listing${r.listings > 1 ? 's' : ''}</span>` },
     { k: 'buy_up_to', label: 'Buy up to', num: true, title: 'Buy every listing at or below this price', fmt: (r) => money(r.buy_up_to) },
     { k: 'sell_price', label: 'Relist at', num: true, fmt: (r) => sellCell(r.sell_price, r) },
-    { k: 'profit', label: 'Profit', num: true, title: 'After the auction house cut', fmt: (r) => `<b>${money(r.profit)}</b>` },
+    { k: 'expected', label: 'Profit', num: true, title: 'Expected: what sells within 2 days, after the cut and deposits (hover: if it all sells)', fmt: (r) => profitCell(r) },
     { k: 'days_to_sell', label: 'Time to sell', minor: true, num: true, fmt: days },
   ], {
-    defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r, house), expand: (r) => dealExpand(r),
+    defaultSort: { k: 'expected', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r, house), expand: (r) => dealExpand(r),
     empty: shown.hidden ? stateBlock('empty', 'No proven flips right now', `${shown.hidden} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true })
       : stateBlock('empty', `No flips on ${houseName(house)} over your ${minsText('deals')} minimums.`, '', { act: 'minimums-none', arg: 'deals', label: 'Minimums: none', primary: true }),
   });
@@ -1180,8 +1196,9 @@ async function loadVendor(force) {
     { k: 'min_price', label: 'Cheapest', num: true, fmt: (r) => money(r.min_price) },
     { k: 'vendor_price', label: 'Vendor pays', num: true, fmt: (r) => money(r.vendor_price) },
     { k: 'cost', label: 'Cost', num: true, minor: true, fmt: (r) => money(r.cost) },
-    { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
-  ], { defaultSort: { k: 'profit', asc: false }, sinkLast: (r) => likelyGone(r, house), empty: 'Nothing listed under vendor price now.' });
+    { k: 'expected', label: 'Profit', num: true, title: 'Expected: discounted by the chance the cheap listings are gone (hover: if they are all there)', fmt: (r) => profitCell(r) },
+  ], { defaultSort: { k: 'expected', asc: false }, sinkLast: (r) => likelyGone(r, house), expand: (r) => dealExpand(r),
+    empty: stateBlock('empty', `Nothing under vendor price on ${houseName(house)} over your ${minsText('deals')} minimums.`, '', { act: 'minimums-none', arg: 'deals', label: 'Minimums: none', primary: true }) });
 }
 
 // goods an NPC vendor sells that buyers here pay more for (forever-db's vendor lists, proven sales only)
@@ -1198,8 +1215,8 @@ async function loadVendorBuy(force) {
     { k: 'sell_price', label: 'Sells for', num: true, title: 'What it sells for within a day (as the item\'s tooltip and Where to sell say)', fmt: (r) => money(r.sell_price) },
     { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => `${num(r.units)}${r.sold_per_day != null ? `<span class="sub">${num(Math.round(r.sold_per_day * 10) / 10)} sold a day</span>` : ''}` },
     { k: 'cost', label: 'Cost', num: true, minor: true, fmt: (r) => money(r.cost) },
-    { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
-  ], { defaultSort: { k: 'profit', asc: false }, empty: 'No vendor goods sell for more here right now (proven sales only).' });
+    { k: 'expected', label: 'Profit', num: true, title: 'Expected: what sells within 2 days, after the cut and deposits (hover: if it all sells)', fmt: (r) => profitCell(r) },
+  ], { defaultSort: { k: 'expected', asc: false }, expand: (r) => dealExpand(r), empty: 'No vendor goods sell for more here right now (proven sales only).' });
 }
 
 /* ---------- farming: gold or XP an hour ---------- */
@@ -1433,10 +1450,10 @@ async function loadArbitrage(force) {
     { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => num(r.units) },
     { k: 'buy_up_to', label: 'Buy up to', minor: true, num: true, fmt: (r) => money(r.buy_up_to) },
     { k: 'sell_price', label: 'Sell at', minor: true, num: true, title: 'What buyers actually paid there, but no higher than just under the competition you would have to beat', fmt: (r) => sellCell(r.sell_price, r) },
-    { k: 'profit', label: 'Profit', num: true, title: "After the selling house's cut", fmt: (r) => `<b>${money(r.profit)}</b>` },
+    { k: 'expected', label: 'Profit', num: true, title: "Expected: what sells within 2 days, after the selling house's cut and deposits (hover: if it all sells)", fmt: (r) => profitCell(r) },
     { k: 'days_to_sell', label: 'Time to sell', minor: true, num: true, title: 'Including the units already listed below your price', fmt: days },
   ], {
-    rowId: (r) => r.key + r.direction, defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r, from(r)), expand: (r) => dealExpand(r),
+    rowId: (r) => r.key + r.direction, defaultSort: { k: 'expected', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r, from(r)), expand: (r) => dealExpand(r),
     empty: shown.hidden ? stateBlock('empty', 'No proven price gaps right now', `${shown.hidden} more use prices nobody has paid yet.`, { act: 'unproven', label: 'Include unproven', primary: true })
       : 'No price gaps big enough to cover the auction house cut and deposits right now.',
   });
@@ -1476,9 +1493,9 @@ async function loadForever(kind, force) {
       { k: 'units', label: 'Buy', minor: true, num: true, fmt: (r) => num(r.units) },
       { k: 'buy_up_to', label: 'Buy up to', num: true, fmt: (r) => money(r.buy_up_to) },
       { k: 'de_value', label: 'Disenchants into (average)', minor: true, num: true, fmt: (r) => sellCell(r.de_value, r) },
-      { k: 'profit', label: 'Profit', num: true, fmt: (r) => `<b>${money(r.profit)}</b>` },
+      { k: 'expected', label: 'Profit', num: true, title: 'Expected: discounted by the chance the cheap listings are gone (hover: if they are all there)', fmt: (r) => profitCell(r) },
     ], {
-      rowId: (r) => r.key, defaultSort: { k: 'profit', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r),
+      rowId: (r) => r.key, defaultSort: { k: 'expected', asc: false }, pinFirst: (r) => r.verified, sinkLast: (r) => likelyGone(r),
       empty: 'No gear is listed below its disenchant value right now.',
       expand: (r) => dealExpand(r, `<table class="reagents"><thead><tr><th>Material</th><th class="num">Chance</th><th class="num">Average quantity</th><th class="num">Price</th></tr></thead><tbody>
         ${r.outcomes.map((o) => `<tr><td>${itemCell({ key: String(o.item_id), name: o.name, quality: 'COMMON' })}</td><td class="num">${Math.round(o.chance * 1000) / 10}%</td><td class="num">${o.qty}</td><td class="num">${money(o.price)}</td></tr>`).join('')}
@@ -3121,7 +3138,10 @@ async function loadDeals(force) {
 function dealExpand(r, extra = '') {
   return facts([
     ['Cost', money(r.cost)],
-    r.roi != null && ['Return', pct(r.roi, false)],
+    ifAllSellsFact(r),
+    r.sell_through != null && r.sell_through < 0.95 && ['Sells within 2 days', `${Math.round(r.sell_through * 100)}%`],
+    r.fill != null && r.fill < 0.95 && ['Cheap listings still there', `${Math.round(r.fill * 100)}% likely`],
+    r.expected_roi != null && ['Return', pct(r.expected_roi, false)],
     r.return_per_day != null && ['Return per day', pct(r.return_per_day, false)],
     r.deposit != null && ['Deposit lost if unsold', depositCell(r)],
     r.sold_price != null && ['Buyers paid', money(r.sold_price)],
@@ -3168,7 +3188,9 @@ function craftExpand(r) {
   ].join('');
   const more = infoButton('How this craft is counted', `<p>Crafts limited by <b>${esc(r.limited_by)}</b>. ${r.bop ? 'Binds on pickup: vendor value only. ' : ''}${r.sold_price ? `Buyers paid ${money(r.sold_price)}. ` : ''}${r.hist_value ? `Median asking price over your price memory: ${money(r.hist_value)}.` : ''}</p>`);
   return facts([
-    ['Return', pct(r.roi, false)],
+    ifAllSellsFact(r),
+    r.sell_through != null && r.sell_through < 0.95 && ['Sells within 2 days', `${Math.round(r.sell_through * 100)}%`],
+    ['Return', pct(r.expected_roi, false)],
     ['Return per day', pct(r.return_per_day, false)],
     ['Sold per day', perDay(r.sold_per_day)],
     ['Deposit lost if unsold', depositCell(r)],

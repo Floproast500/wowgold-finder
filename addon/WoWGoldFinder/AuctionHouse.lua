@@ -50,7 +50,7 @@ end
 ns.SearchAH = search
 
 local function buyRows()
-  local d, rows = ns.Data(), {}
+  local rows = {}
   local bw = atBlackwater()
   local house = bw and "blackwater" or "home"  -- (used for live prices too)
   if not ns.FeatureOn("ahBuy") then return { { left = "The shopping list is off.", right = "|cff40ff40Turn on|r", tip = { "Shopping list (Buy)", "Click: turn it on (a switch in Settings)." },
@@ -72,16 +72,15 @@ local function buyRows()
       end
     end
   end
-  for _, s in ipairs(d and d.shopping or {}) do
+  -- the Plan tab's own plan (ranked your way, for the gold you let it spend): its shopping list
+  local plan = ns.CurrentPlan and ns.CurrentPlan(true)
+  for _, s in ipairs(plan and plan.shopping or {}) do
     if s.house == house and not seen[s.item] then
       local live = liveText(s.item, house)
-      local tip = { ns.ItemName(s.item), string.format("The app's plan buys %d for %s or less each.", s.qty, ns.Money(s.max)),
-                    "This list is the app's plan ranked by return on gold (the app's shopping list)." }
-      if ns.PlanMode and ns.PlanMode() ~= "gold" then
-        tip[#tip + 1] = ns.Tone("caution", "Your quest board ranks differently, so it may not pick this task.")
-      end
+      local tip = { ns.ItemName(s.item), string.format("Your plan buys %d for %s or less each.", s.qty, ns.Money(s.max)),
+                    string.format("For %d task%s in your plan (%s).", #s.tasks, #s.tasks == 1 and "" or "s", ns.MODE_LABEL[plan.mode] or plan.mode) }
       rows[#rows + 1] = { icon = "buy", left = ns.ItemName(s.item), right = ns.Money(s.max), badge = ns.Badge("kind", "plan"),
-                          sub = string.format("at most %s each  -  app plan (return on gold): buy %d", ns.Money(s.max), s.qty) .. (live and ("  -  " .. live) or ""),
+                          sub = string.format("at most %s each  -  your plan: buy %d", ns.Money(s.max), s.qty) .. (live and ("  -  " .. live) or ""),
                           tip = ns.TipFooter(tip, { click = "search for it", item = true }),
                           item = s.item, onClick = function() search(s.item) end,
                           trade = s.max and { kind = "buy", item = s.item, qty = s.qty or 1, max = s.max, house = s.house } or nil }
@@ -312,7 +311,8 @@ local function planFor(id)
       end
     end
   end
-  for _, s in ipairs((ns.Data() or {}).shopping or {}) do
+  local plan = ns.CurrentPlan and ns.CurrentPlan()
+  for _, s in ipairs(plan and plan.shopping or {}) do
     if s.item == id and s.max then return { max = s.max, qty = s.qty or 1, house = s.house, why = "plan" } end
   end
 end
@@ -1336,51 +1336,7 @@ end)
 -------------------------------------------------------------------------------
 -- keep or repost: the plan's sell-through (planner.py's expected_sold) against the lost deposit
 -------------------------------------------------------------------------------
-local function erf(x)  -- (Abramowitz and Stegun 7.1.26)
-  local sign = x < 0 and -1 or 1
-  x = math.abs(x)
-  local t = 1 / (1 + 0.3275911 * x)
-  local y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * math.exp(-x * x)
-  return sign * y
-end
-local function normTail(mu, sd, c)  -- E[(X - c)+] for X ~ Normal(mu, sd)
-  if sd <= 0 then return math.max(0, mu - c) end
-  local z = (c - mu) / sd
-  local pdf = math.exp(-z * z / 2) / math.sqrt(2 * math.pi)
-  local cdf = 0.5 * (1 + erf(z / math.sqrt(2)))
-  return sd * pdf + (mu - c) * (1 - cdf)
-end
-
--- how many of `units` sell within `hrs` with `ahead` cheaper units listed first, when buyers take
--- perDay on average in bursts (negative binomial, variance phi x mean)
-function ns.ExpectedSold(units, ahead, perDay, phi, hrs)
-  if not units or units <= 0 or not perDay or perDay <= 0 or not hrs or hrs <= 0 then return 0 end
-  local mu = perDay * hrs / 24
-  phi = math.max(1, phi or 1)
-  if mu > 40 then
-    local sd = math.sqrt(phi * mu)
-    return math.max(0, normTail(mu, sd, ahead) - normTail(mu, sd, ahead + units))
-  end
-  local pmf, step
-  if phi <= 1.0001 then
-    pmf = math.exp(-mu)
-    step = function(k) return mu / (k + 1) end
-  else
-    local r = mu / (phi - 1)
-    local q = r / (r + mu)
-    pmf = q ^ r
-    step = function(k) return (k + r) / (k + 1) * (1 - q) end
-  end
-  local total, cdf, k = 0, 0, 0
-  while k < ahead + units do
-    cdf = cdf + pmf
-    if k >= ahead then total = total + math.max(0, 1 - cdf) end
-    if 1 - cdf < 1e-7 then break end
-    pmf = pmf * step(k)
-    k = k + 1
-  end
-  return math.min(units, total)
-end
+-- (ns.ExpectedSold, in Core.lua: the Plan scales tasks with it too)
 
 -- the deposit for posting `qty` for `hrs`: the game's, else the app's rate of what a vendor pays
 local function depositFor(id, k, qty, hrs)

@@ -620,7 +620,7 @@ class WebHelpers(unittest.TestCase):
         item; the Shopping list hides when empty; Left out is its own folded card; expected
         profit keeps "if it all sells" next to it."""
         d = {"mode": "gold", "budget": 5_000_000, "members": [{"name": "Me", "skills": {}}],
-             "totals": {"cost": 100000, "expected": 50000, "profit": 80000, "profit_24h": 40000, "play_minutes": 30,
+             "totals": {"cost": 100000, "expected": 50000, "profit": 80000, "all_sells": 75000, "profit_24h": 40000, "play_minutes": 30,
                         "slowest_hours": 5, "idle_gold": 0, "deposits": 0},
              "available": {"tasks": 10, "verified": 7},
              "tasks": [{"id": "a", "kind": "flip", "title": "Flip Copper Ore", "name": "Copper Ore", "key": "2770", "quality": "COMMON",
@@ -704,8 +704,9 @@ class WebHelpers(unittest.TestCase):
         st = {"profile": {"professions": [{"id": 171, "skill": 100}, {"id": 186, "skill": 60}], "faction": "horde", "own_value": "market"},
               "professions": [{"id": 171, "name": "Alchemy"}, {"id": 186, "name": "Mining"}]}
         names = KIT + FORMAT + TABLE + ("function provenOnly", "function itemCell", "function sellCell", "function depositCell",
-                                        "GATHER_IDS", "function trainList", "function craftReagents", "function craftExpand",
-                                        "function craftEmpty", "function hideSubCards", "SUB_CARDS", "SUB_TEXT", "function loadCrafting")
+                                        "GATHER_IDS", "function trainList", "function craftReagents", "function profitCell", "function ifAllSellsFact",
+                                        "function craftExpand", "function craftEmpty", "function hideSubCards", "SUB_CARDS", "SUB_TEXT",
+                                        "function loadCrafting")
         out = self.js(names,
                       "await loadCrafting(); out.title = $('#crafting-title').textContent; out.table = $('#crafting-table').innerHTML;"
                       "\nout.train = $('#craft-trainers').innerHTML; out.trainHidden = $('#craft-train').hidden; out.path = asked;"
@@ -937,7 +938,7 @@ class WebHelpers(unittest.TestCase):
             "function minutesText",
             "function hoursText", "function membersText", "function stepText", "function routeSvg", "function loadPlan",
             "function provenOnly", "function sellCell", "function depositCell", "GATHER_IDS", "function trainList", "function craftReagents",
-            "function craftExpand", "function craftEmpty", "function hideSubCards", "SUB_CARDS", "SUB_TEXT", "function loadCrafting",
+            "function profitCell", "function ifAllSellsFact", "function craftExpand", "function craftEmpty", "function hideSubCards", "SUB_CARDS", "SUB_TEXT", "function loadCrafting",
             "function addonHeard", "function xpStateText", "function xpInfo", "function creatureButton", "function trackButton", "function farmEmpty",
             "function dropsText", "function tripCols", "function zoneFlag", "function mailText", "mapPos", "function questStopsText",
             "function questDetail", "function loadFarming", "function stillListed", "function goneTag", "likelyGone", "PRICE_SOURCE",

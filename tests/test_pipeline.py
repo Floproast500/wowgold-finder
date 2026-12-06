@@ -117,11 +117,16 @@ class Pipeline(unittest.TestCase):
         self.assertGreater(gloves[0]["profit"], 30000)
 
     def test_vendor_flips(self):
-        rows = self.app.run_vendor(self.p, "home")
+        p0 = dict(config.for_tab(self.p, "deals"), min_profit_gold=0, min_roi=0)
+        rows = self.app.run_vendor(p0, "home")
         linen = [r for r in rows if r["item_id"] == 2589]
         self.assertTrue(linen)
         self.assertEqual(linen[0]["units"], 60)
         self.assertEqual(linen[0]["profit"], 60 * (13 - 5))
+        # D1: the expected profit (discounted by the chance the cheap listings are gone) is the
+        # one the Deals minimums judge, as in game: 4s 80c is under the 10s minimum
+        self.assertLessEqual(linen[0]["expected"], linen[0]["profit"])
+        self.assertFalse([r for r in self.app.run_vendor(config.for_tab(self.p, "deals"), "home") if r["item_id"] == 2589])
 
     def test_arbitrage(self):
         rows = self.app.run_arbitrage(self.p)
@@ -369,6 +374,67 @@ class Pipeline(unittest.TestCase):
         with_it, _ = self.app.run_crafting(config.for_tab(pp, "crafting"))
         self.assertIn(rid, {r["recipe_id"] for r in with_it})  # (learnable: there)
 
+    def test_crafting_minimums_on_expected_at_every_setting(self):
+        """D1 x D7: at every Max crafts choice and both Own materials, the in-game Crafting tab (Crafting.lua
+        on the rows the app sends, Lua 5.1) shows the rows the app's Crafting tab shows at that setting
+        and minimums, each with the app's expected profit to the copper; the crafts under the minimums
+        are the app's count and its best one is the app's "best below your minimums" (both on expected)."""
+        import shutil
+        from wowgold import addon
+        if not shutil.which("lua5.1"):
+            self.skipTest("lua5.1 not installed")
+        base = config.for_tab(config.validate_profile({**self.p, "use_known_recipes": False}), "crafting")
+        sent = addon.crafting_tab(self.app, base)
+        evs = sorted(v["ev"] for c in sent for v in c["vs"])
+        self.assertGreater(len(evs), 10)
+        compared = under_seen = 0
+        for gold, roi in ((evs[len(evs) // 2] / analysis.COPPER_PER_GOLD, 0), (0, 0.25)):
+            for mx in addon.MAX_CRAFTS_CHOICES:
+                for own in addon.OWN_CHOICES:
+                    pa = dict(base, max_crafts=mx, own_value=own, min_profit_gold=gold, min_roi=roi)
+                    rows, meta = self.app.run_crafting(pa)
+                    got, under, best = self._lua_craft_view(sent, mx, own, gold * analysis.COPPER_PER_GOLD, roi)
+                    tag = (mx, own, gold, roi)
+                    self.assertEqual(got, {f"craft:{r['recipe_id']}": r["expected"] for r in rows}, tag)
+                    self.assertEqual(under, meta["skipped"].get("below your minimums", 0), tag)
+                    self.assertEqual(best, (meta.get("best_below_minimum") or {}).get("recipe"), tag)
+                    compared += len(rows)
+                    under_seen += under
+        self.assertGreater(compared, 20)
+        self.assertGreater(under_seen, 5)
+
+    def _lua_craft_view(self, rows, max_crafts, own, gold, roi):
+        """What Crafting.lua's Craft now shows on the rows the app sends, at a Max crafts and Own
+        materials, with minimums (gold in copper) and unproven shown: ({row id: expected profit}, the
+        number under the minimums, the best of those)."""
+        import subprocess
+        from wowgold import luaparse
+        src = Path(__file__).resolve().parent.parent / "addon" / "WoWGoldFinder" / "Crafting.lua"
+        prog = ("CreateFrame = function() end\n"
+                "local D = " + luaparse.dumps({"crafting": rows}) + "\n"
+                f"local S = {{ use_known_recipes = false, max_crafts = {max_crafts}, own_value = {own!r} }}\n"
+                "local ns = {}\n"
+                "assert(loadfile(" + repr(str(src.with_name("Core.lua"))) + "))('WoWGoldFinder', ns)\n"
+                "for k, f in pairs({ AddTab = function() end, On = function() end, Data = function() return D end,\n"
+                "  AppSetting = function(k) return S[k] end,\n"
+                f"  Minimums = function() return {{ gold = {gold!r}, roi = {roi!r} }} end,\n"
+                "  ItemName = function() return '' end }) do ns[k] = f end\n"
+                "assert(loadfile(" + repr(str(src)) + "))('WoWGoldFinder', ns)\n"
+                "local rows, left = ns.CraftRows('now', {}, {}, true)\n"
+                "for _, e in ipairs(rows) do print('ROW ' .. e.task.id .. ' ' .. ns.Expected(e.task)) end\n"
+                "print('UNDER ' .. left.under .. ' ' .. (left.best and left.best.recipe or ''))\n")
+        out = subprocess.run(["lua5.1", "-"], input=prog, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        got, under, best = {}, None, None
+        for line in out.stdout.splitlines():
+            if line.startswith("ROW "):
+                k, v = line[4:].rsplit(" ", 1)
+                got[k] = int(v)
+            elif line.startswith("UNDER "):
+                n, _, name = line[6:].partition(" ")
+                under, best = int(n), name or None
+        return got, under, best
+
     def test_crates_and_writs_leave_out_recipes_no_one_can_learn(self):
         """1.12.2: Deals' crates and Craftsman's Writs price crafted materials only through recipes
         the character could use: a "Not on Forever" recipe counts only if the character knows it
@@ -429,6 +495,34 @@ class Pipeline(unittest.TestCase):
             char = {"name": "X", "surname": "Y", "professions": [186], "known_recipes": [smelt["id"]]}
             self.assertEqual(craft(config.validate_profile({**p, "character": char})), made)  # known: it counts
 
+    def _api_numbers(self, user):
+        """What the app's API shows, for the harness to compare with the game: each Deals row's
+        expected profit (over your Deals minimums), your Deals minimums, and the party Plan
+        (Return on gold) for your gold under the Plan's minimums."""
+        from wowgold import planner
+        prof = self.app.profile(user)
+        pd, pp = config.for_tab(prof, "deals"), config.for_tab(prof, "plan")
+        deals, vb = {}, {}
+        for h in ("home", "blackwater"):
+            for kind, run in (("flips", self.app.run_flips), ("vendor", self.app.run_vendor)):
+                for r in run(pd, h):
+                    deals[planner.task_id(kind, r, h)] = r["expected"]
+            for r in self.app.run_vendor_buy(pd, h):
+                vb[f"{r['item_id']}:{h}"] = r["expected"]
+        for r in self.app.run_arbitrage(pd):
+            deals[planner.task_id("arbitrage", r)] = r["expected"]
+        for r in self.app.run_forever(pd)["disenchant"]:
+            deals[planner.task_id("disenchant", r)] = r["expected"]
+        plan = self.app.run_plan(pp, "gold", party=True)
+        tot = plan["totals"]
+        return {"deals": deals, "vendor_buy": vb,
+                "deal_mins": {"gold": pd["min_profit_gold"] * analysis.COPPER_PER_GOLD, "roi": pd["min_roi"]},
+                "plan": {"budget": plan["budget"], "gold": pp["min_profit_gold"] * analysis.COPPER_PER_GOLD,
+                         "roi": pp["min_roi"], "ids": [t["id"] for t in plan["tasks"]],
+                         "units": [t["units"] for t in plan["tasks"]], "ev": [t["expected"] for t in plan["tasks"]],
+                         "expected": tot["expected"], "all_sells": tot["all_sells"], "play": tot["play_minutes"],
+                         "cost": tot["cost"]}}
+
     def _lua_craft_rows(self, rows, only_known):
         """{row id: "now" | "soon"}: Crafting.lua's ns.CraftRows (Lua 5.1) on the rows the app sends,
         at the skill the app has for you, minimums 0 and unproven shown (None without lua5.1)."""
@@ -442,9 +536,11 @@ class Pipeline(unittest.TestCase):
         prog = ("CreateFrame = function() end\n"
                 "local D = " + luaparse.dumps({"crafting": rows}) + "\n"
                 "local S = { use_known_recipes = " + ("true" if only_known else "false") + ", max_crafts = 20, own_value = 'market' }\n"
-                "local ns = { AddTab = function() end, On = function() end, Data = function() return D end,\n"
+                "local ns = {}\n"
+                "assert(loadfile(" + repr(str(src.with_name("Core.lua"))) + "))('WoWGoldFinder', ns)  -- (its money and profit helpers)\n"
+                "for k, f in pairs({ AddTab = function() end, On = function() end, Data = function() return D end,\n"
                 "  AppSetting = function(k) return S[k] end, Minimums = function() return { gold = 0, roi = 0 } end,\n"
-                "  ItemName = function() return '' end }\n"
+                "  ItemName = function() return '' end }) do ns[k] = f end\n"
                 "assert(loadfile(" + repr(str(src)) + "))('WoWGoldFinder', ns)\n"
                 "for _, show in ipairs({ 'now', 'soon' }) do\n"
                 "  for _, e in ipairs(ns.CraftRows(show, {}, {}, true)) do print(e.task.id .. ' ' .. show) end\n"
@@ -903,6 +999,8 @@ class Pipeline(unittest.TestCase):
             # row at that setting (the ones under your minimums too; 0: not profitable there), and the
             # row itself is the one at your settings (Crafting.lua ns.CraftAdjust only picks one)
             pc = config.for_tab(self.app.profile(user), "crafting")
+            # D1: each variant carries the expected profit the app's Crafting tab shows at that setting (to the
+            # copper), and its 24-hour share, so the game judges its minimums on the app's number
             self.assertIn(pc["max_crafts"], addon.MAX_CRAFTS_CHOICES)
             for mx in addon.MAX_CRAFTS_CHOICES:
                 for own in addon.OWN_CHOICES:
@@ -917,9 +1015,12 @@ class Pipeline(unittest.TestCase):
                         v, r = c["vs"][i - 1], at[c["id"]]
                         self.assertEqual((v["each"], v["crafts"], v["per"], v["total"]),
                                          (int(r["profit"]), r["crafts"], int(r["cost"]), r["total_profit"]))
+                        self.assertEqual((v["ev"], v["ev24"]), (r["expected"], r["profit_24h"]), (c["id"], mx, own))
+                        self.assertGreater(v["ev"], 0)  # (expected to lose money: no row there, as in the app)
                         self.assertLessEqual(v["crafts"], mx)
                         if (mx, own) == (pc["max_crafts"], pc["own_value"]):
                             self.assertEqual({k: c[k] for k in v}, v)
+                            self.assertEqual(c["ev"], r["expected"])
             self.assertTrue(any(len({v["crafts"] for v in c["vs"]}) > 1 for c in crafting))
             self.assertTrue(set(data["deals"]) >= {"flips", "vendor", "cross", "disenchant", "crates", "writs"})
             self.assertTrue(data["market"]["rows"] and data["names"])
@@ -984,11 +1085,21 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(same(bestiary_file.read_text()), same(ours))
             expect = self.price_expectations(user, data)
             (sv.parent / "price_expect.lua").write_text("return " + luaparse.dumps(expect))
+            # D1/D3, one number everywhere: what the app's API gives (each Deals row's expected profit,
+            # the party Plan for your gold), for the harness to find in game (its 4th argument). At one
+            # moment: the odds that cheap listings are still there change by the second.
+            from unittest import mock
+            with mock.patch("time.time", return_value=time.time()):
+                addon.write_data(self.app, user)
+                expect_file = wow.parent / "expect.lua"
+                expect_file.write_text("return " + luaparse.dumps(self._api_numbers(user)))
             harness = Path(__file__).with_name("addon_harness.lua")
             if os.environ.get("WGF_KEEP_HARNESS_INPUT"):  # for running the harness again by hand
                 keep = Path(os.environ["WGF_KEEP_HARNESS_INPUT"])
                 shutil.rmtree(keep, ignore_errors=True)
                 shutil.copytree(data_file.parent, keep / "addon")
+                shutil.copy(expect_file, keep / "expect.lua")
+                shutil.copy(sv.parent / "price_expect.lua", keep / "price_expect.lua")
                 if (sv / "WoWGoldFinder.lua").exists():  # (the harness writes it: none before the first run)
                     shutil.copy(sv / "WoWGoldFinder.lua", keep / "saved.lua")
             # the app's quest rows at level 10 (the web's), as Data.lua was written: the harness prints each
@@ -996,8 +1107,8 @@ class Pipeline(unittest.TestCase):
             api_quests = {}
             for qr in self.app.run_quests(config.for_tab(self.app.profile(user), "farming"), level=10)["rows"]:
                 api_quests.setdefault(qr["name"], []).append(qr)
-            r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua")],
-                               capture_output=True, text=True, timeout=60,
+            r = subprocess.run([lua, str(harness), str(data_file.parent), str(data_file), str(sv / "WoWGoldFinder.lua"),
+                                str(expect_file)], capture_output=True, text=True, timeout=60,
                                env=dict(os.environ, WGF_PRICE_EXPECT=str(sv.parent / "price_expect.lua")))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("HARNESS OK", r.stdout)
@@ -1367,6 +1478,9 @@ class StubMarket:
     def sale_price(self, key):
         return self.sold_price.get(key), self._ev
 
+    def queue_ahead(self, key, price):
+        return sum(q for p, q in self.ladders.get(key, ()) if p < price)
+
 
 class OpportunityMath(unittest.TestCase):
     def profile(self, **kw):
@@ -1406,6 +1520,42 @@ class OpportunityMath(unittest.TestCase):
         rows = analysis.flips(m, {}, self.profile(gold=1.26), 0.05)
         for r in rows:
             self.assertLessEqual(r["sell_price"], 699, r)
+
+    def test_cross_minimum_return_judged_on_the_row_itself(self):
+        """The Cabalist case: one listing (2g 90s 89c) that makes a 30% return once you count the
+        deposits that one unit risks gets a Cross-AH row at a 15% minimum. The old rule priced every
+        unit with the deposits of the 6 it might have bought (a 1-in-1 posting risk) and made no row,
+        while the game planned it."""
+        class M(StubMarket):
+            def quantity(self, key):
+                return sum(q for _p, q in self.ladders.get(key, ()))
+        key = "99001:x"
+        items = {99001: {"name": "Chestpiece", "sell_price": 20_000}}  # a 1g 20s deposit for 24 hours
+        buy = M({key: [(29_089, 1)]}, feed="items")
+        sell = M({key: [(45_000, 1)]}, feed="items", sold_price={key: 42_000}, rate=3)  # 6 sell in 2 days
+        p = self.profile(min_profit_gold=0.5, min_roi=0.15)
+        rows = analysis.arbitrage(buy, sell, items, p, 0.05, "blackwater_to_home")
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["units"], r["cost"]), (1, 29_089))
+        self.assertEqual(r["profit"], round(42_000 * 0.95 - 29_089 - 12_000 * (8 / 2 / 24)))  # one unit: an 8-hour wait
+        self.assertGreaterEqual(r["roi"], 0.15)
+        self.assertFalse(r["short_post"])
+        # ...and judged on that same row: a minimum over its return leaves it out
+        self.assertEqual(analysis.arbitrage(buy, sell, items, self.profile(min_profit_gold=0.5, min_roi=r["roi"] + 0.01),
+                                            0.05, "blackwater_to_home"), [])
+        # every unit bought clears the minimum return with the deposits of the units bought: 21 of 50
+        # at 1s 70c (each one more waits an hour longer); the old rule (48 units' deposits) bought none
+        items = {99002: {"name": "Bar", "sell_price": 50}}  # 30c deposit a posting
+        buy = M({"99002": [(170, 50)]})
+        sell = M({"99002": [(230, 50)]}, sold_price={"99002": 220}, rate=24)
+        r = analysis.arbitrage(buy, sell, items, self.profile(min_roi=0.15), 0.05, "blackwater_to_home")[0]
+        self.assertEqual((r["units"], r["cost"]), (21, 21 * 170))
+        self.assertGreaterEqual(r["roi"], 0.15)
+        # a dearer level whose units don't clear it isn't bought, though the row's total would
+        buy = M({"99002": [(100, 10), (190, 10)]})
+        r = analysis.arbitrage(buy, sell, {}, self.profile(min_roi=0.15), 0.05, "blackwater_to_home")[0]
+        self.assertEqual((r["units"], r["buy_up_to"]), (10, 100))
 
     def test_vendor_buys_only_everyday_goods(self):
         class M(StubMarket):

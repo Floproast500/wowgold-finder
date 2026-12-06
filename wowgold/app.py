@@ -768,11 +768,41 @@ class App:
         return self.cached(key, compute)
 
     def run_flips(self, p, house_label):
-        return analysis.flips(self.market(p, house_label), self.items(), p, self.cut_for(p, house_label),
+        rows = analysis.flips(self.market(p, house_label), self.items(), p, self.cut_for(p, house_label),
                               blackwater=house_label == "blackwater")
+        return self.over_minimums(p, "flips", rows, house_label)
 
     def run_vendor(self, p, house_label):
-        return analysis.vendor_flips(self.market(p, house_label), self.items(), p)
+        return self.over_minimums(p, "vendor", analysis.vendor_flips(self.market(p, house_label), self.items(), p),
+                                  house_label)
+
+    def deal_tasks(self, p, results):
+        """The Plan's tasks for some finder rows (planner.tasks_from): the real Blackwater trip from
+        where you are, your quest record's calibration. -> {task id: task}"""
+        markets = {"home": self.market(p, "home"), "blackwater": self.market(p, "blackwater")}
+        tasks = planner.tasks_from(dict(results, blackwater_trip=self.blackwater_trip(p)), markets, time.time())
+        planner.calibrate(tasks, planner.calibration(addon.quest_stats(self.db)))
+        return {t["id"]: t for t in tasks}
+
+    def over_minimums(self, p, kind, rows, house=None, under=None):
+        """D1, one profit everywhere: each finder row gets the expected profit the Plan works with
+        (planner.annotate: what sells within 48 hours, after the cut and the deposits you can expect
+        to lose) and only the rows over your minimums on it stay (planner.meets_minimums). under: a
+        list that gets the rest (still expected to make money), most first."""
+        tasks = self.deal_tasks(p, {kind: {house: rows} if kind in ("flips", "vendor") else rows})
+        out = []
+        for r in rows:
+            t = tasks.get(planner.task_id(kind, r, house))
+            if t is None:
+                continue
+            planner.annotate(r, t)
+            if planner.meets_minimums(t, p["min_profit_gold"] * analysis.COPPER_PER_GOLD, p["min_roi"]):
+                out.append(r)
+            elif under is not None and r["expected"] > 0:  # (to the copper, as it shows)
+                under.append(r)
+        if under:
+            under.sort(key=lambda r: -r["expected"])
+        return out
 
     def places(self):
         """Where every NPC and object stands (places.Places): one of its own spots, your sightings
@@ -832,10 +862,20 @@ class App:
         """Buy from an NPC vendor, sell on the auction house (proven sales only)."""
         m = self.market(p, house_label)
         bw = house_label == "blackwater"
-        return self.cached(("vendor_buy", p["region"], house_label, m.ts, m.since, m.until, p["faction"],
+        rows = self.cached(("vendor_buy", p["region"], house_label, m.ts, m.since, m.until, p["faction"],
                             json.dumps(analysis._filters(p)), p["faction_cut"], p["blackwater_cut"], self.places_key()),
                            lambda: analysis.vendor_buys(m, self.items(), p, self.vendor_places(p["faction"]),
                                                         p["blackwater_cut"] if bw else p["faction_cut"], bw))
+        # D1: what sells within 48 hours (the Plan's demand model), the minimums judged on it
+        out = []
+        for r in rows:
+            ev, st = planner.row_value(r, r["cost"])
+            r = dict(r, expected=planner.copper(ev) if ev is not None else r["profit"],
+                     sell_through=round(st, 3) if st is not None else None)
+            r["expected_roi"] = r["expected"] / r["cost"] if r["cost"] else None
+            if planner.meets_minimums(r, p["min_profit_gold"] * analysis.COPPER_PER_GOLD, p["min_roi"]):
+                out.append(r)
+        return out
 
     def run_arbitrage(self, p):
         home, bw = self.market(p, "home"), self.market(p, "blackwater")
@@ -844,7 +884,8 @@ class App:
         rows = analysis.arbitrage(bw, home, items, p, p["faction_cut"], "blackwater_to_home")
         rows += analysis.arbitrage(home, bw, items, p, p["blackwater_cut"], "home_to_blackwater",
                                    sell_blackwater=True, other_faction=other)
-        rows.sort(key=lambda r: r["profit"], reverse=True)
+        rows = self.over_minimums(p, "arbitrage", rows)
+        rows.sort(key=lambda r: r["expected"], reverse=True)
         return rows
 
     def recipe_data(self):
@@ -863,8 +904,29 @@ class App:
         prof_ids = [x["id"] for x in p["professions"]]
         recipes = staticdata.load_recipes(self.db, prof_ids)
         thresholds, rmeta = self.recipe_data()
-        rows, meta = analysis.crafting(m, self.items(), recipes, thresholds, p, self.professions_by_id(), rmeta,
-                                       seen=learned.vendor_prices(self.db), vendor_ids=self.vendor_ids(p["faction"]))
+        # every profitable craft, then your minimums on expected profit (D1: what sells within 48
+        # hours), the best craft under them on the same number
+        rows, meta = analysis.crafting(m, self.items(), recipes, thresholds, dict(p, min_profit_gold=0, min_roi=0),
+                                       self.professions_by_id(), rmeta, seen=learned.vendor_prices(self.db),
+                                       vendor_ids=self.vendor_ids(p["faction"]))
+        under = []
+        over = self.over_minimums(p, "crafting", rows, under=under)
+        skipped = meta["skipped"]
+        lost = len(rows) - len(over) - len(under)  # expected to lose money: what sells in 48 hours doesn't pay
+        if lost:
+            skipped["not profitable"] = skipped.get("not profitable", 0) + lost
+
+        def order(r):
+            # the most expected profit first, then the most if it all sells, then the recipe: the game
+            # orders the same way (Crafting.lua betterCraft), so its "best" is the app's
+            return r["expected"], r["total_profit"], -r["recipe_id"]
+        if under:
+            under.sort(key=order, reverse=True)
+            skipped["below your minimums"] = len(under)
+            b = under[0]
+            meta["best_below_minimum"] = {"recipe": b["recipe"], "total_profit": b["expected"], "expected": b["expected"],
+                                          "roi": b.get("expected_roi")}
+        rows = sorted(over, key=order, reverse=True)
         synced = {r[0] for r in self.db.q("SELECT profession_id FROM profession_sync")}
         meta["professions_pending"] = [pid for pid in prof_ids if pid not in synced]
         meta["has_thresholds"] = bool(thresholds)
@@ -885,7 +947,7 @@ class App:
             if skill is None or need <= skill or r.get("known"):
                 continue  # craftable now: the main list has it
             out.append(dict(r, have=skill, away=need - skill))
-        out.sort(key=lambda r: (r["away"], -(r.get("total_profit") or 0)))
+        out.sort(key=lambda r: (r["away"], -(r.get("expected") or 0)))
         return out, {"lookahead": addon.CRAFT_LOOKAHEAD, "professions_pending": meta.get("professions_pending"),
                      "has_thresholds": meta.get("has_thresholds")}
 
@@ -928,8 +990,8 @@ class App:
         return {
             "crates": analysis.crates(m, items, p, model),
             "favor_buys": data["crates"]["favor_buys"],
-            "disenchant": analysis.disenchant(m, items, p, p["faction_cut"], self.cached(
-                ("no_disenchant", meta_key), lambda: staticdata.load_no_disenchant(self.db))),
+            "disenchant": self.over_minimums(p, "disenchant", analysis.disenchant(m, items, p, p["faction_cut"], self.cached(
+                ("no_disenchant", meta_key), lambda: staticdata.load_no_disenchant(self.db)))),
             "has_enchanting": any(x["id"] == 333 for x in p["professions"]),
             "writs": analysis.writs(m, items, p, model),
             "writ_rewards": {k: data["writs"][k] for k in ("reputation", "pouch_estimate")},
@@ -1342,7 +1404,10 @@ class App:
     def _plan(self, p, mode, party, include_unproven):
         tasks, members, markets = self._tasks(p, party)
         budget = analysis.gold_copper(p)
-        out = planner.plan(tasks, budget, mode, include_unproven, p["min_profit_gold"] * analysis.COPPER_PER_GOLD)
+        out = planner.plan(tasks, budget, mode, include_unproven, p["min_profit_gold"] * analysis.COPPER_PER_GOLD,
+                           min_roi=p["min_roi"])
+        for t in out["tasks"]:  # to the copper, as the addon gets them
+            t["expected"], t["profit_24h"] = planner.copper(t["expected"]), planner.copper(t["profit_24h"])
         out["minimums"] = {"profit": p["min_profit_gold"], "roi": p["min_roi"]}
         planner.assign(out["tasks"], members)
         out["members"] = members
