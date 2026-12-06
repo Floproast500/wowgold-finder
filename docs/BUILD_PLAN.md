@@ -766,7 +766,13 @@ items with no game text, all three in game too.
 - ☑ Drops in hovers name each chest, pool, node or creature to skin once a zone (same name and rate counted
   together; a different rate keeps its own line): repeats went from 1,032 chest and 13 fishing/skinning rows to
   7 rows, all with two real rates.
-- Proposals, not built: rare recipe drops in Sources.
+- ☑ (you approved, 6 Dec) Sources lists rare recipe drops (first 8: verified first, then likeliest) with Drops in's
+  rates, labels and hover; a world drop shows one "World drop, level N+" row on the web and in game; one wording
+  for rates in Sources, Drops in and the learn note (0.30%, 52.6%).
+- ☐ (your ask, 6 Dec: "these features also need to show in the item view, not just the chart view") the same
+  description, Used in and Drops in in every item's details (Farming and Enemies drops, Deals, Crafting, ...).
+- ☐ (you approved, 6 Dec) An addon kill counter: kills that drop nothing count too (built after D5).
+- ☐ (you approved, 6 Dec) Trim the app's memory use, with every output identical.
 
 ## Standing rules
 - Python stdlib only; tests import `_isolate` first and never touch `data/`.
