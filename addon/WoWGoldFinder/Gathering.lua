@@ -24,10 +24,28 @@ function ns.RouteQuest(zone)
     id = "route:" .. zone.map .. ":" .. table.concat(zone.profs, "+"), kind = "gather",
     title = table.concat(zone.profs, " & ") .. " loop in " .. zone.name,
     map = zone.map, zone = zone.name, waypoints = r and r.waypoints or {}, spots = r and r.spots or nil,
-    profs = zone.profs, profit = r and r.gold_h or 0,
+    profs = zone.profs, profit = r and r.gold_h or 0, cal = r and r.cal,
     cost = 0, play = 60, verified = true,
     steps = { { ["do"] = "gather", map = zone.map, zone = zone.name, minutes = 60, items = items } },
   }
+end
+
+-- a gathering loop among the Plan's tasks, as the Gathering tab has it: the app's route for you
+-- alone or your party (party), at your Competition. Other tasks come back as they are.
+function ns.GatherTaskAt(t, party)
+  local map, profs = tostring(t and t.id or ""):match("^route:(%d+):(.+)$")
+  local z = map and ((((ns.Data() or {}).gather or {}).zones) or {})[tonumber(map)]
+  local r = z and (party and z.party and z.party[profs] or (z.routes and z.routes[profs]))
+  if not r then return t end
+  if ns.RouteAt then r = ns.RouteAt(r) end
+  local out = {}
+  for k, v in pairs(t) do out[k] = v end
+  local ev = math.floor(r.gold_h + 0.5)
+  -- (what sells within a day: the same share of it)
+  out.ev24 = (t.ev or 0) > 0 and math.floor((t.ev24 or 0) * ev / t.ev + 0.5) or ev
+  out.profit, out.ev, out.cal = ev, ev, r.cal
+  out.waypoints, out.spots = r.waypoints or t.waypoints, r.spots or t.spots
+  return out
 end
 
 -- skinning zones for a live Skinning skill: the creatures you can skin there, coloured by
@@ -99,7 +117,7 @@ function ns.PoolQuest(z)
   return {
     id = "pools:" .. (p.map or 0), kind = "gather", title = "Fishing pools in " .. (p.zone or "?"),
     map = p.map, zone = p.zone, waypoints = p.waypoints or {}, spots = p.spots, profs = { "Fishing" },
-    profit = math.floor(z.gold_h or 0), cost = 0, play = 60, verified = true,
+    profit = math.floor(z.gold_h or 0), cal = p.cal, cost = 0, play = 60, verified = true,
     steps = { { ["do"] = "gather", map = p.map, zone = p.zone, minutes = 60, items = p.items or {} } },
   }
 end
@@ -168,6 +186,10 @@ local function routeTip(z)
   if r then
     tip[#tip + 1] = string.format("Route: about %s an hour, %.0f nodes an hour, %s per loop%s",
       ns.Money(r.gold_h), r.nodes_h or 0, ns.Minutes(r.loop), r.yards and string.format(" (%d yards)", r.yards) or "")
+    if r.cal and r.est then
+      tip[#tip + 1] = string.format("|cffaaaaaaYour %d %s quests made %d%% of the estimate (%s an hour).|r", r.cal_n or 0,
+        table.concat(z.profs or {}, " & "), math.floor(r.cal * 100 + 0.5), ns.Money(r.est))
+    end
     local ups = {}
     for prof, n in pairs(r.skillups or {}) do ups[#ups + 1] = string.format("%s +%.0f", prof, n) end
     table.sort(ups)
@@ -220,7 +242,10 @@ function ns.TrainingRows(profs, level, only)
     if list and #list > 0 and nr and (not only or only(p.name)) then
       local sorted = {}
       for i, t in ipairs(list) do sorted[i] = t end
-      table.sort(sorted, function(a, b) if (a[3] == here) ~= (b[3] == here) then return a[3] == here end return false end)
+      -- (yours first, then the app's order: nearest zones first)
+      local at = {}
+      for i, t in ipairs(list) do at[t] = i end
+      table.sort(sorted, function(a, b) if (a[3] == here) ~= (b[3] == here) then return a[3] == here end return at[a] < at[b] end)
       local t = sorted[1]
       local due = (p.skill or 0) >= nr[3]  -- skilled enough for the next rank
       local can = due and level >= nr[4]
@@ -252,7 +277,8 @@ local function otherViewRows(view, skills)
   local g = ns.Data().gather or {}
   local rows = {}
   if view == "level" then
-    for prof, list in pairs(g.leveling or {}) do
+    local party = ns.db.settings.party and g.leveling_party
+    for prof, list in pairs(party or g.leveling or {}) do
       if skills[prof] then
         for i, x in ipairs(list) do
           rows[#rows + 1] = {
@@ -262,7 +288,7 @@ local function otherViewRows(view, skills)
               { click = "start the loop as a quest" }),
             sortKey = prof .. string.format("%03d", i),
             onClick = function()
-              for _, z in ipairs(ns.RankZones(skills)) do if z.map == x[2] then ns.Accept(ns.RouteQuest(z)) return end end
+              for _, z in ipairs(ns.RankZones(skills, ns.db.settings.party)) do if z.map == x[2] then ns.Accept(ns.RouteQuest(z)) return end end
               ns.Print("No loop for " .. x[1] .. " at your skill right now.")
             end,
           }
@@ -367,7 +393,7 @@ local function refresh(page)
   end
   table.sort(parts)
   local map, zoneName = ns.Where()
-  local zones = ns.RankZones(skills)
+  local zones = ns.RankZones(skills, ns.db.settings.party)
   local here
   for _, z in ipairs(zones) do if z.map == map then here = z end end
   page.skills:SetText(#parts > 0 and ("Your gathering skills: " .. table.concat(parts, ", ")

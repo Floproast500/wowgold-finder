@@ -272,8 +272,9 @@ function ns.SkillColor(prof, required, skill)
 end
 
 -- zones ranked for these skills ({Mining = 148, ...}): what the nodes you can gather there
--- are worth in total (spawn spots x value per node), the node mix and the app's route
-function ns.RankZones(skills)
+-- are worth in total (spawn spots x value per node), the node mix and the app's route (for your
+-- party when party is set: the app's party route, else yours)
+function ns.RankZones(skills, party)
   local d = WoWGoldFinderData
   local g = d and d.gather
   if not g or not g.zones then return {} end
@@ -296,7 +297,8 @@ function ns.RankZones(skills)
       local keys = {}
       for p in pairs(profs) do keys[#keys + 1] = p end
       table.sort(keys)
-      local route = z.routes and z.routes[table.concat(keys, "+")]
+      local key = table.concat(keys, "+")
+      local route = party and z.party and z.party[key] or (z.routes and z.routes[key])
       if route and ns.RouteAt then route = ns.RouteAt(route) end  -- (at your Competition)
       out[#out + 1] = { map = mapID, name = z.name, total = total, count = count, avg = total / count,
                         nodes = nodes, route = route, profs = keys }
@@ -318,21 +320,25 @@ function ns.NextUnlocks(skills, limit)
   if not g or not g.families then return out end
   for fam, f in pairs(g.families) do
     local sk = skills[f.prof]
-    if sk and f.skill > sk then
-      -- where it grows most
-      local best, bestN = nil, 0
-      for _, z in pairs(g.zones or {}) do
-        local n = z.nodes and z.nodes[fam] or 0
-        if n > bestN then best, bestN = z.name, n end
-      end
+    -- (where it grows most: the app's zone with the most spots you can reach; none, not listed)
+    if sk and f.skill > sk and f.best then
       out[#out + 1] = { name = fam, prof = f.prof, skill = f.skill, away = f.skill - sk, value = f.value,
-                        best = best, bestN = bestN }
+                        best = f.best, bestN = f.best_n }
     end
   end
   table.sort(out, function(a, b) if a.away ~= b.away then return a.away < b.away end return a.name < b.name end)
   local res = {}
   for i = 1, min(limit or 4, #out) do res[i] = out[i] end
   return res
+end
+
+-- how much a gathering spot still counts after `misses` empty visits (none with a node): a node
+-- is up at a spot only `p` of the time, so one empty visit says little; many in a row say it may
+-- be a spot that never has one (`dead`). The app's gathering.spot_trust, the same sum.
+function ns.SpotTrust(misses, p, dead)
+  if not misses or misses <= 0 or not p or p <= 0 then return 1 end
+  local stay = (1 - min(p, 0.999)) ^ misses
+  return stay / ((1 - (dead or 0.25)) * stay + (dead or 0.25))
 end
 
 -------------------------------------------------------------------------------

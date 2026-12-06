@@ -101,18 +101,21 @@ local function yards(map, ax, ay, bx, by)
 end
 
 -- what you've learned about a stop: mined there lately (nothing to find yet), and how often it
--- had a node when you came by
-local function stopHistory(map, x, y)
-  local now, fresh, hits, misses = time(), false, 0, 0
+-- had a node when you came by (newer: the empty visits after `since`)
+local function stopHistory(map, x, y, since)
+  local now, fresh, hits, misses, newer = time(), false, 0, 0, 0
   for _, m in ipairs(ns.db.mined or {}) do
     if m[1] == map and now - (m[5] or 0) < MINED_FRESH and yards(map, m[2], m[3], x, y) < NEAR_YARDS then fresh = true end
   end
   for _, v in ipairs(ns.db.visits or {}) do
     if v[1] == map and yards(map, v[2], v[3], x, y) < 25 then
-      if v[4] == 1 then hits = hits + 1 else misses = misses + 1 end
+      if v[4] == 1 then hits = hits + 1 else
+        misses = misses + 1
+        if (v[5] or 0) > (since or 0) then newer = newer + 1 end
+      end
     end
   end
-  return fresh, hits, misses
+  return fresh, hits, misses, newer
 end
 ns.StopHistory = stopHistory
 
@@ -126,8 +129,21 @@ local function playerAt(map)
   return x * 1000, y * 1000
 end
 
+-- how much a gathering spot still counts after your empty visits there (ns.SpotTrust, the app's
+-- own sum): the app's value for it has the visits it knew of when it wrote its data in it already,
+-- so only the ones since count here; a node found there once and it counts in full.
+-- -> weight, mined there lately
+local function spotTrust(map, s)
+  local d = ns.Data() or {}
+  local fresh, hits, misses, newer = stopHistory(map, s[1], s[2], d.generated or 0)
+  if hits > 0 or misses == 0 or newer == 0 then return 1, fresh end
+  local a = (d.gather or {}).assume or {}
+  return ns.SpotTrust(newer, a.chance or 0.07, a.dead), fresh
+end
+
 -- gathering: the spot most worth going to from where you are (its value for the time it takes
--- to get there), skipping spots you checked lately, just mined, or that are always empty.
+-- to get there, less for each empty visit as spotTrust says), skipping spots you checked lately
+-- or just mined.
 -- -> index, score
 local function bestSpot(q, exclude)
   local list, map = q.task.waypoints, q.task.map
@@ -139,10 +155,10 @@ local function bestSpot(q, exclude)
     local best, bestScore = nil, -1
     for k, s in ipairs(list) do
       if k ~= exclude and (pass == 2 or (q.visited[k] or 0) < now) then
-        local fresh, hits, misses = stopHistory(map, s[1], s[2])
-        if not fresh and not (misses >= 2 and hits == 0) then
+        local w, fresh = spotTrust(map, s)
+        if not fresh then
           local d = px and yards(map, px, py, s[1], s[2]) or 0
-          local score = (s[3] or 1) / (d / speed + GATHER_SECONDS)
+          local score = (s[3] or 1) * w / (d / speed + GATHER_SECONDS)
           if score > bestScore then best, bestScore = k, score end
         end
       end
@@ -161,7 +177,7 @@ spotScore = function(q, k)
   local px, py = playerAt(map)
   local speed = (UnitLevel("player") or 1) >= 40 and 11 or 7
   local d = px and yards(map, px, py, s[1], s[2]) or 0
-  return (s[3] or 1) / (d / speed + GATHER_SECONDS)
+  return (s[3] or 1) * spotTrust(map, s) / (d / speed + GATHER_SECONDS)
 end
 
 local function distanceTo(q, k)
@@ -450,7 +466,8 @@ function ns.Finish(id, abandoned)
   if not abandoned then
     local gathered = ns.GatheredValue(q, ns.Count)
     table.insert(ns.db.results, {
-      task = q.task.id, kind = q.task.kind, title = q.task.title, est = q.task.profit or 0,
+      -- cal: the factor the estimate had from your earlier quests (the app takes it back out)
+      task = q.task.id, kind = q.task.kind, title = q.task.title, est = q.task.profit or 0, cal = q.task.cal,
       money = GetMoney() - (q.money0 or GetMoney()), gathered = math.floor(gathered),
       actual = math.floor(gathered + math.max(0, GetMoney() - (q.money0 or GetMoney()))),
       minutes = math.floor(minutes + 0.5), started = q.accepted, finished = time(),
@@ -1047,7 +1064,10 @@ local function refresh(page)
   -- ...and live prices (checked at an auction house) beat the app's hourly data
   local house = ns.House and ns.House() or "home"
   local tasks, gone, livecount, under = {}, {}, 0, 0
-  for _, t in ipairs(ns.Data().tasks or {}) do
+  for _, task in ipairs(ns.Data().tasks or {}) do
+    -- gathering loops as the Gathering tab has them: yours or your party's, at your Competition
+    local t = task
+    if t.kind == "gather" and ns.GatherTaskAt then t = ns.GatherTaskAt(t, party) end
     -- under the Plan's Min profit or Min return: left out at once (counted for the empty list)
     local low = ns.UnderMinimums("plan", t.profit, t.cost)
     if low and (t.verified or ns.db.settings.unproven) then under = under + 1 end

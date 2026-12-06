@@ -1026,6 +1026,12 @@ function routeSvg(wp) {
     ${wp.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="16"/><text x="${x}" y="${y + 7}">${i + 1}</text>`).join('')}
   </svg><div class="muted small">Map coordinates of each stop (open the world map: /way-style x, y): ${wp.map(([x, y], i) => `${i + 1}: ${(x / 10).toFixed(0)}, ${(y / 10).toFixed(0)}`).join(' · ')}</div>`;
 }
+// "×0.56" beside a gathering loop's gold an hour when your quests of its professions adjusted it
+// (the same tag as the Plan's), the estimate before that on hover
+function gatherCal(r, what) {
+  const c = r.calibration;
+  return c ? ` <span class="muted small" title="Your ${num(c.quests)} ${esc(what)} quests made ${Math.round(c.factor * 100)}% of the estimate (${moneyText(r.estimate_h)} an hour)">×${c.factor}</span>` : '';
+}
 async function loadGathering(force) {
   const party = state.opts.party;
   const d = await cached(`gathering:${party}`, `gathering?party=${party}`, force);
@@ -1042,7 +1048,7 @@ async function loadGathering(force) {
   $('#routes-legend').innerHTML = `<p>${colorDot('orange')}always, ${colorDot('yellow')}usually, ${colorDot('green')}sometimes, ${colorDot('grey')}never gives a skill point.</p>`;
   table('routes', d.routes, [
     { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? badge('active', `${icon('pin')}you are here`) : ''}${zoneFlag(r.zone_flag)}<span class="sub">${esc(r.professions.join(' & '))}${r.zone_levels ? ` · levels ${r.zone_levels[0]}–${r.zone_levels[1]}` : ''}</span>` },
-    { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimated: nodes found per hour × what they sell for (after the cut, capped by demand)', fmt: (r) => `<b>${money(r.gold_h)}</b>` },
+    { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimated: nodes found per hour × what they sell for (after the cut, capped by demand); ×number: how your quests of these professions went', fmt: (r) => `<b>${money(r.gold_h)}</b>${gatherCal(r, r.professions.join(' & '))}` },
     { k: 'nodes_h', label: 'Nodes / hour', minor: true, num: true, fmt: (r) => num(r.nodes_h) },
     { k: 'value_node', label: 'Per node', minor: true, num: true, fmt: (r) => money(r.value_node) },
     { k: 'mix', label: 'Nodes', minor: true, info: `<p>The colour is the chance a node gives a skill point at your skill: ${colorDot('orange')}always, ${colorDot('yellow')}usually, ${colorDot('green')}sometimes, ${colorDot('grey')}never. The number is how many spots of it the loop passes.</p>`, fmt: (r) => r.mix.slice(0, 4).map((x) => `${colorDot(x.color)}${esc(x.node)} <span class="muted small">${num(x.spawns, 1)}</span>`).join('<br>'), sortVal: (r) => r.mix.length },
@@ -1057,6 +1063,7 @@ async function loadGathering(force) {
       <table class="reagents"><thead><tr><th>You get</th><th class="num">Per hour</th><th class="num">Each</th><th class="num">Gold / hour</th></tr></thead><tbody>
       ${r.items.map((i) => `<tr><td>${itemCell({ key: String(i.item_id), name: i.name, quality: 'COMMON' })}${i.proven ? '' : badge('unproven', 'unproven')}${i.demand_capped ? badge('warn', 'more than sells', 'More than the market buys in a few days: the extra is valued at vendor price') : ''}</td><td class="num">${num(i.units_h, 1)}</td><td class="num">${money(i.unit_value)}</td><td class="num">${money(i.value_h)}</td></tr>`).join('')}
       </tbody></table>
+      ${r.calibration ? `<p class="small muted">That's the estimate, ${money(r.estimate_h)} an hour. Your ${num(r.calibration.quests)} ${esc(r.professions.join(' & '))} quests made ${Math.round(r.calibration.factor * 100)}% of theirs: ${money(r.gold_h)} an hour.</p>` : ''}
       <p class="small">${r.mix.map((x) => `${colorDot(x.color)}${esc(x.node)} (skill ${x.skill}, ${money(x.value_node)} per node, ${num(x.spawns, 1)} spots on the loop)`).join(' · ')}</p>
       ${r.mailbox ? `<p class="small">Nearest ${mailText(r.mailbox)} <span class="muted">(to mail home what you've gathered)</span></p>` : ''}</div></div>`,
   });
@@ -1088,7 +1095,7 @@ async function loadGathering(force) {
   $('#pools-note').textContent = `Estimates: about ${a.pool_catches} catches a pool, ${Math.round((a.pool_active_share || 0) * 100)}% of the pool spots up at a time. Pool spots: forever-db.`;
   if (pools.length) table('pools', pools, [
     { k: 'zone', label: 'Zone', fmt: (r) => `<b>${esc(r.zone)}</b>${r.here ? badge('active', `${icon('pin')}you are here`) : ''}<span class="sub">skill ${r.skill} · ${esc(r.pools.join(', '))}</span>` },
-    { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimate: pools found per hour × catches per pool × what they sell for (after the cut, capped by demand)', fmt: (r) => `<b>~${money(r.gold_h)}</b>` },
+    { k: 'gold_h', label: 'Gold / hour', num: true, title: 'Estimate: pools found per hour × catches per pool × what they sell for (after the cut, capped by demand); ×number: how your pool loops went', fmt: (r) => `<b>~${money(r.gold_h)}</b>${gatherCal(r, 'pool loop')}` },
     { k: 'pools_h', label: 'Pools / hour', num: true, minor: true, fmt: (r) => `${num(r.pools_h)}<span class="sub">${num(r.catches_h)} catches</span>` },
     { k: 'value_catch', label: 'Per catch', num: true, minor: true, fmt: (r) => money(r.value_catch) },
     { k: 'catch_rate', label: 'Landed', num: true, minor: true, title: "Below the zone's skill some fish get away", fmt: (r) => pct(r.catch_rate, false) },

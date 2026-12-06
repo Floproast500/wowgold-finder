@@ -14,7 +14,7 @@ import math
 from collections import defaultdict
 from pathlib import Path
 
-from . import terrain, world
+from . import planner, terrain, world
 
 PATH = Path(__file__).with_name("gathering.json")
 NODE_PROFESSIONS = ("Mining", "Herbalism")
@@ -25,6 +25,11 @@ RESPAWN_SECONDS = 600   # a spawn point visited sooner than this is usually stil
 PARTY_SPLIT_BONUS = 0.3  # a second gatherer of the same kind finds ~30% more nodes, not 100%
 PARTY_KILL_BONUS = 0.7   # each extra party member adds ~70% to the kill rate
 PRISTINE = (249427, 249428, 249429)  # Forever's Pristine Leather, Hide and Scale
+TRADE_GOODS_CLASS = 7    # forever-db's item class for ore, stone, gems, herbs and the like
+IDLE_MINUTES = 90        # a gathering quest open longer than this was left running: it says nothing
+# empty visits are weighed at the usual Competition (others take half the nodes): the same weight
+# whatever Competition you set, so a zone's loop stays the same loop (the addon reworks it live)
+TRUST_COMPETITION = 0.5
 
 _DATA = None
 
@@ -51,7 +56,8 @@ def family(name, loot=None):
     """Yields [(item id, chance, avg qty)] for a node name (resolving "same_as"). loot: {item:
     chance} forever-db knows for this kind of node (geo["loot"][name]): its chances replace the
     estimates in gathering.json (which keeps the quantities, and the chances forever-db lacks:
-    Forever's Scarce materials)."""
+    Forever's Scarce materials); the materials gathering.json leaves out come from it too, one at
+    a time (Arcane Crystal from Small Thorium)."""
     nodes = data()["nodes"]
     fam = nodes.get(name)
     seen = set()
@@ -62,7 +68,9 @@ def family(name, loot=None):
         return None
     scarce = data()["scarce_chance"]
     loot = loot or {}
-    return [(iid, loot.get(iid) or (scarce if chance == "scarce" else chance), qty) for iid, chance, qty in fam["yield"]]
+    out = [(iid, loot.get(iid) or (scarce if chance == "scarce" else chance), qty) for iid, chance, qty in fam["yield"]]
+    have = {iid for iid, _c, _q in out}
+    return out + [(iid, chance, 1) for iid, chance in sorted(loot.items()) if iid not in have]
 
 
 def skill_color(profession, required, skill):
@@ -135,7 +143,12 @@ def load_pools(db, zones):
 
 def node_loot(db, nodes, spawns):
     """{node name: {item: chance}} from forever-db's node loot: for each kind, the node object
-    with the most spawn points that has loot data (the same kind can have several objects)."""
+    with the most spawn points that has loot data (the same kind can have several objects).
+    Items gathering.json doesn't list for that kind count only when they're trade goods (ore,
+    stone, gems, herbs): the tables also hold quest items that drop only while you're on the
+    quest (Blood Shard, Tainted Vitriol) and rings at 100% on some herbs, not a node's loot."""
+    trade = {r[0] for r in db.q("SELECT id FROM fdb_items WHERE class_id=?", (TRADE_GOODS_CLASS,))}
+    trade |= {r[0] for r in db.q("SELECT id FROM items WHERE item_class='Trade Goods'")}
     count = defaultdict(int)
     for pts in spawns.values():
         for oid, _x, _y in pts:
@@ -146,7 +159,10 @@ def node_loot(db, nodes, spawns):
             by_obj[oid][iid] = chance
     out = {}
     for oid in sorted(by_obj, key=lambda o: (-count.get(o, 0), o)):
-        out.setdefault(nodes[oid]["name"], by_obj[oid])
+        name = nodes[oid]["name"]
+        if name not in out:
+            known = {iid for iid, _c, _q in family(name) or ()}
+            out[name] = {iid: ch for iid, ch in by_obj[oid].items() if iid in known or iid in trade}
     return out
 
 
@@ -306,19 +322,130 @@ def spots_of(points, nodes):
     return [(x, y, spot_shares(objs, nodes)) for (x, y, _p), objs in by.items()]
 
 
-def trust(spot, zone, confirmed, misses):
-    """How much to count a spot from what you saw there: gathered at = 1.5x (seen_bonus); every
-    time you came by and found nothing = half as much (never gathered at): spots that never have
-    anything fade out of the loops."""
+def spot_trust(misses, p, dead):
+    """How much a spot still counts after `misses` empty visits (and none with a node): a node is
+    up at a spot only `p` of the time, so an empty visit is what you'd expect most times; many in a
+    row say the spot may be one that never has one (`dead`: how many spawn points are like that, a
+    guess). -> the chance it's a real spot after those visits, against the chance before (1: no
+    visits). The addon's ns.SpotTrust is the same sum."""
+    if misses <= 0 or not p or p <= 0:
+        return 1.0
+    stay = (1 - min(p, 0.999)) ** misses
+    return stay / ((1 - dead) * stay + dead)
+
+
+def trust(spot, zone, confirmed, misses, p, dead=None):
+    """How much to count a spot from what you saw there: gathered at = 1.5x (seen_bonus); came by
+    and found nothing: spot_trust (p: the chance a visit finds a node up), so spots that never
+    have anything fade out of the loops, and a few unlucky visits don't."""
     if any(_dist(spot, q, zone) < 15 for q in confirmed):
         return _pools().get("seen_bonus", 1.0)
-    return 0.5 ** sum(1 for q in misses if _dist(spot, q, zone) < 25)
+    k = sum(1 for q in misses if _dist(spot, q, zone) < 25)
+    return spot_trust(k, p, _pools().get("dead_share", 0.25) if dead is None else dead)
 
 
 def short_name(name):
     for cut in (" Mineral Vein", " Vein", " Deposit"):
         name = name.replace(cut, "")
     return name.replace("Ooze Covered ", "Ooze ")
+
+
+def zone_spots(geo):
+    """{map: {node kind: spots}}: where each kind grows, counted the way routes count them: each
+    spot once (it holds one node at a time), split by the odds of each kind, and only spots you
+    can walk to (not up a mesa). The Gathering tab's zone counts and "most in" both use it."""
+    if "_zone_spots" not in geo:
+        out = {}
+        for mid, pts in geo["spawns"].items():
+            zc = {}
+            for x, y, shares in spots_of(pts, geo["nodes"]):
+                if not terrain.reachable(mid, x, y):
+                    continue
+                for oid, share in shares.items():
+                    name = geo["nodes"][oid]["name"]
+                    if family(name):
+                        zc[name] = zc.get(name, 0) + share
+            if zc:
+                out[mid] = zc
+        geo["_zone_spots"] = out
+    return geo["_zone_spots"]
+
+
+def node_families(geo, prices):
+    """{node kind: {prof, skill, value (copper a node, to you), items, best (the zone with the most
+    spots of it you can reach), best_n (its spots)}} for every kind that spawns in the open world:
+    the one source for the Gathering tab's next unlocks, the addon's zone lists and its "most in"."""
+    counts = zone_spots(geo)
+    out = {}
+    for mid, pts in geo["spawns"].items():
+        for oid in {o for o, _x, _y in pts}:
+            node = geo["nodes"][oid]
+            fam = family(node["name"], (geo.get("loot") or {}).get(node["name"]))
+            if not fam:
+                continue
+            f = out.get(node["name"])
+            if f is None:
+                f = out[node["name"]] = {
+                    "prof": node["profession"], "skill": node["skill"],
+                    "value": round(sum(c * q * prices.unit(i)[0] for i, c, q in fam)),
+                    "items": [i for i, _c, _q in fam], "best": None, "best_n": 0}
+            f["skill"] = min(f["skill"], node["skill"])
+    for name, f in out.items():
+        where = sorted((-zc[name], geo["zones"][mid]["name"]) for mid, zc in counts.items()
+                       if zc.get(name) and mid in geo["zones"])
+        if where:
+            f["best"], f["best_n"] = where[0][1], round(-where[0][0], 1)
+    return out
+
+
+# ---- your own results: how gathering quests actually went ------------------------------
+
+def quest_professions(task_id):
+    """What a finished gathering quest measured: "Mining" for a Mining loop, "Herbalism+Mining"
+    for both, "Fishing" for a pool loop; None when its result isn't counted (a skinning task lists
+    no items, so what you skinned never shows in its result)."""
+    parts = str(task_id or "").split(":")
+    if parts[0] == "route" and len(parts) >= 3 and parts[2]:
+        return parts[2]
+    if parts[0] == "pools":
+        return "Fishing"
+    return None
+
+
+def calibration(results):
+    """How your gathering quests went against their estimates, per profession (a Mining loop's
+    results adjust Mining loops only): {professions: {factor, quests, estimated, actual, minutes}}.
+    A quest's estimate is an hour's gold; one that ran 15 minutes is held to a quarter of it, one
+    left open past IDLE_MINUTES (you did something else) doesn't count, nor one closed within
+    minutes. factor (None until CALIBRATE_MIN quests) is actual / estimated, within
+    CALIBRATE_RANGE. The estimate is the model's own: quests save the factor their number had
+    (cal), so it's taken back out and results never feed on themselves."""
+    out = {}
+    session = planner.GATHER_SESSION
+    for r in results or ():
+        if not isinstance(r, dict) or r.get("kind") != "gather":
+            continue
+        key = quest_professions(r.get("task"))
+        minutes = float(r.get("minutes") or 0)
+        if not key or minutes < planner.CALIBRATE_MIN_MINUTES or minutes > IDLE_MINUTES:
+            continue
+        est = float(r.get("est") or 0) / (float(r.get("cal") or 0) or 1.0)
+        s = out.setdefault(key, {"quests": 0, "estimated": 0.0, "actual": 0.0, "minutes": 0.0})
+        s["quests"] += 1
+        s["estimated"] += est * min(minutes, session) / session
+        s["actual"] += float(r.get("actual") or 0)
+        s["minutes"] += minutes
+    lo, hi = planner.CALIBRATE_RANGE
+    for s in out.values():
+        s["factor"] = (round(min(hi, max(lo, s["actual"] / s["estimated"])), 3)
+                       if s["quests"] >= planner.CALIBRATE_MIN and s["estimated"] > 0 else None)
+        s["estimated"], s["actual"], s["minutes"] = round(s["estimated"]), round(s["actual"]), round(s["minutes"])
+    return out
+
+
+def _cal_note(c):
+    """What a calibrated row says about it: {factor, quests}."""
+    return {"factor": round(c["factor"], 2), "quests": c["quests"]}
 
 
 # ---- the finder ----------------------------------------------------------------------
@@ -349,19 +476,25 @@ def members_from(profile, party=None, professions_by_id=None):
     return out
 
 
-def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=None, seen=None, empty=None):
+def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=None, seen=None, empty=None,
+           calibration=None):
     """seen: {map: [(x, y)]} spots where the addon saw you gather (they count for more);
-    empty: {map: [(x, y)]} stops where you found nothing (each empty visit halves a spot you've
-    never gathered at, so spots that never have anything fade out of the loops)."""
+    empty: {map: [(x, y)]} stops where you found nothing (spot_trust: spots that never have
+    anything fade out of the loops); calibration: gathering.calibration() of your quests (each
+    loop's gold an hour follows how your quests of its professions went)."""
     d = data()
+    cal = calibration or {}
     pool = d.get("pools") or {}
     a = d["assumptions"]
     prices = Prices(m, items, cut)
     competition = profile.get("node_competition", 0.5)
     p_visit = a["node_active_share"] * (1 - competition)
+    p_trust = a["node_active_share"] * (1 - TRUST_COMPETITION)  # (what an empty visit is weighed by)
     level = min([x["level"] for x in members if x.get("level")] or [None]) if members else None
     speed = _speed(level, a)
     names = {iid: (items.get(iid) or {}).get("name") or f"Item #{iid}" for iid in gatherable_item_ids()}
+    for loot in (geo.get("loot") or {}).values():  # (materials only forever-db lists)
+        names.update({iid: (items.get(iid) or {}).get("name") or f"Item #{iid}" for iid in loot if iid not in names})
 
     # who can gather what
     best_skill = {}
@@ -411,7 +544,7 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
                 continue
             if not terrain.reachable(mid, x, y):  # up a mesa (bridges only) or the like: never a stop
                 continue
-            ev *= trust((x, y), zone, confirmed, misses)
+            ev *= trust((x, y), zone, confirmed, misses, p_trust)
             spots.append((x, y, shares, ev))
         if len(spots) < 3:
             continue
@@ -439,7 +572,11 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
         found = {oid: n * p_visit * availability * (1 + PARTY_SPLIT_BONUS * (count_with[geo["nodes"][oid]["profession"]] - 1))
                  for oid, n in r["covered"].items()}
         per_loop = sum(found.values())
-        loop_s = travel_s + per_loop * a["gather_seconds"] / max(1, len(members))
+        # the gathering itself, shared by whoever in the party has the profession (a party member
+        # who can't mine doesn't make the mining go faster)
+        gather_s = sum(f * a["gather_seconds"] / max(1, count_with[geo["nodes"][oid]["profession"]])
+                       for oid, f in found.items())
+        loop_s = travel_s + gather_s
         loops_h = 3600 / loop_s
         nodes_h = per_loop * loops_h
         # what the route yields per hour, item by item, with demand caps
@@ -463,6 +600,11 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
                               "value_h": round(u * val), "unit_value": round(val), "proven": proven,
                               "demand_capped": capped})
         item_rows.sort(key=lambda x: -x["value_h"])
+        proven_share = round(proven_h / gold_h, 2) if gold_h else 0
+        c = cal.get("+".join(sorted(by_prof))) or {}
+        estimate_h = gold_h
+        if c.get("factor"):
+            gold_h *= c["factor"]  # how your quests of these professions actually went
         merged = {}
         for x in mix:
             k = x["node"]
@@ -476,13 +618,18 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
             "value_node": round(gold_h / nodes_h) if nodes_h else 0,
             "skillups_h": {k: round(v, 1) for k, v in skillups.items()},
             "loop_yards": r["loop_yards"], "loop_minutes": round(loop_s / 60, 1),
+            # a loop's seconds on the way and gathering each node found (the addon reworks the loop
+            # for another Competition from them)
+            "loop_travel_s": round(travel_s, 1),
+            "node_s": round(gather_s / per_loop, 3) if per_loop else a["gather_seconds"],
+            **({"estimate_h": round(estimate_h), "calibration": _cal_note(c)} if c.get("factor") else {}),
             "waypoints": r["waypoints"],
             # every spot worth checking in the zone, for the addon to lead you to the nearest one
             # worth the walk: [x, y, value for you (copper per visit), what's likely there]
             "spots": [[x, y, round(ev), label(k)] for k, (x, y, _s, ev)
                       in sorted(enumerate(spots), key=lambda e: -e[1][3])],
             "mix": sorted(merged.values(), key=lambda x: -x["spawns"]),
-            "items": item_rows, "proven_share": round(proven_h / gold_h, 2) if gold_h else 0,
+            "items": item_rows, "proven_share": proven_share,
             "here": mid == current_map,
         })
     routes.sort(key=lambda r: -r["gold_h"])
@@ -498,13 +645,17 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
     return {
         "members": members, "routes": routes, "leveling": leveling,
         "unlocks": unlocks(geo, best_skill, prices),
+        "calibration": cal,
         "skinning": skinning(geo, members, best_skill.get("Skinning"), count_with.get("Skinning", 0), prices,
                              (profile.get("kill_rate") or 40), level),
         "fishing": fishing(geo, best_skill.get("Fishing"), prices),
         "pools": fishing_pools(geo, best_skill.get("Fishing"), prices, competition, level, current_map, current_pos,
                                {iid: (items.get(iid) or {}).get("name") for p in (geo.get("pools") or {}).values()
-                                for iid in p["loot"]}),
+                                for iid in p["loot"]}, cal.get("Fishing")),
         "assumptions": {"node_competition": competition, "speed_yards_per_sec": speed,
+                        # what an empty visit is weighed by: a visit finds a node up this often at the usual
+                        # Competition (and the guess at spots that never have one)
+                        "node_chance": round(p_trust, 4), "dead_share": pool.get("dead_share", 0.25),
                         "gather_seconds": a["gather_seconds"], "kill_rate": (profile.get("kill_rate") or 40),
                         "casts_per_hour": a["fishing_casts_per_hour"],
                         "pool_catches": d["fishing"].get("pool_catches"),
@@ -513,40 +664,22 @@ def finder(m, items, geo, profile, members, cut, current_map=None, current_pos=N
 
 
 def unlocks(geo, best_skill, prices):
-    """The next few node types each gathering profession opens up, and where they grow."""
+    """The next few node types each gathering profession opens up (3 each, nearest first; ties by
+    name), and the zone with the most spots of each you can reach (node_families)."""
+    fams = node_families(geo, prices)
     out = []
-    spawn_count = defaultdict(lambda: defaultdict(int))
-    for mid, pts in geo["spawns"].items():
-        for oid, _x, _y in pts:
-            spawn_count[oid][mid] += 1
     for prof in NODE_PROFESSIONS:
         if prof not in best_skill:
             continue
         skill = best_skill[prof]
-        fams = {}
-        for oid, node in geo["nodes"].items():
-            if node["profession"] != prof or node["skill"] <= skill or not family(node["name"]):
-                continue
-            f = fams.setdefault(node["name"], {"skill": node["skill"], "objects": []})
-            f["skill"] = min(f["skill"], node["skill"])
-            f["objects"].append(oid)
-        shown = 0
-        for name, f in sorted(fams.items(), key=lambda kv: kv[1]["skill"]):
-            zones = defaultdict(int)
-            for oid in f["objects"]:
-                for mid, n in spawn_count[oid].items():
-                    zones[mid] += n
-            if not zones:
-                continue  # never spawns in the open world (quest veins and the like)
-            if shown >= 3:
-                break
-            shown += 1
-            value = sum(c * q * prices.unit(i)[0] for i, c, q in family(name, (geo.get("loot") or {}).get(name)))
-            best = max(zones, key=zones.get)
-            out.append({"profession": prof, "node": name, "skill": f["skill"], "points_away": f["skill"] - skill,
-                        "value_node": round(value),
-                        "best_zone": geo["zones"][best]["name"] if best in geo["zones"] else None,
-                        "spawns": zones.get(best, 0)})
+        # (a kind with no spot you can reach in the open world isn't listed: quest veins and the like)
+        nxt = sorted((f["skill"], name) for name, f in fams.items()
+                     if f["prof"] == prof and f["skill"] > skill and f["best"])
+        for need, name in nxt[:3]:
+            f = fams[name]
+            out.append({"profession": prof, "node": name, "skill": need, "points_away": need - skill,
+                        "value_node": f["value"], "best_zone": f["best"], "spawns": f["best_n"]})
+    out.sort(key=lambda u: (u["points_away"], u["node"]))
     return out
 
 
@@ -613,12 +746,14 @@ def pool_name(name):
     return name
 
 
-def fishing_pools(geo, skill, prices, competition=0.5, level=None, current_map=None, current_pos=None, names=None):
+def fishing_pools(geo, skill, prices, competition=0.5, level=None, current_map=None, current_pos=None, names=None,
+                  calibration=None):
     """Loops through each zone's fishing pools (schools, floating wreckage): like a gathering
     route, but each pool you find gives a few catches (pool_catches) of its own fish, at your
     auction house's prices (demand-capped like gathering). Below the zone's fishing skill some
     fish get away: the same catches take longer. Estimates: how many pools are up at a time
-    (pool_active_share) isn't published for Forever."""
+    (pool_active_share) isn't published for Forever. calibration: how your pool loops went
+    (gathering.calibration()["Fishing"]): gold follows it."""
     if skill is None or not geo.get("pools"):
         return []
     d = data()
@@ -678,6 +813,9 @@ def fishing_pools(geo, skill, prices, competition=0.5, level=None, current_map=N
                           "value_h": round(u * val), "unit_value": round(val), "proven": proven, "demand_capped": capped})
         items.sort(key=lambda x: -x["value_h"])
         catches_h = sum(units_h.values())
+        estimate_h = gold_h
+        if (calibration or {}).get("factor"):
+            gold_h *= calibration["factor"]
         rows.append({"map_id": mid, "zone": zone["name"], "skill": zskill, "catch_rate": round(land, 2),
                      "gold_h": round(gold_h), "pools_h": round(per_loop * loops_h, 1), "catches_h": round(catches_h),
                      "value_catch": round(gold_h / catches_h) if catches_h else 0,
@@ -688,6 +826,8 @@ def fishing_pools(geo, skill, prices, competition=0.5, level=None, current_map=N
                      "gold_loop": round(gold_h * loop_s / 3600),
                      "pools": sorted({pool_name(geo["pools"][o]["name"]) for o in covered}),
                      "waypoints": r["waypoints"], "spots": r["spots"], "items": items,
-                     "here": mid == current_map})
+                     "here": mid == current_map,
+                     **({"estimate_h": round(estimate_h), "calibration": _cal_note(calibration)}
+                        if (calibration or {}).get("factor") else {})})
     rows.sort(key=lambda r: -r["gold_h"])
     return rows  # every zone with pools (14 on real data)

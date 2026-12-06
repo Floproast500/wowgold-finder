@@ -697,6 +697,7 @@ step("route quest with waypoints", function()
   local zones = ns.RankZones(skills)
   if #zones == 0 then error("no zones ranked for Mining 150") end
   local q = ns.RouteQuest(zones[1])
+  q.cal = 0.75  -- (gold an hour adjusted by earlier quests: the result keeps the factor)
   MAP = q.map
   ns.Accept(q)
   runTickers(2)
@@ -736,14 +737,29 @@ step("route quest with waypoints", function()
     local misses = 0
     for _, v in ipairs(ns.db.visits or {}) do if v[4] == 0 then misses = misses + 1 end end
     if misses < 1 then error("an empty spot wasn't recorded") end
-    -- a spot that was empty twice is never picked
+    -- empty visits count as much as they say (the app's spot_trust): a node is up at a spot only
+    -- now and then, so twice empty is no reason to skip it; empty time after time, it's skipped
     if #q.waypoints >= 3 then
       local qq = ns.db.quests[id]
       local k = ns.BestSpot(qq)
       local dud = q.waypoints[k]
-      table.insert(ns.db.visits, { q.map, dud[1], dud[2], 0, NOW })
-      table.insert(ns.db.visits, { q.map, dud[1], dud[2], 0, NOW })
-      if ns.BestSpot(qq) == k then error("a spot that was empty twice should be skipped") end
+      local a = d.gather.assume
+      if not (a.chance and a.dead) then error("the app's node chance and dead-spot share are missing") end
+      for _ = 1, 2 do table.insert(ns.db.visits, { q.map, dud[1], dud[2], 0, NOW }) end
+      if ns.BestSpot(qq) ~= k then error("a spot empty twice shouldn't be skipped: a node is up there only now and then") end
+      local w = ns.SpotTrust(2, a.chance, a.dead)
+      if math.abs(w - (1 - a.chance) ^ 2 / ((1 - a.dead) * (1 - a.chance) ^ 2 + a.dead)) > 1e-9 then error("spot trust sum") end
+      for _ = 1, 150 do table.insert(ns.db.visits, { q.map, dud[1], dud[2], 0, NOW }) end
+      if ns.BestSpot(qq) == k then error("a spot empty time after time should be skipped") end
+      -- visits the app already knew of when it wrote its data are in its spot values: not again
+      local gen = d.generated
+      d.generated = NOW + 1
+      if ns.BestSpot(qq) ~= k then error("visits the app already counted were counted again") end
+      d.generated = gen
+      for i = #ns.db.visits, 1, -1 do
+        local v = ns.db.visits[i]
+        if v[2] == dud[1] and v[3] == dud[2] and v[5] == NOW then table.remove(ns.db.visits, i) end
+      end
     end
     PX, PY = 0.5, 0.5
     -- dots on the world map
@@ -779,6 +795,7 @@ step("route quest with waypoints", function()
   ns.UpdateTracker()
   if ns.db.quests[q.id] then error("timed gathering quest should complete after its hour") end
   if (ns.db.results[#ns.db.results].gathered or 0) <= 0 then error("gathered value not counted") end
+  if ns.db.results[#ns.db.results].cal ~= 0.75 then error("the quest's calibration factor wasn't kept with its result") end
 end)
 
 -- the line to follow at any zoom (6 Dec: zoomed in on Booty Bay its dots were a band of big
@@ -1006,10 +1023,44 @@ step("gathering views", function()
     if #rows == 0 or not rows[1].mobs[1].color then error("skinning rows not built") end
     if #ns.SkinningRows(nil) ~= 0 then error("no Skinning: no rows") end
   end
-  -- the next unlock says where it grows
+  -- the next unlock says where it grows: the app's zone (most spots you can reach)
   local _, skills = ns.Professions()
   local u = ns.NextUnlocks(skills, 3)[1]
   if u and not u.best then error("unlock without a best zone") end
+  if u and (u.best ~= g.families[u.name].best or u.bestN ~= g.families[u.name].best_n) then error("unlock's zone isn't the app's") end
+  -- Plan for: your party's loops (the app's, sent where they differ from yours), else yours. Here
+  -- Gerni picks herbs where there are too few to loop: the same loops as yours, not sent twice
+  for _, z in pairs(g.zones) do
+    if z.party then error("a party loop the same as yours was sent twice") end
+  end
+  local z1 = ns.RankZones(skills)[1]
+  if z1 and z1.route then
+    local zd, key = g.zones[z1.map], table.concat(z1.profs, "+")
+    local mine = zd.routes[key]
+    local theirs = {}
+    for k, v in pairs(mine) do theirs[k] = v end
+    theirs.gold_h = mine.gold_h * 2
+    zd.party = { [key] = theirs }
+    local function goldOf(party)
+      for _, x in ipairs(ns.RankZones(skills, party)) do if x.map == z1.map then return x.route.gold_h end end
+    end
+    local solo, both = goldOf(false), goldOf(true)
+    zd.party = nil
+    if solo ~= ns.RouteAt(mine).gold_h or math.abs(both - 2 * solo) > 1e-6 then
+      error("Plan for: the party's loop and yours mixed up: " .. tostring(solo) .. " / " .. tostring(both))
+    end
+  end
+  -- gold an hour that follows your quests says so on hover, with the estimate
+  local function eachRoute(fn) for _, z in pairs(g.zones) do for _, set in ipairs({ z.routes or {}, z.party or {} }) do
+    for _, r in pairs(set) do fn(r) end end end end
+  eachRoute(function(r) r.cal, r.cal_n, r.est = 0.5, 4, 2 * r.gold_h end)
+  ns.db.settings.gatherView = "routes"
+  ns.RefreshOpen()
+  local tip1 = page.list.rows[1] and page.list.rows[1].shown and table.concat(page.list.rows[1].tip, "\n") or ""
+  eachRoute(function(r) r.cal, r.cal_n, r.est = nil, nil, nil end)
+  if not tip1:find("Your 4 [%a &]+ quests made 50%% of the estimate") then
+    error("the route's hover doesn't say your quests adjusted it: " .. tip1)
+  end
   -- route details in the tooltip
   ns.db.settings.gatherView = "routes"
   ns.RefreshOpen()
@@ -1461,6 +1512,19 @@ step("settings tab", function()
   tabSet("deals", "minRoi", "deals_min_roi", before.deals_min_roi)
   ns.db.settings.gatherView = "routes"
   tabSet("gathering", "competition", "gathering_competition", 0.25)
+  -- the in-game Plan's gathering loops follow it at once, as the Gathering tab's do
+  local loops = 0
+  for _, t in ipairs(d.tasks or {}) do
+    local map, profs = tostring(t.id):match("^route:(%d+):(.+)$")
+    local z = map and d.gather.zones[tonumber(map)]
+    if z and z.routes and z.routes[profs] then
+      local at, want = ns.GatherTaskAt(t, false), math.floor(ns.RouteAt(z.routes[profs]).gold_h + 0.5)
+      if at.ev ~= want or at.profit ~= want then error("the Plan's loop isn't at your Competition: " .. at.ev .. " vs " .. want) end
+      if want <= (z.routes[profs].gold_h or 0) then error("less taken by others should leave more gold a loop") end
+      loops = loops + 1
+    end
+  end
+  if loops == 0 then error("no gathering loop among the Plan's tasks") end
   ns.db.settings.gatherView = "skinning"
   tabSet("gathering", "kills", "kill_rate", 60)
   ns.db.settings.gatherView = "routes"
@@ -2623,6 +2687,19 @@ step("quests, trainers, holidays (forever-db)", function()
   rows = ns.TrainingRows({ { name = "Mining", skill = 100, max = 150 } }, 30)
   if rows[1].due or not rows[1].right:find("125") then error("not-yet row: " .. rows[1].right) end
   rows[1].onClick()
+  -- the trainers in the app's order (nearest zones first), the ones where you are on top, the same
+  -- every time (6 Dec: the hover shuffled the rest: Grungle, Vartha, Brek against the app's Grungle, Johan, Walter)
+  local keptT = d.gather.trainers.Mining
+  local list = {}
+  for i = 1, 9 do list[i] = { 9000 + i, "Trainer " .. i, i % 3 == 0 and MAP or 1400 + i, 500, 500, "Zone " .. i } end
+  d.gather.trainers.Mining = list
+  for _ = 1, 3 do
+    local tip = table.concat(ns.TrainingRows({ { name = "Mining", skill = 140, max = 150 } }, 25)[1].tip, "\n")
+    local order = {}
+    for n in tip:gmatch("Trainer (%d)") do order[#order + 1] = n end
+    if table.concat(order, ",") ~= "3,6,9,1" then error("trainer order: " .. table.concat(order, ",")) end
+  end
+  d.gather.trainers.Mining = keptT
   -- holidays
   local now = time()
   local h = { name = "Feast of Winter Veil", start = now + 3 * 86400, ["end"] = now + 21 * 86400 }

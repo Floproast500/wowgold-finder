@@ -625,6 +625,155 @@ class Pipeline(unittest.TestCase):
             out[key] = x
         return {"items": out}
 
+    def test_gathering_numbers_are_the_same_in_the_addon(self):
+        """Consistency (D8 and the gathering bugs): the addon shows the app's numbers. Data.lua is
+        written from the app, then Core.lua / Farming.lua / Gathering.lua run on it (Lua 5.1):
+        - each zone's loop, for you alone and for your party (Plan for), is the app's route, and
+          at another Competition within 1% of the app's own at that Competition;
+        - gold an hour follows your quests (one factor) on the Gathering tab, the Plan's tasks and
+          the in-game Plan (which also follows Plan for and Competition);
+        - the next unlocks, their "most in" and the zones' spot counts are the app's (reachable spots);
+        - an empty visit weighs the same in both (spot_trust);
+        - a party member who can't gather changes nothing."""
+        import fdb_fixture
+        import shutil
+        import subprocess
+        from wowgold import addon, foreverdb, gathering, luaparse
+        lua = shutil.which("lua5.1")
+        if not lua:
+            self.skipTest("lua5.1 not installed")
+        if not self.app.db.scalar("SELECT COUNT(*) FROM gather_spawns"):
+            foreverdb.store(self.app.db, foreverdb.extract(foreverdb.tables(fdb_fixture.raw())))
+            self.app.db.kv_set("foreverdb_meta", {"fetched_at": int(time.time()), "test": True})
+        kept = self.app.db.kv_get("quest_results")
+        self.addCleanup(self.app.db.kv_set, "quest_results", kept)
+        base = self.app.profile("local")  # Mining 120
+        first = self.app.run_gathering(base)["routes"][0]
+        # empty visits (none to 24 at a spot): they weigh the same at any Competition, so the
+        # in-game rework at another Competition is still the app's loop
+        misses = [(r["map_id"], s[0], s[1], 0, 7_000_000 + 100 * i + j)
+                  for r in self.app.run_gathering(base)["routes"] for i, s in enumerate(r["spots"])
+                  for j in range(i % 5 * 6)]
+        self.app.db.many("INSERT OR IGNORE INTO stop_visits VALUES (?,?,?,?,?)", misses)
+        self.addCleanup(self.app.db.x, "DELETE FROM stop_visits WHERE ts BETWEEN 7000000 AND 7999999")
+        self.app.db.kv_set("quest_results", [
+            {"kind": "gather", "task": f"route:{first['map_id']}:Mining", "est": 1000, "actual": 600, "minutes": 60,
+             "started": i, "finished": i + 3600} for i in range(3)])
+        herbalist = {"name": "Tessa", "surname": "Ironbrook", "level": 60, "source": "manual", "imported_at": 1,
+                     "professions": [{"id": 182, "skill": 100}]}
+        miner = {"name": "Grum", "surname": "Deepdelver", "level": 60, "source": "manual", "imported_at": 1,
+                 "professions": [{"id": 186, "skill": 110}]}
+        skinner = {"name": "Saint", "surname": "Hide", "level": 60, "source": "manual", "imported_at": 1,
+                   "professions": [{"id": 393, "skill": 250}]}
+        here = Path(__file__).resolve().parent.parent / "addon" / "WoWGoldFinder"
+
+        def addon_view(p, comp, skills, party_skills):
+            data = addon.build_data(self.app, p)
+            prog = ("CreateFrame = function() return {} end\n"
+                    "WoWGoldFinderData = " + luaparse.dumps(data) + "\n"
+                    "local D = WoWGoldFinderData\n"
+                    "local ns = {}\n"
+                    f"assert(loadfile({str(here / 'Core.lua')!r}))('WoWGoldFinder', ns)\n"
+                    f"local S = {{ gathering_competition = {comp} }}\n"
+                    "ns.On, ns.AddTab = function() end, function() end\n"
+                    "ns.AppSetting = function(k) return S[k] end\n"
+                    "ns.db = { settings = {} }\n"
+                    f"assert(loadfile({str(here / 'Farming.lua')!r}))('WoWGoldFinder', ns)\n"
+                    f"assert(loadfile({str(here / 'Gathering.lua')!r}))('WoWGoldFinder', ns)\n"
+                    "local skills, partySkills = " + luaparse.dumps(skills) + ", " + luaparse.dumps(party_skills) + "\n"
+                    "for _, party in ipairs({ false, true }) do\n"
+                    "  for _, z in ipairs(ns.RankZones(party and partySkills or skills, party)) do\n"
+                    "    if z.route then print(string.format('ROUTE\\t%s\\t%d\\t%.6f\\t%.6f\\t%s', party and 'party' or 'solo',\n"
+                    "      z.map, z.route.gold_h, z.route.nodes_h, tostring(z.route.cal))) end\n"
+                    "  end\n"
+                    "end\n"
+                    "for _, u in ipairs(ns.NextUnlocks(skills, 12)) do\n"
+                    "  print(string.format('UNLOCK\\t%s\\t%s\\t%s\\t%d', u.name, u.best, tostring(u.bestN), u.value)) end\n"
+                    "for _, t in ipairs(D.tasks or {}) do if t.kind == 'gather' and t.id:find('^route:') then\n"
+                    "  local a, b = ns.GatherTaskAt(t, false), ns.GatherTaskAt(t, true)\n"
+                    "  print(string.format('TASK\\t%s\\t%d\\t%d\\t%s\\t%d', t.id, a.ev, b.ev, tostring(a.cal), a.profit)) end end\n"
+                    "for _, k in ipairs({ 0, 1, 2, 7, 40 }) do for _, p in ipairs({ 0.07, 0.3 }) do\n"
+                    "  print(string.format('TRUST\\t%d\\t%.2f\\t%.9f', k, p, ns.SpotTrust(k, p, D.gather.assume.dead))) end end\n")
+            r = subprocess.run([lua, "-"], input=prog, capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = {"ROUTE": {}, "UNLOCK": [], "TASK": {}, "TRUST": []}
+            for line in r.stdout.splitlines():
+                f = line.split("\t")
+                if f[0] == "ROUTE":
+                    out["ROUTE"][(f[1], int(f[2]))] = (float(f[3]), float(f[4]), f[5])
+                elif f[0] == "UNLOCK":
+                    out["UNLOCK"].append((f[1], f[2], float(f[3]), int(f[4])))
+                elif f[0] == "TASK":
+                    out["TASK"][f[1]] = (int(f[2]), int(f[3]), f[4], int(f[5]))
+                elif f[0] == "TRUST":
+                    out["TRUST"].append((int(f[1]), float(f[2]), float(f[3])))
+            return data, out
+
+        def api(p, party, comp=None):
+            q = dict(p, gathering_competition=comp) if comp is not None else p
+            return self.app.run_gathering(config.for_tab(q, "plan"), party=party)
+
+        user = "gatherparity"
+        self.app.save_profile(user, dict(base, party=[miner, herbalist, skinner]))
+        p = self.app.profile(user)
+        skills = {"Mining": 120}
+        party_skills = {"Mining": 120, "Herbalism": 100, "Skinning": 250}
+        for comp in (p["gathering_competition"], 0.25):
+            data, seen = addon_view(p, comp, skills, party_skills)
+            for party, label in ((False, "solo"), (True, "party")):
+                rows = api(p, party, comp)["routes"]
+                self.assertTrue(rows)
+                for r in rows:
+                    gold, nodes, cal = seen["ROUTE"][(label, r["map_id"])]
+                    if comp == p["gathering_competition"]:  # the app's own route
+                        self.assertEqual((round(gold), round(nodes, 1)), (r["gold_h"], r["nodes_h"]), (label, r["zone"]))
+                    else:  # reworked live at your Competition: within 1% of the app's own
+                        self.assertAlmostEqual(gold, r["gold_h"], delta=max(2, r["gold_h"] * 0.01), msg=(label, r["zone"]))
+                    # gold an hour follows your Mining quests (x0.6) on Mining loops only
+                    if r["professions"] == ["Mining"]:
+                        self.assertEqual((r["calibration"]["factor"], cal), (0.6, "0.6"))
+                        self.assertEqual(r["gold_h"], round(r["estimate_h"] * 0.6))
+                    else:
+                        self.assertEqual(cal, "nil")
+                        self.assertNotIn("calibration", r)
+            # a second miner shares the stops: the party's loops aren't yours
+            self.assertTrue(any(seen["ROUTE"][("party", m)][0] != g for (who, m), (g, _n, _c) in seen["ROUTE"].items()
+                                if who == "solo"))
+            # the in-game Plan's loops: yours or your party's, at your Competition, as on Gathering
+            by_id = lambda out: {f"route:{r['map_id']}:{'+'.join(r['professions'])}": r for r in out["routes"]}  # noqa: E731
+            solo, party = by_id(api(p, False, comp)), by_id(api(p, True, comp))
+            self.assertTrue(seen["TASK"])
+            for tid, (ev_solo, ev_party, cal, _profit) in seen["TASK"].items():
+                self.assertAlmostEqual(ev_party, party[tid]["gold_h"], delta=max(2, party[tid]["gold_h"] * 0.01))
+                if tid in solo:
+                    self.assertAlmostEqual(ev_solo, solo[tid]["gold_h"], delta=max(2, solo[tid]["gold_h"] * 0.01))
+                    self.assertEqual(cal, "0.6")
+        # an empty visit weighs the same at any Competition: the same spots, each worth the same
+        self.assertEqual({r["map_id"]: r["spots"] for r in api(p, False)["routes"]},
+                         {r["map_id"]: r["spots"] for r in api(p, False, 0.25)["routes"]})
+        # the tasks the app sends are the party's loops with the factor in: profit = expected, no "if it all sells"
+        tasks = {t["id"]: t for t in data["tasks"] if t["kind"] == "gather" and t["id"].startswith("route:")}
+        for tid, t in tasks.items():
+            self.assertEqual(t["profit"], t["ev"])
+        # unlocks and zone counts: worked out once
+        un = api(p, False)["unlocks"]
+        self.assertEqual([(u[0], u[1], u[3]) for u in seen["UNLOCK"]][:len(un)],
+                         [(u["node"], u["best_zone"], u["value_node"]) for u in un])
+        geo = self.app.geo()
+        self.assertEqual({m: z["nodes"] for m, z in data["gather"]["zones"].items()},
+                         {m: {k: round(v, 1) for k, v in c.items()} for m, c in gathering.zone_spots(geo).items()
+                          if m in geo["zones"]})
+        for k, pv, w in seen["TRUST"]:
+            self.assertAlmostEqual(w, gathering.spot_trust(k, pv, data["gather"]["assume"]["dead"]), places=7)
+        # a party member who can't mine or pick herbs: the same loops as yours, sent once
+        self.app.save_profile(user, dict(base, party=[skinner]))
+        p = self.app.profile(user)
+        self.assertEqual([(r["zone"], r["gold_h"]) for r in api(p, True)["routes"]],
+                         [(r["zone"], r["gold_h"]) for r in api(p, False)["routes"]])
+        data = addon.build_data(self.app, p)
+        self.assertFalse(any(z.get("party") for z in data["gather"]["zones"].values()))
+        self.assertNotIn("leveling_party", data["gather"])
+
     def test_addon_round_trip(self):
         """App writes Data.lua -> the addon runs (stubbed WoW, Lua 5.1) -> WoW-style
         SavedVariables -> the app imports skills, zone, gold, materials and quest results."""
