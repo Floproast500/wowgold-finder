@@ -707,11 +707,13 @@ done from the same game files (wago.tools build 1.60.1.71309):
 - **Built results:** gathering spots you can walk to 16,131 -> 16,718; creature spots 65,798 -> 69,877. Booty Bay,
   Ratchet and the Thousand Needles bridge as in the prototype.
 - **Open:**
-  - Cave edges: caves under hillsides cut the ground at their edge (Wailing Caverns, Maraudon, a cave under
-    Westfall). 10 zones lose over 1% of their main ground (Searing Gorge 2.4% worst). Proposed: cut the cave floor,
-    not the ground, where the flood never reached it (built and measured: -28% lost, 5 zones over 1%, routes the same).
-  - Felwood (8 of 462 gathering spots reachable) and Blasted Lands (3 of 243) pick the wrong main ground (before
-    and after walkways).
+  - ☑ Cave edges (you approved, merged 6 Dec): an unreached cave floor gives way, not the ground. Ground lost
+    78,959 -> 56,520 squares, zones over 1% 10 -> 5. Proposal, not built: a cave network the flood never reaches but
+    hidden floors join to the ground (Hinterlands 54-58, 82-85) counts as reached, so it keeps its entrance
+    (Hinterlands lost 18 gathering spots to the cave fix).
+  - ☑ Main ground (you approved, merged 6 Dec): the area most of a zone's spawns stand on, not the biggest area in
+    its map box. Felwood 13 -> 442 of 462 gathering spots, Blasted Lands 13 -> 224 of 243, Teldrassil 0 -> 233 of
+    233, Winterspring 0 -> 432 of 443. All gathering spots reachable: 16,131 before walkways -> 18,021.
 - **Limits:**
   - Upper floors of buildings aren't drawn.
   - Roofs touching a hillside could become walkable.
