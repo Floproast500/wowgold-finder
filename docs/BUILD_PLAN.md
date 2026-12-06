@@ -688,7 +688,7 @@ D9; the rest come with their builders):
 
 **Also fixed on 6 Dec, from your in-game reports:** the map line ends when its pin goes or when you get there; a
 drop's details stay on their own through a loading screen (the Enemies list came back under them).
-**Walkways in the walk grid (researched 6 Dec; you said build it; ☐ being built).** Map lines in towns built on models loop
+**Walkways in the walk grid (researched 6 Dec; you said build it; ☑ merged 6 Dec, all 44 zones).** Map lines in towns built on models loop
 over the ridge, because the walkable ground has no buildings, tunnels, docks or bridges. The research says it can be
 done from the same game files (wago.tools build 1.60.1.71309):
 - **How:** read each tile's model placements (obj0) and the models' floors (WMO groups). Keep triangles the game
@@ -701,8 +701,17 @@ done from the same game files (wago.tools build 1.60.1.71309):
   - Ratchet: along the pier. Thousand Needles: over the rope bridge to the west needle.
   - Orgrimmar: all cyan, needs an in-game check.
 - **Cost:**
-  - The shipped grids grow 3-8%; the addon's Nav.lua 3-10%.
-  - The first full build downloads about 1-1.5 GB (about 14,500 requests, 2-2.5 h, cached afterwards).
+  - The shipped grids grow 3-8%; the addon's Nav.lua 3-10%. Built: grids +12.5% (1836 KB), Nav.lua +14%, load 0.02 s.
+  - The first full build downloads about 1-1.5 GB (about 14,500 requests, 2-2.5 h, cached afterwards). Built: about
+    1.1 GB and 6,900 requests.
+- **Built results:** gathering spots you can walk to 16,131 -> 16,718; creature spots 65,798 -> 69,877. Booty Bay,
+  Ratchet and the Thousand Needles bridge as in the prototype.
+- **Open:**
+  - Cave edges: caves under hillsides cut the ground at their edge (Wailing Caverns, Maraudon, a cave under
+    Westfall). 10 zones lose over 1% of their main ground (Searing Gorge 2.4% worst). Proposed: cut the cave floor,
+    not the ground, where the flood never reached it (built and measured: -28% lost, 5 zones over 1%, routes the same).
+  - Felwood (8 of 462 gathering spots reachable) and Blasted Lands (3 of 243) pick the wrong main ground (before
+    and after walkways).
 - **Limits:**
   - Upper floors of buildings aren't drawn.
   - Roofs touching a hillside could become walkable.
