@@ -284,6 +284,73 @@ class OwnMaterialsTest(unittest.TestCase):
         self.assertEqual(model.shopping(2880, 3), [{"do": "vendor_buy", "item_id": 2880, "qty": 3, "price": 100}])
         self.assertEqual(model.max_price(2770, 500, 10), 15)  # never more than 1.5x the cheapest
 
+    def test_own_first_then_buy_the_rest(self):
+        """D7: own 3, need 5: your 3 and 2 bought; the batch's later crafts buy it all. A craft's
+        cost counts yours at what selling them raw nets (Own materials: market) or nothing (free)."""
+        m = FakeMarket({"2770": 10}, {"2770": 9})
+        m.ladders = {"2770": [(10, 100)]}
+        items = {2770: {"sell_price": 1}, 2851: {"sell_price": 1}}
+        belt = {"id": 2, "name": "Belt", "crafted_item": 2851, "crafted_qty": 1, "reagents": [(2770, 5)]}
+        free = analysis.CostModel(m, items, [belt], "horde", owned={"2770": 3}, own_value="free", vendor_ids=set())
+        self.assertEqual(free.shopping(2770, 5), [{"do": "have", "item_id": 2770, "qty": 3},
+                                                  {"do": "buy", "item_id": 2770, "qty": 2, "max_price": 10}])
+        crafts, short = free.batch(belt, 2851, 3)
+        self.assertEqual([(c, per[2770][:2]) for c, per, _steps in crafts], [(20, (20, 3)), (50, (50, 0)), (50, (50, 0))])
+        self.assertIsNone(short)
+        market = analysis.CostModel(m, items, [belt], "horde", owned={"2770": 3}, own_value="market", cut=0.05,
+                                    vendor_ids=set())
+        self.assertAlmostEqual(market.batch(belt, 2851, 1)[0][0][0], 3 * 9 * 0.95 + 2 * 10)
+        # the batch: totals for 1, 2, 3 crafts (each sells for 45): one craft (yours) makes the most
+        totals = analysis.craft_totals(crafts, 45, 1, {})
+        self.assertEqual([t for t, _lost in totals], [25, 20, 15])
+        # deposits of postings that expire: the more you post, the slower they sell, the more you lose
+        # (one sells a day, 24h postings: k posted wait k/2 days on average, k x 30c x k/2 lost)
+        slow = analysis.craft_totals([(10, {}, [])] * 4, 45, 1, {"post_hours": 24}, dep=30, ahead=0, rate=1)
+        self.assertEqual([(round(t), round(lost)) for t, lost in slow], [(20, 15), (10, 60), (-30, 135), (-100, 240)])
+
+    def test_party_crafter(self):
+        """D10/F11: the party as one crafter: a recipe counts if anyone knows it; a profession goes by
+        known recipes only when everyone who has it was read with their list (else by their skill)."""
+        p = {"professions": [{"id": 185, "skill": 120}, {"id": 197, "skill": 50}], "use_known_recipes": True,
+             "character": {"name": "Me", "known_recipes": [1, 2], "professions": [185, 197]},
+             "party": [{"name": "Saint", "professions": [{"id": 185, "skill": 288}], "known_recipes": None},
+                       {"name": "Ann", "professions": [{"id": 197, "skill": 200}, {"id": 171, "skill": 90}],
+                        "known_recipes": [7]}]}
+        c = analysis.party_crafter(p)
+        skills = {x["id"]: x["skill"] for x in c["professions"]}
+        # Cooking: Saint has no list, so Cooking goes by his skill (288); yours still counts (1, 2)
+        self.assertEqual(skills, {185: 288, 197: 200, 171: 90})
+        self.assertEqual(c["character"]["known_recipes"], [1, 2, 7])
+        self.assertEqual(c["character"]["professions"], [171, 197])
+        recipes = [{"id": i, "profession_id": pid} for i, pid in ((1, 185), (3, 185), (2, 197), (4, 197), (7, 171), (8, 171))]
+        th = {i: (1, 300, 310, 0) for i in (3, 4, 8)}  # (3, 4, 8: needing ~275)
+        got = {r["id"]: k for r, _req, k in analysis.craftable_recipes(recipes, th, c)[0]}
+        self.assertEqual(got, {1: True, 3: None, 2: True, 7: True})  # 3: Saint's skill; 4, 8: no one knows them
+        # without a party, nothing changes
+        solo = analysis.party_crafter(dict(p, party=[]))
+        self.assertEqual({x["id"]: x["skill"] for x in solo["professions"]}, {185: 120, 197: 50})
+        self.assertEqual((solo["character"]["known_recipes"], solo["character"]["professions"]), ([1, 2], [185, 197]))
+        # stored with the party member (None: not read)
+        v = config.validate_profile({"party": [{"name": "A", "known_recipes": [5, "6", "x"]}, {"name": "B"}]})
+        self.assertEqual([m["known_recipes"] for m in v["party"]], [[5, 6], None])
+
+    def test_craft_task_buys_every_material_it_buys(self):
+        """D10: a craft task's auction house buys are every buy step of its plan (the ore for the bars
+        it smelts too), so no two tasks of a plan buy the same thing."""
+        from wowgold import planner
+        row = {"recipe_id": 7, "recipe": "Copper Chain Belt", "name": "Copper Chain Belt", "item_id": 2851,
+               "key": "2851", "crafts": 2, "cost": 100, "total_profit": 300, "sell_to": "AH", "sell_price": 500,
+               "out_qty": 1, "verified": True,
+               "reagents": [{"item_id": 2840, "qty": 6, "unit_cost": 20, "source": "Craft (Smelt Copper)"},
+                            {"item_id": 2589, "qty": 1, "unit_cost": 5, "source": "AH"}],
+               "materials": [{"do": "have", "item_id": 2770, "qty": 4}, {"do": "buy", "item_id": 2770, "qty": 8, "max_price": 12},
+                             {"do": "buy", "item_id": 2589, "qty": 2, "max_price": 5},
+                             {"do": "craft", "item_id": 2840, "qty": 12, "recipe": "Smelt Copper"}]}
+        t = planner.tasks_from({"crafting": [row]}, {"home": None, "blackwater": None}, 0)[0]
+        self.assertEqual(t["buy"], [("home", "2770"), ("home", "2589")])
+        flip = {"kind": "flip", "buy": [("home", "2770")], "sell": [("home", "2770")]}
+        self.assertTrue(set(t["buy"]) & set(flip["buy"]))  # (the planner never picks both)
+
     def test_craft_quest_steps(self):
         from wowgold import planner
         row = {"recipe_id": 7, "recipe": "Copper Chain Belt", "name": "Copper Chain Belt", "item_id": 2851,

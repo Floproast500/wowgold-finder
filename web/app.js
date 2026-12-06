@@ -867,7 +867,7 @@ async function loadCrafting(force) {
     $('#craft-below').hidden = true;
     table('crafting', shown.rows, [
       { k: 'name', label: 'Craft', fmt: (r) => `${itemCell(r)}${r.out_qty > 1 ? ` <span class="muted">×${r.out_qty}</span>` : ''}<span class="sub">${esc(r.profession || '')} · ${esc(r.recipe)}</span>`, sortVal: (r) => r.name },
-      { k: 'away', label: 'At skill', num: true, title: 'The skill this recipe needs (estimated from game data), and how many points away that is', fmt: (r) => `~${r.required_skill}<span class="sub">+${r.away} from ${r.have}</span>` },
+      { k: 'away', label: 'At skill', num: true, title: 'The skill this recipe needs (~ = estimated from game data), and how many points away that is', fmt: (r) => `${r.skill_exact === false ? '~' : ''}${r.required_skill}<span class="sub">+${r.away} from ${r.have}</span>` },
       { k: 'cost', label: 'Cost per craft', minor: true, num: true, fmt: (r) => money(r.cost) },
       { k: 'sell_price', label: 'Sells for', minor: true, num: true, fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)}${badge('kind', 'vendor')}` : sellCell(r.sell_price, r) },
       { k: 'profit', label: 'Profit per craft', num: true, fmt: (r) => money(r.profit) },
@@ -891,7 +891,7 @@ async function loadCrafting(force) {
     }
     table('crafting', shown.rows, [
       { k: 'name', label: 'Craft', fmt: (r) => `${itemCell(r)}${r.out_qty > 1 ? ` <span class="muted">×${r.out_qty}</span>` : ''}<span class="sub">${esc(r.profession || '')} · ${esc(r.recipe)}${r.category ? ' · ' + esc(r.category) : ''}</span>`, sortVal: (r) => r.name },
-      { k: 'required_skill', label: 'Skill', num: true, minor: true, title: '~ = estimated from game data. A tick = your imported character knows it.', fmt: (r) => r.known ? `<span class="up" title="Known recipe">${icon('done')}</span>` : r.required_skill != null ? `~${r.required_skill}` : '<span class="muted">?</span>' },
+      { k: 'required_skill', label: 'Skill', num: true, minor: true, title: '~ = estimated from game data. A tick = your imported character knows it.', fmt: (r) => r.known ? `<span class="up" title="Known recipe">${icon('done')}</span>` : r.required_skill != null ? `${r.skill_exact === false ? '~' : ''}${r.required_skill}` : '<span class="muted">?</span>' },
       { k: 'cost', label: 'Cost per craft', minor: true, num: true, fmt: (r) => money(r.cost) },
       { k: 'sell_price', label: 'Sells for', minor: true, num: true, title: 'Per item. Profit is after the auction house cut.', fmt: (r) => r.sell_to === 'Vendor' ? `${money(r.value / r.out_qty)}${badge('kind', 'vendor')}` : sellCell(r.sell_price, r) },
       { k: 'profit', label: 'Profit per craft', num: true, title: 'After the auction house cut', fmt: (r) => money(r.profit) },
@@ -2500,7 +2500,7 @@ function renderSources(d) {
   const chance = (x) => `${(x * 100).toFixed(x < 0.01 ? 2 : 1)}%`;
   const rows = [];
   if (s.vendor) rows.push(row(`${esc(s.vendor.name)} ${grey('sells it')}`, money(s.vendor.price), 'A merchant sells it for this'));
-  if (s.craft) rows.push(row(`${esc(s.craft.profession)}${s.craft.skill ? ` ${s.craft.skill}` : ''} ${grey('crafts it')}`, money(s.craft.cost), 'What the materials cost now: bought, from a merchant or crafted, the cheapest'));
+  if (s.craft) rows.push(row(`${esc(s.craft.profession)}${s.craft.skill ? ` ${s.craft.skill_exact === false ? '~' : ''}${s.craft.skill}` : ''} ${grey('crafts it')}`, money(s.craft.cost), 'What the materials cost now: yours first, then bought, from a merchant or crafted, the cheapest. ~ = skill estimated from game data'));
   (s.drops || []).forEach((x) => rows.push(row(`<span class="item" data-creature="${esc(x.npc)}" data-creature-name="${esc(x.name)}">${esc(x.name)}</span> ${grey('drops it')}`, chance(x.chance), 'Chance a kill. Click for its drops, spawns and more')));
   if (s.world) rows.push(row(`World drop ${grey(`from creatures of level ${s.world} and up`)}`, '', 'A random drop from any creature of about this level'));
   (s.containers || []).forEach((x) => rows.push(row(`<span class="item" data-item="${esc(x.id)}">${esc(x.name)}</span> ${grey('holds it')}`, chance(x.chance), 'Chance an opened one has it. Click to open its view')));
@@ -3154,7 +3154,7 @@ function trainList(d, gathering) {
 function craftReagents(r) {
   return `<table class="reagents"><thead><tr><th>Reagent</th><th class="num">Qty</th><th class="num">Unit cost</th><th>Get it from</th><th class="num">Subtotal</th></tr></thead><tbody>
     ${r.reagents.map((g) => `<tr><td>${itemCell({ key: String(g.item_id), name: g.name, quality: g.quality })}</td><td class="num">${g.qty}</td><td class="num">${money(g.unit_cost)}</td>
-      <td>${g.source === 'Own' ? badge('kind', `yours (${num(g.owned)})`, `You have ${num(g.owned)}. Valued at ${state.status.profile.own_value === 'free' ? 'nothing (Own materials: Free)' : 'what selling them raw would net you'}.`) : badge('kind', esc(g.source), g.seen ? 'Price seen in game: what you pay.' : '')}${g.gatherable ? badge('kind', 'gatherable', 'A gathering profession can collect this. See the Gathering tab.') : ''}</td><td class="num">${money(g.unit_cost * g.qty)}</td></tr>`).join('')}
+      <td>${g.own_used ? badge('kind', `yours (${num(g.own_used)})`, `${num(g.own_used)} of yours for these crafts (you have ${num(g.owned)}), valued at ${state.status.profile.own_value === 'free' ? 'nothing (Own materials: Free)' : 'what selling them raw would net you'}${g.source === 'Own' ? '' : '; the rest bought'}. The unit cost is the average.`) : ''}${g.source === 'Own' ? '' : badge('kind', esc(g.source), g.seen ? 'Price seen in game: what you pay.' : '')}${g.gatherable ? badge('kind', 'gatherable', 'A gathering profession can collect this. See the Gathering tab.') : ''}</td><td class="num">${money(g.unit_cost * g.qty)}</td></tr>`).join('')}
     </tbody></table>`;
 }
 

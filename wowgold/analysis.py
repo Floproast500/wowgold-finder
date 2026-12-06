@@ -459,6 +459,32 @@ def learnable_recipes(recipes, recipe_meta, s):
     return [r for r in recipes if (r["id"] in known and r["profession_id"] in profs) or not not_on_forever(r, recipe_meta)]
 
 
+def party_crafter(p):
+    """Your whole party as one crafter (the Plan's party mode): each profession at its best skill, and
+    a recipe counts if anyone knows it. A profession goes by known recipes only when everyone who has
+    it was imported with their known list; one without a list is judged by skill (theirs)."""
+    char = p.get("character") or {}
+    people = [(p["professions"], set(char.get("professions") or []) if char.get("known_recipes") else set(),
+               char.get("known_recipes") or [])]
+    for m in p.get("party") or []:
+        listed = isinstance(m.get("known_recipes"), list)
+        people.append((m["professions"], {x["id"] for x in m["professions"]} if listed else set(),
+                       m.get("known_recipes") or []))
+    best, unlisted, listed, known = {}, {}, set(), set()
+    for profs, with_list, recipes in people:
+        known.update(recipes)
+        for x in profs:
+            best[x["id"]] = max(best.get(x["id"], 0), x["skill"])
+            if x["id"] in with_list:
+                listed.add(x["id"])
+            else:
+                unlisted[x["id"]] = max(unlisted.get(x["id"], 0), x["skill"])
+    by_list = listed - set(unlisted)
+    use_known = bool(p.get("use_known_recipes") and known)
+    profs = [{"id": k, "skill": unlisted[k] if use_known and k in unlisted else v} for k, v in best.items()]
+    return dict(p, professions=profs, character=dict(char, known_recipes=sorted(known), professions=sorted(by_list)))
+
+
 def craftable_recipes(recipes, thresholds, s, recipe_meta=None):
     """Recipes this profile can craft: known ones if a character was imported, otherwise
     everything at or below the (estimated) required skill. A recipe the character knows can
@@ -477,7 +503,8 @@ def craftable_recipes(recipes, thresholds, s, recipe_meta=None):
         if pid not in skills:
             continue
         req = staticdata.estimated_required_skill(thresholds.get(r["id"]))
-        is_known = r["id"] in known if pid in imported_profs else None
+        # (a profession judged by skill: a recipe on the known list still counts, a party member knows it)
+        is_known = r["id"] in known if pid in imported_profs else (True if r["id"] in known else None)
         if use_known and pid in imported_profs:
             if not is_known:
                 skipped["not known"] += 1
@@ -493,15 +520,18 @@ def craftable_recipes(recipes, thresholds, s, recipe_meta=None):
 
 
 class CostModel:
-    """Cheapest way to get one unit of an item right now: buy it on the auction house, buy it
-    from a vendor, or craft it yourself from cheaper parts (a few levels deep)."""
+    """What getting materials costs right now. Your own materials first (D7: own 3, need 5: 3 of
+    yours and 2 more), the rest the cheapest other way: buy it on the auction house, from a merchant,
+    or craft it yourself from cheaper parts (a few levels deep)."""
 
     def __init__(self, m, items, recipes, faction, recipe_meta=None, owned=None, own_value="market", cut=0.05,
-                 seen=None):
+                 seen=None, vendor_ids=None):
         self.m, self.items = m, items
         self.faction = faction
-        self.vendor_ids = staticdata.vendor_item_ids()
-        # what you paid merchants in game (learned.vendor_prices): it wins over the item's listed price
+        # what merchants sell: the shipped list of everyday materials, or the app's (that list, the
+        # merchants of forever-db that trade with you, minus what they all sell in limited stock)
+        self.vendor_ids = set(staticdata.vendor_item_ids() if vendor_ids is None else vendor_ids)
+        # what you paid merchants in game (learned.vendor_prices): a merchant sells it, at that price
         self.seen = seen or {}
         # materials you already have (gathered, or bought earlier): valued at what selling them
         # raw would net you ("market": the real cost of using them), or at nothing ("free")
@@ -514,6 +544,8 @@ class CostModel:
             oi = self.output_item(r)
             if oi and ((meta.get(r["id"]) or {}).get("cooldown_h") or 0) < COOLDOWN_CAP_HOURS:
                 self.producers[oi].append(r)  # cooldown crafts can't be repeated as steps
+        self._list = {}
+        self._touch = None
 
     def output_item(self, r):
         return r.get(f"{self.faction}_item") or r.get("crafted_item")
@@ -525,80 +557,189 @@ class CostModel:
         net = sell * (1 - self.cut) if sell else 0
         return max(net, (self.items.get(iid) or {}).get("sell_price") or 0)
 
+    def own_cost(self, iid):
+        """What using one of your own costs: nothing (Own materials: Free) or what selling it raw nets."""
+        return 0 if self.own_value == "free" else self.raw_value(iid)
+
     def vendor_cost(self, iid):
-        """What a vendor charges for one, or None if vendors don't sell it: the price you saw in game
-        when there is one, else the item's listed price."""
-        if iid not in self.vendor_ids:
-            return None
+        """What a merchant charges for one, or None if merchants don't sell it: the price you saw in
+        game when there is one, else the item's listed price."""
         if iid in self.seen:
             return self.seen[iid]
+        if iid not in self.vendor_ids:
+            return None
         it = self.items.get(iid)
         return it["purchase_price"] / max(1, it.get("purchase_quantity") or 1) if it and it.get("purchase_price") else None
 
+    def list_cost(self, iid, stack=frozenset()):
+        """The cheapest way to get one without your own materials: (cost each, source, recipe or None)."""
+        k = (iid, stack)
+        if k not in self._list:
+            opts = []
+            ah = self.m.buy_price(str(iid))
+            if ah:
+                opts.append((ah, "AH", None))
+            vc = self.vendor_cost(iid)
+            if vc:
+                opts.append((vc, "Vendor", None))
+            if iid not in stack and len(stack) < CRAFT_DEPTH:
+                for pr in self.producers.get(iid, ()):
+                    total = 0
+                    for rid, q in pr["reagents"]:
+                        c = self.list_cost(rid, stack | {iid})[0]
+                        if c is None:
+                            total = None
+                            break
+                        total += c * q
+                    if total is not None:
+                        opts.append((total / max(1, pr["crafted_qty"] or 1), f"Craft ({pr['name']})", pr))
+            self._list[k] = min(opts, key=lambda o: o[0]) if opts else (None, None, None)
+        return self._list[k]
+
+    def touches_own(self, iid):
+        """Is one of your own materials this item, or one of its parts (a few levels down)?"""
+        if self._touch is None:
+            t = set(self.owned)
+            for _ in range(CRAFT_DEPTH):
+                t |= {oi for oi, prs in self.producers.items()
+                      if any(rid in t for pr in prs for rid, _q in pr["reagents"])}
+            self._touch = t
+        return iid in self._touch
+
+    def _rest_way(self, iid, qty, used, stack):
+        """The cheapest way to get qty more once your own are used: (cost each, source, recipe or
+        None), with your own parts first where it's crafted; None if there's none."""
+        if not self.touches_own(iid) or iid in stack or len(stack) >= CRAFT_DEPTH:
+            best = self.list_cost(iid, stack)
+            return best if best[0] is not None else None
+        opts = []
+        ah = self.m.buy_price(str(iid))
+        if ah:
+            opts.append((ah, "AH", None))
+        vc = self.vendor_cost(iid)
+        if vc:
+            opts.append((vc, "Vendor", None))
+        for pr in self.producers.get(iid, ()):
+            c = self.take_recipe(pr, qty / max(1, pr["crafted_qty"] or 1), dict(used), stack | {iid})
+            if c is not None:
+                opts.append((c / qty, f"Craft ({pr['name']})", pr))
+        return min(opts, key=lambda o: o[0]) if opts else None
+
+    def take(self, iid, qty, used, stack=frozenset(), steps=None):
+        """Get qty of an item: your own first (used: how many of each you've used so far, updated),
+        the rest the cheapest other way. -> what it costs, or None if the rest can't be got. Adds the
+        steps (unmerged, quantities not rounded) to steps."""
+        cost = 0.0
+        have = self.owned.get(iid, 0) - used.get(iid, 0)
+        if have > 0 and qty > 0:
+            n = min(qty, have)
+            used[iid] = used.get(iid, 0) + n
+            cost += n * self.own_cost(iid)
+            if steps is not None:
+                steps.append({"do": "have", "item_id": iid, "qty": n})
+            qty -= n
+        if qty <= 1e-9:
+            return cost
+        way = self._rest_way(iid, qty, used, stack)
+        if way is None:
+            return None
+        each, src, pr = way
+        if pr is None:
+            if steps is not None:
+                steps.append({"do": "buy" if src == "AH" else "vendor_buy", "item_id": iid, "qty": qty, "each": each})
+            return cost + each * qty
+        crafts = qty / max(1, pr["crafted_qty"] or 1)
+        c = self.take_recipe(pr, crafts, used, stack | {iid}, steps)
+        if c is None:
+            return None
+        if steps is not None:
+            steps.append({"do": "craft", "item_id": iid, "qty": crafts, "recipe": pr["name"]})
+        return cost + c
+
+    def take_recipe(self, r, crafts, used, stack=frozenset(), steps=None):
+        """The materials for this many crafts of a recipe (take, each reagent in turn)."""
+        total = 0.0
+        for rid, q in r["reagents"]:
+            c = self.take(rid, q * crafts, used, stack, steps)
+            if c is None:
+                return None
+            total += c
+        return total
+
+    @staticmethod
+    def source_of(step):
+        """How the last step got its item: "Own", "AH", "Vendor" or "Craft (recipe)"."""
+        return {"have": "Own", "buy": "AH", "vendor_buy": "Vendor"}.get(step["do"]) or f"Craft ({step['recipe']})"
+
+    def cost_of(self, iid, qty=1):
+        """(what qty of an item costs, your own first; how you get them: "Own" when yours cover them
+        all, else the rest's way), or (None, None)."""
+        steps = []
+        c = self.take(iid, qty, {}, frozenset(), steps)
+        return (c, self.source_of(steps[-1])) if c is not None and steps else (None, None)
+
     def unit_cost(self, iid, stack=frozenset()):
-        options = []
-        if self.owned.get(iid):
-            options.append((0 if self.own_value == "free" else self.raw_value(iid), "Own"))
-        ah = self.m.buy_price(str(iid))
-        if ah:
-            options.append((ah, "AH"))
-        vc = self.vendor_cost(iid)
-        if vc:
-            options.append((vc, "Vendor"))
-        if iid not in stack and len(stack) < CRAFT_DEPTH:
-            for pr in self.producers.get(iid, ()):
-                c = self.recipe_cost(pr, stack | {iid})
-                if c is not None:
-                    options.append((c / pr["crafted_qty"], f"Craft ({pr['name']})"))
-        return min(options, key=lambda o: o[0]) if options else (None, None)
+        """(what one costs, your own first; how you get it)."""
+        c, src = self.cost_of(iid, 1)
+        return (c, src) if c is not None else (None, None)
 
-    def options(self, iid, stack=frozenset()):
-        """Every way to get one unit, cheapest first: [(cost, source, recipe or None)]."""
+    def recipe_cost(self, r, stack=frozenset()):
+        """What one craft's materials cost, your own first (None: one can't be got)."""
+        return self.take_recipe(r, 1, {}, frozenset(stack))
+
+    def batch(self, r, oi, n):
+        """A recipe crafted up to n times (at least once), your own materials first, the same own
+        material never counted twice: ([(craft k's cost, {reagent: (its cost, how many of yours, its
+        source)}, its steps)] for k = 1, 2..., the reagent that couldn't be got when there are fewer
+        than n (yours ran out and nothing else sells or makes it), else None)."""
+        out, used = [], {}
+        stack = frozenset({oi})
+        alike = not any(self.touches_own(rid) for rid, _q in r["reagents"])
+        for _k in range(max(1, n)):
+            if alike and out:  # nothing of yours in it: every craft is the same
+                out.append(out[0])
+                continue
+            total, per, steps = 0.0, {}, []
+            for rid, q in r["reagents"]:
+                before = used.get(rid, 0)
+                c = self.take(rid, q, used, stack, steps)
+                if c is None:
+                    return out, rid
+                per[rid] = (c, used.get(rid, 0) - before, self.source_of(steps[-1]))
+                total += c
+            out.append((total, per, steps))
+        return out, None
+
+    def merge_steps(self, crafts):
+        """The steps of these crafts as one shopping list: one line per kind and item (first seen
+        first), whole numbers, buy lines with the most to pay each."""
+        merged = {}
+        for _c, _per, steps in crafts:
+            for st in steps:
+                k = (st["do"], st["item_id"])
+                if k in merged:
+                    merged[k]["qty"] += st["qty"]
+                else:
+                    merged[k] = dict(st)
         out = []
-        if self.owned.get(iid):
-            out.append((0 if self.own_value == "free" else self.raw_value(iid), "Own", None))
-        ah = self.m.buy_price(str(iid))
-        if ah:
-            out.append((ah, "AH", None))
-        vc = self.vendor_cost(iid)
-        if vc:
-            out.append((vc, "Vendor", None))
-        if iid not in stack and len(stack) < CRAFT_DEPTH:
-            for pr in self.producers.get(iid, ()):
-                c = self.recipe_cost(pr, stack | {iid})
-                if c is not None:
-                    out.append((c / pr["crafted_qty"], f"Craft ({pr['name']})", pr))
-        return sorted(out, key=lambda o: o[0])
+        for st in merged.values():
+            st["qty"] = max(1, math.ceil(st["qty"] - 1e-6))
+            each = st.pop("each", None)
+            if st["do"] == "buy":
+                st["max_price"] = self.max_price(st["item_id"], st["qty"], each)
+            elif st["do"] == "vendor_buy":
+                st["price"] = round(each)
+            out.append(st)
+        return out
 
-    def shopping(self, iid, qty, stack=frozenset(), used=None):
+    def shopping(self, iid, qty):
         """How to get qty of an item, step by step: [{"do": "have"|"buy"|"vendor_buy"|"craft",
         "item_id", "qty", "price"/"max_price"/"recipe"}]. Materials you have go first; what's
         missing comes from the next cheapest way. Crafted parts list their own materials first."""
-        used = used if used is not None else {}
         steps = []
-        left = qty
-        for cost, src, pr in self.options(iid, stack):
-            if left <= 0:
-                break
-            if src == "Own":
-                n = min(left, self.owned.get(iid, 0) - used.get(iid, 0))
-                if n > 0:
-                    used[iid] = used.get(iid, 0) + n
-                    steps.append({"do": "have", "item_id": iid, "qty": n})
-                    left -= n
-            elif src == "AH":
-                steps.append({"do": "buy", "item_id": iid, "qty": left, "max_price": self.max_price(iid, left, cost)})
-                left = 0
-            elif src == "Vendor":
-                steps.append({"do": "vendor_buy", "item_id": iid, "qty": left, "price": round(cost)})
-                left = 0
-            elif pr:
-                crafts = -(-left // max(1, pr["crafted_qty"]))
-                for rid, rq in pr["reagents"]:
-                    steps += self.shopping(rid, rq * crafts, stack | {iid}, used)
-                steps.append({"do": "craft", "item_id": iid, "qty": crafts, "recipe": pr["name"]})
-                left = 0
-        return steps
+        if self.take(iid, qty, {}, frozenset(), steps) is None:
+            return []
+        return self.merge_steps([(0, {}, steps)])
 
     def max_price(self, iid, qty, cheapest):
         """The most to pay each so qty can be bought from what's listed (at most 1.5x the cheapest)."""
@@ -611,27 +752,39 @@ class CostModel:
                 return round(price)
         return round(cap)
 
-    def recipe_cost(self, r, stack=frozenset()):
-        total = 0
-        for rid, qty in r["reagents"]:
-            c, _src = self.unit_cost(rid, stack)
-            if c is None:
-                return None
-            total += c * qty
-        return total
+
+def craft_totals(crafts, value, out_qty, s, dep=0.0, ahead=0, rate=None):
+    """[(total profit, deposits lost)] of a batch of k = 1.. crafts, each craft's materials costing
+    crafts[k][0] (CostModel.batch: your own first): what the results bring (value a craft) minus the
+    materials minus the deposits of postings that expire (slower sales the more you post)."""
+    out, spent = [], 0.0
+    for k, (c, _per, _steps) in enumerate(crafts, 1):
+        spent += c
+        units = k * out_qty
+        hours = (ahead + units) / rate * 24 if rate else None
+        lost = units * dep * _relists(hours, s) if dep else 0.0
+        out.append((k * value - spent - lost, lost))
+    return out
 
 
-def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=None, seen=None):
-    """seen: {item: copper each} you paid merchants in game (learned.vendor_prices)."""
+def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=None, seen=None, vendor_ids=None):
+    """seen: {item: copper each} you paid merchants in game (learned.vendor_prices); vendor_ids: what
+    merchants sell (App.vendor_ids; the shipped list of everyday materials without it).
+    Own materials go first, the rest is bought (D7); the batch is the number of crafts, up to your
+    limits, with the best total profit."""
     budget, min_profit, min_roi = _filters(s)
     cut = s["faction_cut"]
-    vendor_ids = staticdata.vendor_item_ids()
+    vendor_cap = staticdata.vendor_item_ids()
     recipe_meta = recipe_meta or {}
     craftable, skipped = craftable_recipes(recipes, thresholds, s, recipe_meta)
-    model = CostModel(m, items, [r for r, _req, _k in craftable], s["faction"], recipe_meta,
-                      owned=s.get("own_materials"), own_value=s.get("own_value", "market"), cut=cut, seen=seen)
+    # the crafts on the way (bars, leather...): ones you can make now, also when s looks a few points
+    # ahead (addon.lookahead): a craft you can make now costs what the Crafting tab says, everywhere
+    producers = craftable if not s.get("steps_as") else \
+        craftable_recipes(recipes, thresholds, dict(s, **s["steps_as"]), recipe_meta)[0]
+    model = CostModel(m, items, [r for r, _req, _k in producers], s["faction"], recipe_meta,
+                      owned=s.get("own_materials"), own_value=s.get("own_value", "market"), cut=cut, seen=seen,
+                      vendor_ids=vendor_ids)
     output_item = model.output_item
-    unit_cost = model.unit_cost
 
     def item_ref(iid):
         it = items.get(iid) or {}
@@ -644,24 +797,13 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
         if not oi or not r["reagents"]:
             skipped["no item produced"] += 1
             continue
-        reagents, cost, unpriced, raw_value = [], 0, False, 0.0
-        for rid, qty in r["reagents"]:
-            c, src = unit_cost(rid, {oi})
-            if c is None:
-                unpriced = True
-                reagents.append({**item_ref(rid), "qty": qty, "unit_cost": None, "source": "no price"})
-                continue
-            cost += c * qty
-            raw = model.raw_value(rid)
-            raw_value += raw * qty
-            reagents.append({**item_ref(rid), "qty": qty, "unit_cost": round(c), "source": src,
-                             "raw_value": round(raw), "owned": model.owned.get(rid, 0),
-                             "gatherable": rid in GATHERABLE})
-            if src == "Vendor" and rid in model.seen:
-                reagents[-1]["seen"] = True  # the price you saw at a merchant in game
-        if unpriced:
+        stack = frozenset({oi})
+        first, _short = model.batch(r, oi, 1)
+        if not first:
             skipped["reagent not on AH"] += 1
             continue
+        # the least a craft can cost: the first (the most of your own) or one with none of yours
+        listed_each = sum((model.list_cost(rid, stack)[0] or math.inf) * q for rid, q in r["reagents"])
 
         it = items.get(oi) or {}
         out_qty = r["crafted_qty"] or 1
@@ -670,7 +812,7 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
         sell, evidence = (None, None) if bop else m.sale_price(key)
         if evidence == "no-sales":
             sell = None  # listed for a long time and nobody bought at a market price
-        vcap = _vendor_price(oi, items, vendor_ids)
+        vcap = _vendor_price(oi, items, vendor_cap)
         if sell and vcap:
             sell = min(sell, vcap)
         ah_value = sell * out_qty * (1 - cut) if sell else 0
@@ -682,46 +824,74 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
         else:
             skipped["output doesn't sell" if evidence == "no-sales" else "output has no price"] += 1
             continue
-        if value - cost <= 0:
+        if value - min(first[0][0], listed_each) <= 0:
             skipped["not profitable"] += 1
             continue
 
-        # how many crafts make sense
+        # how many crafts make sense: up to your limits (your own materials don't limit it: the rest
+        # is bought), the number with the best total profit
         meta = recipe_meta.get(r["id"]) or {}
         cd = meta.get("cooldown_h") or 0
         rate = m.rate_lower(key) if sell_to == "AH" else None
         listed = m.quantity(key)
-        limits = {"max crafts setting": s["max_crafts"]}
-        limits["your gold"] = int(budget // cost) if cost else s["max_crafts"]
-        for rg in reagents:
-            if rg["source"] == "AH":
-                avail = m.units_available(str(rg["item_id"]), rg["unit_cost"] * 1.5)
-                limits[f"{rg['name']} on AH"] = int(avail // rg["qty"])
-            elif rg["source"] == "Own":
-                limits[f"your {rg['name']}"] = int(rg["owned"] // rg["qty"])
+        names = {rid: item_ref(rid)["name"] for rid, _q in r["reagents"]}
+        on_ah, other = {}, {}
+        for rid, q in r["reagents"]:
+            each, src, _pr = model.list_cost(rid, stack)
+            if src == "AH":
+                avail = m.units_available(str(rid), each * 1.5)
+                on_ah[f"{names[rid]} on AH"] = int((avail + model.owned.get(rid, 0)) // q)
         if cd >= COOLDOWN_CAP_HOURS:
-            limits[f"cooldown ({cd:g}h)"] = 1
+            other[f"cooldown ({cd:g}h)"] = 1
         if sell_to == "AH":
             if rate:
-                limits["sales speed"] = max(1, int(rate * 2 / out_qty))  # ~2 days of sales
+                other["sales speed"] = max(1, int(rate * 2 / out_qty))  # ~2 days of sales
             elif not listed:
-                limits["untested market"] = 2
+                other["untested market"] = 2
             elif m.feed_of.get(key) == "items":
-                limits["market size"] = 3
+                other["market size"] = 3
             else:
-                limits["market size"] = max(1, int(listed * 0.25 / out_qty))
-        crafts = min(limits.values())
+                other["market size"] = max(1, int(listed * 0.25 / out_qty))
+        cap = min([s["max_crafts"], *on_ah.values(), *other.values()])
+        batch, short = model.batch(r, oi, cap) if cap > 1 else (first, None)
+        spent, affordable = 0.0, 0
+        for c, _per, _steps in batch[:cap]:
+            if spent + c > budget:
+                break
+            spent += c
+            affordable += 1
+        else:  # all affordable: how many more the gold would buy at the last one's cost
+            last = batch[:cap][-1][0] if batch[:cap] else 0
+            affordable += int((budget - spent) // last) if last > 0 else s["max_crafts"]
+        limits = {"max crafts setting": s["max_crafts"], "your gold": affordable, **on_ah}
+        if short is not None:
+            limits[f"your {names[short]}"] = len(batch)
+        limits.update(other)
+        cap = min(limits.values())
         limited_by = min(limits, key=limits.get)
 
-        # deposits for posting the results, then profit for the whole batch
-        units_out = crafts * out_qty
+        # deposits for posting the results, then profit for the whole batch: the best number of crafts
         ahead = 0
-        dep_loss = 0.0
+        dep = 0.0
         if sell_to == "AH":
             _comp, ahead = m.competitor_price(key)
-            hours = (ahead + units_out) / rate * 24 if rate else None
-            dep_loss = units_out * _deposit(oi, items, s, False) * _relists(hours, s)
-        total = crafts * (value - cost) - dep_loss
+            dep = _deposit(oi, items, s, False)
+        totals = craft_totals(batch[:cap], value, out_qty, s, dep, ahead, rate)
+        crafts = 0
+        for k, (t, _lost) in enumerate(totals, 1):
+            if not crafts or t > totals[crafts - 1][0] + 1e-9:
+                crafts = k
+        if 0 < crafts < cap:
+            nxt, per, _steps = batch[crafts]
+            if value - nxt <= 0:  # yours are used up: bought, the next craft makes nothing
+                gone = next((rid for rid, q in r["reagents"] if model.owned.get(rid) and per[rid][1] < q), None)
+                limited_by = f"your {names[gone]}" if gone else "your materials"
+            else:  # more would wait longer to sell: their deposits cost more than they make
+                limited_by = "deposit risk"
+        use = batch[:max(1, crafts)]
+        cost = sum(c for c, _per, _steps in use) / len(use)
+        total, dep_loss = totals[crafts - 1] if crafts else (0, 0.0)
+        units_out = crafts * out_qty
         profit = total / crafts if crafts else value - cost
         roi = profit / cost if cost else None
         if profit <= 0:
@@ -733,6 +903,22 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
             if total > best_filtered.get("total_profit", 0):
                 best_filtered.update(recipe=r["name"], total_profit=round(total), roi=roi)
             continue
+
+        # the materials of one craft (on average over the batch): what each costs, how many of
+        # yours, where the rest comes from
+        reagents, raw_value = [], 0.0
+        for rid, q in r["reagents"]:
+            spent = sum(per[rid][0] for _c, per, _steps in use)
+            mine = sum(per[rid][1] for _c, per, _steps in use)
+            units = q * len(use)
+            raw = model.raw_value(rid)
+            raw_value += raw * q
+            src = "Own" if mine >= units - 1e-9 else use[-1][1][rid][2]
+            reagents.append({**item_ref(rid), "qty": q, "unit_cost": round(spent / units), "source": src,
+                             "raw_value": round(raw), "owned": model.owned.get(rid, 0),
+                             "own_used": math.ceil(mine - 1e-6), "gatherable": rid in GATHERABLE})
+            if src == "Vendor" and rid in model.seen:
+                reagents[-1]["seen"] = True  # the price you saw at a merchant in game
 
         # where it's learned: a trainer, a quest, with the profession, or an item (of every item that
         # teaches it, the cheapest listed one, else the one with a known source)
@@ -749,25 +935,14 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
                 teach_info = {**item_ref(teach), "price": m.min_price(str(teach)),
                               "where": learn.get("where") if teach == learn.get("item") else None}
         # what to get for this many crafts, step by step (merged per item and kind)
-        materials, used = [], {}
-        for rid, qty in r["reagents"]:
-            materials += model.shopping(rid, qty * crafts, frozenset({oi}), used)
-        merged = {}
-        for st in materials:
-            k = (st["do"], st["item_id"])
-            if k in merged:
-                merged[k]["qty"] += st["qty"]
-                if "max_price" in st:
-                    merged[k]["max_price"] = max(merged[k]["max_price"], st["max_price"])
-            else:
-                merged[k] = dict(st)
-        materials = list(merged.values())
+        materials = model.merge_steps(use) if crafts else []
         spd = m.sold_per_day.get(key) if sell_to == "AH" else None
         row = _base(key, oi, items)
         prof = professions_by_id.get(r["profession_id"], {})
         row.update({
             "recipe_id": r["id"], "recipe": r["name"], "profession": prof.get("name"),
-            "category": r["category"], "required_skill": req, "known": is_known,
+            "category": r["category"], "required_skill": req, "skill_exact": bool(learn.get("exact")),
+            "known": is_known,
             "out_qty": out_qty, "cost": round(cost), "sell_price": auctions.copper(sell) if sell else None,
             "sell_to": sell_to, "bop": bop, "value": round(value), "profit": round(profit), "roi": roi,
             "crafts": crafts, "limited_by": limited_by, "total_profit": round(total),
@@ -775,9 +950,9 @@ def crafting(m, items, recipes, thresholds, s, professions_by_id, recipe_meta=No
             "days_to_sell": _days_to_sell(ahead + units_out, rate if rate is not None else spd) if sell_to == "AH" else None,
             "hist_value": m.hist.get(key), "sold_price": m.sold_price.get(key), "reagents": reagents,
             "raw_value": round(raw_value), "vs_raw": round(value - raw_value),
-            "deposit_reserve": round(units_out * _deposit(oi, items, s, False)) if sell_to == "AH" else 0,
+            "deposit_reserve": round(units_out * dep) if sell_to == "AH" else 0,
             **(_demand_fields(m, key, value / out_qty, ahead) if sell_to == "AH" else {}),
-            "uses_own": any(rg["source"] == "Own" for rg in reagents),
+            "uses_own": any(rg["own_used"] for rg in reagents),
             "cooldown_h": cd or None, "cooldown_group": meta.get("cooldown_group"),
             "station": meta.get("station"), "teach_item": teach_info,
             "learn": None if is_known else staticdata.learn_text(learn),
@@ -815,11 +990,12 @@ def crates(m, items, s, model):
         key = str(c["id"])
         options = []
         for b in c["bundles"]:
-            uc, src = model.unit_cost(b["item"])
+            total, src = model.cost_of(b["item"], b["qty"])  # your own first, the rest bought (D7)
+            uc = total / b["qty"] if total else None
             it = items.get(b["item"]) or {}
             options.append({"item_id": b["item"], "name": it.get("name") or b["name"],
                             "quality": it.get("quality") or "COMMON", "qty": b["qty"],
-                            "unit_cost": round(uc) if uc else None, "cost": round(uc * b["qty"]) if uc else None,
+                            "unit_cost": round(uc) if uc else None, "cost": round(total) if uc else None,
                             "source": src or "not listed"})
         priced = sorted((o for o in options if o["cost"]), key=lambda o: o["cost"])
         if not priced:

@@ -14,7 +14,7 @@ local function addLines(tt, id)
   tt = { AddLine = function(_, t, r, g, b, wrap) text(t, r, g, b, wrap) end }
   local d = ns.Data()
   local p = ns.Price(id)
-  local craft = d.crafts and d.crafts[id]
+  local craft = ns.CraftFor and ns.CraftFor(id, true)  -- its Crafting row, the tab's filters and minimums
   local shop
   for _, s in ipairs(d.shopping or {}) do if s.item == id then shop = s end end
   local box = d.containers and d.containers[id]
@@ -63,7 +63,7 @@ local function addLines(tt, id)
     line(tt, "At Blackwater", ns.Money(bw.sale or bw.mv), 0.7, 0.7, 0.7)
   end
   if craft and on("tipCraft") then
-    line(tt, "Craft (" .. (craft.recipe or "") .. ")", "costs " .. ns.Money(craft.cost) .. ", +" .. ns.Money(craft.profit), 0.4, 1, 0.4)
+    line(tt, "Craft (" .. (craft.recipe or "") .. ")", "costs " .. ns.Money(craft.per or 0) .. ", +" .. ns.Money(craft.each or 0), 0.4, 1, 0.4)
   end
   if shop and on("tipPlan") then
     line(tt, "Your plan", string.format("buy %d at <= %s", shop.qty, ns.Money(shop.max)), 1, 0.82, 0)

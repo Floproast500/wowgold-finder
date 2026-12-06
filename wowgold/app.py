@@ -519,9 +519,10 @@ class App:
                 if mem.get("source") in ("api", "addon") and mem.get("surname") and \
                         (mem.get("imported_at") or 0) < now - PARTY_REFRESH:
                     try:
-                        _reg, prof, profs, _known = self.fetch_character(p["region"], mem["name"], mem["surname"], [p["region"]])
+                        _reg, prof, profs, known = self.fetch_character(p["region"], mem["name"], mem["surname"], [p["region"]])
                         # (a level never goes down: the addon may have seen them level since their last logout)
                         mem = dict(mem, level=config.newest_level(prof.get("level"), mem.get("level")), professions=profs,
+                                   known_recipes=known,
                                    imported_at=int(now), source="api")
                         touched = True
                     except (LookupError, ApiError):
@@ -537,9 +538,10 @@ class App:
 
     def add_party_member(self, user, name, surname):
         p = self.profile(user)
-        _reg, prof, profs, _known = self.fetch_character(p["region"], name, surname, [p["region"]])
+        _reg, prof, profs, known = self.fetch_character(p["region"], name, surname, [p["region"]])
         member = {"name": prof.get("name") or name, "surname": prof.get("surname") or surname,
-                  "level": prof.get("level"), "professions": profs, "imported_at": int(time.time()), "source": "api"}
+                  "level": prof.get("level"), "professions": profs, "known_recipes": known,
+                  "imported_at": int(time.time()), "source": "api"}
         party = [m for m in p["party"] if (m["name"].lower(), m["surname"].lower()) !=
                  (member["name"].lower(), member["surname"].lower())]
         return self.save_profile(user, {"party": ([member] + party)[:config.PARTY_MAX]})
@@ -785,6 +787,25 @@ class App:
         """Cache key part for anything that says where an NPC stands: forever-db and your sightings."""
         return json.dumps([self.db.kv_get("foreverdb_meta"), places.seen_stamp(self.db)])
 
+    def vendor_ids(self, faction):
+        """What merchants sell you, for pricing materials (crafting, crates, writs, the item view): the
+        shipped list of everyday materials and what forever-db's merchants that trade with you sell in
+        everyday stock, by the same rule as Buy from vendor (analysis.MIN_VENDORS): goods at least that
+        many of them carry, not limited stock, and not goods only one or two carry (Darkmoon Faire
+        stalls, token vendors). (A merchant you saw in game counts too: CostModel's seen prices.)"""
+        me = "A" if faction == "alliance" else "H"
+
+        def compute():
+            limited, limited_at = staticdata.vendor_stock()
+            ids, carriers = set(staticdata.vendor_item_ids()), collections.defaultdict(set)
+            for iid, nid in self.db.rows("SELECT v.item_id, v.npc_id FROM vendor_items v JOIN creatures c ON c.id=v.npc_id "
+                                         "WHERE c.fac=? OR c.fac='AH'", (me,)):
+                if iid not in limited and nid not in limited_at.get(iid, ()):
+                    carriers[iid].add(nid)
+            ids.update(iid for iid, nids in carriers.items() if len(nids) >= analysis.MIN_VENDORS)
+            return frozenset(ids)
+        return self.cached(("vendor_ids", faction, json.dumps(self.db.kv_get("foreverdb_meta"))), compute, keep=16)
+
     def vendor_places(self, faction):
         """{item_id: [{npc, name, sub, zone, map_id, x, y}]}: the vendors that sell each item
         (forever-db) and will trade with you (your faction's or everyone's), where they stand."""
@@ -843,7 +864,7 @@ class App:
         recipes = staticdata.load_recipes(self.db, prof_ids)
         thresholds, rmeta = self.recipe_data()
         rows, meta = analysis.crafting(m, self.items(), recipes, thresholds, p, self.professions_by_id(), rmeta,
-                                       seen=learned.vendor_prices(self.db))
+                                       seen=learned.vendor_prices(self.db), vendor_ids=self.vendor_ids(p["faction"]))
         synced = {r[0] for r in self.db.q("SELECT profession_id FROM profession_sync")}
         meta["professions_pending"] = [pid for pid in prof_ids if pid not in synced]
         meta["has_thresholds"] = bool(thresholds)
@@ -902,7 +923,7 @@ class App:
         craftable, _ = analysis.craftable_recipes(recipes, thresholds, p, rmeta)
         model = analysis.CostModel(m, items, [r for r, _req, _k in craftable], p["faction"], rmeta,
                                    owned=p["own_materials"], own_value=p["own_value"], cut=p["faction_cut"],
-                                   seen=learned.vendor_prices(self.db))
+                                   seen=learned.vendor_prices(self.db), vendor_ids=self.vendor_ids(p["faction"]))
         data = analysis.forever_data()
         return {
             "crates": analysis.crates(m, items, p, model),
@@ -1338,13 +1359,8 @@ class App:
 
     def _tasks(self, p, party):
         members = gathering.members_from(p, p["party"] if party else None, self.profession_names())
-        cp = p
-        if party:  # recipes of the whole party (each member crafts their own)
-            merged = {}
-            for mem in [p] + p["party"]:
-                for x in mem["professions"]:
-                    merged[x["id"]] = max(merged.get(x["id"], 0), x["skill"])
-            cp = dict(p, professions=[{"id": k, "skill": v} for k, v in merged.items()])
+        # recipes of the whole party (each member crafts their own; a recipe counts if anyone knows it)
+        cp = analysis.party_crafter(p) if party else p
         markets = {"home": self.market(p, "home"), "blackwater": self.market(p, "blackwater")}
         crafting_rows, _meta = self.run_crafting(cp)
         forever = self.run_forever(cp)
@@ -1608,7 +1624,8 @@ class App:
             out["vendor"] = {"name": name, "price": int(price)}
         if f[1]:
             prof, skill, cost = f[1].rsplit(",", 2)
-            out["craft"] = {"profession": prof, "skill": int(skill) if skill else None, "cost": int(cost)}
+            out["craft"] = {"profession": prof, "skill": int(skill.lstrip("~")) if skill else None,
+                            "skill_exact": not skill.startswith("~"), "cost": int(cost)}
         if f[2]:
             out["world"] = int(f[2])
         out["containers"] = [{"id": int(c), "name": (items.get(int(c)) or {}).get("name") or f"Item #{c}", "chance": int(ch) / 10000}

@@ -49,9 +49,12 @@ class VendorPrices(unittest.TestCase):
         self.assertEqual(seen.unit_cost(2880), (80, "Vendor"))
         self.assertEqual(seen.recipe_cost(flux), 160)
         self.assertEqual(seen.shopping(2880, 3), [{"do": "vendor_buy", "item_id": 2880, "qty": 3, "price": 80}])
-        # an item vendors don't sell gets no vendor price, whatever was recorded
-        seen.vendor_ids = set()
-        self.assertEqual(seen.unit_cost(2880), (150, "AH"))
+        # a merchant you saw sell it in game counts, even when no list says merchants sell it (F10)
+        unlisted = analysis.CostModel(Market({"2880": 150}), items, [flux], "horde", seen={2880: 80}, vendor_ids=set())
+        self.assertEqual(unlisted.unit_cost(2880), (80, "Vendor"))
+        # ...and without a record or a list, it's bought on the auction house
+        bare = analysis.CostModel(Market({"2880": 150}), items, [flux], "horde", vendor_ids=set())
+        self.assertEqual(bare.unit_cost(2880), (150, "AH"))
 
     def test_prices_from_your_merchant_records(self):
         db = p2.geo_db()
@@ -184,6 +187,40 @@ class OwnLoot(unittest.TestCase):
         linen = next(d for d in mine[12].split(";") if d.startswith("2589."))
         self.assertEqual(linen.split(".")[4:], ["17", "30", "0", "10"])
 
+
+
+class MerchantsThatPriceMaterials(unittest.TestCase):
+    """App.vendor_ids: a material counts as sold by merchants (crafting, crates, writs, the item view)
+    by the Buy from vendor rule: at least analysis.MIN_VENDORS everyday merchants that trade with you
+    carry it. One seasonal stall (the Darkmoon Faire's Flik) or another faction's merchants don't."""
+
+    def test_three_everyday_merchants_of_yours(self):
+        import tempfile
+        from pathlib import Path
+        from wowgold import app as appmod, staticdata
+        from wowgold.db import DB
+        db = DB(Path(tempfile.mkdtemp(prefix="wowgold-vendors-")) / "w.db")
+        npcs = [(1, "H"), (2, "H"), (3, "AH"), (4, "A"), (5, "A"), (6, "A"), (14860, "AH")]
+        db.many("INSERT INTO creatures (id, name, min_lv, max_lv, rank, fac) VALUES (?, 'm', 1, 1, 0, ?)", npcs)
+        sold = [(100, 1), (100, 2), (100, 3),      # three of yours: counts
+                (200, 1), (200, 2), (200, 4),      # two of yours and an Alliance one: doesn't
+                (300, 4), (300, 5), (300, 6),      # Alliance only: doesn't
+                (18662, 14860),                    # one Darkmoon Faire stall: doesn't
+                (400, 1), (400, 2), (400, 3)]      # three, but one of them in limited stock: doesn't
+        db.many("INSERT INTO vendor_items (item_id, npc_id) VALUES (?, ?)", sold)
+
+        class Fake:
+            cached = staticmethod(lambda key, compute, keep=0: compute())
+        fake = Fake()
+        fake.db = db
+        real = staticdata.vendor_stock, staticdata.vendor_item_ids
+        staticdata.vendor_stock, staticdata.vendor_item_ids = (lambda: (set(), {400: {3}})), (lambda: {2880})
+        try:
+            ids = appmod.App.vendor_ids(fake, "horde")
+        finally:
+            staticdata.vendor_stock, staticdata.vendor_item_ids = real
+        self.assertEqual(analysis.MIN_VENDORS, 3)
+        self.assertEqual(set(ids), {2880, 100})
 
 if __name__ == "__main__":
     unittest.main()

@@ -653,14 +653,19 @@ step("crafting tab", function()
   end
   page.search.scripts.OnEscapePressed(page.search)
   if ns.db.settings.craftQuery ~= "" then error("escape should clear the search") end
-  -- "Only recipes my character knows" hides unknown recipes
+  -- "Only recipes my character knows" hides unknown recipes (once the app has read which you know;
+  -- with none read, your skill decides, as in the app)
   local keepKnown = now[1].task.known
   now[1].task.known = false
   local keepApp = ns.db.appSettings
   ns.db.appSettings = { use_known_recipes = true, ts = time() + 1 }
-  for _, e in ipairs(ns.CraftRows("now", {}, {}, true)) do
-    if e.task == now[1].task then error("known-recipes setting ignored in game") end
-  end
+  local function shown() for _, e in ipairs(ns.CraftRows("now", {}, {}, true)) do if e.task == now[1].task then return true end end end
+  local keepList = d.crafting_meta.known_list
+  d.crafting_meta.known_list = true
+  if shown() then error("known-recipes setting ignored in game") end
+  d.crafting_meta.known_list = false
+  if not shown() then d.crafting_meta.known_list = keepList error("Known recipes only with no list of them should go by skill (as the app)") end
+  d.crafting_meta.known_list = keepList
   -- where a recipe you don't know is learned (I5): on hover only, no new tag on the row
   ns.db.appSettings = { use_known_recipes = false, ts = time() + 1 }
   local function tipOf(task)
@@ -695,31 +700,84 @@ step("crafting tab", function()
   ns.RefreshOpen()
 end)
 
-step("crafting: Max crafts over the app's uses its numbers for up to 100 crafts", function()
-  -- worked out by the app at 20 crafts, and for up to 50 (where they stop selling): each makes less
-  local r = { crafts = 20, each = 100, total = 1999, roi = 0.5, cost = 4000, profit = 2000, ev = 1500, ev24 = 1000, dep = 40,
-              limit = "max crafts setting", steps = { { ["do"] = "buy", qty = 60 }, { ["do"] = "craft", qty = 20 } },
-              up = { crafts = 50, each = 80, total = 3990, roi = 0.4, cost = 10000, profit = 4000, ev = 3000, ev24 = 2000, dep = 100, limit = "sells" } }
+step("crafting: Max crafts and Own materials show the app's own numbers for that setting", function()
+  -- the app works each craft out at every Max crafts choice and both Own materials; the addon picks one
+  local r = { crafts = 20, each = 100, total = 1999, limit = "max crafts setting",
+              v = { ["20m"] = 1, ["10m"] = 2, ["100m"] = 3, ["20f"] = 3, ["1m"] = 0 },
+              vs = { { crafts = 20, each = 100, total = 1999, roi = 0.5, limit = "max crafts setting", steps = { { ["do"] = "buy", qty = 60 } } },
+                     { crafts = 10, each = 100, total = 1000, roi = 0.5, limit = "max crafts setting", steps = { { ["do"] = "buy", qty = 30 } } },
+                     { crafts = 37, each = 80, total = 2950, roi = 0.4, limit = "deposit risk", steps = { { ["do"] = "have", qty = 5 } } } } }
   local keepApp = ns.db.appSettings
-  local function at(n)
-    ns.db.appSettings = { max_crafts = n, own_value = "market", ts = time() + 1 }
+  local function at(n, own)
+    ns.db.appSettings = { max_crafts = n, own_value = own or "market", ts = time() + 1 }
     ns.CraftAdjust(r)
-    return string.format("%d %d %d %.2f %d %d %d %s", r.crafts, r.each, r.total, r.roi, r.profit, r.steps[1].qty, r.steps[2].qty, r.limit)
+    if r.off then return "off" end
+    return string.format("%d %d %d %.2f %s %s %d", r.crafts, r.each, r.total, r.roi, r.limit, r.steps[1]["do"], r.steps[1].qty)
   end
   local want = {
-    { 20, "20 100 1999 0.50 2000 60 20 max crafts setting" },  -- the app's own numbers (and total)
-    { 10, "10 100 1000 0.50 1000 30 10 max crafts setting" },  -- fewer: the same numbers a craft
-    { 100, "50 80 3990 0.40 4000 150 50 sells" },              -- more: the app's numbers for up to 100
-    { 30, "30 80 2400 0.40 2400 90 30 max crafts setting" },
-    { 20, "20 100 1999 0.50 2000 60 20 max crafts setting" },  -- and back
+    { 20, nil, "20 100 1999 0.50 max crafts setting buy 60" },  -- the app's own numbers
+    { 10, nil, "10 100 1000 0.50 max crafts setting buy 30" },
+    { 100, nil, "37 80 2950 0.40 deposit risk have 5" },         -- the app's best total, deposits counted
+    { 20, "free", "37 80 2950 0.40 deposit risk have 5" },
+    { 1, nil, "off" },                                          -- no profit there: not shown
+    { 20, nil, "20 100 1999 0.50 max crafts setting buy 60" },  -- and back
   }
   for _, w in ipairs(want) do
-    local got = at(w[1])
-    if got ~= w[2] then ns.db.appSettings = keepApp error("Max crafts " .. w[1] .. ": " .. got .. ", want " .. w[2]) end
+    local got = at(w[1], w[2])
+    if got ~= w[3] then ns.db.appSettings = keepApp error("Max crafts " .. w[1] .. ": " .. got .. ", want " .. w[3]) end
   end
-  r.up = nil  -- the app found no more would sell: Max crafts over 20 stays at 20
-  if at(100) ~= "20 100 1999 0.50 2000 60 20 max crafts setting" then ns.db.appSettings = keepApp error("no up: " .. at(100)) end
+  -- every row the app sent: what the tab shows at each setting is that setting's variant
+  local d = ns.Data()
+  for _, n in ipairs({ 1, 3, 5, 10, 20, 50, 100 }) do
+    for _, own in ipairs({ "market", "free" }) do
+      ns.db.appSettings = { max_crafts = n, own_value = own, ts = time() + 1, use_known_recipes = false }
+      local shown = {}
+      for _, e in ipairs((ns.CraftRows("now", {}, {}, true))) do shown[e.task] = true end
+      for _, c in ipairs((ns.CraftRows("soon", {}, {}, true))) do shown[c.task] = true end
+      for _, c in ipairs(d.crafting) do
+        local i = c.v[n .. (own == "free" and "f" or "m")]
+        if i == 0 and shown[c] then ns.db.appSettings = keepApp error(c.recipe .. " shown at " .. n .. own .. " with no profit") end
+        local v = c.vs[i]
+        if v and (c.crafts ~= v.crafts or c.each ~= v.each or c.total ~= v.total or c.per ~= v.per) then
+          ns.db.appSettings = keepApp
+          error(string.format("%s at %d %s: %s crafts %s each, the app's %s %s", c.recipe, n, own, tostring(c.crafts), tostring(c.each), tostring(v.crafts), tostring(v.each)))
+        end
+      end
+    end
+  end
   ns.db.appSettings = keepApp
+  for _, c in ipairs(d.crafting) do ns.CraftAdjust(c) end
+end)
+
+step("crafting: Known recipes only leaves Coming up alone (as the app's)", function()
+  -- the recipes that unlock soon are ones you'd learn: the switch hides unknown ones under Craft now only
+  local d = ns.Data()
+  local keepApp = ns.db.appSettings
+  local function set(known)
+    ns.db.appSettings = { use_known_recipes = known, crafting_min_profit = 0, crafting_min_roi = 0, ts = time() + 1 }
+  end
+  set(false)
+  local soon
+  for _, c in ipairs(d.crafting) do
+    ns.CraftAdjust(c)
+    if not soon and not c.off and c.prof then soon = c end
+  end
+  if not soon then ns.db.appSettings = keepApp error("no craft in the test data") end
+  local keepKnown, keepList = soon.known, d.crafting_meta.known_list
+  soon.known = false  -- a recipe you don't know, 0 points of its profession: it unlocks soon
+  d.crafting_meta.known_list = true  -- (the app read which recipes you know)
+  local function has(show, skill)
+    for _, e in ipairs((ns.CraftRows(show, {}, { [soon.prof] = skill }, true))) do if e.task == soon then return true end end
+  end
+  local inSoonOff = has("soon", 0)
+  set(true)
+  local inSoon, inNow = has("soon", 0), has("now", soon.skill or 1)
+  set(false)
+  local inNowOff = has("now", soon.skill or 1)
+  soon.known, d.crafting_meta.known_list = keepKnown, keepList
+  ns.db.appSettings = keepApp
+  if not inSoonOff or not inSoon then error("Known recipes only changed Coming up") end
+  if inNow or not inNowOff then error("Known recipes only should hide a recipe you don't know under Craft now (only)") end
 end)
 
 step("resizable window", function()
@@ -1132,6 +1190,50 @@ step("tooltip", function()
   text = table.concat(GameTooltip.lines or {}, "\n")
   d.iteminfo[424242] = nil
   if not text:find("Last seen") or not text:find(ns.HouseName("home"), 1, true) then error("an item listed long ago: " .. text) end
+end)
+
+step("tooltip and item view: an item you craft shows its Crafting row (the tooltip: the tab's minimums)", function()
+  local keepApp, keepProfs = ns.db.appSettings, ns.Professions
+  ns.db.appSettings = nil                      -- the app's settings
+  ns.Professions = function() return {}, {} end  -- the app's skills
+  local function done() ns.db.appSettings, ns.Professions = keepApp, keepProfs end
+  local function fail(msg) done() error(msg) end
+  -- the app's item view (its line in the item index), the addon's item view and the Crafting row agree
+  local same = 0
+  for _, c in ipairs(d.crafting) do
+    local row = ns.CraftFor(c.item)
+    local raw = d.iteminfo and d.iteminfo[c.item]
+    local cp, cx, cs, cc = (type(raw) == "string" and (ns.Split(raw, "|")[3] or "") or ""):match("^(.*),(~?)(%d*),(%d+)$")
+    if row and cp then
+      if cp ~= row.prof or tonumber(cc) ~= row.pu or tonumber(cs) ~= row.skill or (cx == "~") ~= (row.skx == true) then
+        fail(string.format("%s: the app's item view says %s %s%s %s, the Crafting row %s %s %s", row.recipe, cp, cx, cs, cc,
+          tostring(row.prof), ns.CraftSkillText(row), tostring(row.pu)))
+      end
+      local info = ns.ItemInfo(c.item)
+      if info.craft[1] ~= row.prof or info.craft[2] ~= row.skill or info.craft[3] ~= row.pu or info.craft.est ~= (row.skx == true) then
+        fail("the item view's craft line isn't the Crafting row: " .. row.recipe)
+      end
+      same = same + 1
+    end
+  end
+  if same == 0 then fail("no crafted item in the app's item index") end
+  -- the tooltip's craft line: the same row, shown by the Crafting tab's minimums (never the Plan's)
+  local function tip(id)
+    GameTooltip.lines = {}
+    tooltipCallback(GameTooltip, { id = id })
+    return table.concat(GameTooltip.lines or {}, "\n")
+  end
+  local function set(t) t.ts, t.use_known_recipes = time() + 1, false ns.db.appSettings = t end
+  set({ crafting_min_profit = 0, crafting_min_roi = 0, plan_min_profit = 100000, plan_min_roi = 50 })
+  local row
+  for _, c in ipairs(d.crafting) do row = row or ns.CraftFor(c.item, true) end
+  if not row then fail("no craft for the tooltip") end
+  local text = tip(row.item)
+  if not text:find("Craft (" .. row.recipe .. ")", 1, true) then fail("the craft line went with the Plan's minimums: " .. text) end
+  if not text:find("costs " .. ns.Money(row.per) .. ", +" .. ns.Money(row.each), 1, true) then fail("the craft line isn't its row: " .. text) end
+  set({ crafting_min_profit = 100000, crafting_min_roi = 0, plan_min_profit = 0, plan_min_roi = 0 })
+  if tip(row.item):find("Craft (", 1, true) then fail("a craft under the Crafting tab's minimums still in the tooltip") end
+  done()
 end)
 
 step("auction house", function()
@@ -5802,8 +5904,8 @@ step("every switch in Settings turns its feature off and on again", function()
   local mvId = priced(function(p) return (p.mv and p.mv ~= p.sale) or p.min end)
   local spdId = priced(function(p) return (p.spd or 0) > 0 end)
   local bwId = priced(function(_, id) local b = ns.Price(id, true) return b and (b.sale or b.mv) end)
-  local craftId
-  for k in pairs(d.crafts or {}) do craftId = k break end
+  local craftId  -- an item with a craft line: its Crafting row, the tab's filters and minimums
+  for _, c in ipairs(d.crafting or {}) do if not craftId and ns.CraftFor(c.item, true) then craftId = c.item end end
   local shopId = d.shopping and d.shopping[1] and d.shopping[1].item
   if not craftId or not shopId then error("no craft or shopping item in the app's data for the tooltip checks") end
   -- a quest to point at (a manual step: it never finishes by itself), one whose steps are done
