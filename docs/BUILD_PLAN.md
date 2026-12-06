@@ -769,8 +769,10 @@ items with no game text, all three in game too.
 - ☑ (you approved, 6 Dec) Sources lists rare recipe drops (first 8: verified first, then likeliest) with Drops in's
   rates, labels and hover; a world drop shows one "World drop, level N+" row on the web and in game; one wording
   for rates in Sources, Drops in and the learn note (0.30%, 52.6%).
-- ☐ (your ask, 6 Dec: "these features also need to show in the item view, not just the chart view") the same
-  description, Used in and Drops in in every item's details (Farming and Enemies drops, Deals, Crafting, ...).
+- ☑ (your ask, 6 Dec: "these features also need to show in the item view, not just the chart view") A row's
+  details that show an item (any tab, the AH panel, a craft's made item) show its text, Used in and Drops in, built
+  by the chart view's functions; web drill-downs the same (/api/item?part=own). A drop's details no longer say
+  "Drag to turn the model".
 - ☐ (you approved, 6 Dec) An addon kill counter: kills that drop nothing count too (built after D5).
 - ☐ (you approved, 6 Dec) Trim the app's memory use, with every output identical.
 
