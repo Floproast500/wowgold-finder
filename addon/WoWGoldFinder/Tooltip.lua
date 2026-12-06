@@ -15,8 +15,10 @@ local function addLines(tt, id)
   local d = ns.Data()
   local p = ns.Price(id)
   local craft = ns.CraftFor and ns.CraftFor(id, true)  -- its Crafting row, the tab's filters and minimums
+  -- what your plan (the Plan tab's, ranked your way) buys of it
   local shop
-  for _, s in ipairs(d.shopping or {}) do if s.item == id then shop = s end end
+  local plan = on("tipPlan") and ns.CurrentPlan and ns.CurrentPlan()
+  for _, s in ipairs(plan and plan.shopping or {}) do if s.item == id then shop = s end end
   local box = d.containers and d.containers[id]
   -- every item gets a Gold Finder line: its prices, else when an auction house last listed it, else
   -- that it isn't sold there
@@ -63,7 +65,8 @@ local function addLines(tt, id)
     line(tt, "At Blackwater", ns.Money(bw.sale or bw.mv), 0.7, 0.7, 0.7)
   end
   if craft and on("tipCraft") then
-    line(tt, "Craft (" .. (craft.recipe or "") .. ")", "costs " .. ns.Money(craft.per or 0) .. ", +" .. ns.Money(craft.each or 0), 0.4, 1, 0.4)
+    -- a craft's materials and its expected profit per craft (D1), as its Crafting row shows them
+    line(tt, "Craft (" .. (craft.recipe or "") .. ")", "costs " .. ns.Money(craft.per or 0) .. ", " .. ns.SignedMoney(ns.Each(craft), true), 0.4, 1, 0.4)
   end
   if shop and on("tipPlan") then
     line(tt, "Your plan", string.format("buy %d at <= %s", shop.qty, ns.Money(shop.max)), 1, 0.82, 0)

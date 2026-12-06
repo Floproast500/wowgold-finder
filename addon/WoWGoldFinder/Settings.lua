@@ -79,11 +79,11 @@ function ns.Minimums(tab)
   return { gold = (ns.AppSetting(tab .. "_min_profit") or 0) * COPPER, roi = ns.AppSetting(tab .. "_min_roi") or 0 }
 end
 
--- is a row under a tab's minimums? profit: its total profit (copper); cost: what it spends
-function ns.UnderMinimums(tab, profit, cost, roi)
+-- is a task or deal under a tab's minimums? Judged on its expected profit, as the app does
+-- (Core.lua ns.UnderMins = planner.meets_minimums)
+function ns.UnderMinimums(tab, t)
   local m = ns.Minimums(tab)
-  if roi == nil and (cost or 0) > 0 then roi = (profit or 0) / cost end
-  return (profit or 0) < m.gold or (roi ~= nil and roi < m.roi)
+  return ns.UnderMins(t, m.gold, m.roi)
 end
 
 -- kind -> caption, the values a click steps through (the one you have is added), its label, the hover

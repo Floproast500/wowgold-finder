@@ -305,15 +305,27 @@ def _compact_task(t):
             s["items"] = list(st["items"])
         steps.append(s)
     out = {"id": t["id"], "kind": t["kind"], "title": t["title"], "cost": int(t["cost"]), "profit": int(t["profit"]),
-           "ev": int(t["expected"]), "ev24": int(t["profit_24h"]), "dep": int(t.get("dep") or 0),
+           # expected profit to the copper, as the app's API and web show it (planner.annotate)
+           "ev": planner.copper(t["expected"]), "ev24": planner.copper(t["profit_24h"]), "dep": int(t.get("dep") or 0),
            # gathering: the session alone (the addon adds the way there from where you are now)
-           "play": round(t["play_minutes"] - (t.get("trip_minutes") or 0 if t["kind"] == "gather" else 0), 1),
-           "sell_h": round(t["hours_to_sell_est"], 1), "fill": round(t["fill"], 2),
+           "play": round(t["play_minutes"] - (t.get("trip_minutes") or 0 if t["kind"] == "gather" else 0), 2),
+           "sell_h": round(t["hours_to_sell_est"], 4), "fill": round(t["fill"], 4),
            "verified": bool(t["verified"]), "steps": steps, "gear": bool(t.get("gear")),
            "neff": round(t.get("n_eff") or 0, 1),
            "st": round(t["sell_through"], 2) if t.get("sell_through") is not None else None,
            "cal": t.get("calibration"),
-           "keys": sorted({f"{h}:{k}" for h, k in t["buy"] + t["sell"]})}
+           "keys": sorted({f"{h}:{k}" for h, k in t["buy"] + t["sell"]}),
+           # for scaling a task to the gold you have, in game (planner._scale = Core.lua ns.ScaleTask)
+           "units": t["units"]}
+    if t.get("scalable"):
+        out["scal"] = True
+    d = t.get("demand")
+    if d:
+        # the planner's own numbers (fill and rate to the 4 places Data.lua keeps: ns.ScaleTask gets its results)
+        out["dm"] = {"units": d["units"], "ahead": d["ahead"], "rate": d["rate"], "phi": d["phi"],
+                     "net": d["net_unit"], "dl": d["dep_loss"]}
+    if t["kind"] == "cross":
+        out["trip"] = t.get("trip_minutes")  # one Blackwater trip carries every Cross-AH task of a plan
     if t.get("item_id"):
         out["item"] = t["item_id"]
     need = [t["profession"]] if t.get("profession") else (t.get("professions") or [])
@@ -340,9 +352,12 @@ def lookahead(p):
 
 MAX_CRAFTS_CHOICES = (1, 3, 5, 10, 20, 50, 100)  # Max crafts on the tabs (Settings.lua SPECS.max_crafts, app.js)
 OWN_CHOICES = ("market", "free")                  # Own materials: Market price, Free
-# what changes with Max crafts and Own materials: a variant of a crafting row holds these
+# what changes with Max crafts and Own materials: a variant of a crafting row holds these (ev, ev24:
+# the expected profit the app's Crafting tab shows and judges its minimums on at that setting, D1;
+# units, scal, dm: how its quest scales to what's left, as the Plan's)
 VARIANT_KEYS = ("title", "crafts", "each", "per", "pu", "total", "roi", "rpd", "days", "depo", "limit", "cost",
-                "profit", "ev", "ev24", "dep", "play", "sell_h", "fill", "st", "neff", "cal", "keys", "steps", "reagents")
+                "profit", "ev", "ev24", "dep", "play", "sell_h", "fill", "st", "neff", "cal", "keys", "steps", "reagents",
+                "units", "scal", "dm")
 
 
 def variant_key(max_crafts, own_value):
@@ -490,10 +505,10 @@ def _deal(t, r, names):
 
 def with_under(over, under, cap=UNDER_MINIMUM_ROWS):
     """The rows over your minimums, then up to `cap` of the rows only a zero minimum lets in
-    (most profit first): the in-game tab hides or shows those by your minimums at once."""
+    (most expected profit first): the in-game tab hides or shows those by your minimums at once."""
     ident = lambda r: (r.get("direction"), r.get("key"), r.get("item_id"))  # noqa: E731
     have = {ident(r) for r in over}
-    extra = sorted((r for r in under if ident(r) not in have), key=lambda r: -(r.get("profit") or 0))
+    extra = sorted((r for r in under if ident(r) not in have), key=lambda r: -(r.get("expected", r.get("profit")) or 0))
     return list(over) + extra[:cap]
 
 
@@ -509,19 +524,19 @@ def deals_tab(app, p, names):
     def both(run):
         over = run(p)
         return over if lowest else with_under(over, run(p0))
-    markets = {"home": app.market(p, "home"), "blackwater": app.market(p, "blackwater")}
-    now = time.time()
-    stats = planner.calibration(quest_stats(app.db))
 
     def convert(results, rows):
-        tasks = planner.tasks_from(results, markets, now)
-        planner.calibrate(tasks, stats)
+        # the same tasks as the Plan's (the real Blackwater trip, your quest record)
+        tasks = app.deal_tasks(p, results).values()
         by_key = {(t["kind"], t.get("house"), t["key"]): t for t in tasks}
         out = []
         for kind, house, r in rows:
             t = by_key.get((kind, house, r["key"]))
             if t:
-                out.append(_deal(t, r, names))
+                c = _deal(t, r, names)
+                if r.get("expected") is not None:  # the row's own expected profit (D1), as the app shows it
+                    c["ev"], c["ev24"] = r["expected"], r.get("profit_24h", c["ev24"])
+                out.append(c)
         return out
 
     out = {}
@@ -571,11 +586,12 @@ def deals_tab(app, p, names):
             names[r["item_id"]] = r.get("name")
             vb.append({"item": r["item_id"], "name": r.get("name"), "house": h, "units": r["units"],
                        "vendor": r["vendor_price"], "sell": r["sell_price"], "cost": r["cost"], "profit": r["profit"],
+                       "ev": r["expected"], "st": r.get("sell_through"),
                        "spd": round(r.get("sold_per_day") or 0, 1), "days": r.get("days_to_sell"),
                        "n": r.get("vendor_count"),
                        "at": [[v["name"], v.get("zone") or "", v.get("map_id") or 0, round(v.get("x") or 0), round(v.get("y") or 0)]
                               for v in r.get("vendors") or []]})
-    out["vendor_buy"] = sorted(vb, key=lambda r: -r["profit"])
+    out["vendor_buy"] = sorted(vb, key=lambda r: -r["ev"])
     return out
 
 
@@ -928,7 +944,7 @@ def _item_sources(app, p, m):
     rows = {}
     if p["professions"]:
         for r in app.run_crafting(dict(config.for_tab(p, "crafting"), min_profit_gold=0, min_roi=0))[0]:
-            rows.setdefault(r["item_id"], r)  # (the tab's order: the best total first)
+            rows.setdefault(r["item_id"], r)  # (the tab's order: the most expected profit first, D1)
     makes = defaultdict(list)
     for r in recipes:
         oi = cm.output_item(r)
@@ -1090,13 +1106,12 @@ def build_data(app, p, user="local"):
         for rows in extra.values():
             rows.sort(key=lambda t: -(t.get("expected") or 0))
             tasks += rows[:UNDER_MINIMUM_ROWS]
+    # in the pool's own order: the in-game Plan (Core.lua ns.Plan) breaks ties as the app's does
     pick = {}
-    for key in ("return_per_day", "gold_per_hour", "profit_24h"):
-        ranked = sorted((t for t in tasks if t.get(key) is not None), key=lambda t: t[key] or 0, reverse=True)
-        for t in ranked:
-            pick[t["id"]] = t
-    solo_plan = app.run_plan(p, "gold")
-    # (an item's craft line in its tooltip is its Crafting row: Crafting.lua ns.CraftFor)
+    for t in tasks:
+        pick.setdefault(t["id"], t)
+    # (an item's craft line in its tooltip is its Crafting row, expected profit per craft: Crafting.lua
+    # ns.CraftFor; the Plan's shopping list is the in-game Plan's own: Quests.lua ns.CurrentPlan)
 
     # the Gathering tab's routes for you alone and for your party (the addon shows the ones its
     # "Plan for" picks); a party route the same as yours isn't sent twice
@@ -1174,9 +1189,13 @@ def build_data(app, p, user="local"):
         "cut": p["faction_cut"], "bw_cut": p["blackwater_cut"],
         "prices": prices, "bw": bw_prices,
         "tasks": [_compact_task(t) for t in pick.values()],
+        # the Plan's rules (planner.py), so the in-game Plan is the app's: it picks, scales and
+        # totals the same tasks the same way, live for your gold (its shopping list is the AH Buy
+        # list and the tooltip's "Your plan")
+        "plan_rules": {"roi_cap": planner.ROI_CAP, "concentration": planner.CONCENTRATION,
+                       "solid": planner.SOLID_EVIDENCE, "salvage": planner.SALVAGE, "demand_h": planner.DEMAND_HOURS,
+                       "quick_h": planner.QUICK_HOURS, "max": planner.MAX_TASKS, "trip": planner.BLACKWATER_TRIP},
         "paper": papertrade.summary(app.db, user),
-        "shopping": [{"item": s["item_id"], "house": s["house"], "qty": s["qty"], "max": s["max_price"]}
-                     for s in solo_plan["shopping"]],
         "crafting": crafting_tab(app, full), "crafting_meta": crafting_meta(app, full),
         "deals": deals, "market": market, "farming": farm,
         "settings": dict({k: p[k] for k in ADDON_SETTINGS}, date_range=p["date_range"]["preset"],
