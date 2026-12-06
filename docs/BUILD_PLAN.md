@@ -776,6 +776,22 @@ items with no game text, all three in game too.
 - ☐ (you approved, 6 Dec) An addon kill counter: kills that drop nothing count too (built after D5).
 - ☐ (you approved, 6 Dec) Trim the app's memory use, with every output identical.
 
+## 10. Paused 6 Dec after 1.13.0 (one week): what's waiting
+Released: 1.13.0 (everything in sections 8 and 9 marked ☑). Unreleased work sits on local branches, with resume
+notes in `.claude/paused/` (not in git):
+- **D5 kill time:** finished on `worktree-agent-a1e18b763c39dede3` (458d6f4, 581 tests), not reviewed yet. Review,
+  real-data check, merge.
+- **Kill counter** (you approved): about 70% written on the same branch (710e4bf, WIP, never run). Counts kills that
+  were yours to loot under "Record what enemies drop"; your drop and money rates use kills, not looted corpses, once
+  10 solo kills are counted. Also fixes a D5 bug (the last kill's corpse taken as the next fight's kill).
+- **Memory trim** (you approved): WIP on `worktree-agent-aa063fc839cce9666` (6c09dfb). On a real-data copy: steady
+  907-941 -> 580-600 MB, peak 978 -> 708 MB, all 118 outputs identical. Left: full suite, timings, keeping the house
+  markets in the cache during item views (an item page can take ~5 s the first time after a restart).
+- **Details follow-up:** a hint for every tab while a row's details are open (most tabs show none), and craft rows
+  getting the made item's picture, Price chart and alt-click. Not started; a possible overlap on Farming quest-row
+  details after a refresh needs checking first.
+- Waiting for your decision: writing to foreverdroprate.com's owner for their data.
+
 ## Standing rules
 - Python stdlib only; tests import `_isolate` first and never touch `data/`.
 - Never ship or commit the API key or `config.json`.
