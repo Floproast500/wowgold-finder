@@ -659,7 +659,7 @@ class Pipeline(unittest.TestCase):
         import shutil
         import subprocess
         import fdb_fixture
-        from wowgold import addon, foreverdb, staticdata
+        from wowgold import addon, bestiary, foreverdb, staticdata
         lua = shutil.which("lua5.1")
         if not lua:
             self.skipTest("lua5.1 not installed")
@@ -811,6 +811,15 @@ class Pipeline(unittest.TestCase):
             self.assertIn("2770", p["own_materials"])  # Copper Ore from the bags
             self.assertEqual(len(self.app.db.kv_get("quest_results")), 3)
             self.assertEqual(self.app.db.kv_get("combat_stats")["kills"], 13)  # measured kill speed reached the app
+            # the XP list's time to level: at your own level only (planning ahead: you don't have that XP to go)
+            xs, pf = self.app.xp_state(p), config.for_tab(p, "farming")
+            own = self.app.run_xp(pf)
+            self.assertEqual(own["to_level"], xs["xp_max"] - xs["xp"])
+            self.assertTrue(all(r["level_h"] == bestiary.level_hours(own["to_level"], xs["rested"], r["xp_h"])
+                                for r in own["rows"]))
+            ahead = self.app.run_xp(pf, xs["level"] + 5)
+            self.assertIsNone(ahead["to_level"])
+            self.assertTrue(all(r["level_h"] is None for r in ahead["rows"]))
             self.assertEqual((p["character"]["class_id"], p["character"]["race_id"]), (1, 2))  # your class and race in game
             self.assertEqual(self.app.db.scalar("SELECT object_id FROM node_seen"), 1732)  # a node you mined
             # I5: the recipes you know (a profession window), a trainer's and a merchant's lists
