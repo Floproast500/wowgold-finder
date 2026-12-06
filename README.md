@@ -306,7 +306,7 @@ data/                      created on first run: wowgold.db, config.json, wowgol
 ```
 
 ```sh
-python3 -m unittest discover -s tests   # 538 tests: simulated market + fake API, the addon under
+python3 -m unittest discover -s tests   # 539 tests: simulated market + fake API, the addon under
                                         # Lua 5.1 with a stubbed WoW API (needs lua5.1/luac5.1)
 python3 tools/demo.py                   # the UI with 3 days of simulated data (no API key needed)
 python3 tools/coverage.py               # data audit: is every item, creature, quest, zone, path, node and

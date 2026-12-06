@@ -708,12 +708,12 @@ done from the same game files (wago.tools build 1.60.1.71309):
   Ratchet and the Thousand Needles bridge as in the prototype.
 - **Open:**
   - ☑ Cave edges (you approved, merged 6 Dec): an unreached cave floor gives way, not the ground. Ground lost
-    78,959 -> 56,520 squares, zones over 1% 10 -> 5. Proposal, not built: a cave network the flood never reaches but
-    hidden floors join to the ground (Hinterlands 54-58, 82-85) counts as reached, so it keeps its entrance
-    (Hinterlands lost 18 gathering spots to the cave fix).
+    78,959 -> 56,520 squares, zones over 1% 10 -> 5. ☑ Also merged (you approved): a cave the flood never reaches but
+    hidden floors join to reached ground counts as reached, so real entrances stay open (Hinterlands 474 -> 492
+    gathering spots; Searing Gorge, Desolace, Burning Steppes back too). Zones over 1% lost: 9.
   - ☑ Main ground (you approved, merged 6 Dec): the area most of a zone's spawns stand on, not the biggest area in
     its map box. Felwood 13 -> 442 of 462 gathering spots, Blasted Lands 13 -> 224 of 243, Teldrassil 0 -> 233 of
-    233, Winterspring 0 -> 432 of 443. All gathering spots reachable: 16,131 before walkways -> 18,021.
+    233, Winterspring 0 -> 432 of 443. All gathering spots reachable: 16,131 before walkways -> 18,042; creature spots 60,187 -> 68,199.
 - **Limits:**
   - Upper floors of buildings aren't drawn.
   - Roofs touching a hillside could become walkable.
