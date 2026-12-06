@@ -25,6 +25,7 @@ LOOT_SECONDS = 3
 SKIN_SECONDS = 2
 RUN_YARDS_S = 7.0                  # you walk between the creatures you fight
 REST_SHARE = 0.25                  # eating and drinking, until the addon has measured yours
+MEASURED_KILLS = 10                # fights the addon has timed before your kill speed counts as measured
 # the addon measures the time between your kills (looting, eating and drinking, and the walk to
 # the next creature where you fought): this much of it is taken as that walk, and each creature
 # adds its own walk instead, so dense spawns stay quicker than sparse ones
@@ -189,7 +190,7 @@ def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
     competition = p.get("node_competition", 0.5)
     money_lv = _money_by_level(data["mobs"])
     world_lv = _world_by_level(data, prices, items, opened)
-    measured = combat if combat and (combat.get("kills") or 0) >= 10 else None
+    measured = combat if combat and (combat.get("kills") or 0) >= MEASURED_KILLS else None
     ratio = (measured or {}).get("ratio") or 1.0
     skins = geo.get("skins") or {}
     rows = []
@@ -288,3 +289,11 @@ def farming(m, items, data, geo, p, level, cut, combat=None, skinning_skill=0,
         })
     rows.sort(key=lambda r: -r["gold_h"])
     return rows[:top]
+
+
+def combat_view(combat):
+    """Your measured kill speed as the pages show it: the addon's record with "measured" (true from
+    MEASURED_KILLS fights, the same rule as every estimate and the addon's) or None."""
+    if not combat:
+        return None
+    return dict(combat, measured=(combat.get("kills") or 0) >= MEASURED_KILLS)

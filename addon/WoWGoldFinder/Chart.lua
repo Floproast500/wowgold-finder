@@ -1316,7 +1316,7 @@ update = function()
   if d and d:IsShown() then d:Layout(ns.PageWidth(f.sections)) end
   local r = (ns.Data() or {}).range
   f.when:SetText(r and r.from and string.format("History %s - %s from the auction house API (hourly snapshots)%s", when(r.from), when(r.to),
-    (time() - (r.newest or r.to or 0)) > 2 * 3600 and ("  " .. ns.Tone("caution", "not live")) or "") or "")
+    not ns.IsLive() and ("  " .. ns.Tone("caution", "not live")) or "") or "")
 end
 
 -- fullscreen: the item view fills the screen and goes back to the size and place it had

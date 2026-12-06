@@ -892,16 +892,10 @@ local function summaryLines(page)
     lines[#lines + 1] = "Planning for " .. c.who .. ". " .. c.unproven .. "."
     lines[#lines + 1] = c.spend .. "."
   end
-  local rec = ns.QuestRecord(ns.db.results)
-  local parts = {}
-  for k, x in pairs(rec) do
-    parts[#parts + 1] = string.format("%d %s (%d%% of the estimate)", x.n, k, x.est > 0 and math.floor(x.actual / x.est * 100 + 0.5) or 0)
-  end
-  table.sort(parts)
-  if #parts > 0 then
+  local rec = ns.QuestRecordLines(ns.db.results)
+  if rec then
     lines[#lines + 1] = " "
-    lines[#lines + 1] = "Your quests so far: " .. table.concat(parts, ", ") .. "."
-    lines[#lines + 1] = "After 3 of a kind, the app's estimates follow how yours actually went."
+    for _, l in ipairs(rec) do lines[#lines + 1] = l end
   end
   local paper = ns.PaperText((ns.Data() or {}).paper)
   if paper then
@@ -979,14 +973,15 @@ local function build(page)
   end
 end
 
-local function taskTip(t, who, active)
+-- play: the task's minutes for you (ns.TaskPlay: gathering adds the way there)
+local function taskTip(t, who, active, play)
   local lines = { t.title or "?" }
   lines[#lines + 1] = string.format("|cff40ff40Expected profit: +%s|r%s%s", ns.Money(ns.Expected(t)), ns.IfAllSells(t),
     t.verified and "" or ("  " .. ns.Tone("caution", "(unproven: priced from asking prices)")))
   if (t.cost or 0) > 0 then
     lines[#lines + 1] = "Costs: " .. ns.Money(t.cost) .. ((t.dep or 0) > 0 and ("  + " .. ns.Money(t.dep) .. " deposit (back when it sells)") or "")
   end
-  lines[#lines + 1] = string.format("Takes about %s to do; sold %s", ns.Minutes(t.play), t.sell_h and t.sell_h <= 0 and "instantly" or "within " .. ns.Hours(t.sell_h))
+  lines[#lines + 1] = string.format("Takes about %s to do; sold %s", ns.Minutes(play or t.play), t.sell_h and t.sell_h <= 0 and "instantly" or "within " .. ns.Hours(t.sell_h))
   if t.fill and t.fill < 0.95 then
     lines[#lines + 1] = ns.Tone("caution", string.format("About %d%% chance the cheap listings are still there", t.fill * 100))
   end
@@ -1123,7 +1118,7 @@ local function refresh(page)
         badge = ns.Badge("later", "left out"),
         sub = "left out: " .. sk.why,
         color = { 0.75, 0.75, 0.75 },
-        tip = taskTip(t, {}, ns.db.quests[t.id]), share = t,
+        tip = taskTip(t, {}, ns.db.quests[t.id], totals.plays[t]), share = t,
         onClick = function()
           if IsShiftKeyDown() and ns.FeatureOn("shareSend") then ns.ShareQuest(t) elseif not ns.db.quests[t.id] then ns.Accept(t) end
         end,
@@ -1158,7 +1153,7 @@ local function refresh(page)
     for _, prof in ipairs(t.needs or {}) do if who[prof] then by[#by + 1] = who[prof] .. " (" .. prof .. ")" end end
     local sub = {}
     sub[#sub + 1] = (t.cost or 0) > 0 and ("costs " .. ns.Money(t.cost)) or "free"
-    sub[#sub + 1] = ns.Minutes(t.play)
+    sub[#sub + 1] = ns.Minutes(totals.plays[t] or t.play)
     sub[#sub + 1] = (t.sell_h and t.sell_h <= 0) and "sells instantly" or ("sells within " .. ns.Hours(t.sell_h))
     if party and #by > 0 then sub[#sub + 1] = table.concat(by, ", ") end
     rows[#rows + 1] = {
@@ -1168,7 +1163,7 @@ local function refresh(page)
       badge = active and ns.Badge("active") or (not t.verified and ns.Badge("unproven") or nil),
       sub = table.concat(sub, "  -  "),
       color = active and { 0.6, 0.9, 0.6 } or nil,
-      tip = taskTip(t, by, active), share = t,
+      tip = taskTip(t, by, active, totals.plays[t]), share = t,
       onClick = function()
         if IsShiftKeyDown() and ns.FeatureOn("shareSend") then ns.ShareQuest(t) elseif not active then ns.Accept(t) end
       end,

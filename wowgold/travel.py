@@ -12,6 +12,8 @@ in Lua (Core.lua: ns.TravelPlan) from the same numbers.
 World coordinates as in forever-db: x runs north, y runs west (yards). Map positions are 0-1000."""
 import math
 
+from .timefmt import minutes_text
+
 DETOUR = 1.3             # walking: the straight line plus this much for roads, hills and rivers
 WALK, MOUNT = 7.0, 11.2  # yards a second on foot, and on a level-40 mount (as gathering.json)
 MOUNT_LEVEL = 40
@@ -267,18 +269,18 @@ def steps_text(trip):
     out = []
     legs = (trip or {}).get("legs") or ()
     for k, leg in enumerate(legs):
-        m = max(1, round(leg["s"] / 60))
+        m = minutes_text(max(1, leg["s"] / 60))  # (timefmt: the addon's ns.TravelStepText says the same)
         if leg["do"] == "walk":
             nxt = legs[k + 1]["do"] if k + 1 < len(legs) else None
             to = (f"the flight master in {short(leg['to'])}" if nxt == "fly" else
                   f"the {nxt} in {short(leg['to'])}" if nxt in RIDES else leg.get("to"))
-            out.append(f"Walk to {to} (about {m} min)" if leg.get("to") else f"Walk there (about {m} min)")
+            out.append(f"Walk to {to} (about {m})" if leg.get("to") else f"Walk there (about {m})")
         elif leg["do"] == "fly":
-            out.append(f"Fly from {short(leg['from'])} to {short(leg['to'])} (about {max(1, round(leg['ride'] / 60))} min)")
+            out.append(f"Fly from {short(leg['from'])} to {short(leg['to'])} (about {minutes_text(max(1, leg['ride'] / 60))})")
         else:
             out.append(f"Take the {leg['do']} from {short(leg['from'])} to {short(leg['to'])} "
-                       f"(about {max(1, round(leg['ride'] / 60))} min, plus up to "
-                       f"{max(1, round(2 * (leg.get('wait') or 0) / 60))} min waiting)")
+                       f"(about {minutes_text(max(1, leg['ride'] / 60))}, plus up to "
+                       f"{minutes_text(max(1, 2 * (leg.get('wait') or 0) / 60))} waiting)")
     return out
 
 

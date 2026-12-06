@@ -68,6 +68,13 @@ function ns.Char()
   return c
 end
 
+-- this character's own numbers: "combat" (your kill speed), "xp" (level, XP, rested pool), "xpCal"
+-- (what your kills really give against the formula)
+function ns.Mine(key)
+  local c = ns.Char()
+  return c and c[key]
+end
+
 -- the game ran out of memory loading the saved data, so it won't save this session: say so once
 local tooLarge = false
 ns.On("SAVED_VARIABLES_TOO_LARGE", function(addon)
@@ -187,7 +194,48 @@ local function scanBank()
   if c then c.bank = scanBags({ -1, 6, 7, 8, 9, 10, 11, 12, -3 }) end
 end
 
-ns.On("PLAYER_ENTERING_WORLD", function() ns.SaveState() end)
+-- the quests you've done, as the game lists them -> {id, ...} sorted
+local function scanDone()
+  local ids = {}
+  if C_QuestLog and C_QuestLog.GetAllCompletedQuestIDs then
+    local ok, list = pcall(C_QuestLog.GetAllCompletedQuestIDs)
+    for _, id in ipairs(ok and type(list) == "table" and list or {}) do
+      id = ns.Plain(id)
+      if type(id) == "number" then ids[#ids + 1] = id end
+    end
+  elseif GetQuestsCompleted then
+    local ok, t = pcall(GetQuestsCompleted)  -- {[id] = true}
+    for id in pairs(ok and type(t) == "table" and t or {}) do
+      if type(id) == "number" then ids[#ids + 1] = id end
+    end
+  end
+  table.sort(ids)
+  return ids
+end
+
+-- save the quests you've done (c.done), so the app's quest list hides them too; turned: the one
+-- just handed in (the game may not list it at once). Off (Settings: Read the quests you've
+-- done): none saved, and the app forgets them.
+function ns.SaveDone(turned)
+  local c = ns.Char()
+  if not c then return end
+  if not ns.FeatureOn("recordQuests") then c.done = nil return end
+  local ids = scanDone()
+  -- the game's list never gets shorter: a blank one (still loading) keeps what we had
+  if #ids == 0 and c.done then for _, id in ipairs(c.done) do ids[#ids + 1] = id end end
+  if turned then
+    local have = false
+    for _, id in ipairs(ids) do if id == turned then have = true break end end
+    if not have then
+      ids[#ids + 1] = turned
+      table.sort(ids)
+    end
+  end
+  c.done = ids
+end
+
+ns.On("PLAYER_ENTERING_WORLD", function() ns.SaveState(); ns.SaveDone() end)
+ns.On("QUEST_TURNED_IN", function(id) ns.SaveDone(ns.Plain(id)) end)
 ns.On("SKILL_LINES_CHANGED", function() ns.SaveState("profs"); ns.Fire("WGF_SKILLS") end)
 ns.On("ZONE_CHANGED_NEW_AREA", function() ns.SaveState("zone"); ns.Fire("WGF_ZONE") end)
 ns.On("PLAYER_MONEY", function()

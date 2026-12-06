@@ -47,6 +47,35 @@ class Job:
 analysis.GATHERABLE.update(gathering.gatherable_item_ids())
 
 
+# ---- your character: Blizzard's copy and the addon's, the newest wins per field ----------------
+
+def api_asof(profile):
+    """When Blizzard's copy of a character is from: its last login (the API's data is a logout
+    behind while you play), or 0 when it doesn't say (then anything the addon saw is newer)."""
+    ts = profile.get("last_login_timestamp") if isinstance(profile, dict) else None
+    return int(ts // 1000) if isinstance(ts, (int, float)) and ts > 0 else 0
+
+
+def merge_api(p, c, prof, profs, known):
+    """Blizzard's copy of your imported character (prof, profs, known recipes) merged with the
+    profile -> (professions, {level, known_recipes, professions}). The newest wins per field: when
+    the addon saw you after the copy was made (c["seen"] >= its last login), your skills stay as
+    the addon read them (never lower: the hourly check used to turn Mining 183 back into 175 until
+    the next /reload), professions learned since stay and the recipes add up. An older addon read:
+    Blizzard's skills and recipes. Your level never goes down; professions you added by hand stay."""
+    addon_newer = bool(c.get("seen")) and c["seen"] >= (api_asof(prof) or 0)
+    cur = {x["id"]: x["skill"] for x in p["professions"]}
+    api_ids = {x["id"] for x in profs}
+    out = [{"id": x["id"], "skill": max(x["skill"], cur.get(x["id"], 0)) if addon_newer else x["skill"]}
+           for x in profs]
+    dropped = set() if addon_newer else set(c.get("professions") or [])  # gone from Blizzard's newer copy
+    out += [x for x in p["professions"] if x["id"] not in api_ids and x["id"] not in dropped]
+    recipes = sorted(set(known) | set(c.get("known_recipes") or [])) if addon_newer else sorted(set(known))
+    ids = sorted(api_ids | (set(c.get("professions") or []) if addon_newer else set()))
+    return out, {"level": config.newest_level(prof.get("level"), c.get("level")), "known_recipes": recipes,
+                 "professions": ids}
+
+
 class App:
     def __init__(self):
         # first start: no database yet -> the price history that ships with the app (dated, so
@@ -109,6 +138,15 @@ class App:
             if old in changes:
                 for k in new:
                     changes.setdefault(k, changes[old])
+        if "own_materials" in changes and "own_manual" not in changes:
+            # materials set by hand (My Character): each added or changed one stays until the addon
+            # sees that item in your bags or bank (addon.import_saved); removed ones lose their mark
+            was, marks = current["own_materials"], dict(current["own_manual"])
+            now = int(time.time())
+            for k, v in config.validate_profile(dict(current, own_materials=changes["own_materials"]))["own_materials"].items():
+                if was.get(k) != v:
+                    marks[k] = now
+            changes["own_manual"] = marks
         current.update({k: v for k, v in changes.items() if k in config.PROFILE_DEFAULTS})
         p = config.validate_profile(current)
         self.db.x("INSERT OR REPLACE INTO profiles VALUES (?,?,?)", (user, json.dumps(config.stored(p)), int(time.time())))
@@ -425,7 +463,8 @@ class App:
 
     def import_character(self, user, name, surname):
         """Read a character's faction, ruleset, professions, skill and known recipes.
-        Runs inside the request (two API calls); recipe downloads happen in the background."""
+        Runs inside the request (two API calls); recipe downloads happen in the background.
+        The same character again: what the addon saw since Blizzard's copy stays (merge_api)."""
         p = self.profile(user)
         region, profile, profs, known = self.fetch_character(p["region"], name, surname)
         new = {"region": region, "professions": profs, "use_known_recipes": True}
@@ -439,11 +478,17 @@ class App:
             "name": profile.get("name") or name, "surname": profile.get("surname") or surname,
             "level": profile.get("level"), "known_recipes": known,
             "professions": [x["id"] for x in profs], "imported_at": int(time.time()),
+            "api_asof": api_asof(profile),
             "ruleset": rs if rs in config.HOUSES else None,
             "ruleset_name": (profile.get("ruleset") or {}).get("name"),
             "faction": faction if faction in config.FACTIONS else None,
             "class_id": (profile.get("character_class") or {}).get("id"), "race_id": (profile.get("race") or {}).get("id"),
         }
+        before = p.get("character") or {}
+        if str(before.get("name") or "").lower() == str(new["character"]["name"]).lower() and before.get("seen"):
+            new["professions"], c = merge_api(p, before, profile, profs, known)
+            new["character"] = dict(new["character"], level=c["level"], known_recipes=c["known_recipes"],
+                                    professions=c["professions"], seen=before["seen"])
         saved = self.save_profile(user, new)
         self.request_refresh()
         return saved
@@ -464,20 +509,20 @@ class App:
                 except (LookupError, ApiError):
                     prof = None
                 if prof is not None:
-                    api_ids = {x["id"] for x in profs}
-                    mine = [x for x in p["professions"] if x["id"] not in api_ids and x["id"] not in set(c["professions"])]
-                    c = dict(c, level=prof.get("level") or c.get("level"), known_recipes=known,
-                             professions=sorted(api_ids), imported_at=int(now),
+                    professions, merged = merge_api(p, c, prof, profs, known)
+                    c = dict(c, **merged, imported_at=int(now), api_asof=api_asof(prof),
                              class_id=(prof.get("character_class") or {}).get("id") or c.get("class_id"),
                              race_id=(prof.get("race") or {}).get("id") or c.get("race_id"))
-                    changes.update(professions=profs + mine, character=c)
+                    changes.update(professions=professions, character=c)
             party, touched = [], False
             for mem in p["party"]:
                 if mem.get("source") in ("api", "addon") and mem.get("surname") and \
                         (mem.get("imported_at") or 0) < now - PARTY_REFRESH:
                     try:
                         _reg, prof, profs, _known = self.fetch_character(p["region"], mem["name"], mem["surname"], [p["region"]])
-                        mem = dict(mem, level=prof.get("level"), professions=profs, imported_at=int(now), source="api")
+                        # (a level never goes down: the addon may have seen them level since their last logout)
+                        mem = dict(mem, level=config.newest_level(prof.get("level"), mem.get("level")), professions=profs,
+                                   imported_at=int(now), source="api")
                         touched = True
                     except (LookupError, ApiError):
                         pass
@@ -647,20 +692,21 @@ class App:
     def provenance(self, p, now=None):
         """Where every number comes from: the snapshots (and their dates) each auction house's
         data covers within the date filter, and how old the newest one is, so a copy of the
-        data from last week never passes for live prices."""
+        data from last week never passes for live prices. How old the prices are is one rule
+        everywhere (the header, banners, the addon's header and tooltips): your faction's house's
+        newest snapshot, the one every price is read from."""
         now = now or time.time()
-        houses, lo, hi, newest = {}, None, None, None
+        houses, lo, hi = {}, None, None
         for label, hid in config.houses_for(p, other=True).items():
             since, until = self.window(p, hid)
-            r = self.db.one("SELECT MIN(ts), MAX(ts), COUNT(DISTINCT ts) FROM snapshots WHERE region=? AND house_id=? "
+            r = self.db.one("SELECT MIN(ts), MAX(ts), COUNT(DISTINCT ts / 3600) FROM snapshots WHERE region=? AND house_id=? "
                             "AND ts>=? AND ts<=?", (p["region"], hid, since or 0, until or 2 ** 40))
             last = self._snapshot_ts(p["region"], hid) or None
             houses[label] = {"from": r[0], "to": r[1], "snapshots": r[2] or 0, "newest": last}
             if r[0]:
                 lo = r[0] if lo is None else min(lo, r[0])
                 hi = r[1] if hi is None else max(hi, r[1])
-            if last:
-                newest = last if newest is None else max(newest, last)
+        newest = houses["home"]["newest"]
         age = (now - newest) if newest else None
         return {"filter": p.get("date_range") or {"preset": "all"}, "from": lo, "to": hi, "newest": newest,
                 "age_s": int(age) if age is not None else None,
@@ -935,7 +981,7 @@ class App:
             for r in rows:
                 self._zone_extras(r, p, geo, r.get("waypoints"))
             self.add_trips(p, rows)
-            return {"rows": rows, "level": level, "has_data": bool(data["mobs"]), "combat": combat,
+            return {"rows": rows, "level": level, "has_data": bool(data["mobs"]), "combat": farming.combat_view(combat),
                     "foreverdb": self.db.kv_get("foreverdb_meta"), "zones_for_level": self.zones_for_level(p, level)}
         key += (self._fdb_key(), json.dumps(learned.loot_stamp(self.db)))
         return self.cached(key, compute)
@@ -975,7 +1021,11 @@ class App:
         """Your level, XP and rested pool (from the addon; the profile's level otherwise) and how
         your real kills compare with the XP formula."""
         st = self.db.kv_get("xp_state") or {}
-        level = st.get("level") or (p.get("character") or {}).get("level") or 1
+        # one level everywhere: the newest of the addon's and the profile's (Blizzard's copy, the
+        # addon's reads), which never goes down. XP to level only when it's that level's
+        level = config.newest_level(st.get("level"), (p.get("character") or {}).get("level")) or 1
+        if st.get("level") != level:
+            st = {}
         cal = self.db.kv_get("xp_calibration") or {}
         ratio = cal.get("ratio") if (cal.get("kills") or 0) >= 10 else 1.0
         return {"level": int(level), "xp": st.get("xp"), "xp_max": st.get("xp_max"), "rested": st.get("rested") or 0,
@@ -1033,9 +1083,10 @@ class App:
             for r in rows:
                 self._zone_extras(r, p, self.geo())
             self.add_trips(p, rows)
-            to_level = (xs["xp_max"] - xs["xp"]) if xs.get("xp_max") and xs.get("xp") is not None else None
+            # XP to your next level: only at your own level (planning ahead, it isn't that level's)
+            to_level = (xs["xp_max"] - xs["xp"]) if level == xs["level"] and xs.get("xp_max") and xs.get("xp") is not None else None
             # no rows can mean "no creature data" or "nothing around this level": the page tells them apart
-            return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level,
+            return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level, "combat": farming.combat_view(combat),
                     "has_data": bool(data["creatures"]), "zones_for_level": self.zones_for_level(p, level)}
         return self.cached(key, compute)
 
@@ -1143,9 +1194,13 @@ class App:
         cls, race = char.get("class_id"), char.get("race_id")
         m = self.market(p, "home")
         combat = self.db.kv_get("combat_stats")
+        # the quests you've done (the addon reads them in game): left out, with the ones whose earlier
+        # quests you haven't done, like the addon's list. Not for the addon's copy (every): it checks live
+        done = None if every else self.quests_done()
         key = ("quests", p["faction"], level, cls, race, sort, raw_text, every, json.dumps(xs, sort_keys=True), m.ts,
                p["region"], p["faction_cut"], self._fdb_key(), p["node_competition"],
-               json.dumps(combat, sort_keys=True), self.where_key(p), self.places_key())
+               json.dumps(combat, sort_keys=True), self.where_key(p), self.places_key(),
+               len(done) if done is not None else None, max(done, default=0) if done else 0)
 
         def compute():
             w = self.world_data()
@@ -1169,6 +1224,8 @@ class App:
             zinfo = self.geo().get("zinfo")
             rows = world.quests(w["quests"], bdata, zone_names, p["faction"], level,
                                 w["quest_reqs"], cls, race, more=more, sort=sort, every=every, places=pl)
+            if done is not None:
+                rows = [r for r in rows if world.quest_open(r, done)]
             for r in rows:
                 for it in r["rewards"]:
                     it["name"] = (facts.get(it["item_id"]) or {}).get("name") or f"Item #{it['item_id']}"
@@ -1178,13 +1235,20 @@ class App:
                     r["ender"]["flag"] = world.zone_flag(zinfo, r["ender"]["map"], p["faction"])
             # quests no one has timed: estimated from their objectives, your kill speed and the way there
             est = questtime.Estimator(qd, bdata, self.geo(), self.traveler(p, level),
-                                      level, combat, p["node_competition"], places=pl)
+                                      level, combat, p["node_competition"], places=pl, xp_ratio=xs["ratio"])
             questtime.add(rows, est, w["quests"])
             self.add_trips(p, rows)
             to_level = (xs["xp_max"] - xs["xp"]) if level == xs["level"] and xs.get("xp_max") and xs.get("xp") is not None else None
             return {"rows": rows, "level": level, "xp_state": xs, "to_level": to_level, "has_data": bool(w["quests"]),
-                    "sort": sort, "zones_for_level": self.zones_for_level(p, level)}
+                    "sort": sort, "zones_for_level": self.zones_for_level(p, level), "combat": farming.combat_view(combat),
+                    "done_known": done is not None}
         return self.cached(key, compute)
+
+    def quests_done(self):
+        """The quests your character has done ({quest id}), as the addon last read them, or None
+        (no addon yet, or its "Read the quests you've done" switch is off)."""
+        st = self.db.kv_get("quests_done")
+        return set(st["ids"]) if isinstance(st, dict) and isinstance(st.get("ids"), list) else None
 
     def run_trainers(self, p):
         """Where to train each of your professions: friendly trainers, nearest zones first."""
@@ -1256,14 +1320,14 @@ class App:
 
     def _plan(self, p, mode, party, include_unproven):
         tasks, members, markets = self._tasks(p, party)
-        budget = int(p["gold"] * analysis.COPPER_PER_GOLD)
+        budget = analysis.gold_copper(p)
         out = planner.plan(tasks, budget, mode, include_unproven, p["min_profit_gold"] * analysis.COPPER_PER_GOLD)
         out["minimums"] = {"profit": p["min_profit_gold"], "roi": p["min_roi"]}
         planner.assign(out["tasks"], members)
         out["members"] = members
         out["available"] = {"tasks": len(tasks), "verified": sum(1 for t in tasks if t["verified"])}
         out["snapshot_ts"] = markets["home"].ts
-        out["quest_stats"] = addon.quest_stats(self.db)
+        out["quest_stats"], out["quest_cal"] = addon.quest_stats(self.db), addon.quest_cal()
         return out
 
     def plan_pool(self, p):
@@ -1323,7 +1387,7 @@ class App:
         items = self.items()
         vendor_ids = staticdata.vendor_item_ids()
         cut = self.cut_for(p, house_label)
-        budget = int(p["gold"] * analysis.COPPER_PER_GOLD)
+        budget = analysis.gold_copper(p)
         rows = []
         for key, lad in m.ladders.items():
             iid = m.item_of[key]
@@ -1453,7 +1517,7 @@ class App:
         return {
             "key": key, "house": house_label, "item": meta, "variant": ":" in key,
             "stats": {k: v for k, v in (st or {}).items() if k != "spark"},
-            "signals": trends.signals(st, m, key, p, cut, int(p["gold"] * analysis.COPPER_PER_GOLD), vendor),
+            "signals": trends.signals(st, m, key, p, cut, analysis.gold_copper(p), vendor),
             "points": pts,
             "other_points": other,
             "other_house": other_label,
@@ -1590,7 +1654,7 @@ class App:
                                 "The community house mapping may have changed.")
             house_info[label] = {
                 "id": hid, "name": name, "last_ts": self._snapshot_ts(p["region"], hid) or None,
-                "snapshots": self.db.scalar("SELECT COUNT(DISTINCT ts) FROM snapshots WHERE region=? AND house_id=?",
+                "snapshots": self.db.scalar("SELECT COUNT(DISTINCT ts / 3600) FROM snapshots WHERE region=? AND house_id=?",
                                             (p["region"], hid), 0),
                 "auctions": self.db.scalar("SELECT COUNT(*) FROM listings WHERE region=? AND house_id=?",
                                            (p["region"], hid), 0),

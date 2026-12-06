@@ -2,6 +2,7 @@
 import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import _isolate  # noqa: F401  (must come first: keeps tests away from your real data/)
+import copy
 import tempfile
 import time
 import unittest
@@ -35,16 +36,95 @@ class QuestTimes(unittest.TestCase):
     def test_measured_times_win_and_the_rest_get_an_estimate(self):
         rows = self.rows()
         defias = rows["The Defias Brotherhood"]
-        self.assertEqual((defias["minutes"], defias["est"], defias["xp_h"]), (15.0, False, 4800))  # measured
+        self.assertEqual((defias["minutes"], defias["est"]), (15.0, False))  # measured
+        # its XP an hour counts the Defias Thugs it needs: 10 to kill, then those the bandanas take at
+        # their drop rate (the same kills its time counts), each as the XP list counts a kill
+        c = self.bdata["creatures"][2000]
+        lv = max(1, min(c["max"] or c["min"] or 10, 83))
+        self.assertEqual(defias["kills"][0], [lv, c["rank"], 10])
+        self.assertEqual([k[:2] for k in defias["kills"]], [[lv, c["rank"]]] * 2)
+        n = 10 + defias["kills"][1][2]
+        self.assertEqual(defias["kill_xp"], int(n * bestiary.xp_per_kill(lv, 10, c["rank"])))
+        self.assertGreater(defias["kill_xp"], 0)
+        self.assertEqual(defias["xp_h"], int((defias["xp"] + defias["kill_xp"]) * 60 / 15.0))
         self.assertEqual([questtime.stop_text(s) for s in defias["stops"]],
                          ["Kill 10 Defias Thug", "Collect 5 Red Burlap Bandana (Defias Thug)"])
         self.assertEqual(defias["stops"][0]["zone"], "Westfall")
         wolves = rows["Wolves Across the Border"]
         self.assertTrue(wolves["est"])
         self.assertTrue(2 < wolves["minutes"] < 30, wolves["minutes"])
-        self.assertEqual(wolves["xp_h"], int(wolves["xp"] * 60 / wolves["minutes"]))
+        self.assertEqual(wolves["xp_h"], int((wolves["xp"] + wolves["kill_xp"]) * 60 / wolves["minutes"]))
         self.assertEqual(questtime.stop_text(wolves["stops"][0]), "Kill 6 Young Wolf")
         self.assertEqual(wolves["stops"][0]["map"], 1429)
+
+    def test_counts_come_from_the_quest_text(self):
+        """D9 (F4): forever-db has no count for Forever's own quests (0): the quest text's, before a guess."""
+        c = questtime.count_in_text
+        self.assertEqual(c("Gather 40 Stolen Ore for Foreman.", "Stolen Ore"), 40)
+        text = "Slay 8 Farholde Priests and 12 Farholde Scouts."
+        self.assertEqual((c(text, "Farholde Priest"), c(text, "Farholde Scout")), (8, 12))
+        self.assertEqual((c("Kill 6 Harpies", "Harpy"), c("Kill 9 Young Wolves", "Young Wolf")), (6, 9))
+        self.assertIsNone(c("Bring the Stolen Ore back.", "Stolen Ore"))
+        self.assertIsNone(c("Kill 10 Wolf Riders", "Wolf"))  # another name that starts the same
+        qd = copy.deepcopy(self.qd)
+        qd["info"][3001]["objectives"] = [["c", 1000, 0]]
+        qd["info"][3001]["text"] = "Kill 9 Young Wolves near the border."
+        e = questtime.Estimator(qd, self.bdata, self.geo, travel.Travel(self.tdata, "alliance", 10), 10, None, 0.5)
+        stop = e.estimate(3001, None, ["c2002"])["stops"][0]
+        self.assertEqual(stop["n"], 9)
+        self.assertFalse(stop.get("guess"))
+        qd["info"][3001]["text"] = "Hunt the wolves near the border."  # no count: a guess
+        self.assertTrue(e.estimate(3001, None, ["c2002"])["stops"][0]["guess"])
+
+    def test_no_estimate_for_escorts_or_dungeon_quests(self):
+        """D9 (F4): an escort or an event (its text says escort or protect), or a quest given only
+        inside a dungeon, gets no estimate: a walk-only one would be far too short."""
+        qd, bdata = copy.deepcopy(self.qd), copy.deepcopy(self.bdata)
+        e = questtime.Estimator(qd, bdata, self.geo, travel.Travel(self.tdata, "alliance", 10), 10, None, 0.5)
+        self.assertIsNotNone(e.estimate(3001, None, ["c2002"]))
+        qd["info"][3001]["text"] = "Escort Galen out of the swamp."
+        self.assertIsNone(e.estimate(3001, None, ["c2002"]))
+        qd["info"][3001]["text"] = "Bring 6 Protection Potions to the protectors."  # (not an escort)
+        self.assertIsNotNone(e.estimate(3001, None, ["c2002"]))
+        bdata["creatures"][2002] = dict(bdata["creatures"][2002], dungeon=722)
+        self.assertIsNotNone(e.estimate(3001, None, ["c2002"]))  # a giver in a dungeon with spots outside too
+        bdata["spawns"].pop(2002, None)
+        self.assertIsNone(e.estimate(3001, None, ["c2002"]))      # only inside a dungeon
+
+    def test_a_measured_time_takes_three_runs_and_the_fights(self):
+        """D9 (F7): forever-db's time counts from 3 runs, and never below the quest's fights alone:
+        otherwise the estimate (est, no gold an hour, as for every estimated quest)."""
+        def defias(seconds, runs):
+            qs = copy.deepcopy(self.qs)
+            q = next(q for q in qs if q["id"] == 3000)
+            q["seconds"], q["runs"] = seconds, runs
+            rows = world.quests(qs, self.bdata, ZONES, "alliance", 10, self.reqs)
+            return {r["id"]: r for r in questtime.add(rows, self.est(), qs)}[3000]
+        r = defias(900.0, 3)
+        self.assertEqual((r["minutes"], r["est"]), (15.0, False))
+        r = defias(900.0, 2)  # two runs: not enough
+        self.assertTrue(r["est"])
+        self.assertEqual(r["minutes"], r["est_minutes"])
+        r = defias(30.0, 50)  # half a minute for 10 kills and 5 drops: shorter than the fights alone
+        self.assertTrue(r["est"])
+        self.assertGreater(r["minutes"], 0.5)
+        self.assertIsNone(r.get("gold_h"))
+        self.assertEqual(r["xp_h"], int((r["xp"] + r["kill_xp"]) * 60 / r["minutes"]))
+
+    def test_quest_open_matches_the_addon(self):
+        """F6: the app's quest list hides what the addon's does (ns.QuestOpen, Farming.lua): done,
+        earlier quests not done (any of pre, all of pre_all), shut out, a breadcrumb to a done one."""
+        base = {"id": 1, "pre": [], "pre_all": [], "exclusive": [], "breadcrumb": None}
+        o = world.quest_open
+        self.assertTrue(o(base, set()))
+        self.assertFalse(o(base, {1}))
+        self.assertFalse(o(dict(base, pre=[5, 6]), set()))
+        self.assertTrue(o(dict(base, pre=[5, 6]), {6}))
+        self.assertFalse(o(dict(base, pre_all=[5, 6]), {6}))
+        self.assertTrue(o(dict(base, pre_all=[5, 6]), {5, 6}))
+        self.assertFalse(o(dict(base, exclusive=[7]), {7}))
+        self.assertFalse(o(dict(base, breadcrumb=8), {8}))
+        self.assertTrue(o(dict(base, breadcrumb=8), set()))
 
     def test_a_known_hand_in_is_kept(self):
         """world.quests found who takes it back (friendly, with an NPC id for the addon's pin): the
@@ -148,9 +228,16 @@ class PlanTravel(unittest.TestCase):
         tasks = {t["kind"]: t for t in planner.tasks_from({"gathering": {"routes": [route]}, "arbitrage": [arb],
                                                             "blackwater_trip": 7.5}, {}, time.time())}
         self.assertEqual(tasks["gather"]["play_minutes"], planner.GATHER_SESSION + 12.4)
-        self.assertIn("about 12.4 min to get there (fly Orgrimmar → Crossroads)", tasks["gather"]["detail"])
+        self.assertIn("about 12 min to get there (fly Orgrimmar → Crossroads)", tasks["gather"]["detail"])
+        # F5: the addon gets the session alone and adds the way from where you are now (ns.TaskPlay:
+        # the harness's 12.44 min trip -> 72.4, as here), so its rows, hovers and totals say the same
+        from wowgold import addon
+        self.assertEqual(addon._compact_task(tasks["gather"])["play"], planner.GATHER_SESSION)
+        far = {t["kind"]: t for t in planner.tasks_from({"gathering": {"routes": [dict(route, trip=dict(route["trip"], min=12.44))]}},
+                                                         {}, time.time())}
+        self.assertEqual(far["gather"]["play_minutes"], 72.4)
         self.assertEqual(tasks["cross"]["play_minutes"], planner.AH_VISIT * 2 + 7.5)
-        self.assertIn("about 7.5 min there and back", tasks["cross"]["detail"])
+        self.assertIn("about 8 min there and back", tasks["cross"]["detail"])
         # without a location: the old flat guesses
         tasks = {t["kind"]: t for t in planner.tasks_from({"gathering": {"routes": [dict(route, trip=None)]},
                                                             "arbitrage": [arb]}, {}, time.time())}

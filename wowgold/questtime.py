@@ -4,11 +4,14 @@ pick-up takes at your level (the same kill model as the XP view, with your measu
 once the addon has it), and the trip from the quest giver to the objectives and on to whoever
 takes the quest back (walking, flight paths, boats: travel.py).
 
-These are estimates. forever-db's measured times (what players really took) always win; an
-estimate is only made where no one has timed the quest. Quests that need a group (elites,
-dungeons) or have no known way to their objectives get no estimate."""
+These are estimates. forever-db's measured times (what players really took, from 3 runs) win
+unless they're shorter than the quest's fights alone; an estimate is made for the rest. Quests
+that need a group (elites, dungeons), escorts and events, and quests with no known way to their
+objectives get no estimate. How many to get comes from forever-db, else from the quest's own text
+("Gather 40 Stolen Ore"), else a guess by how many there are."""
 import json
 import math
+import re
 from collections import defaultdict
 
 from . import bestiary, farming
@@ -33,12 +36,36 @@ def _guess(kind, spawns):
     return next(n for k, up_to, n in GUESS if k == kind and (up_to is None or spawns <= up_to))
 
 
+# an escort or an event you protect someone through: it takes as long as the NPC walks or the waves
+# come, which nothing here knows ("Escort Galen out of danger", "Protect Kinelory")
+ESCORT = re.compile(r"\b(escort|protect)\b", re.I)
+
+
+def count_in_text(text, name):
+    """How many of `name` the quest text asks for: 'Gather 40 Stolen Ore' -> 40, 'Slay 8 Farholde
+    Priests and 12 Farholde Scouts' -> 12 for 'Farholde Scout'. None when the text doesn't say."""
+    if not text or not name:
+        return None
+    forms = {name, name + "s", name + "es"}
+    if name.endswith("y"):
+        forms.add(name[:-1] + "ies")
+    if name.endswith("f"):
+        forms.add(name[:-1] + "ves")
+    alts = "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True))
+    # (not a longer name that starts the same: "10 Wolf Riders" for "Wolf")
+    m = re.search(r"(?<![\d,.])(\d{1,4})\s+(?:%s)(?![\w'])(?-i:(?! [A-Z]))" % alts, text, re.I)
+    return int(m.group(1)) if m and int(m.group(1)) > 0 else None
+
+
 def load(db):
     """Objectives, enders and spots per quest, where quest items come from, and quest objects."""
     info = {}
     for qid, enders, objs, spots, src in db.q("SELECT quest_id, enders, objectives, spots, source_item FROM quest_objectives"):
         info[qid] = {"enders": json.loads(enders or "[]"), "objectives": json.loads(objs or "[]"),
                      "spots": json.loads(spots) if spots else {}, "src": src}
+    for qid, text in db.q("SELECT quest_id, objective FROM quest_info WHERE objective IS NOT NULL"):
+        if qid in info:
+            info[qid]["text"] = text  # what the quest asks for in words (counts, escorts)
     sources = defaultdict(list)
     for iid, kind, sid, ch in db.q("SELECT item_id, kind, source_id, chance FROM quest_items"):
         sources[iid].append((kind, sid, ch))
@@ -55,12 +82,13 @@ class Estimator:
     """Quest times for one character: level, faction (travel), measured kill speed. places: where
     NPCs and objects stand (places.Places)."""
 
-    def __init__(self, qdata, bdata, geo, travel, level, combat=None, competition=0.5, places=None):
+    def __init__(self, qdata, bdata, geo, travel, level, combat=None, competition=0.5, places=None, xp_ratio=1.0):
         self.q, self.b, self.zones, self.travel = qdata, bdata, (geo or {}).get("zones") or {}, travel
         self.places = places or Places.of(bdata)
         self.level = level
-        self.measured = combat if combat and (combat.get("kills") or 0) >= 10 else None
+        self.measured = combat if combat and (combat.get("kills") or 0) >= farming.MEASURED_KILLS else None
         self.ratio = (self.measured or {}).get("ratio") or 1.0
+        self.xp_ratio = xp_ratio or 1.0  # what your kills really give against the XP formula
         self.competition = min(0.9, max(0.0, competition if competition is not None else 0.5))
 
     # ---- places ----------------------------------------------------------------------
@@ -126,12 +154,15 @@ class Estimator:
             return n * per
         return avail * per + (n - avail) * max(per, respawn / avail)
 
+    def _lv(self, c):
+        return max(1, min(c["max"] or c["min"] or self.level, 83))
+
     def kill_seconds(self, c, n, mid, count):
         """Seconds for n kills of creature c (count spawn points on map mid), or None for a group
         fight (elite, dungeon). The XP view's kill model."""
         if c["rank"] in bestiary.ELITE or c.get("dungeon"):
             return None
-        lv = max(1, min(c["max"] or c["min"] or self.level, 83))
+        lv = self._lv(c)
         fight = farming.fight_seconds(lv, self.level, self.ratio)
         walk = bestiary._spacing(self.zones.get(mid), count) / farming.RUN_YARDS_S
         # the same kill time as Farming and Enemies: measured, it keeps this creature's own walk
@@ -150,7 +181,13 @@ class Estimator:
             return None
         mid, pts = area
         s = self.kill_seconds(c, n, mid, len(pts) + more)
-        return None if s is None else (s, mid, pts, c["name"])
+        return None if s is None else (s, mid, pts, c["name"], self._fights(c, n))
+
+    def _fights(self, c, n):
+        """The fights alone (no walking, looting or waiting) for n kills of c, and the kills as
+        [level, rank, kills] (their XP counts toward the quest's XP an hour)."""
+        lv = self._lv(c)
+        return n * farming.fight_seconds(lv, self.level, self.ratio), [lv, c["rank"] or 0, n]
 
     def _object(self, oid, n, near, near_map):
         area = self._area(self.q["object_spawns"].get(oid) or {}, near, near_map)
@@ -158,24 +195,32 @@ class Estimator:
         if not area or not name:
             return None
         mid, pts = area
-        return self.use_seconds(mid, n, len(pts)), mid, pts, name
+        return self.use_seconds(mid, n, len(pts)), mid, pts, name, (0.0, None)
 
     def _spawn_count(self, kind, sid):
         by_map = (self.b["spawns"] if kind == "c" else self.q["object_spawns"]).get(sid) or {}
         return sum(len(p) for p in by_map.values())
 
-    def objective(self, o, near, near_map):
-        """One objective -> {do, what, n, s (seconds), map, pts, from, guess} or None (no way
-        to tell). A count of 0 means forever-db doesn't know how many: guessed from how many
-        there are (see GUESS)."""
+    def _name(self, kind, oid):
+        if kind == "c":
+            return (self.b["creatures"].get(oid) or {}).get("name")
+        return (self.q["objects"] if kind == "o" else self.q["items"]).get(oid)
+
+    def objective(self, o, near, near_map, text=None):
+        """One objective -> {do, what, n, s (seconds), fight (seconds of fighting alone), kills
+        ([[level, rank, kills]]), map, pts, from, guess} or None (no way to tell). A count of 0 means
+        forever-db doesn't know how many: the quest text's (text: "Gather 40 Stolen Ore"), else
+        guessed from how many there are (see GUESS)."""
         kind, oid, n = o
+        if not n:
+            n = count_in_text(text, self._name(kind, oid))
         guess = not n
         if kind in ("c", "o"):
             if guess:
                 n = _guess(kind, self._spawn_count(kind, oid))
             r = self._creature(oid, n, near, near_map) if kind == "c" else self._object(oid, n, near, near_map)
             return r and {"do": "kill" if kind == "c" else "use", "what": r[3], "n": n, "s": r[0], "map": r[1],
-                          "pts": r[2], "guess": guess}
+                          "pts": r[2], "guess": guess, "fight": r[4][0], "kills": [r[4][1]] if r[4][1] else []}
         sources = [(skind, sid, ch if ch and ch > 0 else UNKNOWN_CHANCE)
                    for skind, sid, ch in self.q["sources"].get(oid) or ()]
         sources = [s for s in sources if s[2] >= MIN_CHANCE]
@@ -199,7 +244,7 @@ class Estimator:
             if more:
                 r = self._creature(sid, n / ch, near, near_map, more) or r
         return {"do": "collect", "what": self.q["items"].get(oid) or "the item", "n": n, "s": r[0], "map": r[1],
-                "pts": r[2], "from": r[3], "guess": guess}
+                "pts": r[2], "from": r[3], "guess": guess, "fight": r[4][0], "kills": [r[4][1]] if r[4][1] else []}
 
     def _leg(self, a, b):
         """Seconds from a to b (world points): walking when it's short, else the fastest way."""
@@ -212,11 +257,17 @@ class Estimator:
         return trip["s"] if trip else None
 
     def estimate(self, qid, giver=None, givers=()):
-        """{minutes, travel_min, stops: [{do, what, n, map, x, y, zone}], ender} or None.
-        giver: {map, x, y} (world.quests' giver), else the first object or creature in givers."""
+        """{minutes, travel_min, fight_min (the fights alone), kills ([[level, rank, kills]] the
+        objectives need), stops: [{do, what, n, map, x, y, zone}], ender} or None. giver: {map, x, y}
+        (world.quests' giver), else the first object or creature in givers. No estimate for an
+        escort or an event (its text says escort or protect) or a quest given inside a dungeon."""
         info = self.q["info"].get(qid)
-        if not info:
+        if not info or ESCORT.search(info.get("text") or ""):
             return None
+        for g in givers or ():
+            c = self.b["creatures"].get(int(g[1:])) if isinstance(g, str) and g[:1] == "c" and g[1:].isdigit() else None
+            if c and c.get("dungeon") and not self.b["spawns"].get(c["id"]):
+                return None  # (only inside a dungeon: a group's quest)
         if not giver:
             giver = next((p for p in (self.place(g) for g in givers or ()) if p), None)
         if not giver:
@@ -226,12 +277,14 @@ class Estimator:
             return None
         ender = next((p for p in (self.place(e) for e in info["enders"]) if p), None)
         end = (self._world(ender["map"], ender["x"], ender["y"]) if ender else None) or start
-        stops, work = [], 0.0
+        stops, work, fights, kills = [], 0.0, 0.0, []
         for o in info["objectives"]:
-            r = self.objective(o, start, giver["map"])
+            r = self.objective(o, start, giver["map"], info.get("text"))
             if r is None:
                 return None
             work += r["s"]
+            fights += r["fight"]
+            kills += r["kills"]
             stops.append(r)
         if not stops:  # find a place (exploration), or just take something to someone
             for mid, pts in (info["spots"] or {}).items():
@@ -268,7 +321,8 @@ class Estimator:
         total = TALK_SECONDS + work + trip
         if total > MAX_MINUTES * 60:
             return None
-        return {"minutes": round(total / 60, 1), "travel_min": round(trip / 60, 1),
+        return {"minutes": round(total / 60, 1), "travel_min": round(trip / 60, 1), "fight_min": round(fights / 60, 1),
+                "kills": [[lv, rank, round(k, 1)] for lv, rank, k in kills],
                 "stops": [self._stop(s) for s in order],
                 "ender": {k: ender[k] for k in ("name", "map", "x", "y", "zone")}}
 
@@ -301,20 +355,33 @@ def stop_text(s):
     return text + (f" ({s['from']})" if s.get("from") and s["from"] != s["what"] else "")
 
 
+def kill_xp(kills, level, xp_ratio=1.0):
+    """The XP of the kills a quest needs ([[level, rank, kills]]) at your level: each kill as the XP
+    list counts it (bestiary.xp_per_kill). The addon's ns.QuestKillXP does the same sum."""
+    return sum(bestiary.xp_per_kill(lv, level, rank, xp_ratio) * n for lv, rank, n in kills or ())
+
+
 def add(rows, est, qs=()):
-    """Fill world.quests rows: measured minutes stay; the rest get an estimate (est: True).
-    Every row gets its objective areas and who takes it back, where known (map pins).
+    """Fill world.quests rows: a measured time stays unless it's shorter than the quest's fights
+    alone (then, like the quests no one timed, it gets an estimate: est True). Every row gets its
+    objective areas and who takes it back, where known (map pins), and the kills it needs: their XP
+    counts in its XP an hour (kill_xp: the quest's XP stays the row's number).
     qs: world.load_quests (for quests an object gives)."""
     givers = {q["id"]: q["givers"] for q in qs or ()}
     for r in rows:
         e = est.estimate(r["id"], r.get("giver"), givers.get(r["id"]) or ())
         r["est"] = False
+        r["kills"], r["kill_xp"] = [], 0
         if e:
             r["stops"], r["travel_min"] = e["stops"], e["travel_min"]
             if not (r.get("ender") or {}).get("map"):  # keep the friendly hand-in world.quests found
                 r["ender"] = e["ender"]
             r["est_minutes"] = e["minutes"]
-            if not r.get("minutes"):
+            r["kills"] = e["kills"]
+            r["kill_xp"] = int(kill_xp(e["kills"], est.level, est.xp_ratio)) if r["xp"] else 0
+            if not r.get("minutes") or r["minutes"] < e["fight_min"]:
                 r["minutes"], r["est"] = e["minutes"], True
-                r["xp_h"] = int(r["xp"] * 60 / e["minutes"]) if e["minutes"] else None
+                r["gold_h"] = None  # (an estimate's: none, as for every estimated quest)
+        if r.get("minutes") and r["xp"]:
+            r["xp_h"] = int((r["xp"] + r["kill_xp"]) * 60 / r["minutes"])
     return rows

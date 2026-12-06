@@ -202,13 +202,15 @@ function days(r) {
   if (r.days_to_sell < 1) return '<1 day';
   return `${r.days_to_sell.toFixed(1)} days`;
 }
-function ago(ts) {
+/* how long ago: one format with the addon's ns.Ago and the app's timefmt.ago_text (whole minutes,
+   hours and days gone by) */
+function ago(ts, now = Date.now() / 1000) {
   if (!ts) return 'never';
-  const s = Math.max(0, Date.now() / 1000 - ts);
-  if (s < 90) return 'just now';
-  if (s < 5400) return `${Math.round(s / 60)} min ago`;
-  if (s < 172800) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} days ago`;
+  const s = Math.max(0, Math.trunc(now - ts));
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 172800) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)} days ago`;
 }
 function itemCell(r, house) {
   const variant = r.variant ? badge('kind', 'variant', 'Variant with bonus stats, priced separately') : '';
@@ -908,10 +910,13 @@ async function loadCrafting(force) {
 
 /* ---------- plan ---------- */
 const KIND = { flip: ['flip', 'buy'], cross: ['cross-AH', 'sync'], craft: ['craft', 'craft'], vendor: ['vendor', 'vendor'], disenchant: ['disenchant', 'disenchant'], gather: ['gather', 'gather'] };
+/* "45 min", "1h 12m": rounded to the minute first (never "1h 60m"); the addon's ns.Minutes and the
+   app's timefmt.minutes_text say the same */
 function minutesText(m) {
   if (m == null) return '—';
-  if (m < 60) return `${Math.round(m)} min`;
-  return `${Math.floor(m / 60)}h ${Math.round(m % 60)}m`;
+  const t = Math.floor(Math.max(0, m) + 0.5);
+  if (t < 60) return `${t} min`;
+  return `${Math.floor(t / 60)}h ${t % 60}m`;
 }
 function hoursText(h) {
   if (h == null) return '<span class="muted">?</span>';
@@ -966,7 +971,7 @@ async function loadPlan(force) {
   const live = !dr || dr.live;
   const solo = party !== '1';
   $('#plan-context').innerHTML = solo ? '' : `Party: ${membersText(d.members)}${d.members.length < 2 ? ' ' + badge('warn', 'no party members', 'Add them in My Character → Party') : ''}`;
-  const expInfo = infoButton('Expected profit', `<p>What is likely to sell within 2 days, after the auction house cut and the deposits you can expect to lose. "If it all sells" is the profit when every item sells.</p>${questRecord(d.quest_stats)}${paperText(d.paper)}${sessionText(d.sessions, t.expected && t.play_minutes ? t.expected / t.play_minutes * 60 : 0)}`);
+  const expInfo = infoButton('Expected profit', `<p>What is likely to sell within 2 days, after the auction house cut and the deposits you can expect to lose. "If it all sells" is the profit when every item sells.</p>${questRecord(d.quest_stats, d.quest_cal)}${paperText(d.paper)}${sessionText(d.sessions, t.expected && t.play_minutes ? t.expected / t.play_minutes * 60 : 0)}`);
   $('#plan-summary').hidden = !d.tasks.length;
   $('#plan-summary').innerHTML = d.tasks.length ? `
     <div class="stat"><span>${icon('buy')}Spend</span><b>${money(t.cost)}</b><small>${t.deposits ? `<span title="Deposits come back when it sells">+ ${money(t.deposits)} deposits</span> · ` : ''}of ${money(d.budget)}</small></div>
@@ -1245,6 +1250,7 @@ function questDetail(r) {
   const parts = [];
   if (r.objective) parts.push(`<p class="small"><b>To do:</b> ${esc(r.objective)}</p>`);
   const e = r.ender;
+  if (r.kill_xp > 0 && r.xp_h) parts.push(`<p class="small">Its kills give about ${num(r.kill_xp)} XP more (in its XP an hour).</p>`);
   if (e && e.npc) parts.push(`<p class="small"><b>Turn in:</b> ${esc(e.name)} · ${esc(e.zone || '')} (${mapPos(e.x, e.y)})${zoneFlag(e.flag)}</p>`);
   else if (e && e.object) parts.push('<p class="small"><b>Turn in:</b> at an object</p>');
   if ((r.rewards || []).length) {
@@ -1316,14 +1322,14 @@ async function loadFarming(force) {
     if (state.questSortShown && state.questSortShown !== qsort) delete state.sort.farming;
     state.questSortShown = qsort;
     $('#farming-meta').innerHTML = `${xpStateText(xs) || `Level ${d.level}`}${d.to_level ? ` · ${num(d.to_level)} XP to level ${d.level + 1}` : ''} ${ahead}`;
-    $('#farming-meta-info').innerHTML = infoButton('XP quests', '<p>Quests you can take, from forever-db: your faction\'s (your class\'s and race\'s once the character import or the addon has told the app), none whose earlier quests you can\'t have done yet; the addon also hides the ones you\'ve done.</p><p>XP at your level: full until you\'re 6 levels above a quest, then less. Gold: money plus reward items (an estimate; with a choice, the best one). Time: what players took where measured, else an estimate (~) from what the quest asks for, your kill speed and the way from the giver to the objectives and back.</p><p>Click a quest for what it asks, where you hand it in and its rewards. "Show giver in game" sends the quest giver to the addon, which shows the way after its next sync.</p>') + zones;
+    $('#farming-meta-info').innerHTML = infoButton('XP quests', '<p>Quests you can take, from forever-db: your faction\'s (your class\'s and race\'s once the character import or the addon has told the app), none whose earlier quests you can\'t have done yet. The ones you\'ve done are hidden once the addon has read them, with those whose earlier quests you haven\'t done.</p><p>XP at your level: full until you\'re 6 levels above a quest, then less. Gold: money plus reward items (an estimate; with a choice, the best one). Time: what players took where measured (3 runs or more, and never less than its fights alone), else an estimate (~) from what the quest asks for, your kill speed and the way from the giver to the objectives and back. XP an hour counts the XP of the kills it needs.</p><p>Click a quest for what it asks, where you hand it in and its rewards. "Show giver in game" sends the quest giver to the addon, which shows the way after its next sync.</p>') + zones;
     table('farming', d.rows, [
       { k: 'name', label: 'Quest', fmt: (r) => `<b>${esc(r.name)}</b>${r.later ? badge('later', `${icon('time')}at level ${r.min_level}`) : ''}<span class="sub">${r.giver ? `${esc(r.giver.name)} · ${esc(r.giver.zone)} (${mapPos(r.giver.x, r.giver.y)})${zoneFlag(r.giver.flag)}` : 'started from an object or item'}</span>${r.ender && r.ender.npc && (!r.giver || r.ender.npc !== r.giver.npc) ? `<span class="sub">turn in: ${esc(r.ender.name)} · ${esc(r.ender.zone || '')}</span>` : ''}${questStopsText(r) ? `<span class="sub">${esc(questStopsText(r))}</span>` : ''}` },
       { k: 'level', label: 'Level', minor: true, num: true, fmt: (r) => `${r.level}<span class="sub">from ${r.min_level}</span>` },
       { k: 'xp', label: 'XP now', num: true, fmt: (r) => `<b class="xp">${num(r.xp)}</b>${r.repeat ? '<span class="sub" title="Pays money and no XP: a turn-in you can repeat">repeatable</span>' : r.xp < r.xp_full ? `<span class="sub" title="Less XP: you're over 5 levels above it">of ${num(r.xp_full)}</span>` : ''}` },
       { k: 'gold', label: 'Gold', num: true, hideEmpty: true, title: 'Money plus reward items, estimated: vendor price, or what buyers pay on the auction house for items you can sell there; with a choice of items, the best one', fmt: (r) => r.gold ? `${money(r.gold)}${r.items_value ? `<span class="sub">${r.money ? `${money(r.money)} + ` : ''}items ${money(r.items_value)} (estimate)</span>` : ''}` : '—' },
-      { k: 'minutes', label: 'Time', minor: true, num: true, hideEmpty: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? (r.est ? `~${r.minutes} min<span class="sub" title="${esc(questStopsText(r))}">estimate${r.travel_min >= 1 ? `, ${r.travel_min} min of it getting around` : ''}</span>` : `${r.minutes} min<span class="sub">${num(r.runs)} run${r.runs === 1 ? '' : 's'} measured</span>`) : '<span class="muted">no estimate</span>' },
-      { k: 'xp_h', label: 'XP / hour', minor: true, num: true, hideEmpty: true, fmt: (r) => r.xp_h ? `${r.est ? '~' : ''}${num(r.xp_h)}` : '—' },
+      { k: 'minutes', label: 'Time', minor: true, num: true, hideEmpty: true, sortVal: (r) => r.minutes ?? 1e9, fmt: (r) => r.minutes ? (r.est ? `~${minutesText(r.minutes)}<span class="sub" title="${esc(questStopsText(r))}">estimate${r.travel_min >= 1 ? `, ${minutesText(r.travel_min)} of it getting around` : ''}</span>` : `${minutesText(r.minutes)}<span class="sub">${num(r.runs)} runs measured</span>`) : '<span class="muted">no estimate</span>' },
+      { k: 'xp_h', label: 'XP / hour', minor: true, num: true, hideEmpty: true, title: 'Its XP and the XP of the kills it needs, over the time it takes', fmt: (r) => r.xp_h ? `${r.est ? '~' : ''}${num(r.xp_h)}` : '—' },
       { k: 'gold_h', label: 'Gold / hour', minor: true, num: true, hideEmpty: true, title: 'Gold (money and reward items, estimated) over the time the quest takes', fmt: (r) => r.gold_h ? money(r.gold_h) : '—' },
       ...tripCols(d.rows),
     ], { defaultSort: { k: qsort === 'gold' ? 'gold' : 'xp', asc: false }, rowId: (r) => r.id, expand: (r) => questDetail(r) + (r.giver && r.giver.npc ? `<p class="drill-actions">${trackButton(r.giver.npc, r.giver.name, 'Show giver in game')}</p>` : ''), empty: d.has_data ? 'No quests you can take around this level.' : 'No quest data from forever-db.' });
@@ -1351,7 +1357,7 @@ async function loadFarming(force) {
     });
     return;
   }
-  $('#farming-meta').innerHTML = `Level ${d.level} · ${d.combat && d.combat.kills ? `<span title="Measured by the addon over your last ${num(d.combat.kills)} fights">kill speed measured</span>` : '<span title="A level model until the addon has measured 10 of your fights">kill speed estimated</span>'} ${ahead}`;
+  $('#farming-meta').innerHTML = `Level ${d.level} · ${d.combat && d.combat.measured ? `<span title="Measured by the addon from your recent fights (${num(d.combat.kills)} kills timed)">kill speed measured</span>` : `<span title="A level model until the addon has measured 10 of your fights (${num(d.combat?.kills || 0)} of 10)">kill speed estimated</span>`} ${ahead}`;
   table('farming', d.rows, [
     { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b><span class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${num(r.spawns)} spawns · ${num(r.kills_recorded)} kills recorded${r.mailbox ? ` · ${mailText(r.mailbox)}` : ''}</span>` },
     { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
@@ -3069,10 +3075,21 @@ function taskTitle(r) {
   return i < 0 ? t : t.slice(0, i) + itemCell(r) + t.slice(i + n.length);
 }
 
-function questRecord(qs) {
-  const list = Object.entries(qs || {});
+/* the record in the addon's words (ns.QuestRecordLines): each kind against its estimate where the
+   Plan uses it (gathering and farming, the quests of 5 minutes or more), then what it uses */
+function questRecord(qs, cal = { n: 3, minutes: 5 }) {
+  const list = Object.entries(qs || {}).map(([k, v]) => {
+    const name = KIND[k]?.[0] || k;
+    let text = `${v.n} ${esc(name)}`;
+    if (v.measured && !v.cal_n) text += ' (none long enough)';
+    else if (v.measured) {
+      const pct = v.cal_est ? Math.floor(v.cal_actual / v.cal_est * 100 + 0.5) : 0;
+      text += v.cal_n < v.n ? ` (${v.cal_n} long enough: ${pct}% of the estimate)` : ` (${pct}% of the estimate)`;
+    }
+    return [name, text];
+  }).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   if (!list.length) return '';
-  return `<p><b>Your in-game quests so far:</b> ${list.map(([k, v]) => `${v.n} ${esc(KIND[k]?.[0] || k)} (${v.estimated ? Math.round(v.actual / v.estimated * 100) : 0}% of the estimate)`).join(' · ')}. After 3 of a kind, estimates follow how yours actually went (the ×number next to a task's profit).</p>`;
+  return `<p><b>Your quests so far:</b> ${list.map((x) => x[1]).join(', ')}. After ${cal.n} of a kind that ran ${cal.minutes} minutes or more, gathering and farming estimates follow how yours went (the ×number next to a task's profit); trades aren't adjusted (their money comes in after the quest).</p>`;
 }
 
 function showDealKind() {
@@ -3178,8 +3195,8 @@ function addonHeard() {
 function xpInfo(xs, combat) {
   const out = ['<p>Kill XP follows the Classic formula for your level and the creature\'s; rested XP doubles kill XP until it is used up.</p>'];
   if (xs && xs.measured_kills >= 10 && Math.abs(xs.ratio - 1) > 0.02) out.push(`<p>Your kills give ${Math.round(xs.ratio * 100)}% of the formula's XP (measured over ${num(xs.measured_kills)} kills), so the numbers here use that.</p>`);
-  out.push(combat && combat.kills ? `<p>Kill speed is measured from your last ${num(combat.kills)} fights by the addon: the fight, then looting, eating and the walk to the next one (each creature adds its own walk, from how close its spawns are).</p>`
-    : '<p>Kill speed uses a level model until the addon has measured 10 of your fights.</p>');
+  out.push(combat && combat.measured ? `<p>Kill speed is measured by the addon from your recent fights (${num(combat.kills)} kills timed): the fight, then looting, eating and the walk to the next one (each creature adds its own walk, from how close its spawns are).</p>`
+    : `<p>Kill speed uses a level model until the addon has measured 10 of your fights (${num(combat?.kills || 0)} of 10).</p>`);
   return out.join('');
 }
 

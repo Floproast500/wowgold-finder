@@ -337,7 +337,12 @@ PX, PY, HAS_PIN = 0.5, 0.5, true
 local waypointsSet = 0
 DONE_QUESTS, ON_QUESTS = {}, {}
 C_QuestLog = { IsQuestFlaggedCompleted = function(id) return DONE_QUESTS[id] == true end,
-               IsOnQuest = function(id) return ON_QUESTS[id] == true end }
+               IsOnQuest = function(id) return ON_QUESTS[id] == true end,
+               GetAllCompletedQuestIDs = function()
+                 local t = {}
+                 for id, v in pairs(DONE_QUESTS) do if v then t[#t + 1] = id end end
+                 return t
+               end }
 C_Map = {
   GetBestMapForUnit = function() return MAP end,
   GetPlayerMapPosition = function() return { GetXY = function() return PX, PY end } end,
@@ -518,14 +523,52 @@ step("plan extras: left out, within a day, track record", function()
   if not (why.c and why.c:find("more than you have")) then error("budget not explained: " .. tostring(why.c)) end
   local rec = ns.QuestRecord({ { kind = "flip", est = 100, actual = 80 }, { kind = "flip", est = 100, actual = 120 }, { kind = "gather", est = 50, actual = 10 } })
   if rec.flip.n ~= 2 or rec.flip.actual ~= 200 or rec.gather.est ~= 50 then error("track record") end
+  -- the record says what the calibration uses (F4): gathering and farming from the quests of 5 minutes
+  -- or more (a Mining loop closed after 2 minutes doesn't count), trades not at all
+  local said = table.concat(ns.QuestRecordLines({ { kind = "gather", est = 100, actual = 30, minutes = 60 },
+    { kind = "gather", est = 100, actual = 0, minutes = 2 }, { kind = "flip", est = 100, actual = 0, minutes = 30 },
+    { kind = "cross", est = 100, actual = 0, minutes = 30 } }), " ")
+  if not said:find("Your quests so far: 1 cross%-AH, 1 flip, 2 gather %(1 long enough: 30%% of the estimate%)%.")
+      or not said:find("trades aren't adjusted") then error("track record text: " .. said) end
+  -- F5: a gathering task's minutes, the app's rule (planner: play_minutes): its session plus the way to
+  -- the route's first stop from where you are, in this zone too; nothing when the way isn't known
+  local g = { id = "route:1429:Mining", title = "Mining loop in Elwynn Forest", kind = "gather", verified = true,
+              profit = 500000, ev = 500000, cost = 0, play = 60, sell_h = 6, map = 1429, waypoints = { { 400, 410, 1 } }, neff = 20, keys = {} }
+  local asked
+  local ctx = { budget = 1000, max = 10, map = 1429, travel = function(m, x, y) asked = { m, x, y } return 12.44 end }
+  if math.abs(ns.TaskPlay(g, ctx) - 72.4) > 1e-9 or not asked or asked[1] ~= 1429 or asked[2] ~= 400 or asked[3] ~= 410 then
+    error("a gathering task's minutes with the way there: " .. tostring(ns.TaskPlay(g, ctx)))
+  end
+  local gc, gt = ns.Plan({ g }, "hour", ctx)
+  if #gc ~= 1 or math.abs(gt.play - 72.4) > 1e-9 or gt.plays[g] ~= gt.play then error("plan play time: " .. tostring(gt.play)) end
+  if math.abs(ns.TaskScore(g, "hour", ctx) - 500000 / 72.4 * 60) > 1e-6 then error("per hour score: the same minutes") end
+  if ns.TaskPlay(g, { map = 1429, travel = function() return nil end }) ~= 60 then error("way not known: nothing added (the app's 0)") end
+  if ns.TaskPlay({ kind = "flip", play = 5, map = 1429 }, ctx) ~= 5 then error("only gathering adds the way there") end
+  -- the Plan page: the row and its hover say the same minutes as the totals
   ns.ShowTab("quests")
   local page = ns.main.pages.quests
+  do
+    local D = WoWGoldFinderData
+    local keepTo, keepTasks, keepMode, keepView = ns.TravelTo, D.tasks, ns.db.settings.mode, ns.db.settings.planView
+    ns.TravelTo = function() return function() return 12.44 end end
+    D.tasks = { g }
+    ns.db.settings.mode, ns.db.settings.planView = "hour", "plan"
+    ns.RefreshOpen()
+    local row = page.list.rows[1]
+    local sub, tip = row and row.data and row.data.sub or "", table.concat(row and row.data and row.data.tip or {}, "\n")
+    ns.TravelTo, D.tasks, ns.db.settings.mode, ns.db.settings.planView = keepTo, keepTasks, keepMode, keepView
+    if not sub:find("1h 12m", 1, true) or not tip:find("Takes about 1h 12m to do", 1, true)
+        or not tostring(page.summary.text):find("1h 12m of play", 1, true) then
+      error("plan minutes on the page: " .. sub .. " | " .. tip .. " | " .. tostring(page.summary.text))
+    end
+    ns.RefreshOpen()
+  end
   do
     local keep = ns.db.results
     ns.db.results = { { kind = "flip", est = 100, actual = 80 } }
     local lines = table.concat(page.summaryHover.getLines(), "\n")
     ns.db.results = keep
-    if not lines:find("1 flip %(80%% of the estimate%)") then error("track record line: " .. lines) end
+    if not lines:find("Your quests so far: 1 flip%.") then error("track record line: " .. lines) end
   end
 end)
 
@@ -1649,7 +1692,7 @@ step("farming tab and kill speed", function()
   local before = rows[1].kills
   -- fight: target a creature, pull it, it dies 8 s later, 5 s to the next pull, twelve times
   local target = rows[1].row
-  ns.db.combat = nil
+  ns.Char().combat = nil
   local function fight(guid, seconds, dies)
     TARGET_GUID, TARGET_LEVEL, TARGET_DEAD = guid, target.max, false
     fire("PLAYER_TARGET_CHANGED")
@@ -1826,11 +1869,27 @@ step("enemies: encyclopedia, tooltip, moves, XP", function()
   local expect = ns.KillXP(10, 10, 0)
   PLAYER_XP = PLAYER_XP + expect
   fire("PLAYER_XP_UPDATE", "player")
-  if not ns.db.xpCal or ns.db.xpCal.kills ~= 1 or math.abs(ns.db.xpCal.ratio - 1) > 1e-9 then error("XP kill not calibrated") end
+  local me = ns.Char()
+  if not me.xpCal or me.xpCal.kills ~= 1 or math.abs(me.xpCal.ratio - 1) > 1e-9 then error("XP kill not calibrated") end
   PLAYER_XP = PLAYER_XP + 50  -- a quest turn-in with the same dead target: not a second kill
   fire("PLAYER_XP_UPDATE", "player")
-  if ns.db.xpCal.kills ~= 1 then error("counted the same kill twice") end
-  if not ns.db.xp or ns.db.xp.level ~= 10 or ns.db.xp.xp ~= PLAYER_XP then error("XP state not saved for the app") end
+  if me.xpCal.kills ~= 1 then error("counted the same kill twice") end
+  if not me.xp or me.xp.level ~= 10 or me.xp.xp ~= PLAYER_XP then error("XP state not saved for the app") end
+  -- kill speed, XP and XP calibration are this character's own (D11): none at the account's level
+  if ns.db.xp or ns.db.combat or ns.db.xpCal then error("XP or kill speed saved for the whole account") end
+  if not me.combat or (me.combat.kills or 0) < 1 then error("the kill speed isn't this character's") end
+  -- saved by an addon before 1.13 (the account's): they go to the character played last, once
+  local mine = me.combat
+  WoWGoldFinderDB.chars["Older-Alt"] = { name = "Older", seen = 1 }
+  WoWGoldFinderDB.chars["Main-Last"] = { name = "Main", seen = NOW + 1 }
+  WoWGoldFinderDB.combat, WoWGoldFinderDB.xpCal = { kills = 140, ratio = 1.5 }, { kills = 6, ratio = 0.98 }
+  fire("ADDON_LOADED", "WoWGoldFinder")
+  local main = ns.db.chars["Main-Last"]
+  if ns.db.combat or ns.db.xpCal or not main.combat or main.combat.kills ~= 140 or main.xpCal.kills ~= 6
+      or ns.db.chars["Older-Alt"].combat or me.combat ~= mine then
+    error("the account's kill speed and XP calibration should go to the character played last")
+  end
+  ns.db.chars["Older-Alt"], ns.db.chars["Main-Last"] = nil, nil
   IN_GROUP, TARGET_GUID, TARGET_DEAD = true, nil, false
   -- the XP view in Farming
   ns.db.settings.farmGoal = "xp"
@@ -2643,7 +2702,14 @@ step("quests, trainers, holidays (forever-db)", function()
   for _, r in ipairs(fp.list.rows) do
     if r.shown and (r.left.text or ""):find("Defias Brotherhood") then error("done quest still listed") end
   end
+  -- ...and saved, so the app's list hides them too; a blank list from the game (still loading) keeps them
+  ns.SaveDone()
+  local saved = table.concat(ns.Char().done or {}, ",")
   DONE_QUESTS = {}
+  ns.SaveDone()
+  if saved ~= "3000" or table.concat(ns.Char().done or {}, ",") ~= "3000" then
+    error("done quests saved: " .. saved .. " then " .. table.concat(ns.Char().done or {}, ","))
+  end
   -- quests you can't take are hidden: another class's or race's, earlier quests not done, shut out
   local function listed(name)
     for _, e in ipairs(ns.QuestRows(10)) do if e.q[2] == name then return true end end
@@ -2886,6 +2952,21 @@ step("forever-db extras: quest gold and turn-ins, zones, mailboxes, containers, 
   ns.db.settings.farmQuestSort = "xp"
   ns.RefreshOpen()
   if not (fp.list.rows[1].right.text or ""):find("XP") then error("XP order shows XP") end
+  -- each quest row's XP an hour (on the row and in its hover; its XP and its kills' XP over its
+  -- time): printed for test_pipeline, which checks them against the app's quest rows at level 10
+  local keepCal = ns.Char().xpCal
+  ns.Char().xpCal = nil
+  ns.RefreshOpen()
+  for _, r in ipairs(fp.list.rows) do
+    local it = r.shown ~= false and r.data or nil
+    if it then
+      local name = (it.left or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+      local tip = table.concat(type(it.tip) == "table" and it.tip or {}, "\n")
+      real_print(string.format("XCHECK quest_xph %s|%s|%s|%s", name, (it.sub or ""):match("about (%d+) XP/h") or "",
+        tip:match("(%d+) XP an hour") or "", tip:match("Its kills give about (%d+) XP more") or ""))
+    end
+  end
+  ns.Char().xpCal = keepCal
   -- zones: contested, and the other faction's (you're Horde here, the app's data is an Alliance profile's)
   if ns.ZoneFlag(1418) ~= "contested" or ns.ZoneFlag(1429) ~= "Alliance land" or ns.ZoneFlag(999999) ~= nil then error("zone flags") end
   if not ns.ZoneFlagText(1418):find("contested") then error("zone flag text") end
@@ -4830,7 +4911,7 @@ step("session tracker: gold by source, reload and relog, AFK paused, the one lin
   if (c.session.afk or 0) - afk0 ~= 1200 then error("the session should say 20 minutes AFK") end
   AFK = false
   -- a /reload (however long) and a login within 10 minutes carry on; the time away isn't play
-  local keepXP = ns.db.xp  -- (a login saves your XP for the app; the app checks the earlier one)
+  local keepXP = ns.Char().xp  -- (a login saves your XP for the app; the app checks the earlier one)
   local start = c.session.start
   fire("PLAYER_LOGOUT")
   NOW = NOW + 3600
@@ -4849,7 +4930,7 @@ step("session tracker: gold by source, reload and relog, AFK paused, the one lin
   if c.session.start == start or #(c.sessions or {}) ~= n0 + 1 then error("a login after 10 minutes should start a new session") end
   local old = c.sessions[#c.sessions]
   if old.start ~= start or old.bag0 or not old.stop then error("the finished session should be kept, with its end and without its bag snapshot") end
-  ns.db.xp = keepXP
+  ns.Char().xp = keepXP
   -- the one line: gold and gold an hour; hover: the split; click: the details
   fire("CHAT_MSG_MONEY", "You loot 2 Gold, 50 Silver")
   money(25000)
@@ -5515,8 +5596,10 @@ end)
 
 step("old prices: the header note says Update and one click loads the newest", function()
   local f = _G.WoWGoldFinderMain
-  local keepSnap, keepShown = d.snapshot, AuctionHouseFrame.shown
+  local keepSnap, keepShown, keepRange = d.snapshot, AuctionHouseFrame.shown, d.range
   AuctionHouseFrame.shown = false
+  -- the prices' age: your auction house's newest snapshot (range.newest, the app's one rule), else d.snapshot
+  d.range = nil
   d.snapshot = NOW - 6 * 3600
   ns.ShowTab("market")
   if not tostring(f.age.text):find("Update") then error("old prices but no Update in the note: " .. tostring(f.age.text)) end
@@ -5528,7 +5611,18 @@ step("old prices: the header note says Update and one click loads the newest", f
   if tostring(f.age.text):find("Update") then error("fresh prices still say Update") end
   f.ageHover.scripts.OnMouseUp(f.ageHover)
   if reloads ~= r0 + 1 then error("clicking a fresh note reloaded") end
-  d.snapshot, AuctionHouseFrame.shown = keepSnap, keepShown
+  -- one rule: the newest of your own auction house counts, not a fresher one elsewhere
+  d.range = {from = NOW - 3 * 86400, to = NOW - 600, newest = NOW - 3 * 3600}
+  ns.ShowTab("market")
+  if not tostring(f.age.text):find("Update") then error("home prices 3h old should say Update: " .. tostring(f.age.text)) end
+  if ns.IsLive() or not ns.PricesOld() or not ns.RangeText():find("not live") then
+    error("home prices 3h old: one rule says old everywhere")
+  end
+  d.range.newest = NOW - 1800
+  if not ns.IsLive() or ns.PricesOld() or ns.RangeText():find("not live") then
+    error("home prices 30 min old: one rule says live everywhere")
+  end
+  d.snapshot, AuctionHouseFrame.shown, d.range = keepSnap, keepShown, keepRange
   ns.ShowTab("market")
 end)
 
@@ -5965,11 +6059,12 @@ step("every switch in Settings turns its feature off and on again", function()
       return #addonMessages > a
     end,
     killTiming = function()
-      local keep = ns.db.combat
-      ns.db.combat = nil
+      local me = ns.Char()
+      local keep = me.combat
+      me.combat = nil
       ns.RecordFight(2000, 8, 30, 5)
-      local measured = ns.db.combat ~= nil
-      ns.db.combat = keep
+      local measured = me.combat ~= nil
+      me.combat = keep
       return measured
     end,
     recordMoves = function()
@@ -6038,6 +6133,17 @@ step("every switch in Settings turns its feature off and on again", function()
       c.recipes = keep
       return recorded
     end,
+    -- the quests you've done: read on handing one in, gone from the app when switched off
+    recordQuests = function()
+      local c = ns.Char()
+      local keep = c.done
+      c.done = nil
+      fire("QUEST_TURNED_IN", 3005, 0, 0)
+      local recorded = false
+      for _, id in ipairs(type(c.done) == "table" and c.done or {}) do if id == 3005 then recorded = true end end
+      c.done = keep
+      return recorded
+    end,
     recordTrainers = function()
       local keep, keepAt = ns.db.trainers, ns.db.npcAt
       ns.db.trainers, ns.db.npcAt, NPC_GUID = nil, nil, "Creature-0-1-2-3-2008-0001"
@@ -6079,11 +6185,12 @@ step("every switch in Settings turns its feature off and on again", function()
       return recorded
     end,
     recordXP = function()
-      local keep = ns.db.xpCal
-      ns.db.xpCal = nil
+      local me = ns.Char()
+      local keep = me.xpCal
+      me.xpCal = nil
       ns.CalibrateXP(100, 10, 0, 10, 0)
-      local recorded = ns.db.xpCal ~= nil
-      ns.db.xpCal = keep  -- leave the record as it was (the app checks it later)
+      local recorded = me.xpCal ~= nil
+      me.xpCal = keep  -- leave the record as it was (the app checks it later)
       return recorded
     end,
     -- a craft step ticks itself when the made item reaches your bags
@@ -6160,6 +6267,13 @@ step("every switch in Settings turns its feature off and on again", function()
   AuctionHouseFrame.shown = false
   page.sub = nil
   f:Hide()
+  -- Read the quests you've done went off (the saved list with it) and on again: the next read of
+  -- the game's list saves them again
+  if ns.Char().done and #ns.Char().done > 0 then error("done quests kept after switching off and on with none from the game") end
+  local keepDone = DONE_QUESTS
+  DONE_QUESTS = { [3000] = true }
+  ns.SaveDone()
+  DONE_QUESTS = keepDone
 end)
 
 -- logging out (or reloading on a lift): the game hands back nothing; the snapshot must keep what we knew

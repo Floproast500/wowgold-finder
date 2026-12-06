@@ -5,6 +5,12 @@ from collections import defaultdict
 from . import auctions, config, staticdata
 
 COPPER_PER_GOLD = 10000
+
+
+def gold_copper(p):
+    """Your gold (the profile's, in gold: 18.3683) in copper: 183683. Rounded, never cut short
+    (18.3683 * 10000 is 183682.99999...)."""
+    return int(round(p["gold"] * COPPER_PER_GOLD))
 MAX_FLIP_LISTINGS = 80   # how deep into an item's listings a flip may buy
 CRAFT_DEPTH = 3          # how many levels of intermediate crafts to consider
 
@@ -65,7 +71,7 @@ def _per_day(r):
 
 
 def _filters(s):
-    return int(s["gold"] * COPPER_PER_GOLD), s["min_profit_gold"] * COPPER_PER_GOLD, s["min_roi"]
+    return gold_copper(s), s["min_profit_gold"] * COPPER_PER_GOLD, s["min_roi"]
 
 
 def _vendor_price(iid, items, vendor_ids):

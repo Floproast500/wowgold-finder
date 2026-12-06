@@ -69,6 +69,12 @@ def kill_xp(mob_level, level, rank=0):
     return int(round(xp))
 
 
+def xp_per_kill(mob_level, level, rank=0, ratio=1.0):
+    """XP a kill gives you: the formula times what your kills really give against it (ratio, from
+    the addon). One rule for the XP list, Enemies and a quest's kills (Mobs.lua: ns.KillXPNow)."""
+    return int(round(kill_xp(mob_level, level, rank) * (ratio or 1.0)))
+
+
 def xp_with_rest(xp_h, rested):
     """XP an hour when a rested pool of `rested` XP doubles kill XP until it runs out."""
     return xp_h + min(rested or 0, xp_h)
@@ -289,7 +295,7 @@ def entry(c, data, valuer, geo, p, level, combat=None, xp_ratio=1.0, rested=0, f
     shut_in = not data["spawns"].get(c["id"]) and bool(c["dungeon"])  # only inside a dungeon: not farmable
     if shut_in:
         kills_h = 0
-    xp = int(round(kill_xp(lv, level, c["rank"]) * (xp_ratio or 1.0)))
+    xp = xp_per_kill(lv, level, c["rank"], xp_ratio)
     xp_h = xp * kills_h
     score, label = ease(lv, level, c["rank"], fight)
     row = {"npc_id": c["id"], "name": c["name"], "sub": c["sub"], "min_level": c["min"], "max_level": c["max"],

@@ -401,6 +401,8 @@ local ADVANCED_SWITCHES = {
     feature("recordXP", "Measure XP a kill", "Compares the XP your kills give with the formula, for the XP estimates."),
     feature("recordLoot", "Record what enemies drop", "Counts what enemies drop, for the ones the app has no loot data on."),
     feature("recordRecipes", "Read the recipes you know", "Reads them when a profession window opens, so Crafting lists only those."),
+    feature("recordQuests", "Read the quests you've done", "Reads them so the app's quest list hides them too.",
+      function() if ns.SaveDone then ns.SaveDone() end end),
     feature("recordTrainers", "Record trainer lists", "Remembers what profession trainers teach, at what skill and cost."),
     feature("recordVendors", "Record merchants and NPCs", "Remembers what merchants sell, for how much, and where the NPCs you talk to stand."),
   } },

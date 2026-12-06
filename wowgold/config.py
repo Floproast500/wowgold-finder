@@ -102,6 +102,9 @@ PROFILE_DEFAULTS = {
     # and bank) and how crafting values them: "market" = what selling them raw would net you
     # (the real cost of using them), "free" = nothing
     "own_materials": {},
+    # the ones you added or changed by hand in My Character ({item id: when}): they stay until the
+    # addon sees that item in your bags or bank (then its count wins)
+    "own_manual": {},
     "own_value": "market",
     # party members (imported by name through Blizzard's profile API, or seen by the addon, up to
     # PARTY_MAX):
@@ -205,6 +208,13 @@ def stored(p):
     return {k: v for k, v in p.items() if k in PROFILE_DEFAULTS}
 
 
+def newest_level(*levels):
+    """A character's level from several sources (Blizzard's copy, the addon's reads): the highest,
+    since a level never goes down."""
+    have = [v for v in levels if isinstance(v, int) and not isinstance(v, bool) and v > 0]
+    return max(have) if have else None
+
+
 def kill_rate(p, combat=None, level=None):
     """Creatures you kill an hour, for skinning: your setting, or measured from your fights
     (the addon times them: fight length and the time between kills) once it has timed ten."""
@@ -277,6 +287,10 @@ def validate_profile(p):
             "known_recipes": [int(x) for x in (c.get("known_recipes") or []) if str(x).isdigit()][:5000],
             "professions": [int(x) for x in (c.get("professions") or []) if str(x).isdigit()][:12],
             "imported_at": c.get("imported_at") if isinstance(c.get("imported_at"), int) else None,
+            # how new each source is (the newest wins per field): Blizzard's copy is as of the
+            # character's last login (api_asof); the addon's as of when it last saw you (seen)
+            "api_asof": c.get("api_asof") if isinstance(c.get("api_asof"), int) else None,
+            "seen": c.get("seen") if isinstance(c.get("seen"), int) else None,
             "ruleset": c.get("ruleset") if c.get("ruleset") in HOUSES else None,
             "ruleset_name": str(c.get("ruleset_name") or "")[:40] or None,
             "faction": c.get("faction") if c.get("faction") in FACTIONS else None,
@@ -313,6 +327,8 @@ def validate_profile(p):
             if iid > 0 and qty > 0:
                 owned[str(iid)] = min(qty, 10_000_000)
     s["own_materials"] = owned
+    manual = s.get("own_manual") if isinstance(s.get("own_manual"), dict) else {}
+    s["own_manual"] = {k: int(v) for k, v in manual.items() if k in owned and isinstance(v, (int, float))}
     s["own_value"] = "free" if s.get("own_value") == "free" else "market"
     for t in COMPETITION_TABS:
         num(f"{t}_competition", 0, 0.95)

@@ -12,6 +12,8 @@ Three ways to rank:
 """
 import math
 
+from .timefmt import minutes_text
+
 MODES = ("gold", "hour", "quick")
 DEMAND_HOURS = 48            # how long a position has to sell in the expected-profit math
 QUICK_HOURS = 24
@@ -133,7 +135,7 @@ def tasks_from(results, markets, now, members=None):
     # the way to a Blackwater auction house and back to yours: from where you are when the addon
     # has told us (travel.py), else a flat guess
     bw = results.get("blackwater_trip") or BLACKWATER_TRIP
-    bw_text = f" (about {bw:g} min there and back)" if results.get("blackwater_trip") else ""
+    bw_text = f" (about {minutes_text(bw)} there and back)" if results.get("blackwater_trip") else ""
     for r in results.get("arbitrage") or []:
         b, s = ("blackwater", "home") if r["direction"] == "blackwater_to_home" else ("home", "blackwater")
         out.append({
@@ -198,7 +200,7 @@ def tasks_from(results, markets, now, members=None):
             "id": f"route:{r['map_id']}:{'+'.join(r['professions'])}", "kind": "gather", "house": None,
             "item_id": (r["items"][0]["item_id"] if r["items"] else None), "key": None,
             "name": r["zone"], "title": f"{' & '.join(r['professions'])} loop in {r['zone']}",
-            "detail": f"About {r['nodes_h']:g} nodes an hour, {r['loop_minutes']:g} min per loop" + _trip_text(r),
+            "detail": f"About {r['nodes_h']:g} nodes an hour, {minutes_text(r['loop_minutes'])} per loop" + _trip_text(r),
             "units": 1, "cost": 0, "profit": r["gold_h"], "play_minutes": GATHER_SESSION + trip, "trip_minutes": trip,
             "hours_to_sell": 24 * (1 - r.get("proven_share", 0)) + 6, "fill": 1.0,
             "verified": r.get("proven_share", 0) >= 0.5, "zone": r["zone"], "map_id": r["map_id"],
@@ -232,7 +234,7 @@ def _trip_text(r):
     t = r.get("trip")
     if not t or t["min"] < 1:
         return ""
-    return f"; about {t['min']:g} min to get there" + (f" ({t['via']})" if t.get("via") else "")
+    return f"; about {minutes_text(t['min'])} to get there" + (f" ({t['via']})" if t.get("via") else "")
 
 
 def _learn_step(r):

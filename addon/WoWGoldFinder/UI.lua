@@ -54,6 +54,18 @@ ns.On("ADDON_LOADED", function(name)
   -- the quest board: new installs rank by Return on gold; a ranking already saved (Profit per hour,
   -- the default before 1.12) stays as it is
   if db.settings.mode == nil then db.settings.mode = "gold" end
+  -- your kill speed, XP and XP calibration are each character's own (1.13: an alt's fights don't
+  -- change your main's numbers): the account's, saved before, go to the character played last
+  local last
+  for _, c in pairs(db.chars) do
+    if type(c) == "table" and (not last or (c.seen or 0) > (last.seen or 0)) then last = c end
+  end
+  for _, k in ipairs({ "xp", "combat", "xpCal" }) do
+    if db[k] ~= nil then
+      if last and last[k] == nil then last[k] = db[k] end
+      db[k] = nil
+    end
+  end
   ns.db = db
   ns.Fire("WGF_READY")
 end)

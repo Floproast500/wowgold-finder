@@ -224,9 +224,25 @@ end
 
 -- what your kills really give compared with the formula (1 until measured)
 function ns.XPRatio()
-  local c = ns.db and ns.db.xpCal
+  local c = ns.Mine("xpCal")
   if c and (c.kills or 0) >= MIN_XP_KILLS and c.ratio then return c.ratio, c.kills end
   return 1, c and c.kills or 0
+end
+
+-- XP a kill gives you: the formula times what your kills really give (the app's
+-- bestiary.xp_per_kill): one rule for the XP list, Enemies and a quest's kills
+function ns.KillXPNow(mobLevel, level, rank)
+  return math.floor(ns.KillXP(mobLevel, level, rank) * ns.XPRatio() + 0.5)
+end
+
+-- the XP of the kills a quest needs (Data q[24]: {{level, rank, kills}}) at your level, each kill as
+-- the XP list counts it (the app's questtime.kill_xp)
+function ns.QuestKillXP(kills, level)
+  local sum = 0
+  for _, k in ipairs(type(kills) == "table" and kills or {}) do
+    sum = sum + ns.KillXPNow(k[1], level, k[2]) * (k[3] or 0)
+  end
+  return math.floor(sum)
 end
 
 -- your rested XP pool (doubles kill XP until it runs out)
@@ -273,7 +289,7 @@ end
 function ns.MobRow(m, level, rested, comp)
   local kills, fight, perKill, limit = ns.MobRate(m, level, comp)
   local lv = m.max or m.min or level
-  local xp = math.floor(ns.KillXP(lv, level, m.rank) * ns.XPRatio() + 0.5)
+  local xp = ns.KillXPNow(lv, level, m.rank)
   local score, label = ns.Ease(lv, level, m.rank, fight)
   local xpH = xp * kills
   return { m = m, kills = kills, fight = fight, perKill = perKill, limit = limit, gold = m.value * kills,
@@ -851,7 +867,9 @@ function ns.SaveXP()
   local lv, xp, mx = readXP()
   if not lv then return end
   local resting = IsResting and ns.Plain(IsResting())
-  ns.db.xp = { level = lv, xp = xp, max = mx, rested = ns.Rested(), resting = resting and true or false, ts = time() }
+  local me = ns.Char()
+  if not me then return end
+  me.xp = { level = lv, xp = xp, max = mx, rested = ns.Rested(), resting = resting and true or false, ts = time() }
   last = { level = lv, xp = xp, max = mx, rested = ns.Rested() }
 end
 
@@ -864,8 +882,10 @@ function ns.CalibrateXP(gained, mobLevel, rank, level, restedBefore)
   local expect = ns.KillXP(mobLevel, level, rank)
   if expect <= 0 then return end
   if (restedBefore or 0) > 0 then expect = expect + math.min(restedBefore, expect) end
-  local c = ns.db.xpCal or { kills = 0 }
-  ns.db.xpCal = c
+  local me = ns.Char()
+  if not me then return end
+  local c = me.xpCal or { kills = 0 }
+  me.xpCal = c
   c.kills = (c.kills or 0) + 1
   c.ratio = ewma(c.ratio, math.min(5, math.max(0.2, gained / expect)), 0.1)
   c.ts = time()
