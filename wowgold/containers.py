@@ -55,6 +55,10 @@ def verdicts(prices, facts, loot, names=None):
     return out
 
 
-def opened_values(v):
-    """{container: copper inside} for valuing a dropped container (farming, the encyclopedia)."""
-    return {cid: x["inside"] for cid, x in (v or {}).items()}
+ROGUE = 4  # class id: only Rogues pick locks
+
+
+def opened_values(v, class_id=None):
+    """{container: copper inside} for valuing a dropped container (farming, the encyclopedia): the
+    ones your class can open (a locked box only for a Rogue; unknown class: not the locked ones)."""
+    return {cid: x["inside"] for cid, x in (v or {}).items() if not x.get("locked") or class_id == ROGUE}

@@ -178,9 +178,11 @@ class Prices:
         listed = self.m.quantity(key)
         return max(5, listed * 0.25) if listed else None
 
-    def capped(self, iid, units_per_hour):
-        """Average value per unit when gathering units_per_hour for a session."""
-        price, proven = self.unit(iid)
+    def capped(self, iid, units_per_hour, price=None):
+        """Average value per unit when gathering units_per_hour for a session. price: what one is
+        worth to you, when it isn't the auction price (a container's contents, if you open it)."""
+        unit, proven = self.unit(iid)
+        price = unit if price is None else price
         cap = self.demand_cap(iid)
         session = units_per_hour * SESSION_HOURS
         if cap is None or session <= cap or session <= 0:
@@ -550,11 +552,25 @@ def unlocks(geo, best_skill, prices):
     return out
 
 
+def skin_value(skins, prices):
+    """What one skin is worth (skins: [(item, chance)], forever-db's): the same number on the
+    Gathering tab, Farming, Enemies and the addon. Forever's Pristine materials: forever-db's
+    measured rate for the creature if it has one, else the flat estimate from gathering.json."""
+    per = sum(ch * prices.unit(iid)[0] for iid, ch in skins)
+    if not any(iid in PRISTINE for iid, _ch in skins):
+        per += sum(ch * q * prices.unit(iid)[0] for iid, ch, q in data()["skinning"]["pristine"])
+    return per
+
+
+def party_kills(members):
+    """Kills an hour a party of this many makes, against one player (the addon has the same rule)."""
+    return 1 + PARTY_KILL_BONUS * (max(1, members or 1) - 1)
+
+
 def skinning(geo, members, skill, skinners, prices, kill_rate, level):
     if not skill:
         return []
-    kills_h = kill_rate * (1 + PARTY_KILL_BONUS * (len(members) - 1))
-    pristine = data()["skinning"]["pristine"]
+    kills_h = kill_rate * party_kills(len(members))
     rows = []
     for mid, counts in geo["npc_spawns"].items():
         mobs, total, value = [], 0, 0.0
@@ -566,12 +582,7 @@ def skinning(geo, members, skill, skinners, prices, kill_rate, level):
             req = skinning_required(lv)
             if req is None or req > skill or (level and lv and lv > level + 3):
                 continue
-            skins = geo["skins"].get(nid, ())
-            per_skin = sum(ch * prices.unit(iid)[0] for iid, ch in skins)
-            # Forever's Pristine materials: forever-db's measured rate for this creature if it has
-            # one (already counted above), else the flat estimate from gathering.json
-            if not any(iid in PRISTINE for iid, _ch in skins):
-                per_skin += sum(ch * q * prices.unit(iid)[0] for iid, ch, q in pristine)
+            per_skin = skin_value(geo["skins"].get(nid, ()), prices)
             mobs.append({"name": npc["name"], "level": lv, "spawns": n, "value_skin": round(per_skin),
                          "color": skill_color("Skinning", req, skill), "npc_id": nid, "required": req})
             total += n

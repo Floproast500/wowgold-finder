@@ -78,11 +78,14 @@ class Dungeons(unittest.TestCase):
         self.assertEqual(data["entrances"][1581], (1436, 425, 717))
 
         class V:
-            def loot(self, drops, lv):
+            def loot(self, drops, lv, kills_h=None):
                 return [], 5000.0, 0.0
 
             def money(self, c, lv):
                 return 100, True
+
+            def skin(self, nid, lv):
+                return 0
         row = bestiary.entry(data["creatures"][639], data, V(), {"zones": {}}, {"faction": "horde"}, 21)
         self.assertEqual(row["kills_h"], 0)
         self.assertEqual(row["gold_h"], 0)

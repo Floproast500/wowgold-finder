@@ -30,6 +30,14 @@ function ns.RouteQuest(zone)
   }
 end
 
+-- kills an hour a party makes against one player (Gathering's "My party": you and the party members
+-- here), the app's rule (gathering.party_kills)
+function ns.PartyKills()
+  local bonus = ((ns.Data() or {}).gather or {}).party_kill_bonus or 0
+  if not (ns.db and ns.db.settings.party and ns.PartyMembers) then return 1 end
+  return 1 + bonus * math.max(0, #ns.PartyMembers() - 1)
+end
+
 -- skinning zones for a live Skinning skill: the creatures you can skin there, coloured by
 -- skill-up chance (the app's list is for your skill at logout)
 function ns.SkinningRows(skill)
@@ -47,8 +55,9 @@ function ns.SkinningRows(skill)
     end
     if #mobs > 0 and n > 0 then
       local per = value / n  -- only the creatures your skill can skin
-      -- (at your kills an hour: timed from your fights, or Kills an hour on this tab)
-      local kills = ns.KillRate and ns.KillRate() or z.kills_h or 0
+      -- (at your kills an hour: timed from your fights, or Kills an hour on this tab; for your party,
+      -- each extra member adds the app's share: gathering.party_kills)
+      local kills = (ns.KillRate and ns.KillRate() or z.kills_h or 0) * ns.PartyKills()
       out[#out + 1] = { zone = z.zone, map = z.map, per = per, gold_h = per * kills, kills_h = kills, mobs = mobs }
     end
   end

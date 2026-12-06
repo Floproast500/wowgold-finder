@@ -300,7 +300,9 @@ if __name__ == "__main__":
 
 
 class FarmingTest(unittest.TestCase):
-    """Creatures to farm: recorded drop rates (shrunk), money, kill speed, respawns."""
+    """Creatures to farm: drop rates (the classic tables corrected by recorded kills), money, kill
+    speed, respawns. (These fixtures' classic rates are forever-db's 1.12 'db' rows: _isolate turns
+    the shipped classic file off.)"""
     ITEMS = {2589: {"name": "Linen Cloth", "sell_price": 13, "quality": "COMMON", "item_class": "Trade Goods"},
              2770: {"name": "Copper Ore", "sell_price": 5, "quality": "COMMON", "item_class": "Trade Goods"},
              900003: {"name": "Lucky Green Ring", "sell_price": 400, "quality": "UNCOMMON", "item_class": "Armor"},
@@ -317,7 +319,7 @@ class FarmingTest(unittest.TestCase):
     def rows(self, faction="horde", level=10, combat=None, **kw):
         p = profile(faction=faction, node_competition=0.5)
         return {r["name"]: r for r in farming.farming(self.m, self.ITEMS, self.data, self.geo, p, level, 0.05,
-                                                       combat, **kw)}
+                                                       combat, creatures=bestiary.load(self.db), **kw)}
 
     def test_extract_and_filters(self):
         self.assertEqual(self.db.scalar("SELECT COUNT(*) FROM mobs"), 5)  # the empty record is skipped
@@ -327,26 +329,32 @@ class FarmingTest(unittest.TestCase):
         self.assertIn("Stormwind Guard", rows)  # friendly to the Alliance: fair game for the Horde
         self.assertNotIn("Stormwind Guard", self.rows(faction="alliance"))
         self.assertNotIn("Hogger", rows)       # elite
-        self.assertNotIn("Few Records", rows)  # 3 recorded kills: too few
+        # 3 recorded kills: listed all the same, the basis saying how few
+        self.assertEqual((rows["Few Records"]["basis"], rows["Defias Thug"]["basis"]), ("3 kills", "20 kills"))
         self.assertNotIn("Defias Thug", self.rows(level=20))  # 10 levels below: out of the band
 
     def test_value_of_a_kill(self):
         r = self.rows()["Defias Thug"]
         linen = next(d for d in r["drops"] if d["item_id"] == 2589)
-        self.assertAlmostEqual(linen["rate"], 12 / 25)  # 12 drops in 20 kills, shrunk by 5 pseudo-kills
+        self.assertAlmostEqual(linen["chance"], 12 / 25)  # no classic rate: 12 drops in 20 kills, shrunk by 5 pseudo-kills
+        self.assertEqual((linen["src"], linen["basis"]), ("rec", "12 of 20 kills"))
         self.assertAlmostEqual(linen["unit"], 95)        # net of the 5% cut
         fang = next(d for d in r["drops"] if d["item_id"] == 5000)
         self.assertEqual(fang["unit"], 50)               # grey: what a merchant pays
         self.assertFalse(any(d["item_id"] == 900003 for d in r["drops"]))  # a world drop: pooled instead
-        self.assertIn("Lucky Green Ring", r["world_seen"])
+        self.assertGreater(r["world_value"], 0)  # (its value: the world drops of its level, at a discount)
         # a green that isn't a world drop (the creature's own) keeps its recorded rate
         golem = self.rows()["Harvest Golem"]
         belt = next(d for d in golem["drops"] if d["item_id"] == 900004)
-        self.assertAlmostEqual(belt["rate"], 3 / 35, places=4)
-        self.assertEqual((belt["unit"], golem["world_seen"]), (300, []))
+        self.assertAlmostEqual(belt["chance"], 3 / 35, places=4)
+        self.assertEqual(belt["unit"], 300)
         self.assertEqual(r["money"], 40)
         self.assertFalse(r["money_estimated"])
-        self.assertTrue(self.rows()["Harvest Golem"]["money_estimated"])  # no money recorded: level estimate
+        # money: none recorded in 30 kills means it drops none; with fewer kills, an estimate for its level
+        self.assertEqual((golem["money"], golem["money_estimated"]), (0, False))
+        guard = self.rows()["Stormwind Guard"]  # 10 kills, no money recorded
+        self.assertTrue(guard["money_estimated"])
+        self.assertGreater(guard["money"], 0)
         self.assertAlmostEqual(r["value_kill"], round(40 + r["item_value"]), delta=1)
 
     def test_world_drops_and_quest_items(self):
@@ -390,11 +398,14 @@ class FarmingTest(unittest.TestCase):
         data = {"drops": {}, "spawns": {1: {1: camp}, 2: {1: spread}}, "dungeons": {}, "zone_names": {}, "spells": {}}
 
         class Valuer:
-            def loot(self, drops, lv):
+            def loot(self, drops, lv, kills_h=None):
                 return [], 0.0, 0.0
 
             def money(self, c, lv):
                 return 100, False
+
+            def skin(self, nid, lv):
+                return 0.0
 
         def creature(nid):
             return {"id": nid, "name": f"Mob {nid}", "sub": None, "min": 10, "max": 10, "rank": 0, "type": "Beast",

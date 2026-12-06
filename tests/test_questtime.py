@@ -70,11 +70,34 @@ class QuestTimes(unittest.TestCase):
         c = self.bdata["creatures"][2000]  # Defias Thug
         lv = max(1, min(c["max"] or c["min"] or 10, 83))
         fight = farming.fight_seconds(lv, 10, 1.0)
-        walk = bestiary._spacing(e.zones.get(1436), 6) / farming.RUN_YARDS_S
-        per = e.kill_seconds(c, 1, 1436, 6)
+        pts = self.bdata["spawns"][2000][1436]
+        walk = bestiary.walk_seconds(e.zones.get(1436), 1436, pts)
+        per = e.kill_seconds(c, 1, 1436, len(pts), pts)
         self.assertAlmostEqual(per, farming.kill_seconds(fight, farming.LOOT_SECONDS, walk, combat))
         # the walk comes on top of your downtime, less the walk already inside it
         self.assertAlmostEqual(per, fight + combat["downtime"] - farming.MEASURED_WALK_S + walk)
+
+    def test_a_quest_kill_takes_what_it_takes_on_enemies(self):
+        """5c5e781's parity, kept: a quest kill walks between the creature's own spawns, as on the
+        Enemies tab and Farming (bestiary.entry), not across the zone's area."""
+        class V:
+            def loot(self, drops, lv, kills_h=None):
+                return [], 0.0, 0.0
+
+            def money(self, c, lv):
+                return 0, False
+
+            def skin(self, nid, lv):
+                return 0.0
+        from wowgold import config
+        p = config.validate_profile({"faction": "alliance"})
+        for combat in (None, {"kills": 50, "ratio": 1.3, "downtime": 40}):
+            e = self.est(combat)
+            for nid in (2000, 2001, 1001):
+                c = self.bdata["creatures"][nid]
+                row = bestiary.entry(c, self.bdata, V(), self.geo, p, 10, combat)
+                pts = self.bdata["spawns"][nid][row["map_id"]]
+                self.assertEqual(round(e.kill_seconds(c, 1, row["map_id"], 10 ** 6, pts), 1), row["kill_s"], (nid, combat))
 
     def test_exploration_and_the_way_to_whoever_takes_it_back(self):
         e = self.est()

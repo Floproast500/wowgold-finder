@@ -395,7 +395,7 @@ local ADVANCED_SWITCHES = {
   { "What the addon records", {
     feature("killTiming", "Time your fights", "Measures your kill speed for the farming estimates."),
     own("recordMoves", "Record enemy moves", "Remembers the moves enemies use (for their tooltips).", true),
-    feature("recordCreatures", "Record enemy levels", "Remembers each enemy's level and elite or rare mark, for the ones the app has no data on."),
+    feature("recordCreatures", "Record enemy levels", "Remembers each enemy's level, rank, health and mana, to fill in the app's estimates."),
     feature("recordModels", "Record creature models", "Notes the 3D model of creatures you target or hover, for the Enemies tab."),
     feature("recordNodes", "Record nodes you gather", "Remembers where you gathered and the stops you found empty, so routes skip empty spots."),
     feature("recordXP", "Measure XP a kill", "Compares the XP your kills give with the formula, for the XP estimates."),

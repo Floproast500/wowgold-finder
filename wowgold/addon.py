@@ -654,9 +654,10 @@ def farming_tab(app, p, names):
             "npc": r["npc_id"], "name": r["name"], "min": r["min_level"], "max": r["max_level"],
             "map": r["map_id"], "zone": r["zone"], "value": r["value_kill"], "money": r["money"],
             "money_est": r["money_estimated"], "items": r["item_value"], "skin": r["skin_value"],
-            "kills": r["kills_recorded"], "proven": r["proven_share"], "walk": r["walk_s"], "handling": r["handling_s"],
-            "cap": r["kills_h_spawns"], "spawns": r["spawns"], "world": round(r["world_value"]),
-            "drops": [[x["item_id"], x["rate"], round(x["value"])] for x in r["drops"]],
+            "kills": r["kills_recorded"], "yours": r["kills_yours"], "proven": r["proven_share"], "walk": r["walk_s"],
+            "handling": r["handling_s"], "cap": r["kills_h_spawns"], "spawns": r["spawns"], "world": round(r["world_value"]),
+            # (a drop: item, its chance a kill, copper a kill)
+            "drops": [[x["item_id"], x["chance"], round(x["value"])] for x in r["drops"]],
             "waypoints": r["waypoints"], "spots": r["spots"], "mail": _mail(r.get("mailbox")),
         })
     # the app's XP loops (spawn spots grouped and put in walking order) for the creatures giving
@@ -1276,6 +1277,7 @@ def gather_extras(g, geo, prices, p):
                    "names": r["pools"], "waypoints": r["waypoints"], "spots": r["spots"],
                    "items": [i["item_id"] for i in r["items"]]} for r in pools],
         "casts_h": a.get("casts_per_hour"),
+        "party_kill_bonus": gathering.PARTY_KILL_BONUS,  # skinning in a party: each extra member adds this share
         "assume": {"taken": a.get("node_competition"), "speed": a.get("speed_yards_per_sec"),
                    "per_node": a.get("gather_seconds"), "kills_h": a.get("kill_rate"), "casts_h": a.get("casts_per_hour")},
     }
@@ -1469,12 +1471,18 @@ def write_data(app, user="local"):
 
 def bestiary_lua(app, p):
     """Every hostile creature for the in-game encyclopedia, enemy tooltips and the XP view, as
-    one packed string per creature (decoded only when shown, so it costs little memory):
+    one packed string per creature (decoded only when shown, so it costs little memory). Its
+    numbers are the app's (bestiary.entry, at your level, your measured kill speed and Enemies'
+    competition): the addon only scales kill speed and respawns to yours.
     name|sub|min|max|rank|type|map|spawns|money(est flag)|item value|walk s|kills/h cap|drops|spots|moves|dungeon|
     reaction ("" hostile, n neutral, A / H the faction it fights for)|family|respawn s|coin min.max[~yours]|note|
-    kills recorded|world-drop value a kill|zones|spots on its other maps|models
+    kills recorded|world-drop value a kill|zones|spots on its other maps|skinning a kill|looting s|
+    health.mana at its level[~ an estimate]|of the kills, yours|share proven|models
     coin ~yours: the money you looted, copper a kill.kills (learned.own_loot)
-    drops: item.chance(per 10000).value each.src.seen.of.grey[.your kills];...   spots: map:x.y.x.y... (every spawn point)
+    drops: item.chance(per 10000).value each.basis.seen.of.grey.your kills.value each at your kills an hour.
+      the classic tables' chance (per 10000);...
+      basis: est (classic 1.12 tables), blend (classic corrected by recorded kills), rec (recorded only)
+    spots: map:x.y.x.y... (every spawn point)
     moves: name~count;...   zones: map~spawns;...   other spots: map:x.y.x.y;map:x.y...
     models: display.display...[~look-alike] (its 3D models, for SetDisplayInfo; see creature_models; after ~
     the model of the classic creature it's named after, the addon's last resort)"""
@@ -1484,6 +1492,7 @@ def bestiary_lua(app, p):
     data = app.bestiary_data()
     valuer = app._valuer(p)
     geo = app.geo()
+    combat = app.db.kv_get("combat_stats")
     zones = {}
     mobs = {}
     names = {}
@@ -1493,8 +1502,8 @@ def bestiary_lua(app, p):
     for c in data["creatures"].values():
         if not bestiary.hostile(c, p["faction"], bestiary.has_loot(data, c["id"])):
             continue
-        e = bestiary.entry(c, data, valuer, geo, p, level, None, 1.0, 0, full=False)
-        loot, _total, _world = valuer.loot(data["drops"].get(c["id"], ()), max(1, min(c["max"] or c["min"] or 1, 83)))
+        e = bestiary.entry(c, data, valuer, geo, p, level, combat, xs["ratio"], 0, full=True)
+        loot = e["drops"]
         mid = e["map_id"]
         if mid:
             zones[mid] = e["zone"] or zones.get(mid)
@@ -1502,13 +1511,15 @@ def bestiary_lua(app, p):
         spots = f"{mid}:" + ".".join(f"{x}.{y}" for x, y in pts) if pts else ""
         elsewhere = ";".join(f"{m}:" + ".".join(f"{x}.{y}" for x, y in xy)
                              for m, xy in sorted((data["spawns"].get(c["id"]) or {}).items()) if m != mid and xy)
-        respawn = c["respawn"] or (bestiary.RARE_RESPAWN_SECONDS if c["rank"] in bestiary.RARE else bestiary.RESPAWN_SECONDS)
-        cap = round(len(pts) * 3600 / respawn * (1 - comp), 1) if pts else 0
-        walk = round(bestiary._spacing((geo.get("zones") or {}).get(mid), len(pts), pts) / farming.RUN_YARDS_S, 1)
+        cap = e["kills_h_spawns"] or 0
+        walk = e["walk_s"]
         drops = ";".join(f"{x['item_id']}.{int(round(x['chance'] * 10000))}.{int(x['unit'])}.{x['src']}"
                          f".{int(x.get('seen') or 0)}.{int(x.get('of') or 0)}.{1 if x.get('grey') else 0}"
-                         + (f".{int(x['yours'])}" if x.get("yours") else "")  # of the kills, yours
+                         f".{int(x['yours']) if x.get('yours') else ''}"  # of the kills, yours
+                         f".{int(round(x['each'])) if 'each' in x else ''}"  # (sold beyond what the market takes: less each)
+                         f".{x.get('classic') or ''}"  # (the classic tables' chance)
                          for x in loot)
+        stats = (f"{e['health']}.{e['mana']}{'~' if e['stats_estimated'] else ''}" if e.get("health") else "")
         for x in loot:
             if not x["name"].startswith("Item #"):
                 names[x["item_id"]] = x["name"]
@@ -1528,12 +1539,12 @@ def bestiary_lua(app, p):
                   {"neutral": "n", "Alliance": "A", "Horde": "H"}.get(e["reaction"], ""),
                   c.get("family") or "", c.get("respawn") or "", coin, (c.get("note") or "").replace("\n", " "),
                   c.get("kills") or 0, round(e.get("world_value") or 0), ";".join(f"{m}~{n}" for m, n in all_zones),
-                  elsewhere, ".".join(str(d) for d in models.get(c["id"], ()))
-                  + (f"~{alike[c['id']]}" if c["id"] in alike else "")]
+                  elsewhere, e["skin_value"] or "", e["handling_s"], stats, c.get("yours") or "", e["proven_share"],
+                  ".".join(str(d) for d in models.get(c["id"], ())) + (f"~{alike[c['id']]}" if c["id"] in alike else "")]
         mobs[c["id"]] = "|".join(str(f).replace("|", "/") for f in fields)
     return {"made": int(time.time()), "level": level, "mobs": mobs, "zones": zones, "names": names,
             "model": {"elite_hp": bestiary.ELITE_HP, "loot_s": farming.LOOT_SECONDS, "rest": farming.REST_SHARE,
-                      "rare_respawn": bestiary.RARE_RESPAWN_SECONDS},
+                      "rare_respawn": bestiary.RARE_RESPAWN_SECONDS, "measured_walk": farming.MEASURED_WALK_S},
             "comp": comp}  # the competition the respawn caps assume (the Enemies tab scales them to yours)
 
 
@@ -1555,11 +1566,14 @@ def write_bestiary(app, p, force=False):
     st = app.db.kv_get("addon") or {}
     m = app.market(p, "home")
     models = app.db.scalar("SELECT COUNT(*) || ':' || COALESCE(SUM(display_id), 0) FROM creature_models", default=0)
-    stamp = (f"{(app.db.kv_get('foreverdb_meta') or {}).get('fetched_at')}|{m.ts}|{app.xp_state(p)['level']}|"
+    xs = app.xp_state(p)
+    stamp = (f"{(app.db.kv_get('foreverdb_meta') or {}).get('fetched_at')}|{m.ts}|{xs['level']}|{xs['ratio']}|"
              f"{app.db.scalar('SELECT COUNT(*) || COALESCE(SUM(n), 0) FROM mob_spells', default=0)}|{p['faction']}|"
              f"{p['enemies_competition']}|"
              f"{len(staticdata.creature_displays())}.{len(staticdata.creature_lookalikes())}.{models}|"
-             f"{json.dumps(learned.loot_stamp(app.db))}")  # (your loot records: money and drop rates)
+             f"{json.dumps(learned.loot_stamp(app.db))}|"  # (your loot records: money and drop rates)
+             f"{json.dumps(app._valuer_key(p))}|{json.dumps(app._bestiary_key())}|"
+             f"{json.dumps(app.db.kv_get('combat_stats'), sort_keys=True)}")  # (your kill speed: demand caps)
     dest = addon_dir(root) / BESTIARY_FILE
     if not force and st.get("bestiary_for") == stamp and _still_ours(dest, st, "bestiary_file"):
         return None
@@ -1879,6 +1893,22 @@ def import_saved(app, user="local", force=False):
                         "rank=excluded.rank, min_lv=MIN(min_lv, excluded.min_lv), max_lv=MAX(max_lv, excluded.max_lv), "
                         "ts=excluded.ts", rows)
             summary["creatures"] = len(rows)
+    stats = saved.get("mobStats")  # {npc: {level: "health.mana"}} read in game (max health and mana)
+    if isinstance(stats, dict):
+        rows = []
+        for npc, by_level in list(stats.items())[:5000]:
+            if type(npc) is not int or not isinstance(by_level, dict) or not 0 < npc < 10_000_000:
+                continue
+            for lv, v in list(by_level.items())[:8]:
+                parts = v.split(".") if isinstance(v, str) else []
+                if type(lv) is int and 1 <= lv <= 255 and len(parts) == 2 and all(x.isdigit() and len(x) <= 8 for x in parts):
+                    hp, mp = int(parts[0]), int(parts[1])
+                    if hp > 0 and (hp, mp) not in ((100, 100), (100, 0)):  # (100: health shown in per cent only)
+                        rows.append((npc, lv, hp, mp, mtime))
+        if rows:
+            app.db.many("INSERT INTO creature_stats VALUES (?,?,?,?,?) ON CONFLICT(npc_id, level) DO UPDATE SET "
+                        "hp=excluded.hp, mp=excluded.mp, ts=excluded.ts", rows)
+            summary["creature_stats"] = len(rows)
     models = saved.get("mobModels")  # {npc: display ID} seen in game, for creatures with no known model
     if isinstance(models, dict):
         rows = [(npc, did, mtime) for npc, did in list(models.items())[:5000]

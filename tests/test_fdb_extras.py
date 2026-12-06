@@ -181,7 +181,10 @@ class Containers(unittest.TestCase):
                          (200, "sell", True, "rec", 30))
         self.assertNotIn(30, v)
         self.assertEqual(v[10]["contents"][0]["name"], "Pearl")
-        self.assertEqual(containers.opened_values(v), {10: 1000, 20: 200})
+        # a locked box counts opened only for a class that opens it (a Rogue); unknown class: not
+        self.assertEqual(containers.opened_values(v), {10: 1000})
+        self.assertEqual(containers.opened_values(v, 1), {10: 1000})
+        self.assertEqual(containers.opened_values(v, containers.ROGUE), {10: 1000, 20: 200})
 
     def test_farming_values_a_container_at_the_better(self):
         prices = FakePrices({10: (40, True)})

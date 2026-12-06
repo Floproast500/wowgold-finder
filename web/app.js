@@ -1246,6 +1246,15 @@ function questDetail(r) {
   return parts.join(''); // the row's facts above it say the rest
 }
 
+// a creature's drop-rate basis as its one tag: "estimate" (the classic tables alone) or "N kills"
+// (recorded kills correct them), the plain words on hover: the addon's ns.BasisTag
+function basisTag(r) {
+  return badge(r.kills_recorded ? 'kind' : 'unproven', esc(r.basis || 'estimate'), r.basis_tip || '');
+}
+// rested XP doubles kill XP until the pool is spent: "21,882 an hour for the next 25 min" (ns.RestedText)
+function restedText(r) {
+  return r.rested_xp_h ? `${num(r.rested_xp_h)} an hour for the next ${minutesText(r.rested_min)}` : '';
+}
 function dropsText(r, n = 3) {
   // the encyclopedia sends a drop's chance as `chance`, Farming as `rate`
   return (r.drops || []).slice(0, n).map((x) => {
@@ -1330,9 +1339,9 @@ async function loadFarming(force) {
       { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
       { k: 'xp', label: 'XP per kill', minor: true, num: true, fmt: (r) => `<span class="xp">${num(r.xp)}</span>` },
       { k: 'kills_h', label: 'Kills / hour', minor: true, num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${r.kill_s}s each${r.measured ? ' (measured)' : ''}</span>` },
-      { k: 'xp_h', label: `${icon('xp')} XP / hour`, num: true, fmt: (r) => `<b class="xp">${num(r.xp_h)}</b>${r.xp_h_rested > r.xp_h ? `<span class="sub">${num(r.xp_h_rested)} while rested</span>` : ''}` },
-      ...(d.to_level ? [{ k: 'to_level', label: 'To level', minor: true, num: true, sortVal: (r) => (r.xp_h ? d.to_level / r.xp_h : null), fmt: (r) => (r.xp_h ? hoursText(d.to_level / r.xp_h) : '—') }] : []),
-      { k: 'gold_h', label: 'Gold / hour too', num: true, minor: true, fmt: (r) => money(r.gold_h) },
+      { k: 'xp_h', label: `${icon('xp')} XP / hour`, num: true, fmt: (r) => `<b class="xp">${num(r.xp_h)}</b>${restedText(r) ? `<span class="sub" title="Rested XP doubles kill XP until it's spent">rested: ${restedText(r)}</span>` : ''}` },
+      ...(d.to_level ? [{ k: 'to_level', label: 'To level', minor: true, num: true, sortVal: (r) => r.level_h ?? null, title: 'Counting your rested XP', fmt: (r) => (r.level_h ? `${hoursText(r.level_h)}<span class="sub">${num(r.level_kills)} kills</span>` : '—') }] : []),
+      { k: 'gold_h', label: 'Gold / hour too', num: true, minor: true, fmt: (r) => `${money(r.gold_h)}<span class="sub" title="${esc(r.basis_tip || '')}">${esc(r.basis || '')}</span>` },
       ...tripCols(d.rows),
     ], {
       defaultSort: { k: 'xp_h', asc: false }, rowId: (r) => r.npc_id, empty: farmEmpty(d), expand: (r) => `<p class="drill-actions">${creatureButton(r.npc_id, r.name)}${trackButton(r.npc_id, r.name)}</p>`,
@@ -1346,9 +1355,9 @@ async function loadFarming(force) {
   }
   $('#farming-meta').innerHTML = `Level ${d.level} · ${d.combat && d.combat.kills ? `<span title="Measured by the addon over your last ${num(d.combat.kills)} fights">kill speed measured</span>` : '<span title="A level model until the addon has measured 10 of your fights">kill speed estimated</span>'} ${ahead}`;
   table('farming', d.rows, [
-    { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b><span class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${num(r.spawns)} spawns · ${num(r.kills_recorded)} kills recorded${r.mailbox ? ` · ${mailText(r.mailbox)}` : ''}</span>` },
+    { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${basisTag(r)}<span class="sub">${esc(r.zone || '')}${zoneFlag(r.zone_flag)} · ${num(r.spawns)} spawns${r.mailbox ? ` · ${mailText(r.mailbox)}` : ''}</span>` },
     { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? r.max_level : `${r.min_level}–${r.max_level}` },
-    { k: 'value_kill', label: 'Per kill', minor: true, num: true, fmt: (r) => `${money(r.value_kill)}<span class="sub">${money(r.money)} coin${r.money_estimated ? ' (estimate)' : ''}</span>` },
+    { k: 'value_kill', label: 'Per kill', minor: true, num: true, fmt: (r) => `${money(r.value_kill)}<span class="sub">${money(r.money)} coin${r.money_estimated ? ' (estimate)' : ''}${r.skin_value ? ` · ${money(r.skin_value)} skinning` : ''}</span>` },
     { k: 'kills_h', label: 'Kills / hour', minor: true, num: true, fmt: (r) => `${num(r.kills_h)}<span class="sub">${esc(r.limited_by)}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => `<b>${money(r.gold_h)}</b>` },
     { k: 'drops', label: 'Best drops', minor: true, fmt: (r) => dropsText(r) },
@@ -1395,10 +1404,10 @@ async function loadBestiary(force) {
     { k: 'name', label: 'Creature', fmt: (r) => `<b>${esc(r.name)}</b>${r.sub ? ` <span class="muted small">&lt;${esc(r.sub)}&gt;</span>` : ''}${easeTag(r)}<span class="sub">${esc(r.dungeon ? 'Inside ' + r.dungeon : (r.zone || 'unknown zone'))}${r.type ? ' · ' + esc(r.type) : ''}${reactionText(r.reaction)}</span>` },
     { k: 'max_level', label: 'Level', minor: true, num: true, fmt: (r) => r.min_level === r.max_level ? (r.max_level ?? '?') : `${r.min_level}–${r.max_level}` },
     { k: 'ease', label: 'Ease', minor: true, num: true, fmt: (r) => `<span class="ease ease-${esc(r.ease_label.replace(' ', '-').toLowerCase())}">${esc(r.ease_label)}</span><span class="sub">${r.kill_s}s a kill</span>` },
-    { k: 'value_kill', label: 'Per kill', num: true, minor: true, fmt: (r) => money(r.value_kill) },
+    { k: 'value_kill', label: 'Per kill', num: true, minor: true, fmt: (r) => `${money(r.value_kill)}<span class="sub" title="${esc(r.basis_tip || '')}">${esc(r.basis || '')}</span>` },
     { k: 'gold_h', label: 'Gold / hour', num: true, fmt: (r) => then === 'gold_h' ? `<b>${money(r.gold_h)}</b>` : money(r.gold_h) },
     { k: 'xp', label: 'XP per kill', num: true, minor: true, fmt: (r) => r.xp ? `<span class="xp">${num(r.xp)}</span>` : '<span class="muted">grey</span>' },
-    { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => r.xp_h ? `<span class="xp">${then === 'xp_h' ? '<b>' : ''}${num(r.xp_h)}${then === 'xp_h' ? '</b>' : ''}</span>${r.xp_h_rested > r.xp_h ? `<span class="sub">${num(r.xp_h_rested)} rested</span>` : ''}` : '—' },
+    { k: 'xp_h', label: 'XP / hour', num: true, fmt: (r) => r.xp_h ? `<span class="xp">${then === 'xp_h' ? '<b>' : ''}${num(r.xp_h)}${then === 'xp_h' ? '</b>' : ''}</span>${restedText(r) ? `<span class="sub" title="Rested XP doubles kill XP until it's spent">rested: ${restedText(r)}</span>` : ''}` : '—' },
     { k: 'drops', label: 'Drops', minor: true, fmt: (r) => dropsText(r) },
   ], {
     serverFiltered: true, sorts: false, main: BESTIARY_NUMBER[order] || then,
@@ -1407,7 +1416,6 @@ async function loadBestiary(force) {
     empty: d.has_data === false ? 'No creature data from forever-db.' : stateBlock('filtered', 'No creature matches these filters.', '', { act: 'clear-bestiary', label: 'Clear filters' }),
   });
 }
-const SRC_LABEL = { rec: ['recorded', 'WoW: Forever kill recordings (20+ kills)'], few: ['few kills', 'WoW: Forever recordings of fewer than 20 kills'], db: ['classic', '1.12 server databases (no Forever recordings yet)'], own: ['addon', 'Looted in WoW: Forever, recorded by the Gold Finder addon'] };
 /* ---------- arbitrage ---------- */
 async function loadArbitrage(force) {
   const d = await cached('arbitrage', 'arbitrage', force);
@@ -3186,9 +3194,10 @@ async function openCreature(id, name) {
   $('#c-sub').textContent = '';
   $('#c-actions').innerHTML = '';
   $('#c-body').innerHTML = stateBlock('loading', 'Loading…');
-  const lvl = $('#blevel').value;
+  const farm = state.tab === 'farming';
+  const lvl = farm ? $('#farm-level').value : $('#blevel').value;
   let c;
-  try { c = await api(`creature?id=${id}${lvl ? '&level=' + lvl : ''}`); } catch (e) {
+  try { c = await api(`creature?id=${id}${lvl ? '&level=' + lvl : ''}${farm ? '&tab=farming' : ''}`); } catch (e) {
     if (state.creature !== cr) return;
     $('#c-body').innerHTML = stateBlock('error', "Couldn't load this creature", esc(e.message));
     return;
@@ -3221,15 +3230,17 @@ function renderCreature(c) {
   const lines = [
     `${easeTag(c)} <span class="muted">${c.fight_s}s fights, ${c.kill_s}s a kill (${esc(c.limited_by)})</span>`,
     `<b class="up">${money(c.gold_h)}</b> an hour <span class="muted">· ${moneyText(c.value_kill)} a kill · ${num(c.kills_h)} kills an hour</span>`,
-    c.xp ? `<b class="xp">${num(c.xp_h)} XP</b> an hour <span class="muted">· ${num(c.xp)} a kill${c.xp_h_rested > c.xp_h ? ` · ${num(c.xp_h_rested)} while rested` : ''}</span>` : '<span class="muted">No XP at your level</span>',
-    `${money(c.money)} coin <span class="muted">${c.money_range ? `${moneyText(c.money_range[0])}–${moneyText(c.money_range[1])}` : c.money_estimated ? 'an estimate' : ''}</span>`,
+    c.xp ? `<b class="xp">${num(c.xp_h)} XP</b> an hour <span class="muted">· ${num(c.xp)} a kill${restedText(c) ? ` · rested: ${restedText(c)}` : ''}</span>` : '<span class="muted">No XP at your level</span>',
+    `${money(c.money)} coin <span class="muted">${c.money_range ? `${moneyText(c.money_range[0])}–${moneyText(c.money_range[1])}` : c.money_estimated ? 'an estimate' : ''}</span>${c.skin_value ? ` · ${money(c.skin_value)} skinning` : ''}`,
+    c.health ? `Health ${c.stats_estimated ? 'about ' : ''}${num(c.health)}${c.mana ? `, mana ${num(c.mana)}` : ''}` : '',
+    c.basis_tip ? `<span class="muted">${esc(c.basis_tip)}</span>` : '',
     c.money_yours ? `<span class="muted">Money you looted: ${moneyText(c.money_yours[0])} a kill (${num(c.money_yours[1])} ${c.money_yours[1] === 1 ? 'kill' : 'kills'})</span>` : '',
     `<span class="muted">Lives in ${zones || '—'}${c.respawn_s ? ` · respawns in about ${Math.round(c.respawn_s / 60)} min` : ''}</span>`,
   ];
   const drops = (c.drops || []).map((x) => ({
     name: `<span class="item q-${esc(x.quality || 'COMMON')}" data-item="${x.item_id}">${esc(x.name)}</span> <span class="muted">${chance(x)}</span>`,
     number: money(x.value),
-    hover: `${chance(x)} a kill · ${moneyText(x.unit)} each · ${SRC_LABEL[x.src]?.[0] || x.src || ''}${x.of ? ` (${x.seen} of ${x.of}${x.yours ? ` kills, ${x.yours} yours` : ''})` : ''} · ${moneyText(x.value * c.kills_h)} an hour${x.grey ? ' · vendor' : ''}`,
+    hover: `${chance(x)} a kill · ${moneyText(x.unit)} each · ${x.basis || ''} · ${moneyText(x.value * c.kills_h)} an hour${x.grey ? ' · vendor' : ''}`,
   }));
   const moves = (c.spells || []).map(([sp, n]) => ({ name: esc(sp), number: `×${num(n)}` }));
   $('#c-body').innerHTML = detailTop(portrait('farm'), lines)
