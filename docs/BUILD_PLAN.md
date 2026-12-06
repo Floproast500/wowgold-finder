@@ -588,20 +588,24 @@ mismatches come from a few numbers worked out twice with different rules. Each f
 test fails if two places disagree. Notes per area: `scratchpad/consistency/findings/<area>/` (session scratchpad).
 
 **Decisions (recommendation first). Approved 6 Dec ("Build all as recommended"); being built, ☐ until merged:**
-- ☐ D1 Profit: expected profit (what sells in 48 h) is the number everywhere, the minimums included; "if it all
+- ☑ D1 Profit: expected profit (what sells in 48 h) is the number everywhere, the minimums included; "if it all
   sells" on hover. Today the web Deals and Crafting show if-it-all-sells and the game and Plans show expected (18 of 35
   crafts differ, some flip sign; 9 cross deals over the minimums expect a loss).
 - ☑ D2 Sell price: one rule under one label. Now: clear labels; then, after a backtest, floor the 24 h projection
   (Linen: tooltip 15c, buyers paid 31c, cheapest 25c) and share it with patterns and flips.
-- ☐ D3 The in-game Plan is the app's Plan: task scaling ported; the AH Buy list and "Your plan: buy ≤ X" come from
+- ☑ D3 The in-game Plan is the app's Plan: task scaling ported; the AH Buy list and "Your plan: buy ≤ X" come from
   it (today web 3 tasks for 9g 87s expected, game 5 others for 8g 24s; one Blackwater trip shared in both).
-- ☐ D4 Creature gold (your rule: estimate, then recorded kills correct it):
+- ☑ D4 Creature gold (your rule: estimate, then recorded kills correct it):
   - classic 1.12 drop rates (from cMaNGOS) blended with recorded kills, rate = (50 * c * classic + n) / (50 + kills);
     classic runs at 0.73x of Forever's recordings overall and 0.57x for elementals;
   - creatures that drop no coin get none (99.7% agreement);
   - reachable spawns and demand caps everywhere;
   - a basis tag: "estimate" or "N kills".
   - Whirlwind Shredder: 26g 32s/h now, about 4g 73s/h blended.
+  Built: the rate is fitted per item, not per creature type (the audit's best fit). For Elemental Air Forever drops
+  it about 15% as often as the classic table says, so the Shredder's 84.8% becomes about 12.6% and it farms at
+  3g 95s/h (it drops no coin). Your own loot isn't pooled for creatures that drop no coin: a kill with no drop
+  opens no loot window, so those records only count successes. Proposal: an addon kill counter would fix that.
 - ☐ D5 Kill time from enemy HP, armour and resistances against your gear and your recorded fights. The research is
   done and it is built after D4. Estimates are marked "~", with a switch "Kill time from enemy health and armour".
   In-game checks, 6 Dec:
@@ -628,8 +632,8 @@ test fails if two places disagree. Notes per area: `scratchpad/consistency/findi
   - objective counts come from the quest text;
   - no estimate for escort or dungeon quests;
   - the addon saves completed quests so the app hides them too.
-- ☐ D10 Party: one party skinning rule everywhere; party crafts skip materials another task already buys; a recipe
-  counts if any member knows it. (☑ the crafting half: party crafts and known recipes; skinning is still open.)
+- ☑ D10 Party: one party skinning rule everywhere; party crafts skip materials another task already buys; a recipe
+  counts if any member knows it. (both halves merged 6 Dec.)
 - ☑ D11 Character: the newest wins per field, so skills and level never go down. Today the hourly Blizzard check
   turns Mining 183 into 175 until /reload. XP and kill speed are kept per character.
 - ☑ D12 Materials you add by hand in My Character stay until the addon sees that item in your bags.
@@ -645,7 +649,7 @@ D9; the rest come with their builders):
   - alerts keep their house;
   - the addon's live value is trimmed like the app's;
   - copper rounded the same everywhere.
-- Deals and Plan:
+- ☑ Deals and Plan (merged 6 Dec):
   - one argument gives cross tasks the real Blackwater trip;
   - scaled tasks are no longer one short;
   - return per day is recomputed;
@@ -665,7 +669,7 @@ D9; the rest come with their builders):
   - spot counts are the reachable ones;
   - the in-game Plan follows Competition;
   - trainers are sorted the same way.
-- Creatures and XP:
+- ☑ Creatures and XP (merged 6 Dec):
   - one valuation for the Gold list, the XP list, Enemies, tooltips and quests;
   - one skinning value;
   - opened container value, but only what your class can open;
